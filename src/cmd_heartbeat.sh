@@ -8875,6 +8875,22 @@ _hb_stall_sweep() {
   return 0
 }
 
+# DIVE-9510: settle fire-and-forget loops whose children have all finished.
+# spawn/grade/panel without --wait have no driver left to write a terminal
+# status, so without this a finished loop stays 'running' for every reader that
+# does not call `loop status`/`loop collect` itself — `task loops`, the
+# running_loops count in _hb_stall_sweep, and the ceiling sweep below, which
+# would otherwise keep re-reading spend on a finished loop forever. Runs before
+# both. _loop_finalize is idempotent and a no-op while any child is open.
+_hb_loop_finalize_sweep() {
+  local flid
+  while IFS= read -r flid; do
+    [[ -n "$flid" ]] || continue
+    _loop_finalize "$flid" || _hb_log "[loop-finalize] ${flid} finalize errored (non-fatal)"
+  done < <(db "SELECT loop_id FROM loop_runs WHERE status='running' AND topology IN ('spawn','grade','panel');")
+  return 0
+}
+
 # DIVE-972: loop token-ceiling enforcement sweep. The --wait poll only policed a
 # ceiling while a caller was synchronously waiting; a fire-and-forget loop (no
 # --wait, the common case) had NOTHING re-reading its spend, so its ceiling was
@@ -10965,6 +10981,9 @@ cmd_heartbeat_tick() {
   # seat sessions, so it stays gated on an explicit opt-in until main's CNCL-7 window.
   # Same isolation contract — a failure here must never abort the wake loop.
   _hb_council_rot_sweep || _hb_log "[council-rot] pass errored (non-fatal)"
+  # DIVE-9510: settle finished fire-and-forget loops BEFORE the stall sweep
+  # counts running_loops and the ceiling sweep re-reads their spend.
+  _hb_loop_finalize_sweep || _hb_log "[loop-finalize] pass errored (non-fatal)"
   # DIVE-1416: fleet-stall self-heal gaps #2/#3 — surface stale maker->verifier
   # deliveries, alarm on fleet-idle-while-actionable-work-is-open persisting past
   # its threshold, and a pinger-liveness canary for the DIVE-1434 dead-batch

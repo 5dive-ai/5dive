@@ -782,6 +782,158 @@ _loop_wake_agent() {
   return 0
 }
 
+# --- loop finalize (DIVE-9510: fire-and-forget loops reach a terminal status) ---
+# spawn/grade/panel INSERT their loop_runs row as 'running' and, without --wait,
+# return the handle at once. The terminal write used to live ONLY in each
+# driver's --wait tail, so a no-wait loop stayed 'running' forever after its
+# children finished: `loop status` said running beside childCounts.done=1,
+# went stuck=stale after 900s, and grew the heartbeat's running_loops count.
+# The mappings below are the ONE copy of each driver's terminal mapping: the
+# --wait tail and _loop_finalize (called by `loop status`, `loop collect` and
+# the heartbeat sweep) both use them, so the two paths cannot drift.
+
+# spawn: why-it-stopped → loop status. A clean done is done, a kill is killed,
+# every other halt (ceiling, spend-unreadable, timeout, and a backing task that
+# ended rejected/escalated/cancelled) is escalated; haltReason keeps the detail.
+_loop_spawn_status_for() {
+  case "$1" in
+    done)   printf 'done' ;;
+    killed) printf 'killed' ;;
+    *)      printf 'escalated' ;;
+  esac
+}
+
+# grade: parse the grader's scorecard (strict JSON contract; unparseable or a
+# missing overall escalates, never a silent pass). Sets _LG_STATUS _LG_VERDICT
+# _LG_OVERALL _LG_CRITERIA _LG_CARD.
+# Args: <grader task id> <final_status> <threshold> <target ident> <grader> <now>
+_loop_grade_scorecard() {
+  local gtid="$1" final_status="$2" threshold="$3" tident="$4" grader="$5" at="$6"
+  local gres
+  gres=$(db "SELECT COALESCE(result,'') FROM tasks WHERE id=${gtid};")
+  # `|| …=""`: a grader that answered non-JSON makes jq exit non-zero, and under
+  # the bundle's `set -e` a bare assignment would kill the caller — now including
+  # `loop status` — instead of escalating as the contract says.
+  _LG_OVERALL=$(printf '%s' "$gres"  | jq -r 'if (.overall|type)=="number" then .overall else empty end' 2>/dev/null) || _LG_OVERALL=""
+  _LG_CRITERIA=$(printf '%s' "$gres" | jq -c '.criteria // []' 2>/dev/null) || _LG_CRITERIA=""
+  [[ "$_LG_CRITERIA" == \[* ]] || _LG_CRITERIA="[]"
+  if [[ "$final_status" == "complete" && -n "$_LG_OVERALL" ]]; then
+    if (( _LG_OVERALL >= threshold )); then _LG_VERDICT="pass"; else _LG_VERDICT="fail"; fi
+    _LG_STATUS="done"
+  else
+    _LG_VERDICT="escalated"; _LG_OVERALL="${_LG_OVERALL:-0}"
+    _LG_STATUS="escalated"; [[ "$final_status" == "killed" ]] && _LG_STATUS="killed"
+  fi
+  _LG_CARD=$(jq -cn --argjson o "${_LG_OVERALL:-0}" --argjson cr "$_LG_CRITERIA" --arg vd "$_LG_VERDICT" \
+     --argjson th "$threshold" --arg ti "$tident" --arg v "$grader" --argjson at "$at" \
+     '{overall:$o, criteria:$cr, verdict:$vd, threshold:$th, target:$ti, grader:$v, gradedAt:$at}')
+}
+
+# panel: tally each grader's verdict (strict JSON contract; unparseable or
+# missing → abstain, which never counts toward quorum). Sets _LP_PASS _LP_FAIL
+# _LP_ABSTAIN _LP_VOTES _LP_VERDICT _LP_STATUS _LP_RESULT.
+# Args: <final_status> <quorum> <child task id>...
+_loop_panel_tally() {
+  local final_status="$1" quorum="$2"; shift 2
+  _LP_PASS=0; _LP_FAIL=0; _LP_ABSTAIN=0; _LP_VOTES="[]"
+  local cid cres cverd ctident
+  for cid in "$@"; do
+    cres=$(db "SELECT COALESCE(result,'') FROM tasks WHERE id=${cid};")
+    ctident=$(db "SELECT ident FROM tasks WHERE id=${cid};")
+    cverd=$(printf '%s' "$cres" | jq -r '.verdict // empty' 2>/dev/null) || cverd=""   # non-JSON → abstain, not a crash
+    case "$cverd" in
+      pass) _LP_PASS=$((_LP_PASS+1)) ;;
+      fail) _LP_FAIL=$((_LP_FAIL+1)) ;;
+      *)    _LP_ABSTAIN=$((_LP_ABSTAIN+1)); cverd="abstain" ;;
+    esac
+    _LP_VOTES=$(printf '%s' "$_LP_VOTES" | jq -c --arg ti "$ctident" --arg v "$cverd" '. + [{taskIdent:$ti, verdict:$v}]')
+  done
+  if [[ "$final_status" == "complete" ]]; then
+    if (( _LP_PASS >= quorum )); then _LP_VERDICT="pass"; else _LP_VERDICT="fail"; fi
+    _LP_STATUS="done"
+  else
+    _LP_VERDICT="escalated"
+    _LP_STATUS="escalated"; [[ "$final_status" == "killed" ]] && _LP_STATUS="killed"
+  fi
+  _LP_RESULT=$(jq -cn --arg vd "$_LP_VERDICT" --argjson p "$_LP_PASS" --argjson f "$_LP_FAIL" \
+     --argjson a "$_LP_ABSTAIN" --argjson q "$quorum" --argjson vs "$_LP_VOTES" \
+     '{verdict:$vd, pass:$p, fail:$f, abstain:$a, quorum:$q, votes:$vs}')
+}
+
+# Record the inputs a later finalize needs (grade: threshold/target/grader;
+# panel: quorum). Best-effort ON PURPOSE: if a box's migration has not added
+# params_json yet, the loop must still spawn — finalize then falls back to the
+# built-in threshold/quorum defaults instead of the driver refusing to run.
+_loop_store_params() {
+  db "UPDATE loop_runs SET params_json=$(sqlq "$2") WHERE loop_id=$(sqlq "$1");" >/dev/null 2>&1 || true
+}
+
+# _loop_finalize <loop_id>: write the terminal status of a spawn/grade/panel run
+# whose children are ALL terminal. Idempotent: it acts only on status='running'
+# (and the UPDATE re-checks that, so two concurrent readers cannot both write).
+# A live child, a missing child, a row with no children, or any other topology
+# (verify/map/until-dry/goal always block in their own driver) is left alone.
+# It never raises the escalate-with-proof gate: that belongs to the driver that
+# watched the halt, and a fire-and-forget caller's halted child is already on
+# the board in its own terminal state.
+_loop_finalize() {
+  local lid="$1" row topo lstatus kids killreq
+  row=$(db "SELECT topology||x'1f'||status||x'1f'||COALESCE(child_task_ids,'[]')||x'1f'||kill_requested
+            FROM loop_runs WHERE loop_id=$(sqlq "$lid");" 2>/dev/null) || return 0
+  [[ -n "$row" ]] || return 0
+  IFS=$'\x1f' read -r topo lstatus kids killreq <<<"$row"
+  [[ "$lstatus" == "running" ]] || return 0
+  case "$topo" in spawn|grade|panel) ;; *) return 0 ;; esac
+  local -a ids=()
+  local id
+  for id in $(printf '%s' "$kids" | jq -r '.[]? // empty' 2>/dev/null); do
+    [[ "$id" =~ ^[0-9]+$ ]] || return 0
+    ids+=("$id")
+  done
+  (( ${#ids[@]} > 0 )) || return 0
+  local csv; csv=$(IFS=,; printf '%s' "${ids[*]}")
+  local nterm
+  nterm=$(db "SELECT COUNT(*) FROM tasks WHERE id IN (${csv}) AND status IN ('done','rejected','escalated','cancelled');") || return 0
+  [[ "$nterm" == "${#ids[@]}" ]] || return 0
+
+  local params
+  params=$(db "SELECT COALESCE(params_json,'') FROM loop_runs WHERE loop_id=$(sqlq "$lid");" 2>/dev/null) || params=""
+  printf '%s' "$params" | jq -e 'type=="object"' >/dev/null 2>&1 || params='{}'
+  local now; now=$(date +%s)
+  local where="loop_id=$(sqlq "$lid") AND status='running'"
+  case "$topo" in
+    spawn)
+      local tstatus tresult final_status
+      tstatus=$(db "SELECT status FROM tasks WHERE id=${ids[0]};") || return 0
+      final_status="$tstatus"; [[ "$killreq" == "1" ]] && final_status="killed"
+      tresult=$(db "SELECT COALESCE(result,'') FROM tasks WHERE id=${ids[0]};") || return 0
+      db "UPDATE loop_runs SET status=$(sqlq "$(_loop_spawn_status_for "$final_status")"), updated_at=${now},
+            result_json=$(sqlq_or_null "$tresult") WHERE ${where};" || return 0
+      ;;
+    grade)
+      local th ti gv final_status="complete"
+      th=$(printf '%s' "$params" | jq -r '.threshold // empty' 2>/dev/null); [[ "$th" =~ ^[0-9]+$ ]] || th=70
+      ti=$(printf '%s' "$params" | jq -r '.target // empty' 2>/dev/null)
+      gv=$(printf '%s' "$params" | jq -r '.grader // empty' 2>/dev/null)
+      [[ -n "$gv" ]] || gv=$(db "SELECT COALESCE(assignee,'') FROM tasks WHERE id=${ids[0]};") || return 0
+      [[ "$killreq" == "1" ]] && final_status="killed"
+      _loop_grade_scorecard "${ids[0]}" "$final_status" "$th" "$ti" "$gv" "$now"
+      db "UPDATE loop_runs SET status=$(sqlq "$_LG_STATUS"), updated_at=${now}, scorecard_json=$(sqlq "$_LG_CARD") WHERE ${where};" || return 0
+      ;;
+    panel)
+      local q final_status="complete"
+      q=$(printf '%s' "$params" | jq -r '.quorum // empty' 2>/dev/null)
+      if ! [[ "$q" =~ ^[1-9][0-9]*$ ]]; then
+        q=$(_loop_panel_quorum_default); (( q > ${#ids[@]} )) && q=${#ids[@]}
+      fi
+      [[ "$killreq" == "1" ]] && final_status="killed"
+      _loop_panel_tally "$final_status" "$q" "${ids[@]}"
+      db "UPDATE loop_runs SET status=$(sqlq "$_LP_STATUS"), updated_at=${now}, result_json=$(sqlq "$_LP_RESULT") WHERE ${where};" || return 0
+      ;;
+  esac
+  return 0
+}
+
 # --- loop spawn (the atom — design §3) ---
 # Create a loop_runs row + a backing task (`task add --assignee=<agent>`
 # carrying --prompt as body); the heartbeat wakes the agent to work it. Returns
@@ -906,16 +1058,13 @@ cmd_loop_spawn() {
   done
 
   tresult=$(db "SELECT COALESCE(result,'') FROM tasks WHERE id=${task_id};")
-  # Map backing-task terminal state → loop status.
-  local loop_status="$final_status"
-  case "$final_status" in
-    done)               loop_status="done" ;;
-    killed)             loop_status="killed" ;;
-    # DIVE-2105: 'ceiling' joins this arm so the WIRE status is unchanged for
-    # every existing reader — the new information rides on haltReason, which
-    # `status` provably cannot carry (four halt causes, two statuses).
-    ceiling|spend-unreadable|escalated|rejected|timeout) loop_status="escalated" ;;
-  esac
+  # Map backing-task terminal state → loop status (DIVE-9510: the one copy,
+  # shared with _loop_finalize). DIVE-2105: 'ceiling' maps to escalated so the
+  # WIRE status is unchanged for every existing reader — the detail rides on
+  # haltReason, which `status` provably cannot carry. DIVE-9510: a 'cancelled'
+  # backing task now maps to escalated too; it used to fall through as the
+  # stray status "cancelled", which no loop reader counts as terminal.
+  local loop_status; loop_status=$(_loop_spawn_status_for "$final_status")
   local now2; now2=$(date +%s)
   db "UPDATE loop_runs SET status=$(sqlq "$loop_status"), updated_at=${now2},
         result_json=$(sqlq_or_null "$tresult") WHERE loop_id=$(sqlq "$loop_id");"
@@ -1142,6 +1291,8 @@ cmd_loop_grade() {
                              ceiling, status, child_task_ids, started_at, updated_at)
       VALUES ($(sqlq "$loop_id"), 'grade', $(sqlq "$by_agent"), ${by_task_sql}, $(sqlq_or_null "$stage"),
               ${eff_ceiling}, 'running', $(sqlq "[${gtid}]"), ${now}, ${now});"
+  _loop_store_params "$loop_id" "$(jq -cn --argjson th "$eff_threshold" --arg ti "$tident" --arg v "$verifier" \
+                                    '{threshold:$th, target:$ti, grader:$v}')"
 
   # No --wait: return the handle + grader composition immediately.
   if [[ -z "$wait_flag" ]]; then
@@ -1178,22 +1329,11 @@ cmd_loop_grade() {
 
   # Parse the grader's scorecard from its task result (strict JSON contract;
   # unparseable/missing overall → escalate, never a silent pass).
-  local gres overall criteria_json loop_status verdict
-  gres=$(db "SELECT COALESCE(result,'') FROM tasks WHERE id=${gtid};")
-  overall=$(printf '%s' "$gres"  | jq -r 'if (.overall|type)=="number" then .overall else empty end' 2>/dev/null)
-  criteria_json=$(printf '%s' "$gres" | jq -c '.criteria // []' 2>/dev/null); [[ -n "$criteria_json" ]] || criteria_json="[]"
-  if [[ "$final_status" == "complete" && -n "$overall" ]]; then
-    if (( overall >= eff_threshold )); then verdict="pass"; else verdict="fail"; fi
-    loop_status="done"
-  else
-    verdict="escalated"; overall="${overall:-0}"
-    loop_status="escalated"; [[ "$final_status" == "killed" ]] && loop_status="killed"
-  fi
+  # DIVE-9510: the mapping lives in _loop_grade_scorecard, shared with _loop_finalize.
   local now2; now2=$(date +%s)
-  local scorecard_json
-  scorecard_json=$(jq -cn --argjson o "${overall:-0}" --argjson cr "$criteria_json" --arg vd "$verdict" \
-     --argjson th "$eff_threshold" --arg ti "$tident" --arg v "$verifier" --argjson at "$now2" \
-     '{overall:$o, criteria:$cr, verdict:$vd, threshold:$th, target:$ti, grader:$v, gradedAt:$at}')
+  _loop_grade_scorecard "$gtid" "$final_status" "$eff_threshold" "$tident" "$verifier" "$now2"
+  local overall="$_LG_OVERALL" criteria_json="$_LG_CRITERIA" loop_status="$_LG_STATUS" verdict="$_LG_VERDICT"
+  local scorecard_json="$_LG_CARD"
   db "UPDATE loop_runs SET status=$(sqlq "$loop_status"), updated_at=${now2}, scorecard_json=$(sqlq "$scorecard_json") WHERE loop_id=$(sqlq "$loop_id");"
   # haltReason (DIVE-2105): complete|ceiling|killed|timeout. `status` folds
   # ceiling and timeout onto "escalated", and so does `verdict`.
@@ -1303,6 +1443,7 @@ cmd_loop_panel() {
                              ceiling, status, child_task_ids, started_at, updated_at)
       VALUES ($(sqlq "$loop_id"), 'panel', $(sqlq "$by_agent"), ${by_task_sql}, $(sqlq_or_null "$stage"),
               ${eff_ceiling}, 'running', $(sqlq "$child_json"), ${now}, ${now});"
+  _loop_store_params "$loop_id" "$(jq -cn --argjson q "$eff_quorum" '{quorum:$q}')"
 
   # No --wait: return the handle + the panel composition immediately.
   if [[ -z "$wait_flag" ]]; then
@@ -1338,35 +1479,12 @@ cmd_loop_panel() {
     sleep "$poll"
   done
 
-  # Tally each grader's verdict from its task result (strict JSON contract;
-  # unparseable/missing → abstain, which never counts toward quorum).
-  local pass_votes=0 fail_votes=0 abstain=0 votes_json="[]"
-  local cid cres cverd ctident
-  for cid in "${child_ids[@]}"; do
-    cres=$(db "SELECT COALESCE(result,'') FROM tasks WHERE id=${cid};")
-    ctident=$(db "SELECT ident FROM tasks WHERE id=${cid};")
-    cverd=$(printf '%s' "$cres" | jq -r '.verdict // empty' 2>/dev/null)
-    case "$cverd" in
-      pass) pass_votes=$((pass_votes+1)) ;;
-      fail) fail_votes=$((fail_votes+1)) ;;
-      *)    abstain=$((abstain+1)); cverd="abstain" ;;
-    esac
-    votes_json=$(printf '%s' "$votes_json" | jq -c --arg ti "$ctident" --arg v "$cverd" '. + [{taskIdent:$ti, verdict:$v}]')
-  done
-
-  local verdict loop_status
-  if [[ "$final_status" == "complete" ]]; then
-    if (( pass_votes >= eff_quorum )); then verdict="pass"; else verdict="fail"; fi
-    loop_status="done"
-  else
-    verdict="escalated"
-    loop_status="escalated"; [[ "$final_status" == "killed" ]] && loop_status="killed"
-  fi
+  # Tally each grader's verdict (DIVE-9510: the mapping lives in
+  # _loop_panel_tally, shared with _loop_finalize).
+  _loop_panel_tally "$final_status" "$eff_quorum" "${child_ids[@]}"
+  local pass_votes="$_LP_PASS" fail_votes="$_LP_FAIL" abstain="$_LP_ABSTAIN" votes_json="$_LP_VOTES"
+  local verdict="$_LP_VERDICT" loop_status="$_LP_STATUS" result_json="$_LP_RESULT"
   local now2; now2=$(date +%s)
-  local result_json
-  result_json=$(jq -cn --arg vd "$verdict" --argjson p "$pass_votes" --argjson f "$fail_votes" \
-     --argjson a "$abstain" --argjson q "$eff_quorum" --argjson vs "$votes_json" \
-     '{verdict:$vd, pass:$p, fail:$f, abstain:$a, quorum:$q, votes:$vs}')
   db "UPDATE loop_runs SET status=$(sqlq "$loop_status"), updated_at=${now2}, result_json=$(sqlq "$result_json") WHERE loop_id=$(sqlq "$loop_id");"
 
   # Escalate-with-proof on any non-clean halt (design §4).
@@ -1700,6 +1818,14 @@ cmd_loop_collect() {
     sleep "$poll"
   done
 
+  # DIVE-9510: the barrier just watched these children finish — write the
+  # terminal status of every fire-and-forget loop behind them, so a `loop
+  # status` read after collect agrees with what collect returned.
+  for h in "${hids[@]}"; do
+    h="$(printf '%s' "$h" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    _loop_finalize "$h"
+  done
+
   local out_arr="[]" ok_n=0 fail_n=0 i
   for (( i=0; i<n; i++ )); do
     local t="${tids[$i]}"
@@ -1719,10 +1845,11 @@ cmd_loop_collect() {
   return 0
 }
 
-# --- loop status (LOOP-7: read-only single-loop drilldown) ---
+# --- loop status (LOOP-7: single-loop drilldown; settles a finished fire-and-forget loop first, DIVE-9510) ---
 # The read-side complement to `task loops` (the fleet-wide board): inspect ONE
-# loop run by handle. PURE read — never spawns, mutates, block-waits, or authors
-# work (unlike `loop collect`, which barriers on terminal state). Emits
+# loop run by handle. Never spawns, block-waits, or authors work (unlike `loop
+# collect`, which barriers on terminal state). Its one write (DIVE-9510) is
+# _loop_finalize: settling a finished fire-and-forget loop's status. Emits
 # topology/stage/iteration/tokens-vs-ceiling/status/stuck plus each backing
 # task's LIVE state, so an orchestrator can poll a handle between other work.
 # JSON in / JSON out. `stuck` = the stored supervisor flag OR a derived signal
@@ -1746,6 +1873,10 @@ cmd_loop_status() {
 
   local exists; exists=$(db "SELECT 1 FROM loop_runs WHERE loop_id=$(sqlq "$handle") LIMIT 1;")
   [[ -n "$exists" ]] || fail "$E_NOT_FOUND" "no loop run with handle '$handle' (see: 5dive task loops --all)"
+  # DIVE-9510: a fire-and-forget spawn/grade/panel has no driver left to write
+  # its terminal status, so settle it here before reading the row. Idempotent
+  # and a no-op while any child is still open.
+  _loop_finalize "$handle"
 
   # The run row as one JSON object (typed columns; the *_json blobs stay raw so
   # we can re-parse them for the caller).
@@ -1805,8 +1936,8 @@ cmd_loop_status() {
           startedAt:.started_at, updatedAt:.updated_at, ageSecs:$age,
           childCounts:{total:($children|length), done:$cd, open:$co, failed:$cf},
           children:$children,
-          result:(.result_json | if .==null then null else (try fromjson catch .) end),
-          scorecard:(.scorecard_json | if .==null then null else (try fromjson catch .) end)}')
+          result:(.result_json | if .==null then null else (. as $raw | try fromjson catch $raw) end),
+          scorecard:(.scorecard_json | if .==null then null else (. as $raw | try fromjson catch $raw) end)}')
 
   if (( JSON_MODE )); then
     ok "" '$d' --argjson d "$out"

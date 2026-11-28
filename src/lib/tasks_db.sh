@@ -201,7 +201,7 @@ require_sqlite() {
 # block, and a store stamped '3932-1' has never seen the triggers block, so
 # either literal skips one population's migration entirely. A THIRD value that
 # no store carries is the only resolution that re-migrates both.
-_TASKS_SCHEMA_EPOCH='8035-1'  # DIVE-8035: +humans.role/teams_id/email, +human_access, +knocks (on top of 5769-1: +team_members, 4911-1: +tasks.gate_renag_failed_at/_via)
+_TASKS_SCHEMA_EPOCH='9510-1'  # DIVE-9510: +loop_runs.params_json (on top of 8035-1: DIVE-8035: +humans.role/teams_id/email, +human_access, +knocks (on top of 5769-1: +team_members, 4911-1: +tasks.gate_renag_failed_at/_via)
 
 # DIVE-3931: Event -> Task ingress lives in the task store because ingress ends
 # at the queue. One SQL emitter serves fresh stores and migrations so the two
@@ -1254,6 +1254,7 @@ CREATE TABLE IF NOT EXISTS loop_runs (
   child_task_ids   TEXT,
   result_json      TEXT,
   scorecard_json   TEXT,
+  params_json      TEXT,
   started_at       INTEGER NOT NULL,
   updated_at       INTEGER NOT NULL
 );
@@ -2807,6 +2808,7 @@ CREATE TABLE IF NOT EXISTS loop_runs (
   child_task_ids   TEXT,
   result_json      TEXT,
   scorecard_json   TEXT,
+  params_json      TEXT,
   started_at       INTEGER NOT NULL,
   updated_at       INTEGER NOT NULL
 );
@@ -3052,6 +3054,13 @@ MIG
     if ! grep -qx "scorecard_json" <<<"$lr_cols"; then
       sqlite3 -cmd ".timeout 5000" "$TASKS_DB" \
         "ALTER TABLE loop_runs ADD COLUMN scorecard_json TEXT;" >/dev/null 2>&1 || true
+    fi
+    # DIVE-9510 — the inputs a fire-and-forget grade/panel needs to finalize
+    # itself later (threshold, quorum…), which the --wait tail held in locals.
+    # Same pure-expand shape as scorecard_json above.
+    if ! grep -qx "params_json" <<<"$lr_cols"; then
+      sqlite3 -cmd ".timeout 5000" "$TASKS_DB" \
+        "ALTER TABLE loop_runs ADD COLUMN params_json TEXT;" >/dev/null 2>&1 || true
     fi
   fi
 
