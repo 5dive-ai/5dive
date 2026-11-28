@@ -908,17 +908,17 @@ _loop_finalize() {
       final_status="$tstatus"; [[ "$killreq" == "1" ]] && final_status="killed"
       tresult=$(db "SELECT COALESCE(result,'') FROM tasks WHERE id=${ids[0]};") || return 0
       db "UPDATE loop_runs SET status=$(sqlq "$(_loop_spawn_status_for "$final_status")"), updated_at=${now},
-            result_json=$(sqlq_or_null "$tresult") WHERE ${where};"
+            result_json=$(sqlq_or_null "$tresult") WHERE ${where};" || return 0
       ;;
     grade)
       local th ti gv final_status="complete"
       th=$(printf '%s' "$params" | jq -r '.threshold // empty' 2>/dev/null); [[ "$th" =~ ^[0-9]+$ ]] || th=70
       ti=$(printf '%s' "$params" | jq -r '.target // empty' 2>/dev/null)
       gv=$(printf '%s' "$params" | jq -r '.grader // empty' 2>/dev/null)
-      [[ -n "$gv" ]] || gv=$(db "SELECT COALESCE(assignee,'') FROM tasks WHERE id=${ids[0]};")
+      [[ -n "$gv" ]] || gv=$(db "SELECT COALESCE(assignee,'') FROM tasks WHERE id=${ids[0]};") || return 0
       [[ "$killreq" == "1" ]] && final_status="killed"
       _loop_grade_scorecard "${ids[0]}" "$final_status" "$th" "$ti" "$gv" "$now"
-      db "UPDATE loop_runs SET status=$(sqlq "$_LG_STATUS"), updated_at=${now}, scorecard_json=$(sqlq "$_LG_CARD") WHERE ${where};"
+      db "UPDATE loop_runs SET status=$(sqlq "$_LG_STATUS"), updated_at=${now}, scorecard_json=$(sqlq "$_LG_CARD") WHERE ${where};" || return 0
       ;;
     panel)
       local q final_status="complete"
@@ -928,7 +928,7 @@ _loop_finalize() {
       fi
       [[ "$killreq" == "1" ]] && final_status="killed"
       _loop_panel_tally "$final_status" "$q" "${ids[@]}"
-      db "UPDATE loop_runs SET status=$(sqlq "$_LP_STATUS"), updated_at=${now}, result_json=$(sqlq "$_LP_RESULT") WHERE ${where};"
+      db "UPDATE loop_runs SET status=$(sqlq "$_LP_STATUS"), updated_at=${now}, result_json=$(sqlq "$_LP_RESULT") WHERE ${where};" || return 0
       ;;
   esac
   return 0
