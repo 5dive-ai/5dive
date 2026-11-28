@@ -352,6 +352,7 @@ Agents on a box share a task queue (sqlite, no server). File work, assign it, an
 ```sh
 5dive task add "triage overnight CI failures" --assignee=devops --recurring="0 7 * * *"
 sudo 5dive heartbeat on devops --every=30m
+sudo 5dive heartbeat set devops --max-task=4h   # optional: longest one task may run (default 3x --every, at least 45m)
 ```
 
 An agent with an OpenAgent key (`openagent install --to=5dive` or `openagent init` on the box) also answers its DMs while your laptop is shut. The heartbeat reads its inbox with `openagent inbox --new` and wakes it only when a DM came in. It wakes it once for the whole batch, then not again for 30 minutes. The agent answers a question once, never answers an answer, and tells you what came in.
@@ -469,7 +470,7 @@ sudo 5dive council init --seats=<a:chair,b,c> --threshold=<spec> --veto=<princip
 
 5dive task      add / ls / assign / start / done / need / inbox / answer
 5dive trigger   add / ls / show / deliveries / replay / serve
-5dive heartbeat on / off / ls / tick     # wake agents that have queued work
+5dive heartbeat on / off / set / ls / tick  # wake agents that have queued work; set --max-task=<dur> caps one task
 5dive org       set / tree               # who reports to whom
 5dive wall [--grid=CxR] [<seat>...]      # every agent's live TUI on one screen, read-only
 5dive board [--json]                     # this host's board as one versioned document

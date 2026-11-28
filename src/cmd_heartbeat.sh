@@ -40,6 +40,30 @@ _HB_DEFAULT_EVERY=30
 # and was observed to overrun (see _hb_wake). Min floor keeps short everyMin sane.
 _HB_STALE_MULT=3
 _HB_STALE_MIN_MINUTES=45
+# DIVE-9507: a seat may set its own max task time (.heartbeat.maxTaskMin, via
+# `heartbeat set <name> --max-task=<dur>`), so a long task is not cut short just
+# because the seat wakes often. Unset keeps the rule above exactly. The setting
+# is bounded both ways: below the floor the cap would reap honest work, above
+# the ceiling the runaway backstop stops being one. A registry value outside
+# the range (hand edit) is clamped on read, so the backstop always holds.
+_HB_MAX_TASK_MIN_FLOOR=15
+_HB_MAX_TASK_CEIL_H=24
+_HB_MAX_TASK_MIN_CEIL=$(( _HB_MAX_TASK_CEIL_H * 60 ))
+
+# Budget in minutes for rule (c), written into the variable named by $1 (no
+# subshell: the tick calls it once per seat). <everyMin> [<maxTaskMin>]
+_hb_task_budget_into() {
+  local _out="$1" _every="$2" _max="${3:-}" _b
+  if [[ "$_max" =~ ^[0-9]+$ ]] && (( 10#$_max > 0 )); then
+    _b=$(( 10#$_max ))
+    (( _b < _HB_MAX_TASK_MIN_FLOOR )) && _b=$_HB_MAX_TASK_MIN_FLOOR
+    (( _b > _HB_MAX_TASK_MIN_CEIL )) && _b=$_HB_MAX_TASK_MIN_CEIL
+  else
+    _b=$(( _every * _HB_STALE_MULT ))
+    (( _b < _HB_STALE_MIN_MINUTES )) && _b=$_HB_STALE_MIN_MINUTES
+  fi
+  printf -v "$_out" '%s' "$_b"
+}
 # Starvation signal: a task nudged this many times without ever reaching 'done'
 # is almost certainly being starved — e.g. the codex/grok listen-loop watchdog
 # yanking the agent off the task right after the nudge. Per-task nudge counts
@@ -969,6 +993,10 @@ _hb_usage() {
                                           # enrol agent; default every=${_HB_DEFAULT_EVERY}m; fresh ON for a seat that
                                           # reports to an agent with no human chat, or a pinned reviewer
   5dive heartbeat off <name>              # stop waking the agent (keeps its settings)
+  5dive heartbeat set <name> --max-task=<dur>|default
+                                          # longest a task may run before the tick requeues it,
+                                          # separate from --every (${_HB_MAX_TASK_MIN_FLOOR}m to ${_HB_MAX_TASK_CEIL_H}h). default =
+                                          # ${_HB_STALE_MULT}x the wake interval, at least ${_HB_STALE_MIN_MINUTES}m
   5dive heartbeat self on|off             # enrol or pause YOUR OWN seat (works from a standard seat)
   5dive heartbeat ls                      # show enrolled agents + next-wake + queued count
   5dive heartbeat tick                    # cron driver: wake every due agent that has work
@@ -1022,6 +1050,7 @@ cmd_heartbeat() {
   case "$sub" in
     on|enable)       with_registry_lock cmd_heartbeat_on "$@" ;;
     off|disable)     with_registry_lock cmd_heartbeat_off "$@" ;;
+    set)             with_registry_lock cmd_heartbeat_set "$@" ;;
     ls|list|status)  cmd_heartbeat_ls "$@" ;;
     tick)            cmd_heartbeat_tick "$@" ;;
     wake-task)       cmd_heartbeat_wake_task "$@" ;;
@@ -1516,6 +1545,46 @@ cmd_heartbeat_off() {
   ok "heartbeat off for '$name'" '{name:$n, enabled:false}' --arg n "$name"
 }
 
+# DIVE-9507: the max task time, set apart from the wake interval. Only this
+# key moves; enabled/everyMin/fresh/lastRunAt are left exactly as they were.
+cmd_heartbeat_set() {
+  require_root "heartbeat set"
+  local name="" max="" have_max=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --max-task=*) max="${1#*=}"; have_max=1 ;;
+      -*)           fail "$E_USAGE" "unknown flag: $1" ;;
+      *)            [[ -z "$name" ]] && name="$1" || fail "$E_USAGE" "unexpected arg: $1" ;;
+    esac
+    shift
+  done
+  local usage="usage: 5dive heartbeat set <name> --max-task=<dur>|default"
+  [[ -n "$name" ]] || fail "$E_USAGE" "$usage"
+  (( have_max )) || fail "$E_USAGE" "$usage"
+  require_agent "$name"
+  local reg; reg=$(registry_read)
+  local everyMin budget
+  everyMin=$(jq -r --arg n "$name" '.agents[$n].heartbeat.everyMin // '"$_HB_DEFAULT_EVERY" <<<"$reg")
+  if [[ "$max" == default ]]; then
+    jq --arg n "$name" 'if .agents[$n].heartbeat then del(.agents[$n].heartbeat.maxTaskMin) else . end' \
+      <<<"$reg" | registry_write
+    _hb_task_budget_into budget "$everyMin" ""
+    ok "max task time for '$name' back to the default (${budget}m: ${_HB_STALE_MULT}x every ${everyMin}m, at least ${_HB_STALE_MIN_MINUTES}m)" \
+       '{name:$n, maxTaskMin:null, taskBudgetMin:($b|tonumber)}' --arg n "$name" --arg b "$budget"
+    return 0
+  fi
+  local m
+  m=$(_hb_parse_every "$max") \
+    || fail "$E_VALIDATION" "bad --max-task '$max' (use minutes, or 45m / 2h / 1h30m, or default)"
+  if (( m < _HB_MAX_TASK_MIN_FLOOR || m > _HB_MAX_TASK_MIN_CEIL )); then
+    fail "$E_VALIDATION" "--max-task must be between ${_HB_MAX_TASK_MIN_FLOOR}m and ${_HB_MAX_TASK_CEIL_H}h (got ${m}m)"
+  fi
+  jq --arg n "$name" --argjson m "$m" \
+    '.agents[$n].heartbeat = ((.agents[$n].heartbeat // {}) + {maxTaskMin: $m})' <<<"$reg" | registry_write
+  ok "max task time for '$name' set to ${m}m (wakes every ${everyMin}m)" \
+     '{name:$n, maxTaskMin:($m|tonumber), taskBudgetMin:($m|tonumber)}' --arg n "$name" --arg m "$m"
+}
+
 # -------- DIVE-6853: the tick DRIVER, not just the tick config --------
 #
 # Managed boxes get /etc/cron.d/5dive-heartbeat from provisioning. An OSS box got
@@ -1777,9 +1846,12 @@ cmd_heartbeat_ls() {
   # Enrich each agent that has a heartbeat object with live run-state + queued count.
   local rows="[]" name
   for name in $(jq -r '.agents | to_entries[] | select(.value.heartbeat != null) | .key' <<<"$reg"); do
-    local enabled everyMin fresh lastRun running todo nextIn
+    local enabled everyMin fresh lastRun running todo nextIn maxTaskMin budget
     enabled=$(jq -r --arg n "$name"  '.agents[$n].heartbeat.enabled  // false' <<<"$reg")
     everyMin=$(jq -r --arg n "$name" '.agents[$n].heartbeat.everyMin // '"$_HB_DEFAULT_EVERY" <<<"$reg")
+    maxTaskMin=$(jq -r --arg n "$name" '.agents[$n].heartbeat.maxTaskMin // ""' <<<"$reg")
+    _hb_task_budget_into budget "$everyMin" "$maxTaskMin"
+    [[ "$maxTaskMin" =~ ^[0-9]+$ ]] || maxTaskMin=null
     fresh=$(jq -r --arg n "$name"    '(.agents[$n].heartbeat | if has("fresh") then .fresh else false end)' <<<"$reg")
     lastRun=$(jq -r --arg n "$name"  '.agents[$n].heartbeat.lastRunAt // 0' <<<"$reg")
     # is-active prints the state word AND exits nonzero for non-active units, so
@@ -1793,18 +1865,20 @@ cmd_heartbeat_ls() {
     rows=$(jq -c \
       --arg n "$name" --argjson en "$enabled" --argjson ev "$everyMin" \
       --argjson fr "$fresh" --arg run "$running" --argjson td "${todo:-0}" --argjson ni "$nextIn" \
-      '. + [{name:$n, enabled:$en, everyMin:$ev, fresh:$fr, running:$run, todo:$td, nextInSec:$ni}]' <<<"$rows")
+      --argjson mt "$maxTaskMin" --argjson bu "$budget" \
+      '. + [{name:$n, enabled:$en, everyMin:$ev, fresh:$fr, running:$run, todo:$td, nextInSec:$ni, maxTaskMin:$mt, taskBudgetMin:$bu}]' <<<"$rows")
   done
   if (( JSON_MODE )); then
     printf '%s' "$rows" | jq -c '{ok:true, data:{agents:.}}'  # stdin, not --argjson (DIVE-222)
   else
     echo "$rows" | jq -r '
       if length == 0 then "no agents enrolled in heartbeat (5dive heartbeat on <name>)" else
-        (["NAME","HEARTBEAT","EVERY","FRESH","RUNNING","TODO","NEXT-WAKE"] | @tsv),
+        (["NAME","HEARTBEAT","EVERY","MAX-TASK","FRESH","RUNNING","TODO","NEXT-WAKE"] | @tsv),
         (.[] | [
           .name,
           (if .enabled then "on" else "off" end),
           ((.everyMin|tostring)+"m"),
+          ((.taskBudgetMin|tostring)+"m"+(if .maxTaskMin == null then " (auto)" else "" end)),
           (if .fresh then "yes" else "no" end),
           .running,
           (.todo|tostring),
@@ -4928,7 +5002,8 @@ _hb_reclaim_to_verifier() {
 #       it claimed the task then walked away. Gated on a confident idle reading
 #       so we never reclaim work that's actively in flight.
 #   (c) hard cap           -> requeue, then escalate on repeat. in_progress past
-#       everyMin*_HB_STALE_MULT (floored): the runaway backstop. /goal clear to
+#       everyMin*_HB_STALE_MULT (floored), or the seat's own maxTaskMin when
+#       set (DIVE-9507, see _hb_task_budget_into): the runaway backstop. /goal clear to
 #       stop any loop, then reclaim to todo — NEVER cancel, since that silently
 #       loses real mid-flight work (DIVE-482/200). A task that keeps overrunning
 #       even after a clean requeue is genuinely stuck: on the
@@ -4954,9 +5029,8 @@ _hb_reclaim_to_verifier() {
 # entirely; (a) still fires, because a truly gone session is a real reason to
 # re-present the row fresh regardless of handoff state.
 _hb_reclaim() {
-  local name="$1" everyMin="$2"
-  local budget=$(( everyMin * _HB_STALE_MULT ))
-  (( budget < _HB_STALE_MIN_MINUTES )) && budget=$_HB_STALE_MIN_MINUTES
+  local name="$1" everyMin="$2" maxTaskMin="${3:-}"
+  local budget; _hb_task_budget_into budget "$everyMin" "$maxTaskMin"
   local proc_start; proc_start=$(_hb_claude_started "$name" 2>/dev/null || true)
   local reclaimed=0 escalated=0 id started_epoch age_min awaiting_verifier delivered_live merge_elsewhere verdict_recorded
   # DIVE-4328 iteration 3 — ONE QUERY, NOT TWO. The un-park needs the seat's
@@ -10950,8 +11024,9 @@ cmd_heartbeat_tick() {
   while IFS= read -r name; do
     [[ -n "$name" ]] || continue
     checked=$((checked + 1))
-    local everyMin lastRun fresh
+    local everyMin lastRun fresh maxTaskMin
     everyMin=$(jq -r --arg n "$name" '.agents[$n].heartbeat.everyMin // '"$_HB_DEFAULT_EVERY" <<<"$reg")
+    maxTaskMin=$(jq -r --arg n "$name" '.agents[$n].heartbeat.maxTaskMin // ""' <<<"$reg")
     lastRun=$(jq -r --arg n "$name"  '.agents[$n].heartbeat.lastRunAt // 0' <<<"$reg")
     fresh=$(jq -r --arg n "$name"    '(.agents[$n].heartbeat | if has("fresh") then .fresh else false end)' <<<"$reg")
 
@@ -10959,7 +11034,7 @@ cmd_heartbeat_tick() {
     # orphaned/stalled/runaway task must clear promptly regardless of the wake
     # throttle, or it blocks the agent's whole queue (the busy-guard below).
     local n_reclaimed n_cancelled
-    read -r n_reclaimed n_cancelled < <(_hb_reclaim "$name" "$everyMin") || true
+    read -r n_reclaimed n_cancelled < <(_hb_reclaim "$name" "$everyMin" "$maxTaskMin") || true
     reclaimed=$((reclaimed + ${n_reclaimed:-0})); reaped=$((reaped + ${n_cancelled:-0}))
 
     if (( now - lastRun < everyMin * 60 )); then
