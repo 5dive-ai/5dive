@@ -1873,18 +1873,22 @@ cmd_heartbeat_ls() {
   else
     echo "$rows" | jq -r '
       if length == 0 then "no agents enrolled in heartbeat (5dive heartbeat on <name>)" else
-        (["NAME","HEARTBEAT","EVERY","MAX-TASK","FRESH","RUNNING","TODO","NEXT-WAKE"] | @tsv),
+        (["NAME","HEARTBEAT","EVERY","FRESH","RUNNING","TODO","NEXT-WAKE","MAX-TASK"] | @tsv),
         (.[] | [
           .name,
           (if .enabled then "on" else "off" end),
           ((.everyMin|tostring)+"m"),
-          ((.taskBudgetMin|tostring)+"m"+(if .maxTaskMin == null then " (auto)" else "" end)),
           (if .fresh then "yes" else "no" end),
           .running,
           (.todo|tostring),
           (if (.enabled|not) then "-"
            elif .nextInSec == 0 then "now (if work)"
-           else (((.nextInSec/60)|floor|tostring)+"m") end)
+           else (((.nextInSec/60)|floor|tostring)+"m") end),
+          # MAX-TASK goes LAST and is ONE token: scripts read the columns
+          # before it by awk position (FRESH is $4), so a new column in the
+          # middle or a two-word cell shifts them (DIVE-9507 it1 broke
+          # team_import_heartbeat_fresh_unit.sh exactly that way).
+          ((.taskBudgetMin|tostring)+"m"+(if .maxTaskMin == null then "(auto)" else "" end))
         ] | @tsv)
       end' | column -t -s $'\t'
   fi

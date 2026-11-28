@@ -211,5 +211,17 @@ O=$(jq -c '.data.agents[] | select(.name=="ops") | [.maxTaskMin,.taskBudgetMin]'
   && ok_t "L1 ls --json: set seat [240,240], unset seat [null,90]" \
   || bad_t "L1 ls fields" "dev=$D ops=$O"
 
+# L2: the table keeps every pre-existing column at its awk position (FRESH is
+# $4, read that way by team_import_heartbeat_fresh_unit.sh) and MAX-TASK is the
+# last column, one token per cell. A mutant that puts it back mid-row or makes
+# it two words ("90m (auto)") fails here.
+TBL=$(JSON_MODE=0 cmd_heartbeat_ls 2>/dev/null)
+HDR=$(awk 'NR==1{print $4" "$NF}' <<<"$TBL")
+DR=$(awk '$1=="dev"{print $4" "$NF}' <<<"$TBL")
+OR=$(awk '$1=="ops"{print $4" "$NF}' <<<"$TBL")
+[[ "$HDR" == "FRESH MAX-TASK" && "$DR" == "no 240m" && "$OR" == "no 90m(auto)" ]] \
+  && ok_t "L2 ls table: FRESH stays \$4, MAX-TASK is the last one-token column (240m / 90m(auto))" \
+  || bad_t "L2 ls table columns moved" "hdr=$HDR dev=$DR ops=$OR tbl=$TBL"
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]
