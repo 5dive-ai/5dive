@@ -161,6 +161,73 @@ GSIG="$(sign "$TMP/generic.json")"
   --delivery-id=pay-2 --event=payment.failed --json > "$TMP/pay2.json"
 chk "generic signed webhook accepted" accepted "$(jq -r '.data.outcome' "$TMP/pay1.json")"
 chk "backpressure parks excess" parked "$(jq -r '.data.outcome' "$TMP/pay2.json")"
+set +e
+"$FIVE" trigger receive payments --payload-file="$TMP/generic.json" --signature="$GSIG" \
+  --delivery-id=pay-noevent --json >/dev/null 2>&1
+chk "exact webhook still requires the event header" 3 "$?"
+set -e
+chk "GitHub task carries no event text block" 0 "$(sq "SELECT instr(body,'Event text (untrusted):')>0 FROM tasks WHERE ident='$TASK';")"
+
+# DIVE-9566: any-event webhooks (made from the app) and plain-text bodies.
+set +e
+printf '%s\n' "$SECRET" | "$FIVE" trigger add github --name=gh-any --event='*' --repo=acme/app \
+  --assignee=alpha --secret-from-stdin --json >/dev/null 2>&1
+chk "GitHub refuses --event='*'" 3 "$?"
+set -e
+chk "refused GitHub '*' trigger not stored" 0 "$(sq "SELECT COUNT(*) FROM event_triggers WHERE name='gh-any';")"
+printf '%s\n' "$SECRET" | "$FIVE" trigger add webhook --name=inbox --event='*' \
+  --assignee=alpha --secret-from-stdin --json > "$TMP/inbox-add.json"
+chk "webhook accepts --event='*'" '*' "$(jq -r '.data.event' "$TMP/inbox-add.json")"
+tasks_now(){ sq 'SELECT COUNT(*) FROM tasks;'; }
+inbox_task(){ jq -r '.data.task // empty' "$1"; }
+
+printf '%s' '{"message":"Call the customer back\nabout invoice 42","actor":"crm"}' > "$TMP/any.json"
+"$FIVE" trigger receive inbox --payload-file="$TMP/any.json" --signature="$(sign "$TMP/any.json")" \
+  --delivery-id=any-1 --json > "$TMP/any.out" 2>"$TMP/any.err"
+chk "'*' trigger accepts a call with no event header" accepted "$(jq -r '.data.outcome' "$TMP/any.out")"
+ANY_TASK="$(inbox_task "$TMP/any.out")"
+ANY_BODY="$(sq "SELECT body FROM tasks WHERE ident='$ANY_TASK';")"
+chk "task body carries the event text" 1 "$([[ "$ANY_BODY" == *$'Event text (untrusted):\nCall the customer back\nabout invoice 42\n5dive ingress materialization key: '* ]] && echo 1 || echo 0)"
+chk "untrusted preface kept" 1 "$([[ "$ANY_BODY" == "EXTERNAL EVENT (UNTRUSTED CONTENT)."* ]] && echo 1 || echo 0)"
+chk "title is the text's first line" "Webhook: Call the customer back" "$(sq "SELECT title FROM tasks WHERE ident='$ANY_TASK';")"
+chk "missing event header defaults to webhook" webhook "$(sq "SELECT event_type FROM event_deliveries WHERE source_delivery_id='any-1';")"
+
+printf 'call the customer back\a\r\nthey asked twice' > "$TMP/plain.txt"
+"$FIVE" trigger receive inbox --payload-file="$TMP/plain.txt" --signature="$(sign "$TMP/plain.txt")" \
+  --delivery-id=plain-1 --event=crm.note --json > "$TMP/plain.out" 2>"$TMP/plain.err"
+chk "plain-text body accepted" accepted "$(jq -r '.data.outcome' "$TMP/plain.out")"
+PLAIN_TASK="$(inbox_task "$TMP/plain.out")"
+PLAIN_BODY="$(sq "SELECT body FROM tasks WHERE ident='$PLAIN_TASK';")"
+chk "plain text reaches the body, control chars stripped" 1 "$([[ "$PLAIN_BODY" == *$'Event text (untrusted):\ncall the customer back\nthey asked twice\n'* ]] && echo 1 || echo 0)"
+chk "event header kept when sent" crm.note "$(sq "SELECT event_type FROM event_deliveries WHERE source_delivery_id='plain-1';")"
+
+printf '[1,"two",{"three":3}]' > "$TMP/array.json"
+"$FIVE" trigger receive inbox --payload-file="$TMP/array.json" --signature="$(sign "$TMP/array.json")" \
+  --delivery-id=array-1 --json > "$TMP/array.out" 2>/dev/null
+chk "JSON array body uses its compact dump" 1 "$(sq "SELECT instr(body,'[1,\"two\",{\"three\":3}]')>0 FROM tasks WHERE ident='$(inbox_task "$TMP/array.out")';")"
+
+python3 -c 'import json; print(json.dumps({"text": "x" * 6000}))' > "$TMP/long.json"
+"$FIVE" trigger receive inbox --payload-file="$TMP/long.json" --signature="$(sign "$TMP/long.json")" \
+  --delivery-id=long-1 --json > "$TMP/long.out" 2>/dev/null
+LONG_BODY="$(sq "SELECT body FROM tasks WHERE ident='$(inbox_task "$TMP/long.out")';")"
+chk "long text is capped" 1 "$([[ "$LONG_BODY" == *"[truncated]"* && ${#LONG_BODY} -lt 6000 ]] && echo 1 || echo 0)"
+chk "normalized metadata stays bounded" 1 "$(sq "SELECT length(normalized_json)<1000 FROM event_deliveries WHERE source_delivery_id='long-1';")"
+
+BEFORE="$(tasks_now)"
+set +e
+"$FIVE" trigger receive inbox --payload-file="$TMP/plain.txt" --signature=sha256=bad \
+  --delivery-id=any-bad --json >/dev/null 2>&1
+chk "'*' trigger: wrong signature is auth failure" 6 "$?"
+"$FIVE" trigger receive inbox --payload-file="$TMP/plain.txt" --signature= \
+  --delivery-id=any-nosig --json >/dev/null 2>&1
+chk "'*' trigger: missing signature is auth failure" 6 "$?"
+set -e
+chk "unsigned deliveries create no task" "$BEFORE" "$(tasks_now)"
+"$FIVE" trigger disable inbox --json >/dev/null
+"$FIVE" trigger receive inbox --payload-file="$TMP/any.json" --signature="$(sign "$TMP/any.json")" \
+  --delivery-id=any-disabled --json > "$TMP/any-disabled.out" 2>/dev/null
+chk "disabled '*' trigger ignores the call" ignored "$(jq -r '.data.outcome' "$TMP/any-disabled.out")"
+chk "disabled trigger creates no task" "$BEFORE" "$(tasks_now)"
 
 # Exercise the actual HTTP receiver, not only its inner command.
 PORT="$(python3 - <<'PY'

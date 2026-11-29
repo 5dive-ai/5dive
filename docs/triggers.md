@@ -38,6 +38,16 @@ The sender POSTs JSON to `https://agents.example.com/hooks/payment-failure` with
 
 If neither delivery-ID header is present, 5dive falls back to a payload hash plus an hourly bucket. A sender-provided unique ID is strongly preferred because its idempotency does not depend on timing.
 
+### Any event, plain text
+
+A webhook trigger made with `--event='*'` takes any event (GitHub triggers still need an exact event). The `X-5dive-Event` header is then optional and is recorded as `webhook` when absent. The body may be JSON or plain text, so a signed `curl -d 'call the customer back'` works. The task carries the event's text under `Event text (untrusted):`, below the untrusted-content notice:
+
+- a JSON object: the first non-empty string among `text`, `message`, `body`, `content`, `description`, `title`, `subject`, else the whole object as compact JSON;
+- any other JSON value: its compact JSON;
+- anything else: the bytes as UTF-8 text.
+
+Control characters other than newline and tab are removed and the text is capped at about 4000 characters. Without `--task-title`, the task is titled `Webhook: <first line of the text>` (80 characters at most). The signature is still checked on the exact bytes before anything is read.
+
 ## Serve behind HTTPS
 
 The built-in receiver is HTTP and defaults to loopback:
