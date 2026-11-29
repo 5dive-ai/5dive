@@ -336,11 +336,32 @@ _memory_own_roots() {
 #                         deliberately does NOT provision the box root on a box
 #                         that has this checkout, so the fleet keeps publishing
 #                         into git rather than into a second, untracked copy.
+#
+# DIVE-9537: the box root is ${STATE_DIR}/wiki — the same expression install.sh
+# provisions — so a harness with a scratch STATE_DIR grades the real rung.
 _memory_wiki_root() {
   local d
-  for d in "${FIVEDIVE_WIKI_ROOT:-}" /var/lib/5dive/wiki \
-           "$(box_projects_root)/community/wiki"; do
+  for d in "${FIVEDIVE_WIKI_ROOT:-}" "${STATE_DIR:-/var/lib/5dive}/wiki" \
+           "$(_memory_fleet_wiki_dir)"; do
     [ -n "$d" ] || continue
+    [ -d "$d" ] && { echo "$d"; return 0; }
+  done
+  echo ""
+}
+
+# DIVE-9537: a community/wiki the box's own agents already write into. DIVE-9315
+# swapped the literal <workdir>/5dive/community/wiki for <projects-root>/
+# community/wiki, and projects-root on a box without the devteam plugin is the
+# bare workdir — so boxes whose seats had written hundreds of pages into
+# projects/5dive/community/wiki (exact-swallow, teal-fox) resolved NO wiki,
+# while install.sh, seeing that legacy dir, skipped provisioning the box root.
+# Every dir install.sh's _fleet_wiki_dir can find is a rung here too (graded by
+# tests/shared_wiki_fleet_path_unit.sh), so "the installer skipped the box root"
+# always implies "the resolver finds a wiki". No page moves.
+_memory_fleet_wiki_dir() {
+  local d w="${DEFAULT_WORKDIR:-/home/claude/projects}"
+  for d in "$(box_projects_root)/community/wiki" \
+           "$w/community/wiki" "$w/5dive/community/wiki"; do
     [ -d "$d" ] && { echo "$d"; return 0; }
   done
   echo ""

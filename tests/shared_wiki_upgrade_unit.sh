@@ -100,7 +100,7 @@ fi
 # --- U4: fleet box keeps publishing into git --------------------------------
 S2="$TMP/state2"; mkdir -p "$S2" "$TMP/fleet/community/wiki"
 run_block "$S2" "$TMP/fleet/community/wiki"
-if [[ $RC -eq 0 && ! -e "$S2/wiki" && -z "$CALLS" && "$OUT" == *"fleet box"* ]]; then
+if [[ $RC -eq 0 && ! -e "$S2/wiki" && -z "$CALLS" && "$OUT" == *"using $TMP/fleet/community/wiki"* ]]; then
   ok_t "U4 a fleet box (community/wiki checked out) gets no second wiki root"
 else
   bad_t "U4 a fleet box gets no second wiki root" "rc=$RC exists=$([[ -e $S2/wiki ]] && echo y) calls=$CALLS"

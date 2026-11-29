@@ -2058,11 +2058,36 @@ _hosted_push_notify_stage() {
 # upgrade landed. The resolver prefers the box root when it exists, so its
 # ABSENCE here is what keeps the fleet publishing into git.
 # FIVEDIVE_FLEET_WIKI_DIR is a test seam only (this host is a fleet box).
+#
+# DIVE-9537: which community/wiki counts is decided by _fleet_wiki_dir, and every
+# dir it can return is also a rung of the CLI resolver (`_memory_fleet_wiki_dir`
+# in src/cmd_memory.sh; tests/shared_wiki_fleet_path_unit.sh runs both on the
+# same box fixtures). Before it, this checked only <workdir>/5dive/community/wiki
+# while the resolver (since DIVE-9315) looked only at <projects-root>/community/
+# wiki — on a box without the devteam plugin those differ, so the installer
+# skipped the box root AND the resolver found nothing: no wiki on a box with 414
+# pages. The projects-root setting is read straight from box.json (the CLI's
+# devteam default is <workdir>/5dive on our own boxes, already a rung here).
+_fleet_wiki_dir() {
+  local w="${DEFAULT_WORKDIR:-/home/claude/projects}" pr="" d
+  if [[ -n "${FIVEDIVE_FLEET_WIKI_DIR:-}" ]]; then
+    [[ -d "$FIVEDIVE_FLEET_WIKI_DIR" ]] && echo "$FIVEDIVE_FLEET_WIKI_DIR"
+    return 0
+  fi
+  if [[ -r "${BOX_CONFIG:-$STATE_DIR/box.json}" ]] && command -v jq >/dev/null 2>&1; then
+    pr=$(jq -r '.projects_root // empty | strings' "${BOX_CONFIG:-$STATE_DIR/box.json}" 2>/dev/null) || pr=""
+    [[ "$pr" =~ ^/[A-Za-z0-9._/-]{1,255}$ ]] || pr=""
+  fi
+  for d in ${pr:+"$pr/community/wiki"} "$w/community/wiki" "$w/5dive/community/wiki"; do
+    [[ -d "$d" ]] && { echo "$d"; return 0; }
+  done
+  return 0
+}
 _shared_wiki_ensure() {
-  local fleet_wiki="${FIVEDIVE_FLEET_WIKI_DIR:-/home/claude/projects/5dive/community/wiki}"
+  local fleet_wiki; fleet_wiki="$(_fleet_wiki_dir)"
   local wiki="$STATE_DIR/wiki"
-  if [[ -d "$fleet_wiki" ]]; then
-    ok "shared wiki: using the product repo's community/wiki (fleet box)"
+  if [[ -n "$fleet_wiki" ]]; then
+    ok "shared wiki: using $fleet_wiki (this box's agents already write there)"
     return 0
   fi
   install -d -m 2775 -o root -g claude "$wiki" || return 1

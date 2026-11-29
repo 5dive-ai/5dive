@@ -2,8 +2,9 @@
 # DIVE-4128 — the per-box shared team wiki.
 #
 # Grades the four arms the row names, all of them PURE (no root, no network):
-#   1. resolver precedence: $FIVEDIVE_WIKI_ROOT > /var/lib/5dive/wiki >
-#      <projects-root>/community/wiki (DIVE-9315), and "" when none exist.
+#   1. resolver precedence: $FIVEDIVE_WIKI_ROOT > $STATE_DIR/wiki (the box root,
+#      /var/lib/5dive/wiki) > <projects-root>/community/wiki (DIVE-9315), and ""
+#      when none exist. The legacy fleet rung is DIVE-9537's harness.
 #   2. NEGATIVE ARM: with no root at all, `memory add --store=wiki` refuses with
 #      an error that NAMES THE FIX, and `_seed_wiki_memory` reports 0 LOUDLY
 #      (a line on stderr saying why) instead of the silent 0 that let a whole
@@ -46,6 +47,11 @@ export HOME="$TMP/home"; mkdir -p "$HOME"
 # DIVE-9315: the projects-root rung is $FIVE_PROJECTS_ROOT, else the box's
 # `projects-root` setting; the harness names it so no box value leaks in.
 export FIVE_PROJECTS_ROOT="$HOME/projects/5dive"
+# DIVE-9537: the box root is ${STATE_DIR}/wiki and the legacy fleet rung is
+# ${DEFAULT_WORKDIR}/5dive/community/wiki; both pinned here so neither this
+# host's real /var/lib/5dive/wiki nor its real checkout leaks into the grade.
+STATE_DIR="$TMP/state"; mkdir -p "$STATE_DIR"
+DEFAULT_WORKDIR="$TMP/workdir"
 
 # ── 1. precedence ──────────────────────────────────────────────────────────
 mkdir -p "$TMP/override" "$HOME/projects/5dive/community/wiki"
@@ -61,14 +67,12 @@ export FIVEDIVE_WIKI_ROOT="$TMP/does-not-exist"
 eq "an override naming a MISSING dir is not reported as a root" \
   "$(_memory_wiki_root)" "$HOME/projects/5dive/community/wiki"
 unset FIVEDIVE_WIKI_ROOT
+mkdir -p "$STATE_DIR/wiki"
+eq "the box root (STATE_DIR/wiki) wins over the projects root" \
+  "$(_memory_wiki_root)" "$STATE_DIR/wiki"
+rmdir "$STATE_DIR/wiki"
 rm -rf "$HOME/projects"
-# /var/lib/5dive/wiki is a real path on some boxes; only assert the empty case
-# when it is truly absent, so this harness grades the same everywhere.
-if [ ! -d /var/lib/5dive/wiki ]; then
-  eq "no root anywhere -> empty" "$(_memory_wiki_root)" ""
-else
-  ok_t "SKIP empty-case (this box has a real wiki root; precedence graded above)"
-fi
+eq "no root anywhere -> empty" "$(_memory_wiki_root)" ""
 
 # ── 2 + 3. the two zero-seeding arms are DISTINGUISHABLE and LOUD ──────────
 seedout="$TMP/seed"; mkdir -p "$seedout"
