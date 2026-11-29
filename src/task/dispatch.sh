@@ -73,6 +73,8 @@ _task_usage() {
                                                 unparks at <when>: +Nm, +Nh, +Nd, or 'YYYY-MM-DD HH:MM'
                                                 read in --tz (default the box's zone). A one-off
                                                 reminder is this, never a --recurring (DIVE-6807)
+      [--model=sonnet|opus|fable]               on an Auto-model agent, run this row on that model
+                                                instead of the automatic pick (DIVE-9565)
       [--tell-me]                               you promised your owner a ping: you are woken ONCE
                                                 when this row is done or cancelled, whoever closes
                                                 it. Opt-in only; no flag, no wake (DIVE-5852)
@@ -158,6 +160,10 @@ _task_usage() {
   park <id> --reason="..." --wake=<date|+Nm|+Nh|+Nd>   quiet timed wait; auto-unparks at --wake (a date is UTC)
   unpark <id>                                   clear a park early
   escalate <id> [--from=<who>]                  bump priority a tier, ping the owner
+  escalate <id> --why=<reason>                  on an Auto-model agent: this row is harder than its
+                                                faster model can do — re-run it fresh on the agent's
+                                                set model. Once per row; no priority bump, no ping
+                                                (DIVE-9565)
   followup <id> --text="..." [--from=<who>]     the owner's follow-up: append it to the
                                                 body, send it to the assignee (--wake);
                                                 on a done/cancelled row it files a child

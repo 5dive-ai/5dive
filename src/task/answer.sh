@@ -2375,13 +2375,49 @@ _task_answer_ping_detached() {
 # task can't sit unseen at its old priority. Does NOT file a human gate (that's
 # `task need`) or reassign (that's `task assign`). The bump + escalated_at/by
 # audit stamp persist; the two pings are best-effort and never fail the verb.
+# DIVE-9565: `task escalate <id> --why=<text>` is the OTHER escalation — the
+# seat telling the dispatcher that an Auto row picked onto the faster model is
+# harder than it looked. It never bumps priority or pings anyone (that is the
+# plain verb below); `--why=` is what selects it, and the plain verb refused
+# `--why=` as an unknown flag before this, so no existing caller changes.
+# Once per row, never down. The row goes back to todo, fresh, stamped strong:
+# the seat is mid-turn when it runs this, so a direct wake would only be
+# deferred; the next tick takes it (fresh = a /clear, then `/model <strong>`).
+_task_model_escalate() {
+  local id="$1" ident="$2" why="$3"
+  [[ -n "${why// /}" ]] || fail "$E_USAGE" "usage: 5dive task escalate <id|TASK-N> --why=<what made it harder than it looked>"
+  local status; status=$(db "SELECT status FROM tasks WHERE id=${id};")
+  [[ "$status" == "done" || "$status" == "cancelled" ]] && \
+    fail "$E_CONFLICT" "$ident is $status — nothing to escalate."
+  local prev; prev=$(db "SELECT COALESCE(model_escalated_at,'') FROM tasks WHERE id=${id};")
+  [[ -z "$prev" ]] || fail "$E_CONFLICT" "$ident was already moved to the stronger model once (at $prev). It escalates once; finish it, or gate it with 5dive task need."
+  local assignee strong="default"
+  assignee=$(db "SELECT COALESCE(assignee,'') FROM tasks WHERE id=${id};")
+  [[ -n "$assignee" ]] && declare -F _hb_model_strong >/dev/null 2>&1 && strong=$(_hb_model_strong "$assignee")
+  local n
+  n=$(db "UPDATE tasks SET model_pick=$(sqlq "$strong"), model_why=$(sqlq "escalated: ${why}"),
+             model_escalated_at=datetime('now'), fresh=1,
+             started_at=CASE WHEN status='in_progress' THEN NULL ELSE started_at END,
+             status=CASE WHEN status='in_progress' THEN 'todo' ELSE status END,
+             updated_at=datetime('now')
+           WHERE id=${id} AND model_escalated_at IS NULL;
+          SELECT changes();")
+  [[ "$n" == "1" ]] || fail "$E_CONFLICT" "$ident was escalated by someone else a moment ago."
+  ledger_emit "task.model_escalated" ident="$ident" task_id="$id" actor="$(task_actor "")" \
+    authority="task escalate --why" detail="model -> ${strong}; why=${why}" >/dev/null 2>&1 || true
+  ok "$ident moves to $(_task_model_label "$strong") — the heartbeat re-runs it fresh on its next pass. End your turn now; escalated is terminal for you." \
+     '{ident:$i, model_pick:$m, model_why:$w, escalated:true}' \
+     --arg i "$ident" --arg m "$strong" --arg w "escalated: ${why}"
+}
+
 cmd_task_escalate() {
   tasks_db_init
-  local from=""
+  local from="" model_why="" model_why_set=0
   local -a positional=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --from=*) from="${1#*=}" ;;
+      --why=*)  model_why="${1#*=}"; model_why_set=1 ;;   # DIVE-9565: the model escalation
       --)       shift; positional+=("$@"); break ;;
       -*)       fail "$E_USAGE" "unknown flag: $1" ;;
       *)        positional+=("$1") ;;
@@ -2390,6 +2426,7 @@ cmd_task_escalate() {
   done
   [[ ${#positional[@]} -gt 0 ]] || fail "$E_USAGE" "usage: 5dive task escalate <id|TASK-N>"
   resolve_task_id "${positional[0]}"; local id="$RESOLVED_TASK_ID" ident="$RESOLVED_TASK_IDENT"
+  if (( model_why_set )); then _task_model_escalate "$id" "$ident" "$model_why"; return $?; fi
 
   # Don't escalate a finished task — there's nothing to get eyes on.
   local status; status=$(db "SELECT status FROM tasks WHERE id=${id};")

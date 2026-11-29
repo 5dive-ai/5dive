@@ -262,6 +262,91 @@ _task_verify_skip_reason() {
   return 0
 }
 
+# `_task_model_pick` — DIVE-9565, Auto model per agent. PURE: no db, no
+# registry, no clock. Prints `<tier>\t<why>`, where <tier> is fast | middle |
+# strong, or the pinned model itself on rule (a). `_task_model_alias` turns the
+# tier into the `/model` argument the heartbeat sends.
+#
+#   <title> <body> <priority> <iteration> <came_back:0|1> <pinned:''|sonnet|opus|fable>
+#
+# First match wins, and the order is the design on DIVE-9565:
+#   a. the owner pinned a model on the row (`task add --model=`)     -> that
+#   b. the row came back (rejected, iteration > 1, or an earlier
+#      Auto turn on it ended without closing it)                     -> strong
+#   c. plainly simple: low priority, a bodyless chore title, a body
+#      tagged mechanical/copy/doc, a one-command body (the four arms
+#      `_task_verify_skip_reason` already uses to skip graders), or a
+#      short body with no hard words and under 3 paths              -> fast
+#   d. plainly hard: hard words, a body over 2500 chars, 3+ paths    -> strong
+#   e. anything else                                                 -> middle
+# Biased to quality: an unsure row goes up, never down. Haiku is never a tier.
+# tests/task_model_pick_unit.sh mutates rule (b) out of `declare -f` output and
+# requires its arm to go red, so the rule is graded on the text that ships.
+_TASK_MODEL_HARD_RE='(^|[^a-z])(design|redesign|architecture|architect|refactor|debug|debugging|investigate|investigation|race|migration|migrate|security)([^a-z]|$)'
+_task_model_pick() {
+  local _title="${1:-}" _body="${2:-}" _prio="${3:-}" _iter="${4:-0}" _back="${5:-0}" _pin="${6:-}"
+  local _skip _text _paths
+  case "$_pin" in sonnet|opus|fable) printf '%s\tyou pinned it' "$_pin"; return 0 ;; esac
+  [[ "$_iter" =~ ^[0-9]+$ ]] || _iter=0
+  if [[ "$_back" == 1 ]] || (( _iter > 1 )); then printf 'strong\tcame back once'; return 0; fi
+  _skip=$(_task_verify_skip_reason "$_title" "$_body" "$_prio")
+  case "$_skip" in
+    'low priority')                      printf 'fast\tlow priority'; return 0 ;;
+    'bodyless chore title')              printf 'fast\tsimple chore'; return 0 ;;
+    'tagged mechanical/copy/doc')        printf 'fast\tsimple copy fix'; return 0 ;;
+    'body is a single read-back command') printf 'fast\tone command to run'; return 0 ;;
+  esac
+  _text="${_title,,} ${_body,,}"
+  # Distinct path-like words (src/a.sh, repo/dir). A herestring, never a pipe
+  # into grep: the lint ratchet counts every pipe-into-grep site.
+  local -A _seen=(); local _p
+  while IFS= read -r _p; do [[ -n "$_p" ]] && _seen[$_p]=1; done \
+    < <(grep -oE '[A-Za-z0-9_.~-]+(/[A-Za-z0-9_.-]+)+' <<<"$_body" 2>/dev/null || true)
+  _paths=${#_seen[@]}
+  local _hard=0
+  [[ "$_text" =~ $_TASK_MODEL_HARD_RE ]] && _hard=1
+  if (( ${#_body} <= 400 && ! _hard && _paths < 3 )); then printf 'fast\tshort task'; return 0; fi
+  if (( _hard )); then
+    case "${BASH_REMATCH[2]}" in
+      design|redesign|architecture|architect) printf 'strong\tdesign work' ;;
+      refactor)                      printf 'strong\ta refactor' ;;
+      debug|debugging|investigate|investigation|race) printf 'strong\tneeds digging' ;;
+      migration|migrate)             printf 'strong\ta migration' ;;
+      security)                      printf 'strong\tsecurity work' ;;
+      *)                             printf 'strong\thard task' ;;
+    esac
+    return 0
+  fi
+  (( ${#_body} > 2500 )) && { printf 'strong\tlong task'; return 0; }
+  (( _paths >= 3 )) && { printf 'strong\ttouches many files'; return 0; }
+  printf 'middle\tordinary task'
+}
+
+# <tier> <strong> -> the `/model` argument. fast and middle are Sonnet; strong
+# is the seat's own set model (what `agent config set model=` wrote), so
+# changing the model while Auto is on moves the strong tier with no extra key.
+# A pinned model passes through.
+_task_model_alias() {
+  case "${1:-}" in
+    fast|middle) printf 'sonnet' ;;
+    strong)      printf '%s' "${2:-default}" ;;
+    *)           printf '%s' "$1" ;;
+  esac
+}
+
+# The model's display name for the one-line «Model: Sonnet · why».
+_task_model_label() {
+  local m="${1,,}"
+  case "$m" in
+    *sonnet*) printf 'Sonnet' ;;
+    *opus*)   printf 'Opus' ;;
+    *fable*)  printf 'Fable' ;;
+    *haiku*)  printf 'Haiku' ;;
+    default)  printf 'its set model' ;;
+    *)        printf '%s' "$1" ;;
+  esac
+}
+
 # `_task_effective_review_mode` — DIVE-4324. The mode the row ACTUALLY got, read
 # off the resolved state at the end of `task add`, never off the flags alone.
 #

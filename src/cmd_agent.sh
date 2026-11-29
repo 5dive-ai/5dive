@@ -480,6 +480,9 @@ _cmd_list_legacy() {
     a2aSpooled: ($live[.key].a2aSpooled // 0),
     model: ($live[.key].model // null),
     effort: ($live[.key].effort // null),
+    # DIVE-9565: Auto model per agent. "auto" | "manual"; an old CLI emits no
+    # key, which is how the app knows to hide the Auto row.
+    modelMode: (.value.modelMode // "manual"),
     approvalPolicy: ($live[.key].approvalPolicy // null),
     sandboxMode: ($live[.key].sandboxMode // null),
     configSource: ($live[.key].configSource // null),
@@ -2646,6 +2649,7 @@ cmd_info() {
       cliVersion: (if $cliVersion == "" then null else $cliVersion end),
       model: (if $model == "" then null else $model end),
       effort: (if $effort == "" then null else $effort end),
+      modelMode: ($a.modelMode // "manual"),
       approvalPolicy: (if $approval == "" then null else $approval end),
       sandboxMode: (if $sandbox == "" then null else $sandbox end),
       configSource: (if $configSource == "" then null else $configSource end),

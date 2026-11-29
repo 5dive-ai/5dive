@@ -6045,6 +6045,8 @@ _hb_nudge_text() { # <agent> <task_id> <task_ident>
   # machine-translating the ask at send time. An English owner adds nothing.
   declare -F _seat_owner_lang >/dev/null 2>&1 && [[ "$(_seat_owner_lang "$name")" == ru ]] \
     && nudge+=" Your owner reads Russian: write a gate's --ask and --options in Russian (the gate's header and buttons are translated for you)."
+  # DIVE-9565: set by _hb_model_switch for this wake only; empty on a Manual seat.
+  [[ -n "${_HB_WAKE_MODEL_NOTE:-}" ]] && nudge+="${_HB_WAKE_MODEL_NOTE}"
 
   # DIVE-2063: a task carrying a maker→verifier loop can NEVER reach any of the
   # three terminal states above by the MAKER's own hand. A correct 'task done'
@@ -6442,6 +6444,116 @@ _hb_wake_start_unit_if_needed() {
 }
 # <<< DIVE-4409 an operator-parked agent stays parked (the heartbeat wake)
 
+# DIVE-9565 — AUTO MODEL PER AGENT. On a seat whose owner set
+# `agent config <name> set model_mode=auto`, every dispatch picks the model for
+# the row (`_task_model_pick`, src/task/routing.sh) and types `/model <alias>`
+# between the /clear and the /goal. /model lasts for the session (past /clear),
+# never touches settings.json, so the seat's set model stays the owner's pick
+# and is the strong tier. The pick and its one-line reason go on the row.
+#
+# NEVER FAILS A WAKE: a /model that does not land is logged, the row says
+# "could not switch", and the task runs on whatever model the seat is on.
+# Sets _HB_WAKE_MODEL_NOTE (read by _hb_nudge_text) to the escalation sentence
+# when the row runs below the strong tier, else to "".
+_HB_WAKE_MODEL_NOTE=""
+_hb_model_state_file() { printf '%s' "${STATE_DIR}/heartbeat-model-${1}"; }
+_hb_model_mode() { # <name> [reg] -> auto|manual
+  local reg="${2:-}"; [[ -n "$reg" ]] || reg=$(registry_read 2>/dev/null) || reg='{}'
+  jq -r --arg n "$1" 'if (.agents[$n].type // "") == "claude" and (.agents[$n].modelMode // "") == "auto" then "auto" else "manual" end' <<<"$reg" 2>/dev/null || printf 'manual'
+}
+# The strong tier: the seat's SET model, or "default" (Claude Code's own) if none.
+_hb_model_strong() {
+  local m=""
+  declare -F resolve_agent_model >/dev/null 2>&1 && m=$(resolve_agent_model claude "$1" 2>/dev/null) || true
+  printf '%s' "${m:-default}"
+}
+_hb_model_switch() { # <name> <task_id> <task_ident>
+  local name="$1" task_id="$2" task_ident="$3"
+  _HB_WAKE_MODEL_NOTE=""
+  [[ "$(_hb_model_mode "$name")" == auto ]] || return 0
+  declare -F _task_model_pick >/dev/null 2>&1 || return 0
+  local strong; strong=$(_hb_model_strong "$name")
+  # Sonnet is the floor: a seat set to Haiku has nothing below it to save on.
+  if [[ "${strong,,}" == *haiku* ]]; then
+    _hb_log "[$name] ${task_ident} Auto model: the seat is set to ${strong}, below the Sonnet floor — no switch (DIVE-9565)"
+    return 0
+  fi
+  local row title body prio iter rejected mpick mwhy mesc
+  # The body is read on its own: its line breaks are what the tag and one-command
+  # arms of the classifier read, and a flattened body would lose both.
+  row=$(db "SELECT replace(COALESCE(title,''),char(10),' ')||char(31)||COALESCE(priority,'')||char(31)||COALESCE(iteration,0)||char(31)||COALESCE(handoff_rejected_at,'')||char(31)||COALESCE(model_pick,'')||char(31)||COALESCE(model_why,'')||char(31)||COALESCE(model_escalated_at,'') FROM tasks WHERE id=${task_id};" 2>/dev/null) || row=""
+  IFS=$'\x1f' read -r title prio iter rejected mpick mwhy mesc <<<"$row"
+  body=$(db "SELECT COALESCE(body,'') FROM tasks WHERE id=${task_id};" 2>/dev/null) || body=""
+  local tier why alias pinned="" back=0 out
+  if [[ -n "$mesc" ]]; then
+    alias="$strong"; why="${mwhy:-escalated}"; tier=strong
+  else
+    [[ "$mwhy" == "you pinned it" ]] && pinned="$mpick"
+    # Came back: the verifier's unspent reject token, or an earlier Auto turn on
+    # this row that ended with it still open. A grade wake reads the maker's pick
+    # on the row, so that one does not count for the grader.
+    if [[ -n "$rejected" ]]; then back=1
+    elif [[ -n "$mpick" && -z "$pinned" ]] && ! _hb_is_grade_wake "$name" "$task_id" 2>/dev/null; then back=1
+    fi
+    out=$(_task_model_pick "$title" "$body" "$prio" "$iter" "$back" "$pinned")
+    tier="${out%%$'\t'*}"; why="${out#*$'\t'}"
+    alias=$(_task_model_alias "$tier" "$strong")
+  fi
+  local sf; sf=$(_hb_model_state_file "$name")
+  # A grade wake runs on the MAKER's row: the line on it is the maker's model, so
+  # the grader's own pick is logged and never written over it.
+  local record=1
+  _hb_is_grade_wake "$name" "$task_id" 2>/dev/null && record=0
+  if ! _hb_send_line "$name" "/model ${alias}"; then
+    local cur; cur=$(cat "$sf" 2>/dev/null) || cur=""
+    _hb_log "[$name] ${task_ident} Auto model: '/model ${alias}' did not land (${_HB_SEND_FAIL_REASON:-no reason}) — running on ${cur:-its current model} (DIVE-9565)"
+    (( record )) && { db "UPDATE tasks SET model_pick=$(sqlq "${cur:-$strong}"), model_why='could not switch' WHERE id=${task_id};" >/dev/null 2>&1 || true; }
+    return 0
+  fi
+  sleep 2
+  printf '%s\n' "$alias" >"$sf" 2>/dev/null || true
+  if (( record )); then
+    db "UPDATE tasks SET model_pick=$(sqlq "$alias"), model_why=$(sqlq "$why") WHERE id=${task_id};" >/dev/null 2>&1 \
+      || _hb_log "[$name] ${task_ident} Auto model: could not record the pick on the row (DIVE-9565)"
+  fi
+  _hb_log "[$name] ${task_ident} Auto model: ${alias} (${tier}) — ${why} (DIVE-9565)"
+  # The escalate sentence is the maker's only: a grader obeying it would stamp
+  # model_escalated_at on the maker's row, the overwrite record=0 just prevented.
+  if (( record )) && [[ "$alias" != "$strong" && -z "$mesc" ]]; then
+    _HB_WAKE_MODEL_NOTE=" This task runs on a faster model; if it turns out hard, run '5dive task escalate ${task_ident} --why=<reason>' and end your turn (escalated is terminal for you: the row re-runs on a stronger model)."
+  fi
+  return 0
+}
+
+# DIVE-9565 addendum: /model outlives the task, so an Auto seat left on a cheap
+# pick would answer its owner's own chat on it. Once the seat is idle with no
+# claimed row, put it back on its set model — once, remembered in the state
+# file, so it is not retyped every tick. Same idle reading the autosleep pass
+# uses. Best-effort: a failure here never touches the wake loop.
+_hb_model_restore_sweep() {
+  local reg name sf last strong n=0
+  reg=$(registry_read) || return 0
+  for name in $(jq -r '.agents | to_entries[] | select(.value.type == "claude" and (.value.modelMode // "") == "auto") | .key' <<<"$reg" 2>/dev/null); do
+    sf=$(_hb_model_state_file "$name")
+    last=$(cat "$sf" 2>/dev/null) || last=""
+    [[ -n "$last" ]] || continue
+    strong=$(_hb_model_strong "$name")
+    [[ "$last" == "$strong" ]] && continue
+    systemctl is-active --quiet "5dive-agent@${name}.service" 2>/dev/null || { rm -f "$sf"; continue; }
+    [[ "$(db "SELECT COUNT(*) FROM tasks WHERE assignee=$(sqlq "$name") AND status='in_progress' AND kind='standard';" 2>/dev/null)" == "0" ]] || continue
+    _hb_agent_idle "$name" 0.4 || continue
+    if _hb_send_line "$name" "/model ${strong}"; then
+      printf '%s\n' "$strong" >"$sf" 2>/dev/null || true
+      n=$((n + 1))
+      _hb_log "[$name] Auto model: idle with no task — back on its set model ${strong} (was ${last}) (DIVE-9565)"
+    else
+      _hb_log "[$name] Auto model: could not put it back on ${strong} (${_HB_SEND_FAIL_REASON:-no reason}); retrying next tick (DIVE-9565)"
+    fi
+  done
+  (( n > 0 )) && _hb_log "[model-restore] pass done — ${n} seat(s) back on their set model"
+  return 0
+}
+
 _hb_wake() {
   local name="$1" fresh="$2" task_id="$3" task_ident="${4:-$(_hb_ident "$3")}"
   _HB_WAKE_FAIL_STEP=""; _HB_WAKE_FAIL_REASON=""   # DIVE-4310: never stale
@@ -6475,9 +6587,14 @@ _hb_wake() {
     sleep 4
   fi
 
+  # DIVE-9565: an Auto seat gets `/model <pick>` here, after the /clear and
+  # before the /goal. Never fails the wake (see _hb_model_switch).
+  _hb_model_switch "$name" "$task_id" "$task_ident" || _HB_WAKE_MODEL_NOTE=""
+
   # DIVE-4406: the dispatch text is assembled by _hb_nudge_text (pure, testable).
   local nudge=""
   nudge=$(_hb_nudge_text "$name" "$task_id" "$task_ident") || nudge=""
+  _HB_WAKE_MODEL_NOTE=""   # DIVE-9565: this wake's only; never reaches another caller
   [[ -n "$nudge" ]] || { _hb_wake_fail "$name" "nudge assembly (/goal ${task_ident})" 1 "_hb_nudge_text produced no text"; return 1; }
 
   if ! _hb_send_line "$name" "$nudge"; then
@@ -11038,6 +11155,8 @@ cmd_heartbeat_tick() {
   _bug_replies_sweep "$now" || _hb_log "[bug-replies] pass errored (non-fatal)"
   _hb_a2a_queue_sweep || _hb_log "[a2a-queue] pass errored (non-fatal)"
   _hb_autosleep_sweep "$now" || _hb_log "[autosleep] pass errored (non-fatal)"
+  # DIVE-9565: Auto seats idle with no claimed row go back to their set model.
+  _hb_model_restore_sweep || _hb_log "[model-restore] pass errored (non-fatal)"
   _hb_stuck_login_sweep "$now" "$reg" || _hb_log "[stuck-login] pass errored (non-fatal)"
   # DIVE-3173: fire any restart `self-update` deferred because the agent was
   # holding an in_progress row. This tick is where the TASK BOUNDARY is observed

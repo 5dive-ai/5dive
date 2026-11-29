@@ -12,6 +12,11 @@ cmd_config() {
   #                                which 5dive-agent-start applies after the
   #                                account's config is synced in. DIVE-7333)
   #     effort                    (low|medium|high|xhigh|max; claude/codex)
+  #     model_mode                (claude only — auto|manual, default manual.
+  #                                auto = each task the heartbeat hands the seat
+  #                                runs on Sonnet when it is simple and on the
+  #                                seat's set model when it is hard (DIVE-9565).
+  #                                Registry only: no restart.)
   #     approval-policy           (on-request|never; codex only)
   #     sandbox                   (read-only|workspace-write|danger-full-access;
   #                                codex only)
@@ -330,6 +335,27 @@ cmd_config() {
         profile_dirty=1
         applied_keys+=("auth-profile")
         ;;
+      model_mode|modelMode)
+        # DIVE-9565: Auto model per agent. The heartbeat reads this at dispatch
+        # and sends /model per task; the strong tier is the seat's set model,
+        # so nothing else is stored. Claude seats on a Claude login only: the
+        # tier aliases mean nothing to codex or to an OpenRouter-mapped seat.
+        case "$v" in
+          auto|manual) ;;
+          *) fail "$E_VALIDATION" "invalid model_mode '$v' (auto|manual)" ;;
+        esac
+        if [[ "$v" == auto ]]; then
+          [[ "$type" == "claude" ]] \
+            || fail "$E_VALIDATION" "Auto model works on Claude agents only (agent '$name' is type $type). It stays on its set model."
+          claude_seat_on_anthropic_login "$(jq -r --arg n "$name" '.agents[$n].authProfile // ""' <<<"$reg")" \
+              "${AGENT_HOME_ROOT:-/home}/agent-${name}/.claude/settings.json" \
+            || fail "$E_VALIDATION" "Auto model needs a Claude login, and agent '$name' runs on another AI account. It stays on its set model."
+          reg=$(jq --arg n "$name" '.agents[$n].modelMode = "auto"' <<<"$reg")
+        else
+          reg=$(jq --arg n "$name" 'del(.agents[$n].modelMode)' <<<"$reg")
+        fi
+        applied_keys+=("model_mode")
+        ;;
       autonomy|--autonomy)
         # DIVE-499: per-agent autonomy mode. claude-only (the directive uses
         # --append-system-prompt); other types have no equivalent yet.
@@ -487,6 +513,12 @@ cmd_config() {
     trap '' PIPE HUP TERM INT
   fi
   echo "$reg" | registry_write
+  # DIVE-9565: model_mode is read by the heartbeat at dispatch, never by the
+  # running session, so a call that set only it is done here — no restart.
+  if [[ "${applied_keys[*]-}" == "model_mode" ]]; then
+    ok "config applied." '{name:$n, applied:["model_mode"]}' --arg n "$name"
+    return 0
+  fi
   # DIVE-8284: a sandboxed seat holds no sudoers, except the two self-only web
   # chat rails while it has the dashboard channel. Without them the chat adapter
   # cannot reach the app and the seat is silently deaf.
