@@ -399,9 +399,30 @@ _gate_shell_answer_cmd() { # <task id>
 
 # The tail of every "a human must clear this" refusal: Telegram where the box has
 # it, otherwise the command that works here.
+#
+# DIVE-9535: with Telegram, NAME THE CHAT. A box runs one bot per seat and the card
+# lands in ONE of them (the delivering seat, gate_cards.via), so a bare "tap the
+# button in Telegram" sent the owner to the chat they were already in, which had no
+# button (box report 1652: the card was in ceo's chat, the owner was talking to
+# felix). No live card yet (inside the lead-review hold, or the send failed) means
+# no button anywhere, so it says the dashboard only.
 _gate_human_reach_hint() { # <task id>
   if _task_deployment_has_channels; then
-    printf 'tap the button in Telegram or use the dashboard'
+    local _rh_card _rh_via _rh_at _rh_when=""
+    _rh_card=$(db "SELECT via||x'1f'||minted_at FROM gate_cards WHERE task_id=$1 AND state='live' ORDER BY id DESC LIMIT 1;" 2>/dev/null) || _rh_card=""
+    IFS=$'\x1f' read -r _rh_via _rh_at <<<"$_rh_card"
+    _rh_via=$(_gate_plain "$_rh_via")
+    if [[ -z "$_rh_via" ]]; then
+      printf 'no card has reached a chat yet, so answer it on the dashboard'
+      return 0
+    fi
+    # minted_at is datetime('now'): UTC, "YYYY-MM-DD HH:MM:SS". The date is named
+    # only when it is not today, so a stale card reads as stale.
+    if [[ "$_rh_at" =~ ^([0-9]{4}-([0-9]{2}-[0-9]{2}))\ ([0-9]{2}:[0-9]{2}) ]]; then
+      if [[ "${BASH_REMATCH[1]}" == "$(date -u +%F)" ]]; then _rh_when=" (sent ${BASH_REMATCH[3]} UTC)"
+      else _rh_when=" (sent ${BASH_REMATCH[2]} ${BASH_REMATCH[3]} UTC)"; fi
+    fi
+    printf "tap the button on the card in %s's Telegram chat%s, or use the dashboard" "$_rh_via" "$_rh_when"
   elif [[ -e "$(_sp_connectord_env)" ]]; then
     printf 'answer it on the dashboard, or in a login shell on this box: %s' "$(_gate_shell_answer_cmd "$1")"
   else
