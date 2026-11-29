@@ -166,6 +166,41 @@ RL=$(codex_quota_ratelimits "$(codex_quota_read "$TMP/home/walled")" "$NOW")
   && ok_t "account shape: a missing reading emits nothing (unmeasured downstream, never clear)" \
   || bad_t "missing -> ratelimits" ""
 
+# DIVE-9567 — a window goes in the slot its own LENGTH names. Measured on a
+# client's weekly-only ChatGPT plan 2026-11-29: the one window arrives as
+# `primary` with window_minutes 10080 (reset 2 days out), and the positional
+# read carried it as fiveHourPct — the app and the partner API said "5h".
+tc_one() {  # <epoch> <slot> <used> <window_minutes|null> <reset> — one window only
+  printf '{"timestamp":"%s","type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","%s":{"used_percent":%s,"window_minutes":%s,"resets_at":%s},"plan_type":"plus"}}}\n' \
+    "$(iso "$1")" "$2" "$3" "$4" "$5"
+}
+{ tc_one $((NOW-60)) primary 39 10080 "$R7D"; done_ok $((NOW-50)); } | seat weekonly
+RL=$(codex_quota_ratelimits "$(codex_quota_read "$TMP/home/weekonly")" "$NOW")
+[[ "$(jq -r '[.fiveHourPct, .fiveResetsAt, .sevenDayPct, .sevenResetsAt] | @csv' <<<"$RL")" == ",,39,$R7D" ]] \
+  && ok_t "DIVE-9567: a weekly-only plan (one 10080-min window, sent as primary) reads as the WEEK, five slot empty" \
+  || bad_t "weekly-only placed by position" "$RL"
+{ tc_one $((NOW-240)) primary 99 10080 "$R7D"; tc_premium $((NOW-200)); done_err $((NOW-200)) usage_limit_exceeded; } | seat weekonlywall
+RL=$(codex_quota_ratelimits "$(codex_quota_read "$TMP/home/weekonlywall")" "$NOW")
+[[ "$(jq -r '[.fiveHourPct, .sevenDayPct, .sevenResetsAt] | @csv' <<<"$RL")" == ",100,$R7D" ]] \
+  && ok_t "DIVE-9567: a refused turn on a weekly-only plan raises the WEEK slot to 100, not a phantom 5h" \
+  || bad_t "weekly-only wall" "$RL"
+{ tc_one $((NOW-60)) secondary 12 300 "$R5H"; done_ok $((NOW-50)); } | seat fiveonly
+RL=$(codex_quota_ratelimits "$(codex_quota_read "$TMP/home/fiveonly")" "$NOW")
+[[ "$(jq -r '[.fiveHourPct, .fiveResetsAt, .sevenDayPct] | @csv' <<<"$RL")" == "12,$R5H," ]] \
+  && ok_t "DIVE-9567: a 300-min window sent as secondary still reads as 5h (length, not position, both ways)" \
+  || bad_t "5h window placed by position" "$RL"
+{ tc_one $((NOW-60)) primary 39 null "$R7D"; done_ok $((NOW-50)); } | seat nolenfar
+{ tc_one $((NOW-60)) primary 20 null "$R5H"; done_ok $((NOW-50)); } | seat nolennear
+A=$(codex_quota_ratelimits "$(codex_quota_read "$TMP/home/nolenfar")" "$NOW")
+B=$(codex_quota_ratelimits "$(codex_quota_read "$TMP/home/nolennear")" "$NOW")
+[[ "$(jq -r '[.fiveHourPct, .sevenDayPct] | @csv' <<<"$A")|$(jq -r '[.fiveHourPct, .sevenDayPct] | @csv' <<<"$B")" == ",39|20," ]] \
+  && ok_t "DIVE-9567: a window with no length is placed by its reset distance (days out -> week; minutes out -> 5h)" \
+  || bad_t "no-length window placement" "$A | $B"
+RL=$(codex_quota_ratelimits "$(codex_quota_read "$TMP/home/healthy")" "$NOW")
+[[ "$(jq -r '[.fiveHourPct, .fiveResetsAt, .sevenDayPct, .sevenResetsAt] | @csv' <<<"$RL")" == "4,$R5H,50,$R7D" ]] \
+  && ok_t "DIVE-9567: a real 5h + week reading is unchanged" \
+  || bad_t "5h+week reading changed" "$RL"
+
 mkdir -p "$TMP/home/cx"; cp -a "$TMP/home/walled/.codex" "$TMP/home/cx/"
 RL=$(usage_read_ratelimits cx)
 # Read at the REAL clock, so this fixture's 07:00:26Z wall has long reset: the

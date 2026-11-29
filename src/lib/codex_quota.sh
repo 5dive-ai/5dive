@@ -12,8 +12,10 @@
 # THE DEADLINE WAS ON DISK THE WHOLE TIME. Codex appends to its session rollout
 # (`~/.codex/sessions/<y>/<m>/<d>/rollout-*.jsonl`):
 #
-#   * `event_msg/token_count` — carries `rate_limits.primary` (5h) and
-#     `.secondary` (7d), each {used_percent, window_minutes, resets_at}, plus
+#   * `event_msg/token_count` — carries `rate_limits.primary` (usually 5h) and
+#     `.secondary` (usually 7d), each {used_percent, window_minutes, resets_at}
+#     — a weekly-only plan sends its one 7d window as `primary`, so the slot is
+#     read from window_minutes, never the key (DIVE-9567) — plus
 #     `credits` and `plan_type`. Codex 0.4x wrote `resets_in_seconds` instead of
 #     an epoch; both are read.
 #   * `event_msg/task_complete` — carries `error.codex_error_info`, and a refused
@@ -335,11 +337,27 @@ codex_quota_ratelimits() {
   jq -c --arg st "$st" --arg win "$win" '
     .snapshot as $s
     | ([$s.at, .lastTurn.at] | map(select(. != null)) | max) as $asof
-    | def pct(w; name): if w == null or w.usedPct == null then null
-                        elif $st == "exhausted" and $win == name then ([w.usedPct, 100] | max)
-                        else w.usedPct end;
+    | def wname: if . == 300 then "5h" elif . == 10080 then "7d"
+                 elif . == null then "quota" else "\(.)m" end;
+      # DIVE-9567: a window goes in the slot its OWN LENGTH names, never the one
+      # its position does. A weekly-only ChatGPT plan writes its one window as
+      # `primary` with window_minutes 10080; read positionally it became
+      # fiveHourPct, and the app and the partner API showed weekly use as "5h".
+      # Under a day is the short slot; a day or more is the week. A window with
+      # no length (old Codex) is placed by how far its reset is from the reading
+      # (more than 5h10m out cannot be a 5h window), else by its position.
+      def slot(pos): if .windowMin != null then (if .windowMin < 1440 then "5h" else "7d" end)
+                     elif .resetsAt != null and $s.at != null and (.resetsAt - $s.at) > 18600 then "7d"
+                     else pos end;
+      ([($s.primary // empty | . + {slot: slot("5h")}),
+        ($s.secondary // empty | . + {slot: slot("7d")})]) as $ws
+    | (first($ws[] | select(.slot == "5h")) // null) as $five
+    | (first($ws[] | select(.slot == "7d")) // null) as $seven
+    | def pct(w): if w == null or w.usedPct == null then null
+                  elif $st == "exhausted" and $win == (w.windowMin | wname) then ([w.usedPct, 100] | max)
+                  else w.usedPct end;
       {asOf: $asof, source: "codex-rollout",
-       fiveHourPct:   pct($s.primary; "5h"),   fiveResetsAt:  ($s.primary.resetsAt // null),
-       sevenDayPct:   pct($s.secondary; "7d"), sevenResetsAt: ($s.secondary.resetsAt // null)}
+       fiveHourPct:   pct($five),  fiveResetsAt:  ($five.resetsAt // null),
+       sevenDayPct:   pct($seven), sevenResetsAt: ($seven.resetsAt // null)}
   ' <<<"$m" 2>/dev/null || true
 }
