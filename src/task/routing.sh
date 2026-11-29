@@ -282,7 +282,7 @@ _task_verify_skip_reason() {
 # Biased to quality: an unsure row goes up, never down. Haiku is never a tier.
 # tests/task_model_pick_unit.sh mutates rule (b) out of `declare -f` output and
 # requires its arm to go red, so the rule is graded on the text that ships.
-_TASK_MODEL_HARD_RE='(^|[^a-z])(design|redesign|architecture|architect|refactor|debug|debugging|investigate|investigation|race|migration|migrate|security|why)([^a-z]|$)'
+_TASK_MODEL_HARD_RE='(^|[^a-z])(design|redesign|architecture|architect|refactor|debug|debugging|investigate|investigation|race|migration|migrate|security)([^a-z]|$)'
 _task_model_pick() {
   local _title="${1:-}" _body="${2:-}" _prio="${3:-}" _iter="${4:-0}" _back="${5:-0}" _pin="${6:-}"
   local _skip _text _paths
@@ -310,7 +310,7 @@ _task_model_pick() {
     case "${BASH_REMATCH[2]}" in
       design|redesign|architecture|architect) printf 'strong\tdesign work' ;;
       refactor)                      printf 'strong\ta refactor' ;;
-      debug|debugging|investigate|investigation|why|race) printf 'strong\tneeds digging' ;;
+      debug|debugging|investigate|investigation|race) printf 'strong\tneeds digging' ;;
       migration|migrate)             printf 'strong\ta migration' ;;
       security)                      printf 'strong\tsecurity work' ;;
       *)                             printf 'strong\thard task' ;;

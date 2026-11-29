@@ -62,6 +62,9 @@ eq "low priority -> fast"                 "$(pick 'Rework the agent sheet' "$mid
 eq "one read-back command -> fast"        "$(pick 'Check the board' '5dive task ls --json' medium 0 0 '')" $'fast\tone command to run'
 eq "short body, no hard words -> fast"    "$(pick 'Add a button' 'Put a Save button under the form.' medium 0 0 '')" $'fast\tshort task'
 eq "hard word (design) -> strong"         "$(pick 'Auto model' 'Design the signal first.' medium 0 0 '')" $'strong\tdesign work'
+# "why" is not a hard word: rows carry a "Why high:" line as boilerplate, and it
+# doubled the hard hits on the 300-row dry run (DIVE-9565).
+eq "a 'Why high:' line alone stays fast"   "$(pick 'Rename the export button' 'Why high: a customer asked.' medium 0 0 '')" $'fast\tshort task'
 eq "hard word (debug) -> strong"          "$(pick 'Debug the wake loop' "$mid_body" medium 0 0 '')"       $'strong\tneeds digging'
 eq "long body -> strong"                  "$(pick 'Add a page' "$long_body" medium 0 0 '')"               $'strong\tlong task'
 eq "3+ paths -> strong"                   "$(pick 'Wire it' "$mid_body src/a.sh src/b.sh lib/c.sh" medium 0 0 '')" $'strong\ttouches many files'
