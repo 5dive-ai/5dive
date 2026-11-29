@@ -444,6 +444,9 @@ cmd_task() {
   # `--help` after a subverb is a question about THAT verb, not an unknown
   # flag. Answered before the dispatch; see the block above.
   _task_devteam "$sub"
+  # DIVE-9554: `task loop ab --help` gets ab's own block (every ab verb), not the
+  # generic `task loop` line the intercept below would print.
+  if [[ "$sub" == loop && "${1:-}" == ab ]] && _task_help_wanted "${@:2}"; then cmd_task_loop ab --help; return $?; fi
   if _task_help_intercept "$sub" "$@"; then return 0; fi
   # DIVE-9004: a sandboxed seat reaches the board through its own self-scoped
   # rail (src/task/self.sh); 125 means the rail does not apply to this caller.

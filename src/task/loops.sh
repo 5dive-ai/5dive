@@ -855,6 +855,7 @@ _loop_board_json() {
           'instructions', p.body,
           'auto', (SELECT value='on' FROM task_prefs WHERE key='loop.auto.'||p.ident),
           'outcome', (SELECT json(value) FROM task_prefs WHERE key='loop.outcome.'||p.ident AND json_valid(value)),
+          'ab', (SELECT json(value) FROM task_prefs WHERE key='loop.ab.'||p.ident AND json_valid(value)),
           'paused', p.parked_at IS NOT NULL,
           'suggestion', (SELECT json(value) FROM task_prefs WHERE key='loop.suggest.'||p.ident AND json_valid(value)),
           'runs', (SELECT json_group_array(json_object('ident', r.ident, 'done_at', r.done_at,
@@ -988,6 +989,15 @@ ${markers}"
   fi
   [[ "$body" != "$cur" ]] || fail "$E_VALIDATION" "the suggestion is the same as the current instructions"
   local by; by=$(task_actor "$from")
+  # DIVE-9554: a loop that tests changes tries the suggestion against the
+  # current instructions instead of waiting for Apply.
+  if [[ -n "$(_loop_pref_get "loop.outcome.${tident}")" \
+        && "$(_loop_pref_get "loop.ab.${tident}" | jq -r '.on // false' 2>/dev/null)" == "true" ]]; then
+    _loop_improve_call _loop_ab_start "$tid" "$tident" "$body" "$reason" "$by" "suggest"
+    ok "suggestion for ${tident} is being tested against its current instructions" \
+       '{loop:$t, status:"testing", auto:false}' --arg t "$tident"
+    return 0
+  fi
   _loop_pref_set "loop.suggest.${tident}" "$(jq -cn --arg b "$body" --arg r "$reason" --arg by "$by" \
       '{status:"pending", body:$b, reason:$r, by:$by, at:(now|todate)}')"
   if [[ "$(_loop_pref_get "loop.auto.${tident}")" == "on" ]]; then
@@ -1149,6 +1159,12 @@ _loop_outcome_tick() {  # <template id> <template ident> <run ident> <seat>
     _loop_pref_set "loop.score.${rident}" "$(jq -cn --arg w "$why" '{outcome:null, by:"outcome", note:$w, at:(now|todate)}')"
   fi
   _loop_pref_set "loop.outcome.${tident}" "$st"
+  # DIVE-9554: while a change is being tested the run counts for its arm, and
+  # the stall clock waits: the test ends in a known number of runs.
+  if [[ "$(_loop_pref_get "loop.ab.${tident}" | jq -r '.trial // "" | type' 2>/dev/null)" == "object" ]]; then
+    _loop_improve_call _loop_ab_tick "$tid" "$tident" "$rident" "$val" || true
+    return 0
+  fi
   # The clock runs on readings that failed too: a broken command is not a rise.
   [[ -z "$(jq -r '.paused_at // ""' <<<"$st")" ]] || return 0
   [[ "$(db "SELECT julianday($(sqlq "$now")) - julianday($(sqlq "$(jq -r '.since // .set_at' <<<"$st")")) >= ${_LOOP_OUTCOME_FLAT_DAYS};")" == "1" ]] || return 0
@@ -1165,6 +1181,12 @@ _loop_outcome_pause() {  # <template id> <template ident> <state json>
         AND (need_type IS NULL OR need_answered_at IS NOT NULL);"
   [[ "$(db "SELECT CASE WHEN parked_at IS NULL THEN 0 ELSE 1 END FROM tasks WHERE id=${tid};")" == "1" ]] || return 0
   _loop_pref_set "loop.outcome.${tident}" "$(jq -c '.paused_at=(now|todate)' <<<"$st")"
+  # DIVE-9554: with "test changes before keeping them" on, the lead is asked for
+  # ONE change, which is then tried against the current instructions.
+  if [[ "$(_loop_pref_get "loop.ab.${tident}" | jq -r '.on // false' 2>/dev/null)" == "true" ]]; then
+    _loop_improve_call _loop_ab_ask "$tid" "$tident" "$st" || true
+    return 0
+  fi
   ttitle=$(db "SELECT COALESCE(title,'') FROM tasks WHERE id=${tid};")
   seat=$(db "SELECT COALESCE(assignee,'') FROM tasks WHERE id=${tid};")
   lead=$(_task_org_root_of "$seat" 2>/dev/null); lead="${lead:-$seat}"
@@ -1217,6 +1239,11 @@ cmd_task_loop_outcome() {
     || fail "$E_PERMISSION" "only ${seat:-its seat} or root may set ${tident}'s outcome command (it runs as that seat)"
   if (( clear )); then
     [[ -n "$st" ]] || fail "$E_VALIDATION" "${tident} has no outcome command"
+    # DIVE-9554: no number, no test: a running one stops, the current text stays.
+    if [[ -n "$(_loop_pref_get "loop.ab.${tident}")" ]]; then
+      _loop_improve_call _loop_ab_decide "$tid" "$tident" "stopped: the loop lost its number" || true
+      _loop_pref_set "loop.ab.${tident}" "$(_loop_pref_get "loop.ab.${tident}" | jq -c '.on=false')"
+    fi
     _loop_pref_del "loop.outcome.${tident}"
     ok "${tident} is scored by opinion again" '{loop:$t, outcome:null}' --arg t "$tident"
     return 0
@@ -1385,6 +1412,7 @@ cmd_task_loop() {
     outcome)        cmd_task_loop_outcome "$@" ;;
     resume)         cmd_task_loop_resume "$@" ;;
     heal)           _loop_improve_call cmd_task_loop_heal "$@" ;;
+    ab)             _loop_improve_call cmd_task_loop_ab "$@" ;;
     -h|--help|help) cat <<'HELP'
 5dive task loop start --title=<name> --steps=<json>   |   loop ls [--all]
 DIVE-5564 loop scores (a loop = a scheduled task):
@@ -1420,9 +1448,13 @@ DIVE-9171 self-healing loops (on by default, per loop):
   loop improve <loop> weekly                    self-improving once a week, never growing the text (the default
                                                 for a loop that messages its owner; `off` turns it off)
   loop resume <loop>                            restart a paused loop: one paused by its outcome gets a fresh 3 days (Apply does too); one paused after 3 failed runs in a row runs at its next time
+DIVE-9554 test a change before keeping it (outcome loops, off by default):
+  loop ab <loop> on|off                         a stalled loop's ONE change is tried against the current
+                                                instructions (3 runs each); the bigger rise in the number stays
+  loop ab <loop> try --b="<new instructions>"   start a test by hand   |   loop ab --help for the rest
 HELP
     ;;
-    *) fail "$E_USAGE" "unknown loop command: $sub (try: start|ls|scores|score|feedback|rate|review|suggest|apply|dismiss|revert|auto|improve|outcome|resume|heal)" ;;
+    *) fail "$E_USAGE" "unknown loop command: $sub (try: start|ls|scores|score|feedback|rate|review|suggest|apply|dismiss|revert|auto|improve|outcome|resume|heal|ab)" ;;
   esac
 }
 
