@@ -6517,7 +6517,9 @@ _hb_model_switch() { # <name> <task_id> <task_ident>
       || _hb_log "[$name] ${task_ident} Auto model: could not record the pick on the row (DIVE-9565)"
   fi
   _hb_log "[$name] ${task_ident} Auto model: ${alias} (${tier}) — ${why} (DIVE-9565)"
-  if [[ "$alias" != "$strong" && -z "$mesc" ]]; then
+  # The escalate sentence is the maker's only: a grader obeying it would stamp
+  # model_escalated_at on the maker's row, the overwrite record=0 just prevented.
+  if (( record )) && [[ "$alias" != "$strong" && -z "$mesc" ]]; then
     _HB_WAKE_MODEL_NOTE=" This task runs on a faster model; if it turns out hard, run '5dive task escalate ${task_ident} --why=<reason>' and end your turn (escalated is terminal for you: the row re-runs on a stronger model)."
   fi
   return 0
