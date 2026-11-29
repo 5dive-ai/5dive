@@ -8,7 +8,8 @@
 #   * rm logs out; ls reads tailscaled's BackendState
 # Isolation: a stub `tailscale` and a stub installer in a throwaway dir; no root,
 # no network, never the host's own tailscale.
-# Negative control: delete --shields-up from src/cmd_tool.sh and T3 goes red.
+# Negative control: delete --shields-up from src/cmd_tool.sh and T3 goes red;
+# put back a bare `rc=$?` after the `tailscale up` assignment and T5b goes red.
 # Run: bash tests/tool_tailscale_unit.sh
 set -uo pipefail
 
@@ -33,6 +34,7 @@ case "$1" in
     for a in "$@"; do
       [[ "$a" == --auth-key=file:* ]] && { f="${a#--auth-key=file:}"; printf 'keyfile=%s mode=%s\n' "$(cat "$f")" "$(stat -c %a "$f")" >> "$STUB_LOG"; printf '%s\n' "$f" > "$STUB_LOG.kf"; }
     done
+    if [[ -n "${STUB_MSG:-}" ]]; then echo "$STUB_MSG" >&2; exit 1; fi
     if [[ -n "${STUB_FAIL:-}" ]]; then echo "backend error: invalid key: $(cat "${f:-/dev/null}") not valid" >&2; exit 1; fi
     echo Running > "$STUB_STATE"; echo "Success." ;;
   logout) echo NeedsLogin > "$STUB_STATE" ;;
@@ -61,6 +63,7 @@ PASS=0; FAIL=0
 ok_t()  { PASS=$((PASS+1)); printf 'ok   - %s\n' "$1"; }
 bad_t() { FAIL=$((FAIL+1)); printf 'FAIL - %s\n   %s\n' "$1" "${2:-}"; }
 run() { ( cmd_tool "$@" ) 2>&1; }
+run_e() { ( set -euo pipefail; cmd_tool "$@" ) 2>&1; }  # as the real CLI runs (header.sh)
 ts_connected() { run ls | jq -r '.data.tools[] | select(.id=="tailscale") | .connected'; }
 KEY="tskey-auth-""kAbC123CNTRL-Zz9yXwVuTsRqPoNmLkJiHg"
 
@@ -106,6 +109,16 @@ out=$(printf '%s\n' "$KEY" | STUB_FAIL=1 run set tailscale); rc=$?
 kf=$(cat "$STUB_LOG.kf")
 [[ $rc -ne 0 && "$out" == *"did not connect"* && "$out" != *"$KEY"* ]] && ok_t "T5 a failed join reports, without the key" || bad_t "T5 failed join" "rc=$rc $out"
 [[ ! -e "$kf" ]] && ok_t "T5 the key file is gone after a failure too" || bad_t "T5 key file left" "$kf"
+
+# --- T5b: the same failure under the CLI's own `set -euo pipefail` (DIVE-9528) ----
+# T5 runs with errexit off, so it never saw a failed `tailscale up` end the run
+# before its own error path: the owner got "bug in the CLI" and the key file stayed.
+: > "$STUB_LOG"; rm -f "$TMP/keys"/* "$STUB_LOG.kf"
+out=$(printf '%s\n' "$KEY" | STUB_FAIL=1 STUB_MSG="invalid key" run_e set tailscale); rc=$?
+[[ $rc -ne 0 && "$out" == *"Tailscale did not connect: invalid key"* && "$out" != *"bug in the CLI"* ]] \
+  && ok_t "T5b under set -e a dead key reads as Tailscale's refusal, not a CLI bug" || bad_t "T5b set -e failed join" "rc=$rc $out"
+kf=$(cat "$STUB_LOG.kf" 2>/dev/null)
+[[ -n "$kf" && ! -e "$kf" && -z "$(ls -A "$TMP/keys")" ]] && ok_t "T5b no key file left under set -e" || bad_t "T5b key file left" "$kf $(ls -A "$TMP/keys")"
 
 # --- T6: rm logs out ---------------------------------------------------------------
 echo Running > "$STUB_STATE"; : > "$STUB_LOG"
