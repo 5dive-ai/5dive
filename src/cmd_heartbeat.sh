@@ -64,6 +64,47 @@ _hb_task_budget_into() {
   fi
   printf -v "$_out" '%s' "$_b"
 }
+# DIVE-9543: rule (c) reaps a task that has STOPPED MAKING PROGRESS, not one
+# that is merely long. Two clocks replace the single age cap:
+#   * stall: no new session output (the seat's transcript files, the same
+#     per-runtime roots the supervisor reads in _sup_activity_epoch) for the
+#     default budget (3x every, floor 45m). Transcript growth, not the pane: a
+#     spinner animates on a hung tool too, a transcript does not grow.
+#   * backstop: a task still producing output is cut off only at
+#     _HB_BACKSTOP_DEFAULT_MIN, or at the seat's maxTaskMin when set (DIVE-9507).
+# A seat whose output cannot be read (unknown runtime, unreadable home) keeps
+# the old rule exactly: reaped at _hb_task_budget_into's budget. "Could not
+# tell" never buys a task more time than it had before.
+_HB_BACKSTOP_DEFAULT_MIN=480
+
+# Backstop in minutes, written into the variable named by $1. [<maxTaskMin>]
+_hb_task_backstop_into() {
+  # _bstop, not _b: _hb_task_budget_into's own local is _b, and printf -v
+  # would write that local instead of ours.
+  local _out="$1" _max="${2:-}" _bstop
+  if [[ "$_max" =~ ^[0-9]+$ ]] && (( 10#$_max > 0 )); then
+    _hb_task_budget_into _bstop 0 "$_max"
+  else
+    _bstop=$_HB_BACKSTOP_DEFAULT_MIN
+  fi
+  printf -v "$_out" '%s' "$_bstop"
+}
+
+# Minutes since the seat last wrote session output, into the variable named by
+# $1. rc 1 = could not measure (no probe for the runtime, no transcript, an
+# unreadable home): the caller falls back to the old age rule, never a guess.
+_hb_session_quiet_min_into() { # <out> <agent>
+  local _out="$1" name="$2" _type _home _ep _now
+  declare -F _sup_activity_epoch >/dev/null 2>&1 || return 1
+  _type=$(agent_type "$name" 2>/dev/null) || _type=""
+  [[ -n "$_type" ]] || _type=claude
+  _home="${_HB_SEAT_HOME_ROOT}/agent-${name}"
+  _ep=$(_sup_activity_epoch "$_type" "$_home" 2>/dev/null) || _ep=""
+  [[ "$_ep" =~ ^[0-9]+$ ]] || return 1
+  _now=$(date +%s)
+  (( _ep > _now )) && _ep=$_now
+  printf -v "$_out" '%s' $(( (_now - _ep) / 60 ))
+}
 # Starvation signal: a task nudged this many times without ever reaching 'done'
 # is almost certainly being starved — e.g. the codex/grok listen-loop watchdog
 # yanking the agent off the task right after the nudge. Per-task nudge counts
@@ -994,9 +1035,10 @@ _hb_usage() {
                                           # reports to an agent with no human chat, or a pinned reviewer
   5dive heartbeat off <name>              # stop waking the agent (keeps its settings)
   5dive heartbeat set <name> --max-task=<dur>|default
-                                          # longest a task may run before the tick requeues it,
-                                          # separate from --every (${_HB_MAX_TASK_MIN_FLOOR}m to ${_HB_MAX_TASK_CEIL_H}h). default =
-                                          # ${_HB_STALE_MULT}x the wake interval, at least ${_HB_STALE_MIN_MINUTES}m
+                                          # runaway backstop: longest a task that is still producing
+                                          # output may run (${_HB_MAX_TASK_MIN_FLOOR}m to ${_HB_MAX_TASK_CEIL_H}h; default ${_HB_BACKSTOP_DEFAULT_MIN}m).
+                                          # A task with NO new output for ${_HB_STALE_MULT}x the wake interval
+                                          # (at least ${_HB_STALE_MIN_MINUTES}m) is requeued as stalled either way
   5dive heartbeat self on|off             # enrol or pause YOUR OWN seat (works from a standard seat)
   5dive heartbeat ls                      # show enrolled agents + next-wake + queued count
   5dive heartbeat tick                    # cron driver: wake every due agent that has work
@@ -1569,8 +1611,10 @@ cmd_heartbeat_set() {
     jq --arg n "$name" 'if .agents[$n].heartbeat then del(.agents[$n].heartbeat.maxTaskMin) else . end' \
       <<<"$reg" | registry_write
     _hb_task_budget_into budget "$everyMin" ""
-    ok "max task time for '$name' back to the default (${budget}m: ${_HB_STALE_MULT}x every ${everyMin}m, at least ${_HB_STALE_MIN_MINUTES}m)" \
-       '{name:$n, maxTaskMin:null, taskBudgetMin:($b|tonumber)}' --arg n "$name" --arg b "$budget"
+    local backstop; _hb_task_backstop_into backstop ""
+    (( backstop < budget )) && backstop=$budget
+    ok "max task time for '$name' back to the default: a task still producing output runs up to ${backstop}m; one with no new output for ${budget}m is requeued as stalled" \
+       '{name:$n, maxTaskMin:null, taskBudgetMin:($b|tonumber), backstopMin:($s|tonumber)}' --arg n "$name" --arg b "$budget" --arg s "$backstop"
     return 0
   fi
   local m
@@ -1581,8 +1625,8 @@ cmd_heartbeat_set() {
   fi
   jq --arg n "$name" --argjson m "$m" \
     '.agents[$n].heartbeat = ((.agents[$n].heartbeat // {}) + {maxTaskMin: $m})' <<<"$reg" | registry_write
-  ok "max task time for '$name' set to ${m}m (wakes every ${everyMin}m)" \
-     '{name:$n, maxTaskMin:($m|tonumber), taskBudgetMin:($m|tonumber)}' --arg n "$name" --arg m "$m"
+  ok "max task time for '$name' set to ${m}m (wakes every ${everyMin}m; a task with no new output is still requeued as stalled sooner)" \
+     '{name:$n, maxTaskMin:($m|tonumber), taskBudgetMin:($m|tonumber), backstopMin:($m|tonumber)}' --arg n "$name" --arg m "$m"
 }
 
 # -------- DIVE-6853: the tick DRIVER, not just the tick config --------
@@ -1846,11 +1890,18 @@ cmd_heartbeat_ls() {
   # Enrich each agent that has a heartbeat object with live run-state + queued count.
   local rows="[]" name
   for name in $(jq -r '.agents | to_entries[] | select(.value.heartbeat != null) | .key' <<<"$reg"); do
-    local enabled everyMin fresh lastRun running todo nextIn maxTaskMin budget
+    local enabled everyMin fresh lastRun running todo nextIn maxTaskMin budget backstop stallMin
     enabled=$(jq -r --arg n "$name"  '.agents[$n].heartbeat.enabled  // false' <<<"$reg")
     everyMin=$(jq -r --arg n "$name" '.agents[$n].heartbeat.everyMin // '"$_HB_DEFAULT_EVERY" <<<"$reg")
     maxTaskMin=$(jq -r --arg n "$name" '.agents[$n].heartbeat.maxTaskMin // ""' <<<"$reg")
     _hb_task_budget_into budget "$everyMin" "$maxTaskMin"
+    # DIVE-9543: backstopMin is what actually cuts a task that is still working;
+    # taskBudgetMin keeps its DIVE-9507 meaning for existing readers.
+    _hb_task_budget_into stallMin "$everyMin" ""
+    _hb_task_backstop_into backstop "$maxTaskMin"
+    if ! [[ "$maxTaskMin" =~ ^[0-9]+$ ]] || (( 10#$maxTaskMin == 0 )); then
+      (( backstop < stallMin )) && backstop=$stallMin
+    fi
     [[ "$maxTaskMin" =~ ^[0-9]+$ ]] || maxTaskMin=null
     fresh=$(jq -r --arg n "$name"    '(.agents[$n].heartbeat | if has("fresh") then .fresh else false end)' <<<"$reg")
     lastRun=$(jq -r --arg n "$name"  '.agents[$n].heartbeat.lastRunAt // 0' <<<"$reg")
@@ -1865,8 +1916,8 @@ cmd_heartbeat_ls() {
     rows=$(jq -c \
       --arg n "$name" --argjson en "$enabled" --argjson ev "$everyMin" \
       --argjson fr "$fresh" --arg run "$running" --argjson td "${todo:-0}" --argjson ni "$nextIn" \
-      --argjson mt "$maxTaskMin" --argjson bu "$budget" \
-      '. + [{name:$n, enabled:$en, everyMin:$ev, fresh:$fr, running:$run, todo:$td, nextInSec:$ni, maxTaskMin:$mt, taskBudgetMin:$bu}]' <<<"$rows")
+      --argjson mt "$maxTaskMin" --argjson bu "$budget" --argjson bs "$backstop" --argjson sm "$stallMin" \
+      '. + [{name:$n, enabled:$en, everyMin:$ev, fresh:$fr, running:$run, todo:$td, nextInSec:$ni, maxTaskMin:$mt, taskBudgetMin:$bu, backstopMin:$bs, stallMin:$sm}]' <<<"$rows")
   done
   if (( JSON_MODE )); then
     printf '%s' "$rows" | jq -c '{ok:true, data:{agents:.}}'  # stdin, not --argjson (DIVE-222)
@@ -1888,7 +1939,8 @@ cmd_heartbeat_ls() {
           # before it by awk position (FRESH is $4), so a new column in the
           # middle or a two-word cell shifts them (DIVE-9507 it1 broke
           # team_import_heartbeat_fresh_unit.sh exactly that way).
-          ((.taskBudgetMin|tostring)+"m"+(if .maxTaskMin == null then "(auto)" else "" end))
+          # DIVE-9543: the cell is the backstop, the limit a working task meets.
+          ((.backstopMin|tostring)+"m"+(if .maxTaskMin == null then "(auto)" else "" end))
         ] | @tsv)
       end' | column -t -s $'\t'
   fi
@@ -5035,6 +5087,16 @@ _hb_reclaim_to_verifier() {
 _hb_reclaim() {
   local name="$1" everyMin="$2" maxTaskMin="${3:-}"
   local budget; _hb_task_budget_into budget "$everyMin" "$maxTaskMin"
+  # DIVE-9543: rule (c)'s two clocks (see _HB_BACKSTOP_DEFAULT_MIN). The stall
+  # window is the default budget whatever maxTaskMin says; an unset backstop is
+  # never shorter than that window, so a slow-waking seat is not cut off sooner
+  # than before.
+  local stall_budget; _hb_task_budget_into stall_budget "$everyMin" ""
+  local backstop; _hb_task_backstop_into backstop "$maxTaskMin"
+  if ! [[ "$maxTaskMin" =~ ^[0-9]+$ ]] || (( 10#${maxTaskMin:-0} == 0 )); then
+    (( backstop < stall_budget )) && backstop=$stall_budget
+  fi
+  local backstop_h="${backstop}m"; (( backstop % 60 == 0 )) && backstop_h="$((backstop / 60))h"
   local proc_start; proc_start=$(_hb_claude_started "$name" 2>/dev/null || true)
   local reclaimed=0 escalated=0 id started_epoch age_min awaiting_verifier delivered_live merge_elsewhere verdict_recorded
   # DIVE-4328 iteration 3 — ONE QUERY, NOT TWO. The un-park needs the seat's
@@ -5313,7 +5375,35 @@ ${_q_sql}" 2>/dev/null || true)
     # requeue to a clean slate. A task that keeps overrunning even after a fresh
     # requeue is genuinely stuck → on the _HB_REAP_ESCALATE_AFTER'th reap, block
     # it + escalate (pings owner & paired human) so a person decides its fate.
-    if (( age_min >= budget )); then
+    #
+    # DIVE-9543 — REAP A STALLED TASK, NOT A LONG ONE. The cap above used to be
+    # pure age: 91 of the fleet's November reaps (90 at the 45m cap) cut work
+    # that rule (b) could not call idle, i.e. a seat that may still have been
+    # working, and a customer's long tasks were cut mid-work. Now a row past the
+    # stall window is reaped only when the seat has written NO session output
+    # for that window; a row still producing output runs to the backstop. A seat
+    # whose output cannot be read keeps the old age rule, so "could not tell"
+    # never buys more time than before. Everything below (quota hold, /goal
+    # clear, reap counter, escalation latch) is unchanged; only the trigger and
+    # the words moved.
+    local _ckind="" _cquiet="" _cwhy="" _climit=""
+    if (( age_min >= backstop )); then
+      _ckind=backstop; _climit=$backstop
+      _cwhy="hit the ${backstop_h} backstop (${age_min}m in_progress)"
+    elif (( age_min >= stall_budget )); then
+      if _hb_session_quiet_min_into _cquiet "$name"; then
+        if (( _cquiet >= stall_budget )); then
+          _ckind=stalled; _climit=$stall_budget
+          _cwhy="stalled ${_cquiet}m (no session output for the ${stall_budget}m window, ${age_min}m in_progress)"
+        else
+          _hb_log "[$name] $(_hb_ident "$id") ${age_min}m in_progress but still producing output (last ${_cquiet}m ago) — NOT reaped; stall window ${stall_budget}m, backstop ${backstop_h} (DIVE-9543)"
+        fi
+      elif (( age_min >= budget )); then
+        _ckind=unmeasured; _climit=$budget
+        _cwhy="overran ${budget}m budget (session output unreadable, so the age rule holds)"
+      fi
+    fi
+    if [[ -n "$_ckind" ]]; then
       # DIVE-4171 — A WALLED SEAT MUST NEVER MANUFACTURE A HUMAN GATE. DIVE-4104
       # parked rule (b) only, on the stated ground that "a walled seat that also
       # overran its 45m budget is still a real overrun". Measured on codex
@@ -5345,7 +5435,7 @@ ${_q_sql}" 2>/dev/null || true)
       # walled it.
       local _cpark
       if _cpark=$(_hb_quota_parked "$name" "$everyMin"); then
-        _hb_log "[$name] $(_hb_ident "$id") is ${age_min}m past the ${budget}m budget but the supervisor classifies this seat (or a peer on its auth profile) quota-exhausted — claim HELD, NOT reaped and NOT escalated (~${_cpark}m of park left, DIVE-4171)"
+        _hb_log "[$name] $(_hb_ident "$id") would be reaped (${_cwhy}) but the supervisor classifies this seat (or a peer on its auth profile) quota-exhausted — claim HELD, NOT reaped and NOT escalated (~${_cpark}m of park left, DIVE-4171)"
         continue
       fi
       _hb_send_line "$name" "/goal clear" || true
@@ -5388,7 +5478,7 @@ ${_q_sql}" 2>/dev/null || true)
         prev_started=$(db "SELECT COALESCE(started_at,'') FROM tasks WHERE id=${id};" 2>/dev/null) || prev_started=""
         applied_pause=$(db "UPDATE tasks SET status='blocked', started_at=NULL, updated_at=datetime('now'),
               reap_escalated_at=datetime('now'), reap_escalated_n=${reap_n},
-              result='auto-paused by heartbeat: overran the ${budget}m in_progress budget ${reap_n}x even after a clean requeue — needs a human to requeue or close. NEVER auto-cancelled.'
+              result='auto-paused by heartbeat: reaped ${reap_n}x even after a clean requeue (last: ${_cwhy}) — needs a human to requeue or close. NEVER auto-cancelled.'
             WHERE id=${id} AND status='in_progress' AND reap_escalated_at IS NULL;
             SELECT changes();" 2>/dev/null || echo 0)
         [[ "$applied_pause" =~ ^[0-9]+$ ]] || applied_pause=0
@@ -5401,7 +5491,7 @@ ${_q_sql}" 2>/dev/null || true)
           # Subshell-wrap: cmd_task_escalate may fail->exit on an edge case; a bare
           # call would kill the whole tick. It bumps priority + pings owner & human.
           ( cmd_task_escalate "$id" --from=heartbeat ) >/dev/null 2>&1 || true
-          _hb_log "[$name] $(_hb_ident "$id") overran ${budget}m ${reap_n}x — blocked + escalated (NEVER cancelled; cleared started_at=${prev_started:-<empty>} so a requeue gets a full ${budget}m window)"
+          _hb_log "[$name] $(_hb_ident "$id") ${_cwhy}, reap ${reap_n}x — blocked + escalated (NEVER cancelled; cleared started_at=${prev_started:-<empty>} so a requeue gets a full ${_climit}m window)"
           escalated=$((escalated + 1)); continue
         fi
         # Latch already spent for this owner (or the row moved under us). A
@@ -5409,11 +5499,11 @@ ${_q_sql}" 2>/dev/null || true)
         # still needs doing and leaving it in_progress would strand it — but it
         # does not re-page anyone. The escalation's record (priority, escalated_at,
         # the result text) is already on the row for whoever looks.
-        _hb_log "[$name] $(_hb_ident "$id") overran ${budget}m ${reap_n}x — ALREADY auto-paused once (reap_escalated_at set); requeued to todo with NO second escalation (DIVE-4111)"
-        _hb_reclaim_to_todo "$name" "$id" "overran ${budget}m budget (reap #${reap_n}) — repeat offender, already escalated once; requeued from a clean slate, NOT cancelled"
+        _hb_log "[$name] $(_hb_ident "$id") ${_cwhy}, reap ${reap_n}x — ALREADY auto-paused once (reap_escalated_at set); requeued to todo with NO second escalation (DIVE-4111)"
+        _hb_reclaim_to_todo "$name" "$id" "${_cwhy} (reap #${reap_n}) — repeat offender, already escalated once; requeued from a clean slate, NOT cancelled"
         reclaimed=$((reclaimed + 1)); continue
       fi
-      _hb_reclaim_to_todo "$name" "$id" "overran ${budget}m budget (reap #${reap_n}) — requeued from a clean slate, NOT cancelled"
+      _hb_reclaim_to_todo "$name" "$id" "${_cwhy} (reap #${reap_n}), requeued from a clean slate, NOT cancelled"
       reclaimed=$((reclaimed + 1)); continue
     fi
     # DIVE-9316 — THE BRIDGE SAYS THIS SEAT'S WORK WAS CUT OFF. A codex
@@ -6170,7 +6260,8 @@ _hb_carryover_clause() { # <agent> <task_id> <ident>
   [[ "${attempt:-}" =~ ^[0-9]+$ ]] || attempt=1
   # (2) the one reclaim reason that forbids a resume. Matched on the prefix
   # `_hb_reclaim` writes for rule (c); see the hard-cap arm.
-  case "$why" in "overran "*) return 1 ;; esac
+  # DIVE-9543 added "stalled " and "hit the " (the new rule (c) reasons).
+  case "$why" in "overran "*|"stalled "*|"hit the "*) return 1 ;; esac
   wb=$(_hb_row_workspace_intact "$id" with-path) || return 1
   branch="${wb%%|*}"; wpath="${wb#*|}"
   [[ -n "$branch" && -n "$wpath" && "$wpath" != "$wb" ]] || return 1

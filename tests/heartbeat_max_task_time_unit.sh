@@ -49,6 +49,7 @@ source "$SRC/lib/pace.sh"
 _pace_open_meter(){ printf '{"agents":[{"account":"acct-dev","sevenDayPct":0,"sevenDayResetsAt":99999999999}]}'; }
 _PACE_USAGE_CMD=_pace_open_meter
 _merge_landed_probe(){ printf 'OPEN\x1fOPEN\n'; }
+_HB_SEAT_HOME_ROOT="$TMP/no-seat-homes"   # DIVE-9543: no transcript -> the age rule these arms grade
 # Mutant hook: tests/mutants/DIVE-9507.sh sets MUTANT=<n> and this applies it
 # AFTER the real source, so every arm runs against the mutated function.
 if [[ -n "${MUTANT:-}" ]]; then
@@ -219,8 +220,8 @@ TBL=$(JSON_MODE=0 cmd_heartbeat_ls 2>/dev/null)
 HDR=$(awk 'NR==1{print $4" "$NF}' <<<"$TBL")
 DR=$(awk '$1=="dev"{print $4" "$NF}' <<<"$TBL")
 OR=$(awk '$1=="ops"{print $4" "$NF}' <<<"$TBL")
-[[ "$HDR" == "FRESH MAX-TASK" && "$DR" == "no 240m" && "$OR" == "no 90m(auto)" ]] \
-  && ok_t "L2 ls table: FRESH stays \$4, MAX-TASK is the last one-token column (240m / 90m(auto))" \
+[[ "$HDR" == "FRESH MAX-TASK" && "$DR" == "no 240m" && "$OR" == "no 480m(auto)" ]] \
+  && ok_t "L2 ls table: FRESH stays \$4, MAX-TASK is the last one-token column (240m / 480m(auto): the backstop, DIVE-9543)" \
   || bad_t "L2 ls table columns moved" "hdr=$HDR dev=$DR ops=$OR tbl=$TBL"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
