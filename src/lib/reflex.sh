@@ -511,7 +511,7 @@ _REFLEX_JQ_DEFS='
 def rx_norm: (. // "") | ascii_downcase | gsub("^\\s+|\\s+$"; "");
 def rx_reap_class:
   (. // "") as $w
-  | if ($w|startswith("overran")) then "budget"
+  | if ($w|startswith("overran") or startswith("stalled ") or startswith("hit the ")) then "budget"
     elif ($w|startswith("idle")) then "idle"
     elif ($w|startswith("halted")) then "halted"
     elif ($w|test("session gone|orphan|restart")) then "orphan"
