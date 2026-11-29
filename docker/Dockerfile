@@ -36,7 +36,23 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # DIVE-8088: Acquire::Retries re-tries a dropped connection or a 5xx in place. A
 # mirror 404 is not retried by apt; CI re-runs the whole build on that
 # (scripts/net-retry.sh), and this layer's fresh `apt-get update` is what clears it.
-RUN apt-get -o Acquire::Retries=5 update -qq \
+#
+# DIVE-9560: APT_MIRROR, CI only. Retries cannot clear an outage of Ubuntu's own
+# archive (2026-11-29: archive.ubuntu.com and security.ubuntu.com timed out on
+# every IP for runs in a row while azure.archive.ubuntu.com, the mirror GitHub's
+# runners use for their own apt, answered in 0.3s). install-smoke passes
+# --build-arg APT_MIRROR=http://azure.archive.ubuntu.com/ubuntu, which points both
+# hosts at it for this layer AND for install.sh's apt below (sources.list stays
+# rewritten in that image). EMPTY BY DEFAULT: docker-image.yml's publish and a
+# customer's `docker build` skip the rewrite and get the same files as before.
+ARG APT_MIRROR=
+RUN if [ -n "$APT_MIRROR" ]; then \
+      sed -i -e "s|http://archive.ubuntu.com/ubuntu|$APT_MIRROR|g" \
+             -e "s|http://security.ubuntu.com/ubuntu|$APT_MIRROR|g" /etc/apt/sources.list \
+   && echo "apt mirror (DIVE-9560): $APT_MIRROR" \
+   && grep -E '^deb ' /etc/apt/sources.list; \
+    fi \
+ && apt-get -o Acquire::Retries=5 update -qq \
  && apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends \
       systemd systemd-sysv \
       sudo ca-certificates curl \

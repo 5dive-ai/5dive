@@ -28,8 +28,21 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # DIVE-8088: Acquire::Retries re-tries a dropped connection in place (the package
 # install below is a ~8-minute layer, too long to redo for one reset). A mirror 404
 # is re-run from the top by scripts/net-retry.sh in the workflow, with a fresh update.
+# DIVE-9560: APT_MIRROR (CI only, empty by default) points archive.ubuntu.com and
+# security.ubuntu.com at one mirror, so an outage of Ubuntu's own archive does not
+# turn the smoke red. 22.04 lists them in sources.list, 24.04 in ubuntu.sources.
+ARG APT_MIRROR=
 RUN set -eu; \
     codename=$(. /etc/os-release && echo "$VERSION_CODENAME"); \
+    if [ -n "$APT_MIRROR" ]; then \
+      for f in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do \
+        [ -f "$f" ] || continue; \
+        sed -i -e "s|http://archive.ubuntu.com/ubuntu|$APT_MIRROR|g" \
+               -e "s|http://security.ubuntu.com/ubuntu|$APT_MIRROR|g" "$f"; \
+      done; \
+      echo "apt mirror (DIVE-9560): $APT_MIRROR"; \
+      grep -hE '^(deb |URIs:)' /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true; \
+    fi; \
     apt-get -o Acquire::Retries=5 update -qq; \
     apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends ca-certificates curl >/dev/null; \
     curl -fsSL --retry 3 \

@@ -49,6 +49,8 @@ on:
 jobs:
   shellcheck:
     runs-on: ubuntu-latest
+    # DIVE-9560: a hung apt otherwise sits for GitHub's 6h default with no readable log.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install shellcheck
@@ -179,6 +181,8 @@ jobs:
   docker-install:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    # DIVE-9560: a hung apt otherwise sits for GitHub's 6h default with no readable log.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Build image (runs install.sh against fresh ubuntu:22.04)
@@ -193,9 +197,24 @@ jobs:
           # `"/5dive": not found` at image build — before the two version
           # assertions below could run at all.
           ./build.sh
+          # DIVE-9560: apt fetches from the Azure Ubuntu mirror GitHub's runners use, so an
+          # outage of archive.ubuntu.com (six reds on main, never the diff) does not fail this.
+          # CI only: docker-image.yml publishes without it.
           # DIVE-8088: net-retry runs it again only when it failed on a download (a mirror 404,
           # a dropped connection, a 429); any other failure fails at once, as before.
-          scripts/net-retry.sh docker build -f docker/Dockerfile -t 5dive-smoke .
+          scripts/net-retry.sh docker build -f docker/Dockerfile --build-arg APT_MIRROR=http://azure.archive.ubuntu.com/ubuntu -t 5dive-smoke .
+      - name: The CI build fetched from the Azure mirror, not Ubuntu's archive (DIVE-9560)
+        run: |
+          # The control for the build-arg above: if the base image's sources ever change
+          # shape, the rewrite turns into a silent no-op and the outage reds come back.
+          src=$(docker run --rm --entrypoint /bin/cat 5dive-smoke /etc/apt/sources.list)
+          echo "$src" | grep -E '^deb ' || true
+          if ! grep -qF 'http://azure.archive.ubuntu.com/ubuntu' <<<"$src"; then
+            echo "ERROR: APT_MIRROR was passed but sources.list does not name the Azure mirror"; exit 1
+          fi
+          if grep -qE '^deb .*http://(archive|security)\.ubuntu\.com/' <<<"$src"; then
+            echo "ERROR: sources.list still points at archive/security.ubuntu.com"; exit 1
+          fi
       - name: Verify CLI is on PATH and reports the expected version
         run: |
           docker run --rm --entrypoint /usr/local/bin/5dive 5dive-smoke --version
@@ -320,14 +339,19 @@ jobs:
   # duplication buys the decoupling above, which is the point.
   install-contract:
     runs-on: ubuntu-latest
+    # DIVE-9560: a hung apt otherwise sits for GitHub's 6h default with no readable log.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Build image (runs install.sh against fresh ubuntu:22.04)
         run: |
           ./build.sh
+          # DIVE-9560: apt fetches from the Azure Ubuntu mirror GitHub's runners use, so an
+          # outage of archive.ubuntu.com (six reds on main, never the diff) does not fail this.
+          # CI only: docker-image.yml publishes without it.
           # DIVE-8088: net-retry runs it again only when it failed on a download (a mirror 404,
           # a dropped connection, a 429); any other failure fails at once, as before.
-          scripts/net-retry.sh docker build -f docker/Dockerfile -t 5dive-contract .
+          scripts/net-retry.sh docker build -f docker/Dockerfile --build-arg APT_MIRROR=http://azure.archive.ubuntu.com/ubuntu -t 5dive-contract .
       # Everything docker-install asserts is that the bundle lays down and
       # reports a version. Nothing there ever installed a published plugin,
       # resolved a team template, or asked a verb for its usage — so v0.28.0
