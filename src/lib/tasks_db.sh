@@ -534,6 +534,15 @@ CREATE TABLE IF NOT EXISTS tasks (
   -- Declared HERE as well as in _TASKS_ADDITIVE_COLUMNS.
   tell_me_by  TEXT,
   told_at     TEXT,
+  -- DIVE-9565: Auto model per agent. The model the heartbeat switched the seat
+  -- to for this row ('sonnet', 'opus', ...), the one plain line saying why
+  -- ('simple copy fix', 'came back once', 'escalated: ...'), and when the seat
+  -- escalated it (`task escalate`, once per row). NULL on every row a Manual
+  -- seat ran, which is the truth. Declared HERE as well as in
+  -- _TASKS_ADDITIVE_COLUMNS.
+  model_pick  TEXT,
+  model_why   TEXT,
+  model_escalated_at TEXT,
   parent_id   INTEGER REFERENCES tasks(id) ON DELETE CASCADE,
   created_at  TEXT NOT NULL DEFAULT (datetime('now')),
   started_at  TEXT,
@@ -2243,6 +2252,8 @@ _TASKS_ADDITIVE_COLUMNS=(
   # DIVE-5852: who asked to be woken on close, and when they were. See the
   # CREATE TABLE comment. NULL on every existing row, which is the truth.
   'tell_me_by TEXT' 'told_at TEXT'
+  # DIVE-9565: the per-row Auto model pick. See the CREATE TABLE comment.
+  'model_pick TEXT' 'model_why TEXT' 'model_escalated_at TEXT'
 )
 
 # DIVE-3098 - TERMINAL FOR THE VERIFIER, as ONE SQL boolean expression.

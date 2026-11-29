@@ -200,6 +200,10 @@ Agents:
                                                      # Written into the channel .env; default / an empty url
                                                      # removes the line. profile alone works before a bot is
                                                      # connected: it waits there for the bot's first boot.
+  5dive agent config <name> set model_mode=auto|manual
+                                                     # claude only. auto = each task runs on Sonnet when it is
+                                                     # simple and on the agent's set model when it is hard; the
+                                                     # task shows which and why. Default manual. No restart.
   5dive agent pair <name> [--code=<code> | --user-id=<id> [--chat-id=<id>]]
                                                      # telegram/discord pairing. --code accepts the bot reply or
                                                      # bare pairing code. --user-id seeds access.json directly
