@@ -751,10 +751,13 @@ _tool_tailscale_up() {
   kf=$(umask 077; mktemp "$TOOL_TAILSCALE_KEY_DIR/key.XXXXXX") || fail "$E_GENERIC" "could not stage the auth key"
   printf '%s' "$key" > "$kf"
   key=""; vals=()
+  # `|| rc=$?`, never a bare `rc=$?` after: under the CLI's `set -e` a failed
+  # command substitution in an assignment ends the run on that line, so a wrong
+  # key read as "bug in the CLI" and left its key file behind (DIVE-9528).
+  rc=0
   err=$(timeout 120 "$TOOL_TAILSCALE_BIN" up --reset --auth-key="file:$kf" \
     --shields-up --accept-dns=false --accept-routes=false \
-    --hostname="$(_tool_tailscale_hostname)" --timeout=90s </dev/null 2>&1 >/dev/null)
-  rc=$?
+    --hostname="$(_tool_tailscale_hostname)" --timeout=90s </dev/null 2>&1 >/dev/null) || rc=$?
   rm -f "$kf"
   if (( rc != 0 )); then
     # Tailscale's own words, minus anything key-shaped, so a bad key reads as one.
