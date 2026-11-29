@@ -952,7 +952,8 @@ class Handler(BaseHTTPRequestHandler):
         delivery = self.headers.get("X-GitHub-Delivery") or self.headers.get("X-5dive-Delivery") or self.headers.get("Idempotency-Key") or ""
         event = self.headers.get("X-GitHub-Event") or self.headers.get("X-5dive-Event") or ""
         authz = self.headers.get("Authorization") or ""
-        bearer = authz[7:].strip() if authz[:7].lower() == "bearer " else ""
+        # DIVE-9570: a token only when no signature came (shelld's rule too).
+        bearer = authz[7:].strip() if authz[:7].lower() == "bearer " and not signature else ""
         fd, payload = tempfile.mkstemp(prefix="5dive-hook-", suffix=".json")
         try:
             os.fchmod(fd, 0o600)
