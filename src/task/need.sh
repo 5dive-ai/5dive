@@ -2535,7 +2535,23 @@ cmd_task_need() {
     # the set, not instead of it: a legitimate filer/lead/coordinator misreading their
     # own name in the list is the DIVE-2106 failure, and dropping the enumeration to
     # make room for the route would re-create it.
-    (( w_ok )) || policy_refuse "$E_AUTH_REQUIRED" gate-withdraw-not-authorized DIVE-1401 "$ident" "only ${w_who}, their lead (${w_lead:-none}), the org coordinator (${w_coord:-none}) or a human can withdraw this gate. If that is not you, do NOT hunt for a way in — $(_gate_answer_route "$ident" "$w_type"), which needs none of the above and unblocks the row (a cancel is then accepted too). Withdrawing only retires a question that is MOOT; answering is what a still-live one wants."
+    # DIVE-9535: ...but `task answer` is NOT open to every refused caller. On a
+    # human-only type (approval|secret|manual|access) an AGENT seat with no
+    # lead-clear standing is refused by cmd_task_answer (answer.sh, the
+    # "do not hold lead-clear standing" fail), so pointing it there closed the
+    # same loop DIVE-3340 opened, one layer down: withdraw -> "answer it
+    # yourself" -> answer -> "a human: tap the button". Measured on a customer
+    # box 2026-11-29 (box report 1652). That caller gets where the person can
+    # answer, and who CAN withdraw if the ask is already settled. A command typed
+    # through a chat bot also runs as the bot's agent seat, so the dead route is
+    # dead for that human too. A decision gate is open to any agent's answer, and
+    # a non-agent caller is not judged by that refusal, so both keep the route.
+    local w_route
+    w_route="$(_gate_answer_route "$ident" "$w_type"), which needs none of the above and unblocks the row (a cancel is then accepted too). Withdrawing only retires a question that is MOOT; answering is what a still-live one wants."
+    if [[ -n "$w_name" ]] && ! _gate_agent_may_answer "$id" "$w_type" "$w_name"; then
+      w_route="you cannot answer it either: this '${w_type}' gate needs a person, so $(_gate_human_reach_hint "$id"). If the ask is already settled, tell the filer (${w_filer:-unrecorded}) or their lead (${w_lead:-none}) to withdraw it."
+    fi
+    (( w_ok )) || policy_refuse "$E_AUTH_REQUIRED" gate-withdraw-not-authorized DIVE-1401 "$ident" "only ${w_who}, their lead (${w_lead:-none}), the org coordinator (${w_coord:-none}) or a human can withdraw this gate. If that is not you, do NOT hunt for a way in — ${w_route}"
     # Clear every gate field and unblock back to todo when no dependency edge
     # still holds it. The withdrawn gate is archived to gate_history first, in
     # the same transaction (DIVE-2119).

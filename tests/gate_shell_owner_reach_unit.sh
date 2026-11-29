@@ -135,9 +135,15 @@ out=$( (cmd_task_answer DIVE-1 --value=handled --from=fixture) 2>&1)
 rm -f "$FIVEDIVE_CONNECTORD_ENV"
 
 touch "$CONNECTORS_DIR/telegram-main.env"
+# DIVE-9535: the Telegram wording now names the chat holding the card, so the
+# arm needs a live card (with none it says "dashboard", graded in
+# tests/gate_refusal_names_the_chat_unit.sh).
+db "INSERT INTO gate_cards (task_id, ident, chat_id, message_id, via, state)
+    SELECT id, ident, '111', '42', 'main', 'live' FROM tasks WHERE ident='DIVE-1';"
 out=$( (cmd_task_answer DIVE-1 --value=handled --from=fixture) 2>&1)
-[[ "$out" == *Telegram* && "$out" != *"login shell"* ]] \
+[[ "$out" == *"main's Telegram chat"* && "$out" != *"login shell"* ]] \
   && ok_t "R4 a box with Telegram keeps the Telegram wording" || bad_t "R4 telegram wording" "out=$out"
+db "DELETE FROM gate_cards WHERE ident='DIVE-1';"
 rm -f "$CONNECTORS_DIR/telegram-main.env"
 
 # The trial's own case: the owner, in root's login shell, answers without --human.

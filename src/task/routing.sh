@@ -1482,6 +1482,24 @@ _gate_withdraw_actor() {
 # tier-2 gate's own alert carries the per-gate human nonce that only the CLI mints
 # (DIVE-916) — the buttons are the answer surface a human actually has.
 #   $1 = ident (DIVE-N)   $2 = need_type
+# DIVE-9535: may agent <name> answer this gate at all? The withdraw refusal asks
+# before it offers _gate_answer_route, because that route is a dead end for an agent
+# on a human-only type. Mirrors cmd_task_answer's gate: a decision (any non-human-only
+# type) is open to an agent; approval|manual|access only to the routed reviewer below
+# tier 2 (at tier 2 the floor escalates even their answer); secret never.
+#   $1 = task id   $2 = need_type   $3 = agent name
+_gate_agent_may_answer() {
+  local _ma_id="$1" _ma_type="$2" _ma_name="$3" _ma_row _ma_rev _ma_tier
+  case "$_ma_type" in
+    secret) return 1 ;;
+    approval|manual|access) ;;
+    *) return 0 ;;
+  esac
+  _ma_row=$(db "SELECT COALESCE(routed_reviewer,'')||x'1f'||COALESCE(tier,'') FROM tasks WHERE id=${_ma_id};" 2>/dev/null) || _ma_row=""
+  IFS=$'\x1f' read -r _ma_rev _ma_tier <<<"$_ma_row"
+  [[ -n "$_ma_rev" && "$_ma_rev" == "$_ma_name" && "$_ma_tier" != "2" ]]
+}
+
 _gate_answer_route() {
   local _ar_ident="$1" _ar_type="$2"
   case "$_ar_type" in
