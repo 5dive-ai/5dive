@@ -142,7 +142,7 @@ Run your team from ChatGPT, Claude, Grok Bot, Meta Muse or any other assistant.
 npx -y @5dive/mcp   # add as a local MCP server in Claude Desktop, Claude Code or Cursor
 ```
 
-Cloud assistants (ChatGPT, Claude, Grok Bot, Meta Muse and others) need a public HTTPS link to your server, with a token in the link instead of a one-tap sign-in: [set it up with 5dive-mcp](https://github.com/5dive-ai/5dive-mcp#remote-mode-5dive-mcp-serve-chatgpt-openai-dots). We have tested ChatGPT; the others connect the same way. Want one sign-in instead? [Link your server to 5dive.ai](https://5dive.ai/self-host?utm_source=github&utm_medium=owned&utm_campaign=5dive-readme).
+Cloud assistants (ChatGPT, Claude, Grok Bot, Meta Muse and others) need a public HTTPS link to your server, with a token in the link instead of a one-tap sign-in: [set it up with 5dive-mcp](https://github.com/5dive-ai/5dive-mcp#cloud-assistants-5dive-mcp-serve). We have tested ChatGPT; the others connect the same way. Want one sign-in instead? [Link your server to 5dive.ai](https://5dive.ai/self-host?utm_source=github&utm_medium=owned&utm_campaign=5dive-readme).
 
 ## Loops
 
