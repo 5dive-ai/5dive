@@ -329,6 +329,7 @@ Agents:
   5dive agent proactive <name> [off|little|more] [--json]  # may it message its owner first? off (default) / a little
                                                      # (1 a day) / more (3 a day); claim|reaction are its run's verbs (DIVE-8718)
                                                      # only the owner raises it; offer yes|not-now answers a level-up (DIVE-8838)
+  5dive agent history <name> [--to=<n>] [--json]  # every change to its setup, newest first; --to puts it back (memory and work untouched)
   5dive agent switch <name> --to=claude|codex|grok [--account=<account|default>] [--no-handoff] [--handoff-wait=<s>]
                                                      # move an agent between Claude Code, Codex and Grok IN PLACE: same name,
                                                      # unix user, bot, tasks and grants; memory + instructions converted,
@@ -1008,6 +1009,12 @@ _agent_verb_dispatch() {
           # the dashboard's agent list draws. get is read-only.
           [[ "${1:-}" == "get" ]] || { AUDIT_CMD="agent avatar"; AUDIT_ARGS=("$@"); }
           cmd_agent_avatar "$@" ;;
+        history)
+          # DIVE-9564: "Changes to {name}" — every change to an agent's setup is
+          # kept as a version; --to=<n> puts it back. The list is a read (it may
+          # keep one new version first); a rollback is audited.
+          [[ " $* " == *" --to="* ]] && { AUDIT_CMD="agent history"; AUDIT_ARGS=("$@"); }
+          cmd_agent_history "$@" ;;
         install)
           AUDIT_CMD="agent install"; AUDIT_ARGS=("$@")
           cmd_install "$@" ;;   # no registry mutation; auditable install recipe
