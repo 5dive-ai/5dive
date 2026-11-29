@@ -1976,8 +1976,8 @@ fi
 # hire`), left the public core for hosted@5dive-plugins. A box 5dive built holds
 # provisioning.env and a box token, so it gets that plugin in the SAME run that
 # removed the built-in: no partner client's hire goes missing for a night. A box
-# whose `partner` already answers skips, so a failed add is retried next run. A
-# self-hosted box (no provisioning.env) is never touched, unless (DIVE-9330) it
+# where the plugin is already installed skips, so a failed add is retried next
+# run. A self-hosted box (no provisioning.env) is never touched, unless (DIVE-9330) it
 # holds a box token and a premium team bought from 5dive: `team update` lives in
 # that plugin now, so the team keeps updating. Only a built box gets the
 # push-notify stage. Best-effort: it never blocks an install or an upgrade.
@@ -1988,10 +1988,21 @@ _hosted_plugin_ensure() {
   grep -q '^CONNECTORD_TOKEN=.' "$tok" 2>/dev/null || return 0
   if [[ -f "$prov" ]]; then built=1
   elif ! compgen -G "$STATE_DIR/premium-teams/*.json" >/dev/null; then return 0; fi
-  if ! "$BIN_DIR/5dive" partner --help >/dev/null 2>&1; then
+  # DIVE-9546: "installed" is what `plugin add` records, never `partner --help`.
+  # The generic leaf help (DIVE-9485) answers `partner --help` with core's usage
+  # line and rc 0 on a box WITHOUT the plugin, so after one failed add that guard
+  # skipped every later run. An install the owner disabled stays disabled.
+  if [[ ! -e "$STATE_DIR/plugins/enabled/hosted@5dive-plugins" ]] \
+     && ! jq -e '.["hosted@5dive-plugins"]' "$STATE_DIR/plugins/installed.json" >/dev/null 2>&1; then
     say "Installing the hosted plugin (this box was built by 5dive)"
+    # DIVE-9546: `plugin add` reads the box's own clone of the registry, and the
+    # nightly refresh only touches a marketplace an installed plugin came from.
+    # A box with nothing else from 5dive-plugins keeps a clone from before
+    # hosted existed, and the add fails "no plugin 'hosted'". Refresh it first;
+    # a box with no registry yet fails this and the add registers it fresh.
+    "$BIN_DIR/5dive" plugin marketplace upgrade 5dive-plugins >/dev/null 2>&1 || true
     "$BIN_DIR/5dive" plugin add hosted@5dive-plugins --yes 2>&1 | tail -3 \
-      || echo "warn: hosted plugin not installed — '5dive partner hire' and 'team update' are down until the next upgrade retries" >&2
+      || echo "warn: hosted plugin not installed — '5dive partner hire', first jobs and 'team update' are down until the next upgrade retries ('5dive doctor' names it)" >&2
   fi
   (( built )) && _hosted_push_notify_stage
   return 0
@@ -2350,6 +2361,10 @@ echo
 echo "5dive installed successfully."
 echo
 
+# DIVE-9324: a box 5dive is building gets the hosted plugin now, not at its
+# first nightly upgrade. DIVE-9546: before the health check, which grades it.
+_hosted_plugin_ensure
+
 # Show health state immediately so a fresh user knows whether anything is
 # missing before they try to create an agent.
 # Fail-soft: doctor itself always exits 0, but `|| true` guards against
@@ -2375,10 +2390,6 @@ fi
 # DIVE-5372: same pre-warm as the --upgrade path — the secrets.<domain> route
 # and its certificate exist before the first secret gate needs a link.
 offline_update || 5dive secret _prewarm >/dev/null 2>&1 || true
-
-# DIVE-9324: a box 5dive is building gets the hosted plugin now, not at its
-# first nightly upgrade.
-_hosted_plugin_ensure
 
 echo
 # DIVE-7333: one step, the wizard. It installs the agent's CLI, signs it in and
