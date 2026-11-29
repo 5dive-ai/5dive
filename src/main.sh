@@ -326,6 +326,7 @@ Agents:
   5dive agent recover <agent> [--to=<account|default>]  # restart a stuck seat, or move it to another login; the admin (lead) seat may run it without sudo.
                                                      # An account for ANOTHER harness (Claude, ChatGPT, Grok) is refused
                                                      # unless --switch-harness, which runs 'agent switch' below
+  5dive agent activity <name> [--days=1..7] [--json]       # what it did, day by day, and what each day used
   5dive agent proactive <name> [off|little|more] [--json]  # may it message its owner first? off (default) / a little
                                                      # (1 a day) / more (3 a day); claim|reaction are its run's verbs (DIVE-8718)
                                                      # only the owner raises it; offer yes|not-now answers a level-up (DIVE-8838)
@@ -1013,6 +1014,9 @@ _agent_verb_dispatch() {
           cmd_install "$@" ;;   # no registry mutation; auditable install recipe
         # DIVE-8718: Normal / High / Very high (off|little|more) — a capped check-in loop that may
         # message the owner first. Status is read-only (the app's sheet polls it).
+        activity)
+          # DIVE-9563: the app's "What {name} did" — read-only, no audit.
+          cmd_agent_activity "$@" ;;
         proactive)
           case "${2:-}" in ""|status|--json|-h|--help|help) ;; *) AUDIT_CMD="agent proactive"; AUDIT_ARGS=("${1:-}" "${2:-}") ;; esac
           cmd_agent_proactive "$@" ;;

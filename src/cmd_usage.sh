@@ -804,7 +804,16 @@ for name, meta in agents.items():
             pass
     for _m in models.values():
         _m.pop("_modelTs", None)
+    # DIVE-9563: the same turns, by the box's own calendar day (the process TZ;
+    # `agent activity` sets it to the box zone), for the app's "What {name} did".
+    # Per-turn seats only: a Codex seat's cumulative snapshots carry no turns.
+    days = {}
+    for _t in turns:
+        _d = days.setdefault(time.strftime("%Y-%m-%d", time.localtime(_t[0])),
+                             {"total": 0, "quota": 0, "turns": 0})
+        _d["total"] += _t[2]; _d["quota"] += _t[3]; _d["turns"] += 1
     agent_rows.append({
+        "days": days,
         "name": name, "account": meta.get("authProfile"),
         "models": models, "total": total, "quota": quota,
         # DIVE-5504: Codex's input split three ways, priced at OpenAI's own
