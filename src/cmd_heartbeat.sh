@@ -8927,6 +8927,31 @@ _hb_stall_sweep() {
   # undeliverable gate stays loud in doctor's channels/gate-owner-delivery.
   # (The batch's re-ask arm needs no mirror: a re-ask moves need_asked_at, and
   # the 72h+30m clause below already keeps that gate out.)
+  #
+  # DIVE-9547: the canary reads the SAME reminder setting the batch does.
+  # `off` (FIVEDIVE_GATE_RENAG=0 in root's cron, the documented full-silence
+  # lever) stops _hb_gate_renag_sweep at its first line, so no stamp renews and
+  # every stale gate re-enters the set: the canary paged "batch looks dead"
+  # every 6h for a batch the owner switched off (9 pages on teal-fox in 2 days).
+  # Off on purpose is not dead, so the canary stands down and says so. No second
+  # switch: it reads the one the batch reads, so the two cannot drift.
+  # `daily` re-tries an undeliverable gate only at the daily slot, and the
+  # batch's 24h back-off is strict, so a slot that lands a few seconds before
+  # the stamp turns 24h skips it to the NEXT slot: a live stamp can be up to 48h
+  # old. The window below widens to 48h+30m in daily mode for that reason; a
+  # dead batch still stops re-stamping and trips once it passes that.
+  local _GATE_REM_MODE="" _GATE_REM_HOUR="" _GATE_REM_SRC="" _canary_backoff_h=24
+  if declare -F gate_reminders_resolve >/dev/null 2>&1; then
+    gate_reminders_resolve
+  elif [[ "${FIVEDIVE_GATE_RENAG:-1}" == "0" ]]; then
+    _GATE_REM_MODE=off _GATE_REM_SRC="env: FIVEDIVE_GATE_RENAG=0"
+  fi
+  if [[ "$_GATE_REM_MODE" == off ]]; then
+    db "DELETE FROM task_prefs WHERE key='pinger_canary_alerted_at';"
+    _hb_log "[pinger-canary] skipped: gate reminders off (${_GATE_REM_SRC})"
+    return 0
+  fi
+  [[ "$_GATE_REM_MODE" == daily ]] && _canary_backoff_h=48
   local eligible; eligible=$(db "SELECT COUNT(*) FROM tasks
                WHERE need_type IS NOT NULL AND need_answered_at IS NULL
                  AND (tier IS NULL OR tier=2 OR (tier=1 AND recommend IS NULL)
@@ -8935,7 +8960,7 @@ _hb_stall_sweep() {
                  AND (gate_pinged_at IS NULL OR gate_pinged_at <= datetime('now','-7 days'))
                  AND NOT ${_GATE_OFFBOX_HELD_SQL:-0}
                  AND (gate_renag_failed_at IS NULL
-                      OR gate_renag_failed_at <= datetime('now','-24 hours','-30 minutes'))
+                      OR gate_renag_failed_at <= datetime('now','-${_canary_backoff_h} hours','-30 minutes'))
                  AND status NOT IN ('done','cancelled');" 2>/dev/null || echo 0)
   [[ "$eligible" =~ ^[0-9]+$ ]] || eligible=0
   if (( eligible == 0 )); then

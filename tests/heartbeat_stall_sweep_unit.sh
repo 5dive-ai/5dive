@@ -713,6 +713,69 @@ grep -q $'^ops\t.*pinger-liveness canary tripped' "$SEND_LOG" \
   || bad_t "C9 canary blind to a dead batch on a tier-1 approval" "$(cat "$SEND_LOG")"
 db "DELETE FROM agents_org WHERE name IN ('main','dev');"
 
+# --- C10-C13 (DIVE-9547, teal-fox report sig 83d39885e4ee): reminders switched OFF
+#     with the documented lever (FIVEDIVE_GATE_RENAG=0) stop the batch on purpose,
+#     so no back-off stamp renews and the gate re-enters the eligible set. The
+#     canary paged "batch looks dead" every 6h for it (9 pages in 2 days).
+#     Seed: an undeliverable gate whose 24h back-off stamp stopped renewing 3 days
+#     ago, nothing pinged in 2 days, and a STALE throttle stamp so the arm also
+#     proves the canary clears it rather than merely being throttled.
+canary_off_seed() {
+  reset_all
+  local g; g=$(addt --assignee=dev -- "undeliverable gate, reminders switched off")
+  db "UPDATE tasks SET status='blocked', need_type='manual', tier=2,
+         need_asked_at=datetime('now','-10 days'), gate_pinged_at=datetime('now','-8 days'),
+         gate_renag_failed_at=datetime('now','-3 days'), gate_renag_failed_via='filer'
+       WHERE id=${g};"
+  db "INSERT INTO task_prefs (key,value) VALUES ('pinger_canary_alerted_at', datetime('now','-7 hours'))
+      ON CONFLICT(key) DO UPDATE SET value=excluded.value;"
+  : >"$SEND_LOG"; : >"$DIGEST_SPOOL"
+}
+CANARY_ERR="$TMP/canary.err"
+
+# C10: switch set -> no page, throttle stamp cleared, one skip line naming the lever.
+canary_off_seed
+( FIVEDIVE_GATE_RENAG=0; _hb_stall_sweep ) >/dev/null 2>"$CANARY_ERR"
+! grep -q 'pinger-liveness canary tripped' "$SEND_LOG" \
+  && ok_t "C10 FIVEDIVE_GATE_RENAG=0 + a stale eligible gate -> canary does not page" \
+  || bad_t "C10 canary paged 'batch looks dead' while reminders are off on purpose" "$(cat "$SEND_LOG")"
+[[ -z "$(db "SELECT value FROM task_prefs WHERE key='pinger_canary_alerted_at';")" ]] \
+  && ok_t "C10 ...and pinger_canary_alerted_at is cleared" \
+  || bad_t "C10 throttle stamp left in place" "$(db "SELECT value FROM task_prefs WHERE key='pinger_canary_alerted_at';")"
+grep -q '\[pinger-canary\] skipped: gate reminders off (env: FIVEDIVE_GATE_RENAG=0)' "$CANARY_ERR" \
+  && ! grep -q '\[pinger-canary\] TRIPPED' "$CANARY_ERR" \
+  && ok_t "C10 ...and the skip is logged with its source" \
+  || bad_t "C10 skip line missing" "$(grep pinger-canary "$CANARY_ERR")"
+
+# C11: NEGATIVE CONTROL — the identical seed with the switch UNSET still trips: a
+#      real dead batch on a box that never turned reminders off still pages.
+canary_off_seed
+( unset FIVEDIVE_GATE_RENAG; _hb_stall_sweep ) >/dev/null 2>"$CANARY_ERR"
+grep -q $'^ops\t.*pinger-liveness canary tripped' "$SEND_LOG" \
+  && grep -q '\[pinger-canary\] TRIPPED' "$CANARY_ERR" \
+  && ok_t "C11 NEGATIVE CONTROL: same seed, switch unset -> canary still trips" \
+  || bad_t "C11 canary blind to a dead batch with reminders on" "$(cat "$SEND_LOG")"
+
+# C12/C13: `daily` mode. The batch re-tries an undeliverable gate only at the daily
+#      slot under a strict 24h back-off, so a slot a few seconds early skips it to
+#      the next slot and a live stamp reaches ~48h. 30h old must not trip; 50h old
+#      (a missed second slot) must.
+BOX_JSON="$(_box_config_path)"; cp "$BOX_JSON" "$TMP/box.json.orig"
+jq '.gate_reminders="daily@9"' "$TMP/box.json.orig" >"$BOX_JSON"
+canary_off_seed
+db "UPDATE tasks SET gate_renag_failed_at=datetime('now','-30 hours') WHERE need_type='manual';"
+( unset FIVEDIVE_GATE_RENAG; _hb_stall_sweep ) >/dev/null 2>"$CANARY_ERR"
+! grep -q 'pinger-liveness canary tripped' "$SEND_LOG" \
+  && ok_t "C12 daily mode: a 30h-old miss stamp (one slot skipped by the strict 24h back-off) -> no trip" \
+  || bad_t "C12 canary false-tripped in daily mode on a live batch's 30h-old stamp" "$(cat "$SEND_LOG")"
+canary_off_seed
+db "UPDATE tasks SET gate_renag_failed_at=datetime('now','-50 hours') WHERE need_type='manual';"
+( unset FIVEDIVE_GATE_RENAG; _hb_stall_sweep ) >/dev/null 2>"$CANARY_ERR"
+grep -q $'^ops\t.*pinger-liveness canary tripped' "$SEND_LOG" \
+  && ok_t "C13 NEGATIVE CONTROL: daily mode, 50h-old un-renewed stamp -> canary still trips" \
+  || bad_t "C13 canary blind to a dead batch in daily mode" "$(cat "$SEND_LOG")"
+cp "$TMP/box.json.orig" "$BOX_JSON"
+
 
 # =============================================================================
 # (d) DIVE-2122 — the alarm must MEASURE idleness, not infer it from a proxy
