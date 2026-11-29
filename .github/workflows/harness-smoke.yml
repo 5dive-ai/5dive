@@ -117,9 +117,10 @@ jobs:
           OS: ${{ matrix.os }}
         run: |
           mkdir -p /tmp/ctx
+          # DIVE-9560: apt from the Azure Ubuntu mirror GitHub's runners use (outage-proof).
           # DIVE-8088: net-retry runs it again only when it failed on a download (a mirror 404,
           # a dropped connection, a 429); any other failure fails at once, as before.
-          scripts/net-retry.sh docker build -f docker/harness-smoke.Dockerfile --build-arg "UBUNTU=$OS" -t "hs:$OS" /tmp/ctx
+          scripts/net-retry.sh docker build -f docker/harness-smoke.Dockerfile --build-arg "UBUNTU=$OS" --build-arg APT_MIRROR=http://azure.archive.ubuntu.com/ubuntu -t "hs:$OS" /tmp/ctx
           docker save "hs:$OS" | gzip -1 > "/tmp/hs-$OS.tar.gz"
           ls -lh "/tmp/hs-$OS.tar.gz"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
