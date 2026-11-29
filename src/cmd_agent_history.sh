@@ -29,12 +29,15 @@
 # 0700. The newest AGENT_HISTORY_KEEP versions are kept; older ones are pruned.
 #
 # ROLLBACK keeps the current setup as a version first, puts every setup path
-# back exactly as version <n> had it (a path <n> did not have is removed), then
+# that differs back exactly as version <n> had it (a path <n> did not have is
+# removed; node_modules/.git inside a skills dir are left in place), then
 # records the result as a new version ("rolled back to n") — so a rollback is
 # itself undoable — and checks the restored bytes hash to version <n>'s hash.
 # A running agent is restarted so it reads the restored setup.
 
 AGENT_HISTORY_KEEP="${AGENT_HISTORY_KEEP:-100}"
+# Never kept, so a rollback never removes them (a skill's deps and git repo).
+_AH_EXCL=(--exclude=node_modules --exclude=.git)
 
 _ah_store()  { printf '%s/agent-history/%s' "${STATE_DIR:-/var/lib/5dive}" "$1"; }
 _ah_home()   { printf '%s/agent-%s' "${AGENT_HOME_ROOT:-/home}" "$1"; }
@@ -75,12 +78,16 @@ _ah_stage() {
     mkdir -p "$dest/$(dirname "$rel")"
     if [[ -d "$home/$rel" && ! -L "$home/$rel" ]]; then
       mkdir -p "$dest/$rel"
-      ( cd "$home/$rel" && tar --exclude=node_modules --exclude=.git -cf - . ) \
+      ( cd "$home/$rel" && tar "${_AH_EXCL[@]}" -cf - . ) \
         | ( cd "$dest/$rel" && tar -xpf - ) || return 1
     else
       cp -a "$home/$rel" "$dest/$rel" || return 1
     fi
   done < <(_ah_paths "$home")
+  # A dir left empty by the excludes (a skill that is only node_modules now) or
+  # by nothing at all is not setup: drop it, so a restore that leaves excluded
+  # entries in place still hashes equal to the version it restored.
+  find "$dest" -mindepth 1 -depth -type d -empty -delete 2>/dev/null
   return 0
 }
 
@@ -146,7 +153,7 @@ _ah_changed_parts() {
 # _ah_snap <name> [<rollbackOf>] — keep a version if the setup changed.
 # Prints the version number now newest. Caller holds the agent's lock.
 _ah_snap() {
-  local name="$1" rb="${2:-}" store tmp h n prev changed now
+  local name="$1" rb="${2:-}" store tmp h n changed now
   store=$(_ah_store "$name")
   mkdir -p "$store"; chmod 700 "${store%/*}" "$store" 2>/dev/null || true
   tmp=$(mktemp -d "$store/.stage.XXXXXX") || return 1
@@ -200,16 +207,52 @@ _ah_list_json() {
       neverTouched:["memory","work files","chat history","channel tokens"]}'
 }
 
-_ah_restore() {   # _ah_restore <name> <n> — put setup back to version n
-  local name="$1" n="$2" home store part rel src
+# The hash of one live or kept path, with the stage's excludes: equal hashes
+# mean the path already is what version <n> kept, so restore leaves it alone.
+_ah_path_hash() {
+  [[ -e "$1" || -L "$1" ]] || { printf 'absent'; return 0; }
+  ( cd "$(dirname "$1")" && tar "${_AH_EXCL[@]}" --sort=name --mtime=@0 \
+      --owner=0 --group=0 --numeric-owner -cf - "$(basename "$1")" 2>/dev/null ) \
+    | sha256sum | cut -c1-64
+}
+
+# Empty a live dir of everything the stage keeps, leaving node_modules and .git
+# (never kept, so never ours to remove) exactly where they are.
+_ah_clean_kept() {
+  local d="$1"
+  find "$d" -mindepth 1 \( -name node_modules -o -name .git \) -prune \
+    -o ! -type d -exec rm -f {} + || return 1
+  find "$d" -mindepth 1 -depth -type d -empty \
+    ! -name node_modules ! -name .git \
+    ! -path '*/node_modules/*' ! -path '*/.git/*' -delete || return 1
+}
+
+# _ah_restore <name> <n> — put setup back to version n. Only paths whose bytes
+# differ from version n are touched. A setup dir (skills) is restored in place:
+# its kept files are cleared and version n's extracted over it, so a skill's
+# node_modules/.git — skipped when versions are kept — survive the rollback.
+_ah_restore() {
+  local name="$1" n="$2" home store part rel src live
   home=$(_ah_home "$name"); store=$(_ah_store "$name")
   src="$store/$n/files"
   while read -r part rel; do
     [[ "$rel" =~ ^\.(claude|codex)/[A-Za-z0-9._/-]+$ && "$rel" != *..* ]] || return 1
-    rm -rf "${home:?}/$rel"
+    live="${home:?}/$rel"
+    [[ "$(_ah_path_hash "$live")" == "$(_ah_path_hash "$src/$rel")" ]] && continue
+    if [[ -d "$live" && ! -L "$live" ]] \
+       && { [[ -d "$src/$rel" && ! -L "$src/$rel" ]] || [[ ! -e "$src/$rel" && ! -L "$src/$rel" ]]; }; then
+      _ah_clean_kept "$live" || return 1
+      if [[ -d "$src/$rel" ]]; then
+        ( cd "$src/$rel" && tar -cf - . ) | ( cd "$live" && tar -xpf - ) || return 1
+      else
+        rmdir "$live" 2>/dev/null || true   # stays only if it holds node_modules/.git
+      fi
+      continue
+    fi
+    rm -rf "$live"
     if [[ -e "$src/$rel" || -L "$src/$rel" ]]; then
-      mkdir -p "$home/$(dirname "$rel")"
-      cp -a "$src/$rel" "$home/$rel" || return 1
+      mkdir -p "$(dirname "$live")"
+      cp -a "$src/$rel" "$live" || return 1
     fi
   done < <(_ah_all_paths "$name")
   return 0

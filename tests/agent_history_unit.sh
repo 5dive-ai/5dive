@@ -93,7 +93,8 @@ t "restart is the agent's unit"        "1"              "$(grep -c 'restart --no
 staged="$TMP/now"; mkdir -p "$staged"; _ah_stage ann "$staged"
 t "diff with version 2 is empty"       ""               "$(diff -r --no-dereference "$staged" "$STATE_DIR/agent-history/ann/2/files" 2>&1)"
 t "instructions back"                  "You write the March and April invoices." "$(cat "$H/.claude/CLAUDE.md")"
-t "later skill removed"                "no"             "$( [[ -e "$H/.claude/skills/refunds" ]] && echo yes || echo no)"
+t "later skill removed"                "no"             "$( [[ -e "$H/.claude/skills/refunds/SKILL.md" ]] && echo yes || echo no)"
+t "its node_modules left (never kept)" "yes"            "$( [[ -e "$H/.claude/skills/refunds/node_modules/x/i.js" ]] && echo yes || echo no)"
 t "later channel list removed"         "no"             "$( [[ -e "$H/.claude/channels/telegram/access.json" ]] && echo yes || echo no)"
 t "channel token left alone"           "yes"            "$( [[ -e "$H/.claude/channels/telegram/.env" ]] && echo yes || echo no)"
 t "memory and work bytes unchanged"    "$mem_before"    "$(mem_sum)"
@@ -113,6 +114,37 @@ out=$(hist ann --to=7 --json)
 t "same version: no change"            "false"          "$(jq '.data.changed' <<<"$out")"
 t "same version: no new version"       "9"              "$(jq '.data.version' <<<"$out")"
 
+# 6b. a skill's node_modules and .git survive every rollback: they were never
+# kept, so a rollback has no business removing them (quinn, DIVE-9564 it1)
+mkdir -p "$H/.claude/skills/tool/node_modules/dep" "$H/.claude/skills/tool/.git/refs/tags"
+printf 'Use the tool.\n' >"$H/.claude/skills/tool/SKILL.md"
+printf 'module.exports=1\n' >"$H/.claude/skills/tool/node_modules/dep/index.js"
+printf 'ref: refs/heads/main\n' >"$H/.claude/skills/tool/.git/HEAD"
+excl_sum() { (cd "$H/.claude/skills/tool" && find node_modules .git | sort; cat node_modules/dep/index.js .git/HEAD) | sha256sum; }
+excl_before=$(excl_sum)
+v_tool=$(jq '.data.current' <<<"$(hist ann --json)")
+printf 'Only the inbox, and politely.\n' >"$H/.claude/CLAUDE.md"
+hist ann --snap >/dev/null
+out=$(hist ann --to="$v_tool" --json)
+t "instructions-only rollback matches"  "true"           "$(jq '.data.matches' <<<"$out")"
+t "instructions-only: node_modules kept" "yes"           "$( [[ -f "$H/.claude/skills/tool/node_modules/dep/index.js" ]] && echo yes || echo no)"
+t "instructions-only: .git kept"       "$excl_before"   "$(excl_sum)"
+printf 'Use the tool twice.\n' >"$H/.claude/skills/tool/SKILL.md"
+mkdir -p "$H/.claude/skills/extra"; printf 'Extra.\n' >"$H/.claude/skills/extra/SKILL.md"
+hist ann --snap >/dev/null
+out=$(hist ann --to="$v_tool" --json)
+t "skills rollback matches"            "true"           "$(jq '.data.matches' <<<"$out")"
+t "skills rollback: SKILL.md back"     "Use the tool."  "$(cat "$H/.claude/skills/tool/SKILL.md")"
+t "skills rollback: added skill gone"  "no"             "$( [[ -e "$H/.claude/skills/extra" ]] && echo yes || echo no)"
+t "skills rollback: node_modules kept" "yes"            "$( [[ -f "$H/.claude/skills/tool/node_modules/dep/index.js" ]] && echo yes || echo no)"
+t "skills rollback: .git kept"         "$excl_before"   "$(excl_sum)"
+rm -rf "$staged"; mkdir -p "$staged"; _ah_stage ann "$staged"
+t "skills rollback: diff empty"        ""               "$(diff -r --no-dereference "$staged" "$STATE_DIR/agent-history/ann/$v_tool/files" 2>&1)"
+touch -d @1 "$H/.claude/skills/tool/SKILL.md"
+printf 'Inbox only.\n' >"$H/.claude/CLAUDE.md"; hist ann --snap >/dev/null
+hist ann --to="$v_tool" --json >/dev/null
+t "unchanged paths are not rewritten"  "1"              "$(stat -c %Y "$H/.claude/skills/tool/SKILL.md")"
+
 # 7. bad input is refused, nothing written
 t "--to not a number refused"          "$E_USAGE"       "$(rc_of ann --to=abc)"
 t "--to=0 refused"                     "$E_USAGE"       "$(rc_of ann --to=0)"
@@ -131,9 +163,10 @@ t "no restart call"                    "0"              "$(grep -c 'restart' "$S
 ( JSON_MODE=0; cmd_agent_history --snap --all ) >/dev/null 2>&1
 t "tick snapshots bob too"             "yes"            "$( [[ -f "$STATE_DIR/agent-history/bob/1/meta.json" ]] && echo yes || echo no)"
 AGENT_HISTORY_KEEP=3
+v_pre=$(jq '.data.current' <<<"$(hist ann --json)")
 for i in 1 2 3; do printf 'v%s\n' "$i" >"$H/.claude/CLAUDE.md"; hist ann --snap >/dev/null; done
 t "retention keeps the newest 3"       "3"              "$(jq '.data.versions|length' <<<"$(hist ann --json)")"
-t "oldest pruned, newest kept"         "13"             "$(jq '.data.versions[0].n' <<<"$(hist ann --json)")"
+t "oldest pruned, newest kept"         "$((v_pre + 3))"           "$(jq '.data.versions[0].n' <<<"$(hist ann --json)")"
 AGENT_HISTORY_KEEP=100
 
 # 10. prose read
