@@ -776,6 +776,27 @@ doctor_check_marketplace_clones() {
   doctor_add plugins marketplace-freshness "$sev" "$msg"
 }
 
+# DIVE-9546 — a box 5dive built runs first jobs, `partner hire` and the helper
+# tick from hosted@5dive-plugins. install.sh adds it on every upgrade
+# (_hosted_plugin_ensure), and a failed add is only a warn in an unattended log:
+# exact-swallow went two days with no plugin while the API's first job failed
+# exit 7 every 30 minutes and this report said nothing. Same marker install.sh
+# uses: provisioning.env plus a box token. A self-hosted box is never graded.
+# doctor_check_hosted_plugin [provisioning-env] [connectord-env] [plugins-root]
+doctor_check_hosted_plugin() {
+  local prov="${1:-${FIVEDIVE_PROVISIONING_ENV:-/etc/5dive/provisioning.env}}"
+  local tok="${2:-${FIVEDIVE_CONNECTORD_ENV:-/etc/5dive/connectord.env}}"
+  local root="${3:-$STATE_DIR/plugins}" key=hosted@5dive-plugins
+  [[ -f "$prov" ]] && grep -q '^CONNECTORD_TOKEN=.' "$tok" 2>/dev/null || return 0
+  if [[ -e "$root/enabled/$key" ]]; then
+    doctor_add plugins hosted ok "$key enabled (first jobs, partner hire, helper tick)"
+  elif jq -e --arg k "$key" '.[$k]' "$root/installed.json" >/dev/null 2>&1; then
+    doctor_add plugins hosted warn "$key is installed but disabled on this 5dive-built box, so first jobs and 'partner hire' fail here; fix: sudo 5dive plugin enable $key"
+  else
+    doctor_add plugins hosted error "$key is not installed on this 5dive-built box, so first jobs and 'partner hire' fail here; fix: sudo 5dive plugin marketplace upgrade 5dive-plugins && sudo 5dive plugin add $key --yes"
+  fi
+}
+
 # DIVE-4522 — the seat-registration gap, made visible.
 #
 # `plugin add` enables a plugin for the BOX. A `skill` or `mcp` plugin is only
@@ -2671,6 +2692,8 @@ cmd_doctor() {
     _dt_line=$(devteam_status_line 2>/dev/null) || _dt_line="status unreadable"
     [[ "$_dt_line" == *"loaded from"* || "$_dt_line" == *"not installed"* ]] || _dt_sev=warn
     doctor_add plugins devteam "$_dt_sev" "$_dt_line"
+    # DIVE-9546: a 5dive-built box without its hosted plugin.
+    doctor_check_hosted_plugin
 
     # DIVE-4697: the plugin path that arrives from OUTSIDE the box. Claude Code
     # 2.1.275 syncs the skills and plugins enabled on the claude.ai ACCOUNT into
