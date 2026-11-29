@@ -136,13 +136,13 @@ sudo 5dive team import startup --auth-profile=<account>     # 雇用一支团队
 
 ## 5dive MCP
 
-用 Claude Duet、OpenAI dots、Grok Bot、Meta Muse 或其他助手管理你的团队。
+用 ChatGPT、Claude、Grok Bot、Meta Muse 或其他助手管理你的团队。
 
 ```sh
 npx -y @5dive/mcp   # 在 Claude Desktop、Claude Code 或 Cursor 中添加为本地 MCP 服务器
 ```
 
-云端助手（Claude Duet、OpenAI dots、Grok Bot、Meta Muse 等）需要一个指向你服务器的公网 HTTPS 链接，链接里带令牌，而不是一键登录：[用 5dive-mcp 设置](https://github.com/5dive-ai/5dive-mcp#remote-mode-5dive-mcp-serve-chatgpt-openai-dots)。我们已测试过 OpenAI dot，其他助手的连接方式相同。想要一键登录？[把你的服务器关联到 5dive.ai](https://5dive.ai/self-host?utm_source=github&utm_medium=owned&utm_campaign=5dive-readme)。
+云端助手（ChatGPT、Claude、Grok Bot、Meta Muse 等）需要一个指向你服务器的公网 HTTPS 链接，链接里带令牌，而不是一键登录：[用 5dive-mcp 设置](https://github.com/5dive-ai/5dive-mcp#remote-mode-5dive-mcp-serve-chatgpt-openai-dots)。我们已测试过 ChatGPT，其他助手的连接方式相同。想要一键登录？[把你的服务器关联到 5dive.ai](https://5dive.ai/self-host?utm_source=github&utm_medium=owned&utm_campaign=5dive-readme)。
 
 ## 循环（Loops）
 
