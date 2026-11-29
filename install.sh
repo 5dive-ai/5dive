@@ -1048,6 +1048,24 @@ DISKCRON
     fi
   fi
 
+  # DIVE-9564: "Changes to {name}" — a root minute tick keeps a version of each
+  # agent's setup whenever its files changed, whoever changed them. Written only
+  # when the INSTALLED bundle carries the verb (same rule as the disk cron).
+  if [[ -d /etc/cron.d ]]; then
+    if grep -q 'cmd_agent_history' "$BIN_DIR/5dive" 2>/dev/null; then
+      mkdir -p /var/log/5dive
+      cat > /etc/cron.d/5dive-agent-history <<'HISTCRON'
+# 5dive agent setup history (DIVE-9564) — every minute: keep a version of each
+# agent's setup that changed. Log: /var/log/5dive/agent-history.log
+* * * * * root /usr/local/bin/5dive agent history --snap --all >/dev/null 2>>/var/log/5dive/agent-history.log
+HISTCRON
+      chmod 644 /etc/cron.d/5dive-agent-history
+      ok "/etc/cron.d/5dive-agent-history (agent setup versions)"
+    else
+      rm -f /etc/cron.d/5dive-agent-history
+    fi
+  fi
+
   # DIVE-6853: the heartbeat tick driver. Managed boxes get it from provisioning;
   # an OSS box got none, so an imported team's board rows never started. The verb
   # owns the logic: it leaves any existing driver alone (cron.d, a timer, root's
@@ -1934,6 +1952,7 @@ if [[ "${1:-}" == "--uninstall" ]]; then
   ok "removed CLI binaries"
   rm -f /etc/cron.d/5dive-disk   # DIVE-5190: its target is the binary just removed
   rm -f /etc/cron.d/5dive-heartbeat   # DIVE-6853: same
+  rm -f /etc/cron.d/5dive-agent-history   # DIVE-9564: same
   rm -f /etc/profile.d/5dive-asks.sh   # DIVE-7077: same
   if [[ -d "$LIB_DIR" ]]; then
     rm -rf "$LIB_DIR"
