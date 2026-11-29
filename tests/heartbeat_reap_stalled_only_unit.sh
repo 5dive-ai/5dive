@@ -202,9 +202,10 @@ seed_reg 15
 T=$(mk_running 100); out 60; reclaim 15
 db "UPDATE tasks SET status='in_progress', started_at=datetime('now','-100 minutes') WHERE id=$T;"
 reclaim 15
-[[ "$(status_of "$T")" == blocked ]] && db "SELECT result FROM tasks WHERE id=$T;" | grep -q "last: stalled 60m" \
+R9RES=$(db "SELECT result FROM tasks WHERE id=$T;")
+[[ "$(status_of "$T")" == blocked ]] && grep -q "last: stalled 60m" <<<"$R9RES" \
   && ok_t "R9 a row that stalls twice is blocked + escalated as before, and the result says it stalled" \
-  || bad_t "R9 escalation path moved" "status=$(status_of "$T") result=$(db "SELECT result FROM tasks WHERE id=$T;")"
+  || bad_t "R9 escalation path moved" "status=$(status_of "$T") result=$R9RES"
 
 # --- T: the real tick ------------------------------------------------------------
 seed_reg 15
