@@ -6500,16 +6500,22 @@ _hb_model_switch() { # <name> <task_id> <task_ident>
     alias=$(_task_model_alias "$tier" "$strong")
   fi
   local sf; sf=$(_hb_model_state_file "$name")
+  # A grade wake runs on the MAKER's row: the line on it is the maker's model, so
+  # the grader's own pick is logged and never written over it.
+  local record=1
+  _hb_is_grade_wake "$name" "$task_id" 2>/dev/null && record=0
   if ! _hb_send_line "$name" "/model ${alias}"; then
     local cur; cur=$(cat "$sf" 2>/dev/null) || cur=""
     _hb_log "[$name] ${task_ident} Auto model: '/model ${alias}' did not land (${_HB_SEND_FAIL_REASON:-no reason}) — running on ${cur:-its current model} (DIVE-9565)"
-    db "UPDATE tasks SET model_pick=$(sqlq "${cur:-$strong}"), model_why='could not switch' WHERE id=${task_id};" >/dev/null 2>&1 || true
+    (( record )) && { db "UPDATE tasks SET model_pick=$(sqlq "${cur:-$strong}"), model_why='could not switch' WHERE id=${task_id};" >/dev/null 2>&1 || true; }
     return 0
   fi
   sleep 2
   printf '%s\n' "$alias" >"$sf" 2>/dev/null || true
-  db "UPDATE tasks SET model_pick=$(sqlq "$alias"), model_why=$(sqlq "$why") WHERE id=${task_id};" >/dev/null 2>&1 \
-    || _hb_log "[$name] ${task_ident} Auto model: could not record the pick on the row (DIVE-9565)"
+  if (( record )); then
+    db "UPDATE tasks SET model_pick=$(sqlq "$alias"), model_why=$(sqlq "$why") WHERE id=${task_id};" >/dev/null 2>&1 \
+      || _hb_log "[$name] ${task_ident} Auto model: could not record the pick on the row (DIVE-9565)"
+  fi
   _hb_log "[$name] ${task_ident} Auto model: ${alias} (${tier}) — ${why} (DIVE-9565)"
   if [[ "$alias" != "$strong" && -z "$mesc" ]]; then
     _HB_WAKE_MODEL_NOTE=" This task runs on a faster model; if it turns out hard, run '5dive task escalate ${task_ident} --why=<reason>' and end your turn (escalated is terminal for you: the row re-runs on a stronger model)."

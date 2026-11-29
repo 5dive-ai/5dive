@@ -175,6 +175,17 @@ db "UPDATE tasks SET model_pick='fable', model_why='you pinned it' WHERE id=$P;"
 _hb_wake auto1 false "$P" "$PI" >/dev/null 2>&1
 grep -qx '/model fable' "$INJECTED" && ok_t "pinned row: /model fable" || bad_t "pinned row: /model fable" "$(cat "$INJECTED")"
 
+# 2g. A grade wake runs on the maker's row: the grader still switches, and the
+#     maker's model line on the row is left as it was.
+G=$(mk 'fix typo in the readme' '' auto1); GI=$(ident "$G")
+db "UPDATE tasks SET model_pick='opus', model_why='design work' WHERE id=$G;"
+_hb_is_grade_wake() { return 0; }
+: >"$INJECTED"
+_hb_wake auto1 false "$G" "$GI" >/dev/null 2>&1
+unset -f _hb_is_grade_wake
+grep -q '^/model' "$INJECTED" && ok_t "grade wake: grader switches" || bad_t "grade wake: grader switches" "$(cat "$INJECTED")"
+eq "grade wake: maker's model line kept" "$(col "$G" model_pick)/$(col "$G" model_why)" "opus/design work"
+
 # ---------------------------------------------------------------------------
 # 3. task escalate --why
 # ---------------------------------------------------------------------------
