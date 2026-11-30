@@ -139,10 +139,22 @@ err=$(cat "$TMP/err")
 got=$(printf '%s\n' "${CODEX_PLUGIN_HOOK_CMDS[@]}" | sort); want=$(printf '%s\n' "$FN" "$FC" "bun $MG" | sort)
 [[ "$got" == "$want" ]] && ok_t "H8 CODEX_PLUGIN_HOOK_CMDS is exactly the wired commands" || bad_t "H8" "got=$got want=$want"
 
+# --- H9: a channel plugin the seat runs from outside the store (the web chat) ----
+DB="$TMP/lib/dashboard"; mkdir -p "$DB/.claude-plugin" "$DB/hooks"
+jq -n '{name:"dashboard", fivedive:{codex_hooks:[{event:"Stop",command:"hooks/codex-turn-end.ts",timeout:5}]}}' >"$DB/.claude-plugin/plugin.json"
+touch "$DB/hooks/codex-turn-end.ts"
+codex_plugin_hooks_sync "$CFG" "dashboard=$DB" 2>/dev/null
+[[ $(grep -c "^command = \"bun $DB/hooks/codex-turn-end.ts\"$" "$CFG") == 1 && $(grep -c "5dive-codex-plugin-hook: dashboard Stop" "$CFG") == 1 ]] \
+  && ok_t "H9 a channel plugin dir passed as <plugin>=<dir> is wired too" || bad_t "H9" "$(grep -n dashboard "$CFG")"
+codex_plugin_hooks_sync "$CFG" 2>/dev/null
+! grep -q "codex-turn-end" "$CFG" && ok_t "H9b ...and taken out when the seat stops running that channel" || bad_t "H9b"
+grep -q '_cph_extra+=("dashboard=$_c")' "$START" && ok_t "H9c agent-start passes the dashboard dir on a seat with the web chat" || bad_t "H9c"
+codex_plugin_hooks_sync "$CFG" 2>/dev/null
+
 # --- W ------------------------------------------------------------------------
-call=$(grep -n 'codex_plugin_hooks_sync "$AGENT_CODEX_HOME/config.toml"' "$START" | cut -d: -f1)
+call=$(grep -nF 'codex_plugin_hooks_sync "$AGENT_CODEX_HOME/config.toml" "${_cph_extra[@]}"' "$START" | cut -d: -f1)
 mem=$(grep -n 'codex_ensure_feature "$AGENT_CODEX_HOME/config.toml" memories' "$START" | cut -d: -f1)
-[[ -n "$call" && -n "$mem" && $call -gt $mem && $((call - mem)) -lt 5 ]] \
+[[ -n "$call" && -n "$mem" && $call -gt $mem && $((call - mem)) -lt 12 ]] \
   && ok_t "W1 called on every codex boot, beside the memories feature (not behind a channel)" || bad_t "W1" "call=$call mem=$mem"
 grep -q 'for _h in "${CODEX_PLUGIN_HOOK_CMDS\[@\]}"; do _trust=$(jq -c --arg c "$_h"' "$START" \
   && ok_t "W2 the dispatcher is told to trust exactly these commands" || bad_t "W2"

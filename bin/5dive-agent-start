@@ -352,9 +352,13 @@ codex_adapter_add() {      # codex_adapter_add <channel> <plugin dir>
 # usually serve both harnesses.
 CODEX_PLUGIN_HOOK_MARK="# 5dive-codex-plugin-hook"
 CODEX_PLUGIN_HOOK_CMDS=()
-codex_plugin_hooks_sync() {   # codex_plugin_hooks_sync <config.toml>
+codex_plugin_hooks_sync() {   # codex_plugin_hooks_sync <config.toml> [<plugin>=<dir>...]
   local cfg="$1" store="${FIVEDIVE_PLUGIN_STORE:-/var/lib/5dive/plugins}"
-  local tmp keys key plugin dir mf e hooks h ev rel to cmd
+  local tmp keys key plugin dir mf e hooks h ev rel to cmd extra=""
+  shift
+  # Extra dirs: a channel plugin the seat runs that is not in the box store
+  # (the web chat lives in /usr/local/lib/5dive/dashboard), as <plugin>=<dir>.
+  for e in "$@"; do [[ "$e" == ?*=/?* ]] && extra+="${e%%=*}"$'\t'"${e#*=}"$'\n'; done
   CODEX_PLUGIN_HOOK_CMDS=()
   [[ -f "$cfg" ]] || return 0
   tmp="$cfg.plughooks.$$"
@@ -365,17 +369,17 @@ codex_plugin_hooks_sync() {   # codex_plugin_hooks_sync <config.toml>
   [[ ! -s "$tmp" || -z "$(tail -c1 "$tmp")" ]] || printf '\n' >>"$tmp"
   keys=""
   [[ -r "$store/installed.json" ]] \
-    && keys=$(jq -r 'to_entries[] | select(.value.enabled == true) | .key' "$store/installed.json" 2>/dev/null)
-  while IFS= read -r key; do
+    && keys=$(jq -r 'to_entries[] | select(.value.enabled == true) | "\(.value.plugin // .key)\t\(.key)"' "$store/installed.json" 2>/dev/null)
+  keys+=$'\n'"$extra"
+  while IFS=$'\t' read -r plugin key; do
     [[ -n "$key" ]] || continue
-    dir="$store/enabled/$key"
+    if [[ "$key" == /* ]]; then dir="$key"; else dir="$store/enabled/$key"; fi
     [[ -d "$dir" && "$dir" != *[\"\\]* ]] || continue
     mf=""
     for e in .claude-plugin .5dive-plugin .codex-plugin; do
       [[ -r "$dir/$e/plugin.json" ]] && { mf="$dir/$e/plugin.json"; break; }
     done
     [[ -n "$mf" ]] || continue
-    plugin=$(jq -r --arg k "$key" '.[$k].plugin // $k' "$store/installed.json" 2>/dev/null)
     hooks=$(jq -c '(.fivedive.codex_hooks // []) | if type == "array" then .[] else empty end | select(type == "object")' "$mf" 2>/dev/null)
     while IFS= read -r h; do
       [[ -n "$h" ]] || continue
@@ -885,7 +889,13 @@ TOML
   # `memories = false` stays the user's.
   codex_ensure_feature "$AGENT_CODEX_HOME/config.toml" memories
   # DIVE-9646: every enabled box plugin's own Codex hooks (browser, mod, dashboard…).
-  codex_plugin_hooks_sync "$AGENT_CODEX_HOME/config.toml"
+  _cph_extra=()
+  if [[ ",$CHANNELS," == *",dashboard,"* ]]; then
+    for _c in "${DASHBOARD_PLUGIN_DIR:-}" /usr/local/lib/5dive/dashboard; do
+      [[ -n "$_c" && -f "$_c/server.ts" ]] && { _cph_extra+=("dashboard=$_c"); break; }
+    done
+  fi
+  codex_plugin_hooks_sync "$AGENT_CODEX_HOME/config.toml" "${_cph_extra[@]}"
   (( ${#CODEX_PLUGIN_HOOK_CMDS[@]} )) && codex_ensure_feature "$AGENT_CODEX_HOME/config.toml" hooks
   CODEX_OVERRIDE="export CODEX_HOME=$(printf %q "$AGENT_CODEX_HOME"); "
   if codex_dispatcher_enabled "$CHANNELS"; then
