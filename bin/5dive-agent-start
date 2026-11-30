@@ -895,6 +895,13 @@ TOML
       [[ -n "$_c" && -f "$_c/server.ts" ]] && { _cph_extra+=("dashboard=$_c"); break; }
     done
   fi
+  # The mod tool guard is seated per box (box.json "mod_seat": "on", devteam's
+  # mod_seat.sh) from the store's marketplace clone, not installed as a store
+  # plugin; a Codex seat takes its codex_hooks from that same clone.
+  _mod_dir="${FIVEDIVE_PLUGIN_STORE:-/var/lib/5dive/plugins}/marketplaces/5dive-plugins/plugins/mod"
+  if [[ "$(jq -r '.mod_seat // empty' "${BOX_CONFIG:-/var/lib/5dive/box.json}" 2>/dev/null)" == on && -f "$_mod_dir/hooks/codex-guard.ts" ]]; then
+    _cph_extra+=("mod=$_mod_dir")
+  fi
   codex_plugin_hooks_sync "$AGENT_CODEX_HOME/config.toml" "${_cph_extra[@]}"
   (( ${#CODEX_PLUGIN_HOOK_CMDS[@]} )) && codex_ensure_feature "$AGENT_CODEX_HOME/config.toml" hooks
   CODEX_OVERRIDE="export CODEX_HOME=$(printf %q "$AGENT_CODEX_HOME"); "

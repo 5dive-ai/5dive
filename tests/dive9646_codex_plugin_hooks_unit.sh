@@ -149,12 +149,15 @@ codex_plugin_hooks_sync "$CFG" "dashboard=$DB" 2>/dev/null
 codex_plugin_hooks_sync "$CFG" 2>/dev/null
 ! grep -q "codex-turn-end" "$CFG" && ok_t "H9b ...and taken out when the seat stops running that channel" || bad_t "H9b"
 grep -q '_cph_extra+=("dashboard=$_c")' "$START" && ok_t "H9c agent-start passes the dashboard dir on a seat with the web chat" || bad_t "H9c"
+grep -q '_cph_extra+=("mod=$_mod_dir")' "$START" && grep -q '.mod_seat // empty' "$START" \
+  && ok_t "H9d ...and the mod guard's dir when the box seats mod (box.json mod_seat on)" || bad_t "H9d"
 codex_plugin_hooks_sync "$CFG" 2>/dev/null
 
 # --- W ------------------------------------------------------------------------
 call=$(grep -nF 'codex_plugin_hooks_sync "$AGENT_CODEX_HOME/config.toml" "${_cph_extra[@]}"' "$START" | cut -d: -f1)
 mem=$(grep -n 'codex_ensure_feature "$AGENT_CODEX_HOME/config.toml" memories' "$START" | cut -d: -f1)
-[[ -n "$call" && -n "$mem" && $call -gt $mem && $((call - mem)) -lt 12 ]] \
+ovr=$(grep -n '^  CODEX_OVERRIDE="export CODEX_HOME=' "$START" | cut -d: -f1)
+[[ -n "$call" && -n "$mem" && -n "$ovr" && $call -gt $mem && $call -lt $ovr ]] \
   && ok_t "W1 called on every codex boot, beside the memories feature (not behind a channel)" || bad_t "W1" "call=$call mem=$mem"
 grep -q 'for _h in "${CODEX_PLUGIN_HOOK_CMDS\[@\]}"; do _trust=$(jq -c --arg c "$_h"' "$START" \
   && ok_t "W2 the dispatcher is told to trust exactly these commands" || bad_t "W2"
