@@ -631,6 +631,17 @@ if [[ "$TYPE" == "codex" ]]; then
           || sudo -n grep -q '"auth_mode"[[:space:]]*:[[:space:]]*"chatgpt"' "$SHARED_AUTH" 2>/dev/null; }; then
     RESEED_BAD_LOCAL=1
   fi
+  # DIVE-9633: an OpenAI API key on the account (auth_mode "apikey") is never
+  # refreshed by Codex, so the seat's copy must be the account's, byte for byte.
+  # The mtime test below misses a seat moved onto the key's account whose ChatGPT
+  # copy a refresh stamped later than the key: it stayed on the old login.
+  if [[ -f "$LOCAL_AUTH" ]] && (( ! RESEED_BAD_LOCAL )) \
+     && { grep -q '"auth_mode"[[:space:]]*:[[:space:]]*"apikey"' "$SHARED_AUTH" 2>/dev/null \
+          || sudo -n grep -q '"auth_mode"[[:space:]]*:[[:space:]]*"apikey"' "$SHARED_AUTH" 2>/dev/null; } \
+     && ! { cmp -s "$SHARED_AUTH" "$LOCAL_AUTH" 2>/dev/null \
+            || sudo -n cmp -s "$SHARED_AUTH" "$LOCAL_AUTH" 2>/dev/null; }; then
+    RESEED_BAD_LOCAL=1
+  fi
   if [[ -e "$SHARED_AUTH" ]] && { [[ ! -f "$LOCAL_AUTH" ]] || [[ "$SHARED_AUTH" -nt "$LOCAL_AUTH" ]] || (( RESEED_BAD_LOCAL )); }; then
     TMP="$(mktemp -p "$AGENT_CODEX_HOME" .auth.XXXXXX)"
     # DIVE-1188: standard-isolation agents have NO passwordless sudo, so the old

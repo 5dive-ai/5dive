@@ -368,6 +368,7 @@ Accounts (a named auth profile — group sign-ins so multiple agents share one l
   5dive account set <name> --type=<type> --provider=<id> --api-key=-
                                                        # BYO provider key on an account, no agent needed;
                                                        # key on stdin, --replace to overwrite existing creds
+  5dive account set <name> --type=codex --api-key=-    # an OpenAI API key: Codex agents on it run on the key
   5dive account set-model <name> --model=<slug>        # move an alias-mapping account (e.g. the seeded
                                                        # OpenRouter one) to another model, keeping its key;
                                                        # re-pins its agents, restarts them when idle

@@ -148,6 +148,31 @@ _custom_ai_repin_claude_seats() {
   done <<<"$seats"
 }
 
+# DIVE-9633: _custom_ai_repin_codex_seats <account> <new model>. A codex seat on
+# a codex «Your own AI» account runs the account's model whatever its own
+# config.toml says: 5dive-agent-start renders it there at every start
+# (custom_ai_render_codex), and the restart below does that for running seats.
+# What lags is what is read between starts: a parked seat's config.toml (`agent
+# list` shows it) and a registry `model` field a writer stamped. Both follow
+# here. Never fatal; a seat never started has no config.toml and is skipped.
+_custom_ai_repin_codex_seats() {
+  local acct="$1" want="$2" reg seats agent cur
+  reg=$(registry_read)
+  seats=$(jq -r --arg p "$acct" '.agents | to_entries[] | select(.value.authProfile == $p and .value.type == "codex") | .key' <<<"$reg") || seats=""
+  while IFS= read -r agent; do
+    [[ -n "$agent" ]] || continue
+    cur=$(resolve_agent_model codex "$agent") || cur=""
+    if [[ -n "$cur" && "$cur" != "$want" ]]; then
+      step "Moving agent '$agent' to model ${want} (was ${cur})"
+      ( write_runtime_model codex "$agent" "$want" ) >&2 2>&1 \
+        || warn "agent '$agent' still shows ${cur}; it runs ${want} from its next start"
+    fi
+    if jq -e --arg n "$agent" --arg m "$want" '.agents[$n] | has("model") and .model != $m' <<<"$reg" >/dev/null 2>&1; then
+      registry_read | jq --arg n "$agent" --arg m "$want" '.agents[$n].model = $m' | registry_write
+    fi
+  done <<<"$seats"
+}
+
 # `account add <name> --provider=custom ...` (cmd_account_add hands over here).
 cmd_account_add_custom() {
   local name="" provider="" url="" model="" harness="" key="" replace=0
@@ -197,6 +222,7 @@ cmd_account_add_custom() {
   fi
   custom_ai_save "$name" "$harness" "$url" "$model" "$key"
   _custom_ai_repin_claude_seats "$name" "$model" ${_old_ids[@]+"${_old_ids[@]}"}
+  [[ "$harness" != codex ]] || _custom_ai_repin_codex_seats "$name" "$model"
   # Seats already on the account pick the new address up on restart. An
   # operator park (desiredState=="stopped", written only by `5dive agent stop`)
   # survives the move: `systemctl restart` on a stopped unit STARTS it (DIVE-4399),

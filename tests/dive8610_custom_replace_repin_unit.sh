@@ -21,6 +21,8 @@
 #   R9  a first save (no --replace, account new) moves nothing
 #   R10 a seat that cannot be written is named with the one command that fixes it
 #   M1  mutation: with the re-pin call removed, R1 goes red
+#   C0-C6 (DIVE-9633) a codex account: parked seats and a stamped registry model
+#       follow; running seats restart; M2 mutation: without it C1/C2 go red
 set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib/grading_tree.sh" \
   || printf 'grading tree: UNRESOLVED (tests/lib/grading_tree.sh not reachable; no tree named)\n' >&2
@@ -121,6 +123,34 @@ out=$( (cmd_account_add_custom office --provider=custom --base-url=http://10.0.0
 [[ $rc -eq 0 && ! -s "$TMP/writes" ]] && ok_t "R9 a first save moves no seat" || bad_t "R9 rc=$rc writes=$(cat "$TMP/writes")"
 mkdir -p "$TMP/profiles/office"
 
+# DIVE-9633: a CODEX account. Its seats run the account's model from their next
+# start (5dive-agent-start renders it, dive7568 RENDER); what lags between starts
+# is a parked seat's config.toml (what `agent list` reads) and a registry
+# `model` a writer stamped. Both follow the move.
+seed_codex() {
+  rm -rf "$TMP/home"; mkdir -p "$TMP/home"; : > "$TMP/sysctl"; : > "$TMP/writes"
+  printf 'qwen-a:7b' > "$TMP/home/kai.model"   # running, registry model stamped
+  printf 'qwen-a:7b' > "$TMP/home/liv.model"   # parked
+  printf 'qwen-a:7b' > "$TMP/home/ned.model"   # another account
+  cat > "$REGISTRY" <<'JSON'
+{"agents":{
+ "kai":{"type":"codex","authProfile":"office","model":"qwen-a:7b"},
+ "liv":{"type":"codex","authProfile":"office","desiredState":"stopped"},
+ "mo":{"type":"codex","authProfile":"office"},
+ "ned":{"type":"codex","authProfile":"other","model":"qwen-a:7b"}}}
+JSON
+}
+seed_codex
+out=$( (cmd_account_add_custom office --provider=custom --base-url=https://gpu.example.com/v1 --model=qwen-b:14b --harness=codex --replace </dev/null) 2>&1); rc=$?
+eq_t "C0 --replace on a codex account saves (rc 0)" "0" "$rc"
+eq_t "C1 a parked codex seat shows the new model (agent list reads its config.toml)" "qwen-b:14b" "$(cat "$TMP/home/liv.model")"
+eq_t "C2 a stamped registry model follows the move" "qwen-b:14b" "$(jq -r '.agents.kai.model' "$REGISTRY")"
+eq_t "C3 no model field is invented where there was none" "false" "$(jq -r '.agents.liv | has("model")' "$REGISTRY")"
+grep -qx mo "$TMP/writes" && bad_t "C4 a never-started seat was written" || ok_t "C4 a never-started seat (no config yet) is skipped; its first start renders it"
+eq_t "C5 a codex seat on another account is never touched" "qwen-a:7b|qwen-a:7b" "$(cat "$TMP/home/ned.model")|$(jq -r '.agents.ned.model' "$REGISTRY")"
+eq_t "C6 the running codex seats restart (the start renders the new model), the parked one stays down" \
+  "$(printf 'restart 5dive-agent@%s.service|restart 5dive-agent@%s.service' kai mo)" "$(sort "$TMP/sysctl" | paste -sd'|')"
+
 # M1: the same run on a copy with the re-pin call removed must go red on R1.
 sed '/^  _custom_ai_repin_claude_seats "\$name"/d' src/cmd_account_custom.sh > "$TMP/mutant.sh"
 if grep -q '_custom_ai_repin_claude_seats "\$name"' "$TMP/mutant.sh"; then bad_t "M1 the mutation did not apply"; else
@@ -129,6 +159,15 @@ if grep -q '_custom_ai_repin_claude_seats "\$name"' "$TMP/mutant.sh"; then bad_t
     [[ "$(cat "$TMP/home/ann.model")" == "qwen-a:7b" ]] ) \
     && ok_t "M1 mutation: without the re-pin the seat stays on the old model (R1 would be red)" \
     || bad_t "M1 the mutant still moved the seat — R1 does not test the fix"
+fi
+# M2: without the codex re-pin call, C1 and C2 go red.
+sed '/^  \[\[ "\$harness" != codex \]\] || _custom_ai_repin_codex_seats/d' src/cmd_account_custom.sh > "$TMP/mutant2.sh"
+if grep -q '_custom_ai_repin_codex_seats "\$name"' "$TMP/mutant2.sh"; then bad_t "M2 the mutation did not apply"; else
+  ( source "$TMP/mutant2.sh"; seed_codex
+    cmd_account_add_custom office --provider=custom --base-url=https://gpu.example.com/v1 --model=qwen-b:14b --harness=codex --replace </dev/null >/dev/null 2>&1
+    [[ "$(cat "$TMP/home/liv.model")|$(jq -r '.agents.kai.model' "$REGISTRY")" == "qwen-a:7b|qwen-a:7b" ]] ) \
+    && ok_t "M2 mutation: without the codex re-pin the parked seat and the registry keep the old model (C1/C2 would be red)" \
+    || bad_t "M2 the mutant still moved the codex seats — C1/C2 do not test the fix"
 fi
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
