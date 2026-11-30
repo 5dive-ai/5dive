@@ -209,6 +209,22 @@ run olivia --answer=owner >/dev/null && bad 'owner accepted when the owner is no
   || okk 'an owner the bot no longer answers is not an owner'
 _tg_owner_only_ok() { return 1; }
 
+# --- DIVE-9628: the real check, per runtime ------------------------------------
+# Codex reads the one shared telegram-codex checkout; grok/pi are never offered owner.
+unset -f _tg_owner_only_ok
+# shellcheck source=/dev/null
+source "$ROOT/src/cmd_agent_pairing.sh"
+mkdir -p "$TMP/tgc"
+codex_plugin_dir() { printf '%s\n' "$TMP/tgc"; }
+printf 'export function groupsOpenToMembers(access: { groupsOwnerOnly?: boolean })\n' >"$TMP/tgc/groupjoin.ts"
+_tg_owner_only_ok agent-x codex && okk 'codex: a telegram-codex that ships groupsOwnerOnly offers owner' || bad 'codex with groupjoin.ts not offered'
+: >"$TMP/tgc/groupjoin.ts"
+_tg_owner_only_ok agent-x codex && bad 'codex: an older telegram-codex offered owner' || okk 'codex: an older telegram-codex does not offer owner'
+codex_plugin_dir() { return 1; }
+_tg_owner_only_ok agent-x codex && bad 'codex: offered with no plugin' || okk 'codex: no plugin checkout, not offered'
+_tg_owner_only_ok agent-x grok && bad 'grok offered owner' || okk 'grok: never offered owner'
+_tg_owner_only_ok() { return 1; }
+
 # --- a failure with no message names what failed: read or write -----------
 sudo() { return 1; }
 run olivia >/dev/null; grep -qF "telegram access.json read failed for agent 'olivia'" "$TMP/err" \
