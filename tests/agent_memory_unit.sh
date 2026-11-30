@@ -81,7 +81,7 @@ t "forget by name: a line that only mentions it is kept" "1" "$(grep -c 'keep me
 t "forget by name: unrelated index lines kept" "1 1" \
   "$(grep -c 'feedback_owner_likes_short.md' "$M1/MEMORY.md") $(grep -c 'keep me$' "$M1/index_more.md")"
 t "forget by name: the name never left the box" "none" \
-  "$(mem ann --json | grep -q 'owner-likes-short' && echo leaked || echo none)"
+  "$(grep -q 'owner-likes-short' <<<"$(mem ann --json)" && echo leaked || echo none)"
 
 # 3. refusals: a forged id, a path, an unknown agent
 t "forget: a made-up id matches nothing" "$E_NOT_FOUND" "$(rc_of ann --forget=0123456789abcdef)"
