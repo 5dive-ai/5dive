@@ -1528,6 +1528,10 @@ for name, value in agents.items():
         "a2aSpooled": a2a_spooled(name),
         "model": model,
         "effort": effort,
+        # DIVE-9620: Auto model per agent (DIVE-9565). The same key and default
+        # as the legacy jq path; this shaper is the one production runs, so a
+        # field added only there never reaches the app or a partner.
+        "modelMode": value.get("modelMode") or "manual",
         "liveModel": live_model,
         "liveEffort": live_effort,
         "sudo": sudo,
