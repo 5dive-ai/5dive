@@ -9910,9 +9910,13 @@ _hb_codex_ended_turn_text() { # <rollout> — text, or \001headless / \001busy /
       end' 2>/dev/null
 }
 _hb_seat_ended_turn_text() { # <agent>
-  local name="$1" tx out now mt n=0 _sz
+  local name="$1" tx out now mt n=0 _sz list
   now=$(date +%s)
+  # Capture the list first: the loop returns early, and a process
+  # substitution on a corpus function would be cut mid-write (EPIPE guard).
+  list=$(_hb_seat_transcripts "$name")
   while IFS=' ' read -r mt _sz tx; do
+    [[ -n "$tx" ]] || continue
     n=$((n + 1)); (( n <= 5 )) || return 1
     [[ -r "$tx" ]] || continue
     mt=${mt%%.*}; [[ "$mt" =~ ^[0-9]+$ ]] || continue
@@ -9945,7 +9949,7 @@ _hb_seat_ended_turn_text() { # <agent>
       $'\001'*|'') return 1 ;;
     esac
     printf '%s' "$out"; return 0
-  done < <(_hb_seat_transcripts "$name")
+  done <<<"$list"
   return 1
 }
 
