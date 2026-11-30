@@ -396,6 +396,172 @@ plugin_seat_doc_installed() { # <name> <type> <plugin>
 }
 
 # ---------------------------------------------------------------------------
+# DIVE-9631 — a non-claude seat gets the plugin's SKILLS too, not only its prose
+# ---------------------------------------------------------------------------
+# Codex, opencode, pi and antigravity all load skills from ~/.agents/skills/<n>/
+# SKILL.md (SKILLS_INSTALL_DIR, measured per harness in header.sh). Until this
+# row the walker handed those seats the AGENTS.md section and nothing else, so a
+# plugin that ships a skill and no AGENTS.md section — phone's use-phone — gave a
+# Codex seat NOTHING, and browser's connect-site/use-browser reached it only as
+# prose that is always in context instead of skills it can pick up by name.
+#
+# The skill dir is copied whole (scripts and references ride with SKILL.md) and
+# carries a one-line marker naming the plugin that put it there. The marker is
+# what makes removal exact and what keeps an owner's own skill of the same name
+# untouched: a dir without OUR marker is never overwritten and never deleted.
+PLUGIN_SEAT_SKILL_MARK=".5dive-plugin"
+
+# _plugin_seat_skills_root <name> <type> -> the seat's skills dir; non-zero for a
+# claude seat (the plugin system owns its skills) or a type the map does not name.
+# The path comes from skills_install_dir (DIVE-2609: the one reader of the map's
+# values). Only membership is tested here, because the resolver is total: an
+# unmapped type would get its .claude/skills fallback, and copying a plugin's
+# skills into a dir no harness of that type reads would be a write for nothing.
+_plugin_seat_skills_root() {
+  local type="${2:-}" rel
+  [[ -n "$type" && "$type" != claude ]] || return 1
+  declare -p SKILLS_INSTALL_DIR >/dev/null 2>&1 || return 1
+  [[ -v "SKILLS_INSTALL_DIR[$type]" ]] || return 1
+  rel=$(skills_install_dir "$type")
+  [[ -n "$rel" ]] || return 1
+  printf '%s/%s\n' "$(_plugin_seat_home "${1:-}")" "$rel"
+}
+
+# plugin_seat_skill_names <plugin-dir> -> one skill name per line: every
+# skills/<n>/ that holds a SKILL.md, the same rule the Claude plugin loader uses.
+plugin_seat_skill_names() {
+  local d
+  for d in "${1:-}"/skills/*/; do
+    [[ -f "${d}SKILL.md" ]] || continue
+    d="${d%/}"; printf '%s\n' "${d##*/}"
+  done
+}
+
+# _plugin_seat_skills_prune <root> <plugin> <names> — an upgrade that drops or
+# renames a skill must not leave the old copy loadable on the seat. Removes only
+# dirs whose marker names THIS plugin and whose name the new version no longer
+# ships; an owner's unmarked skill is never touched.
+_plugin_seat_skills_prune() {
+  local m n
+  for m in "${1:-}"/*/"$PLUGIN_SEAT_SKILL_MARK"; do
+    [[ -f "$m" && "$(cat "$m" 2>/dev/null)" == "${2:-}" ]] || continue
+    n="${m%/*}"; n="${n##*/}"
+    grep -qxF -- "$n" <<<"${3:-}" && continue
+    rm -rf "${m%/*}"
+  done
+}
+
+# plugin_seat_skills_install <name> <type> <plugin> <plugin-dir>
+#   0 = every skill the plugin ships is on the seat
+#   1 = nothing to give (no skills shipped, or the harness has no skills dir)
+#   2 = at least one skill could not be written
+# An owner's own skill of the same name is kept and reported, never replaced.
+plugin_seat_skills_install() {
+  local name="${1:-}" type="${2:-}" plugin="${3:-}" dir="${4:-}" root s dst tmp
+  local user="agent-${1:-}" home rel p bad=0
+  root=$(_plugin_seat_skills_root "$name" "$type") || return 1
+  local names
+  names=$(plugin_seat_skill_names "$dir")
+  _plugin_seat_skills_prune "$root" "$plugin" "$names"
+  [[ -n "$names" ]] || return 1
+  local -a skills=()
+  mapfile -t skills <<<"$names"
+  # Each missing component is created owned by the seat: a root-owned
+  # ~/.agents would lock the agent out of installing its own skills later.
+  home=$(_plugin_seat_home "$name"); rel="${root#"$home"/}"; p="$home"
+  local -a parts=()
+  IFS=/ read -r -a parts <<<"$rel"
+  for s in "${parts[@]}"; do
+    p="$p/$s"
+    [[ -d "$p" ]] && continue
+    mkdir -p "$p" || return 2
+    chown "$user":"$user" "$p" 2>/dev/null || true
+  done
+  for s in "${skills[@]}"; do
+    dst="$root/$s"
+    if [[ -e "$dst" && "$(cat "$dst/$PLUGIN_SEAT_SKILL_MARK" 2>/dev/null)" != "$plugin" ]]; then
+      echo "  $name ($type): kept the seat's own '$s' skill ($plugin ships one by that name)" >&2
+      continue
+    fi
+    tmp="$root/.$s.5dive-new"; rm -rf "$tmp"
+    if cp -RL "$dir/skills/$s" "$tmp" 2>/dev/null \
+       && printf '%s\n' "$plugin" > "$tmp/$PLUGIN_SEAT_SKILL_MARK" \
+       && rm -rf "$dst" && mv "$tmp" "$dst"; then
+      chown -R "$user":"$user" "$dst" 2>/dev/null || true
+    else
+      rm -rf "$tmp"; bad=1
+    fi
+  done
+  (( bad == 0 )) || return 2
+}
+
+# plugin_seat_skills_remove <name> <type> <plugin> — removes exactly the skill
+# dirs whose marker names this plugin. Walks the SEAT, not the plugin dir: at
+# `plugin remove` the plugin's own files may already be gone. 0 when it removed
+# at least one, 1 when there was nothing of this plugin's to remove.
+plugin_seat_skills_remove() {
+  local root m n=0
+  root=$(_plugin_seat_skills_root "${1:-}" "${2:-}") || return 1
+  for m in "$root"/*/"$PLUGIN_SEAT_SKILL_MARK"; do
+    [[ -f "$m" && "$(cat "$m" 2>/dev/null)" == "${3:-}" ]] || continue
+    rm -rf "${m%/*}" && n=$((n+1))
+  done
+  (( n > 0 ))
+}
+
+# plugin_seat_skills_installed <name> <type> <plugin> <plugin-dir> -> 0 when every
+# skill the plugin ships is present on the seat (ours, or the owner's own of the
+# same name — either way the harness has a skill by that name to load).
+plugin_seat_skills_installed() {
+  local root s names
+  root=$(_plugin_seat_skills_root "${1:-}" "${2:-}") || return 1
+  names=$(plugin_seat_skill_names "${4:-}")
+  while IFS= read -r s; do
+    [[ -n "$s" ]] || continue
+    [[ -f "$root/$s/SKILL.md" ]] || return 1
+  done <<<"$names"
+}
+
+# _plugin_seat_has_skills <type> <plugin-dir> -> 0 when this harness can be given
+# skills and the plugin ships at least one.
+_plugin_seat_has_skills() {
+  _plugin_seat_skills_root x "${1:-}" >/dev/null || return 1
+  [[ -n "$(plugin_seat_skill_names "${2:-}")" ]]
+}
+
+# _plugin_seat_give_other <name> <type> <plugin> <plugin-dir>
+# Everything a non-claude seat can be given, with one report line per part.
+#   0 = given;  1 = the plugin has nothing for this harness;  2 = a part failed
+_plugin_seat_give_other() {
+  local name="${1:-}" type="${2:-}" plugin="${3:-}" dir="${4:-}" gave=0 bad=0 rc
+  if plugin_seat_doc_block "$plugin" "$dir" >/dev/null 2>&1; then
+    if plugin_seat_doc_install "$name" "$type" "$plugin" "$dir"; then
+      echo "  $name ($type): $plugin instructions installed" >&2; gave=1
+    else
+      echo "  $name ($type): $plugin instructions NOT installed" >&2; bad=1
+    fi
+  fi
+  plugin_seat_skills_install "$name" "$type" "$plugin" "$dir"; rc=$?
+  case "$rc" in
+    0) echo "  $name ($type): $plugin skills installed: $(plugin_seat_skill_names "$dir" | paste -sd' ')" >&2; gave=1 ;;
+    2) echo "  $name ($type): $plugin skills NOT all installed" >&2; bad=1 ;;
+  esac
+  (( bad )) && return 2
+  (( gave )) && return 0
+  return 1
+}
+
+# _plugin_seat_take_other <name> <type> <plugin> -> 0 when something was removed.
+_plugin_seat_take_other() {
+  local took=1
+  plugin_seat_doc_remove "$@" >/dev/null 2>&1 \
+    && { echo "  ${1:-} (${2:-}): ${3:-} instructions removed" >&2; took=0; }
+  plugin_seat_skills_remove "$@" \
+    && { echo "  ${1:-} (${2:-}): ${3:-} skills removed" >&2; took=0; }
+  return "$took"
+}
+
+# ---------------------------------------------------------------------------
 # The walkers
 # ---------------------------------------------------------------------------
 # plugin_seat_apply <plugin> <marketplace> <caps> <register|unregister> [dir]
@@ -430,23 +596,22 @@ plugin_seat_apply() {
           fi
         fi ;;
       *)
-        # No plugin system on this harness — the AGENTS.md section is the whole
-        # of what we can give it, and a plugin that ships none gets skipped
-        # rather than warned about: not every plugin has a non-claude story.
+        # No Claude plugin system on this harness: it gets the AGENTS.md
+        # section and the plugin's skills (DIVE-9631), and a plugin that ships
+        # neither gets skipped rather than warned about.
         if [[ "$action" == register ]]; then
-          if plugin_seat_doc_block "$plugin" "$dir" >/dev/null 2>&1; then
-            if plugin_seat_doc_install "$name" "$type" "$plugin" "$dir"; then
-              echo "  $name ($type): $plugin instructions installed" >&2; n_ok=$((n_ok+1))
-            else
-              echo "  $name ($type): $plugin instructions NOT installed" >&2; n_fail=$((n_fail+1))
-            fi
+          _plugin_seat_give_other "$name" "$type" "$plugin" "$dir"
+          case $? in
+            0) n_ok=$((n_ok+1)) ;;
+            1) n_skip=$((n_skip+1)) ;;
+            *) n_fail=$((n_fail+1)) ;;
+          esac
+        else
+          if _plugin_seat_take_other "$name" "$type" "$plugin"; then
+            n_ok=$((n_ok+1))
           else
             n_skip=$((n_skip+1))
           fi
-        else
-          plugin_seat_doc_remove "$name" "$type" "$plugin" >/dev/null 2>&1 \
-            && { echo "  $name ($type): $plugin instructions removed" >&2; n_ok=$((n_ok+1)); } \
-            || n_skip=$((n_skip+1))
         fi ;;
     esac
   done < <(plugin_seat_rows)
@@ -478,11 +643,7 @@ plugin_seat_backfill() { # <name> <type>
       _plugin_seat_register_claude_report "$name" "$plugin" "$mkt" \
         "$(_plugin_seat_box_version "$key")" "$name" || true
     else
-      local dir; dir="$(_plugin_enabled_dir)/$key"
-      plugin_seat_doc_block "$plugin" "$dir" >/dev/null 2>&1 || continue
-      plugin_seat_doc_install "$name" "$type" "$plugin" "$dir" \
-        && echo "  $name: $plugin instructions installed" >&2 \
-        || echo "  $name: $plugin instructions NOT installed" >&2
+      _plugin_seat_give_other "$name" "$type" "$plugin" "$(_plugin_enabled_dir)/$key" || true
     fi
   done < <(jq -r 'to_entries[] | select(.value.enabled)
                   | [.key, .value.plugin, .value.marketplace,
@@ -518,7 +679,7 @@ plugin_seat_unregistered_rows() {
   local ij; ij="$(_plugin_installed_json)"
   [[ -f "$ij" ]] || return 0
   local -a keys=() plugins=() mkts=() dirs=()
-  local key plugin mkt caps name type i
+  local key plugin mkt caps name type i owed
   while IFS=$'\t' read -r key plugin mkt caps; do
     [[ -n "$key" ]] || continue
     plugin_seat_is_seat_facing "$caps" || continue
@@ -538,9 +699,15 @@ plugin_seat_unregistered_rows() {
         # A plugin shipping no AGENTS.md has nothing to give this harness, and
         # the walker skips it rather than failing — so it is not a finding here
         # either. Same predicate, same seat set, in both directions.
-        plugin_seat_doc_block "${plugins[$i]}" "${dirs[$i]}" >/dev/null 2>&1 || continue
-        plugin_seat_doc_installed "$name" "$type" "${plugins[$i]}" \
-          || printf '%s\t%s\t%s\n' "$name" "$type" "${keys[$i]}"
+        # DIVE-9631: the plugin's skills are owed too, graded the same way.
+        owed=0
+        if plugin_seat_doc_block "${plugins[$i]}" "${dirs[$i]}" >/dev/null 2>&1; then
+          plugin_seat_doc_installed "$name" "$type" "${plugins[$i]}" || owed=1
+        fi
+        if _plugin_seat_has_skills "$type" "${dirs[$i]}"; then
+          plugin_seat_skills_installed "$name" "$type" "${plugins[$i]}" "${dirs[$i]}" || owed=1
+        fi
+        if (( owed )); then printf '%s\t%s\t%s\n' "$name" "$type" "${keys[$i]}"; fi
       fi
     done
   done < <(plugin_seat_graded_rows)
