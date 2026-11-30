@@ -1352,6 +1352,27 @@ _pack_unapplied_on() {   # _pack_unapplied_on <type> <model> <effort> <hooks-pre
   return 0
 }
 
+# DIVE-9623: what a pack's model/effort becomes on a CODEX seat, which has its
+# own writers for both (config.toml model / model_reasoning_effort, seeded by
+# `agent create --model/--effort` and applied on first start). Empty = it cannot
+# apply there, and _pack_unapplied_on reports it as before.
+# Effort: Codex's levels; the pack's `max` is Codex's highest, xhigh.
+_pack_codex_effort() {   # _pack_codex_effort <effort> -> the codex level, or nothing
+  case "${1:-}" in
+    low|medium|high|xhigh) printf '%s' "$1" ;;
+    max) printf 'xhigh' ;;
+  esac
+}
+# Model: only an id that is plainly not Claude's (no family alias, no claude-*,
+# no vendor/ slug, which a ChatGPT sign-in cannot resolve). A Claude pin on a
+# codex seat leaves the Codex default in place.
+_pack_codex_model() {    # _pack_codex_model <model> -> the id to pin, or nothing
+  local m="${1:-}"
+  [[ -n "$m" && "$m" =~ ^[A-Za-z0-9._:-]+$ ]] || return 0
+  [[ "$m" =~ ^(opus|sonnet|fable|haiku)$|^claude- ]] && return 0
+  printf '%s' "$m"
+}
+
 # _pack_seat_needs_key <type> — 0 when an API key is this seat's ONLY route to a
 # model, 1 otherwise. DIVE-2676.
 #
@@ -3822,7 +3843,8 @@ cmd_import() {
         type="$ACCOUNT_DEFAULT_TYPE"
         if [[ "$type" != claude ]]; then
           [[ "$model_req" =~ ^(opus|sonnet|fable|haiku)$|^claude- ]] && { model=""; model_req=""; }
-          effort=""
+          # DIVE-9623: a codex seat keeps the effort (its own config key).
+          if [[ "$type" == codex ]]; then effort=$(_pack_codex_effort "$effort"); else effort=""; fi
         elif [[ -n "$model_req" && ! "$model_req" =~ ^(opus|sonnet|fable|haiku)$|^claude- ]]; then
           model=""; model_req=""
         fi
@@ -3958,6 +3980,19 @@ cmd_import() {
     fi
   elif (( ! shared_login )); then
     cargs+=("--defer-auth")
+  fi
+  # DIVE-9623: on a codex seat the pack's effort and a non-Claude model pin land
+  # through create's codex seed (config.toml on first start), not settings.json.
+  local _cx_model="" _cx_effort=""
+  if [[ "$type" == codex ]]; then
+    _cx_effort=$(_pack_codex_effort "$effort")
+    [[ -z "$_cx_effort" ]] || cargs+=("--effort=$_cx_effort")
+    if (( byo )); then
+      [[ -n "$model" && -n "$p_model" ]] && _cx_model="$model"   # forwarded just above
+    else
+      _cx_model=$(_pack_codex_model "$model")
+      [[ -z "$_cx_model" ]] || cargs+=("--model=$_cx_model")
+    fi
   fi
   # DIVE-8181: an import is a hire, so its seat starts with the app's chat on
   # (hire_app_chat, validation.sh) and the owner's first "Chat here" opens at
@@ -4119,7 +4154,11 @@ cmd_import() {
   local _hp=0
   if (( disc_hooks > 0 )) || [[ "$disc_hooks_nonempty" == "true" || "$disc_plugin_hooks" == "true" ]]; then _hp=1; fi
   local -a _nc=()
-  mapfile -t _nc < <(_pack_unapplied_on "$type" "$model" "$effort" "$_hp" "$stage/manifest.json")
+  # DIVE-9623: what a codex seat already took (above) is not reported as dropped.
+  local _um="$model" _ue="$effort"
+  [[ -z "$_cx_model" ]]  || _um=""
+  [[ -z "$_cx_effort" ]] || _ue=""
+  mapfile -t _nc < <(_pack_unapplied_on "$type" "$_um" "$_ue" "$_hp" "$stage/manifest.json")
   if (( ${#_nc[@]} > 0 )); then
     warn "NOT applied on this '$type' seat (settings.json is Claude Code's file): ${_nc[*]} — set these in the harness's own config; the persona, memory and skills DID land"
     cross_dropped=$(printf '%s\n' "${_nc[@]}" | jq -R . | jq -cs .)

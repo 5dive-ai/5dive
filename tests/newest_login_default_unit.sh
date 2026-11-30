@@ -193,8 +193,11 @@ imported() { # <label> <args>... — the harness, account, model and effort cmd_
     "$(grep -m1 '^model=' "$rec")" "$(grep -m1 '^effort=' "$rec")"
 }
 fresh_box; claude_login mp; pick >/dev/null; chatgpt_login gpt; age mp claude 100
-eq_t 'a Claude pack hired after ChatGPT was added runs on ChatGPT; its Claude pins are dropped' \
-  '--type=codex --auth-profile=gpt model= effort=' "$(imported one-tap --as=marcus)"
+eq_t 'a Claude pack hired after ChatGPT was added runs on ChatGPT; its Claude model is dropped, its effort kept (DIVE-9623)' \
+  '--type=codex --auth-profile=gpt model= effort=high' "$(imported one-tap --as=marcus)"
+eq_t 'DIVE-9623: ...and create is handed that effort, which a codex seat now applies' \
+  '--effort=high' "$(grep -m1 '^--effort=' "$TMP/one-tap.argv")"
+eq_t 'DIVE-9623: ...but never the Claude model' '' "$(grep -m1 '^--model=' "$TMP/one-tap.argv")"
 eq_t 'an explicit --type=claude keeps Claude (the old rule binds the one Claude login)' \
   '--type=claude --auth-profile=mp model=opus effort=high' "$(imported typed --as=marcus --type=claude)"
 eq_t 'an explicit account is never overridden (a pick on the hire screen)' \
@@ -215,8 +218,8 @@ echo '== 5. team import: plain seats =='
 fresh_box; claude_login mp; pick >/dev/null; chatgpt_login gpt; age mp claude 100
 SPEC='{"agents":{"lead":{"type":"claude","model":"opus","effort":"high"},"own":{"type":"claude","auth_profile":"mp"},"packed":{"pack":"olivia"},"pixel":{"type":"claude","prefer_type":"codex"},"oc":{"type":"openclaw"}}}'
 _s=$(_compose_apply_newest_login "$SPEC")
-eq_t 'a plain Claude seat moves to ChatGPT with the login, its pins dropped' \
-  '{"type":"codex","auth_profile":"gpt"}' "$(jq -c '.agents.lead' <<<"$_s")"
+eq_t 'a plain Claude seat moves to ChatGPT with the login, its Claude model dropped, its effort kept (DIVE-9623)' \
+  '{"type":"codex","effort":"high","auth_profile":"gpt"}' "$(jq -c '.agents.lead' <<<"$_s")"
 eq_t 'a seat that names its account keeps it' '{"type":"claude","auth_profile":"mp"}' "$(jq -c '.agents.own' <<<"$_s")"
 eq_t 'a pack seat is left to the import (it knows where its pack lands)' '{"pack":"olivia"}' "$(jq -c '.agents.packed' <<<"$_s")"
 eq_t "a seat's prefer_type is left to prefer_type" '{"type":"claude","prefer_type":"codex"}' "$(jq -c '.agents.pixel' <<<"$_s")"
