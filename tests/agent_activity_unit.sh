@@ -33,7 +33,19 @@ H="$AGENT_HOME_ROOT/agent-ann"
 mkdir -p "$H/.claude/channels/telegram/msglog" "$H/.5dive/browser-approvals"
 AUDIT_LOG="$TMP/audit.log"; : >"$AUDIT_LOG"
 
-TODAY=$(date -u +%F); Y=$(date -u -d yesterday +%F); OLD=$(date -u -d '9 days ago' +%F)
+# DIVE-9590: today's rows sit just BEFORE now, never at a fixed clock time — a
+# fixed 08:00-12:00 is in the future (and dropped) every morning before noon.
+# Rank k (1..17) lands at NOW-(18-k)*STEP: in order, in the past, and on today's
+# UTC date at any time of day (STEP shrinks to fit after midnight; the first and
+# last ~40 s of the day are waited out so "today" cannot be empty or roll over).
+NOW=$(date -u +%s); S=$(( NOW % 86400 ))
+if (( S < 40 )); then sleep $(( 41 - S )); elif (( S > 86400 - 40 )); then sleep $(( 86441 - S )); fi
+NOW=$(date -u +%s); S=$(( NOW % 86400 ))
+STEP=$(( (S - 5) / 20 )); (( STEP > 600 )) && STEP=600; (( STEP < 1 )) && STEP=1
+at_k() { echo $(( NOW - (18 - $1) * STEP )); }
+sql_k() { date -u -d "@$(at_k "$1")" '+%F %T'; }
+iso_k() { date -u -d "@$(at_k "$1")" "+%FT%T$2"; }
+TODAY=$(date -u -d "@$NOW" +%F); Y=$(date -u -d "$TODAY -1 day" +%F); OLD=$(date -u -d "$TODAY -9 days" +%F)
 db "INSERT INTO tasks (ident,title,status,assignee) VALUES
   ('T-1','Write the March invoices','done','ann'),
   ('T-2','Answer the support inbox','in_progress','ann'),
@@ -43,33 +55,33 @@ ev "$Y 09:00:00"     task.started   T-1 ann
 ev "$Y 09:15:00"     task.started   T-1 ann        # a re-dispatch: still one "started"
 ev "$Y 10:00:00"     task.delivered T-1 ann
 ev "$Y 11:00:00"     task.rejected  T-1 quinn "rejected by quinn at iteration 1/2, bounced back to maker ann; prior_result=superseded"
-ev "$TODAY 08:00:00" task.delivered T-1 ann
-ev "$TODAY 08:30:00" task.done      T-1 quinn
-ev "$TODAY 09:00:00" task.started   T-2 ann
-ev "$TODAY 09:05:00" gate.filed     T-2 ann
-ev "$TODAY 09:10:00" task.started   T-3 bob        # not ann's
-ev "$TODAY 09:20:00" task.rejected  T-3 quinn "bounced back to maker bob;"
+ev "$(sql_k 4)"     task.delivered T-1 ann
+ev "$(sql_k 5)"     task.done      T-1 quinn
+ev "$(sql_k 6)"     task.started   T-2 ann
+ev "$(sql_k 7)"     gate.filed     T-2 ann
+ev "$(sql_k 8)"     task.started   T-3 bob        # not ann's
+ev "$(sql_k 9)"     task.rejected  T-3 quinn "bounced back to maker bob;"
 ev "$OLD 09:00:00"   task.done      T-1 ann        # outside the 7 days
 
 # messages: two to the owner today, one yesterday, one inbound (not counted)
 printf '%s\n' \
   "{\"ts\":\"${Y}T12:00:00.000Z\",\"dir\":\"out\",\"text\":\"x\"}" \
-  "{\"ts\":\"${TODAY}T07:00:00.000Z\",\"dir\":\"in\",\"text\":\"x\"}" \
-  "{\"ts\":\"${TODAY}T07:01:00.000Z\",\"dir\":\"out\",\"text\":\"x\"}" \
-  "{\"ts\":\"${TODAY}T07:02:00.000Z\",\"dir\":\"out\",\"text\":\"x\"}" \
+  "{\"ts\":\"$(iso_k 1 .000Z)\",\"dir\":\"in\",\"text\":\"x\"}" \
+  "{\"ts\":\"$(iso_k 2 .000Z)\",\"dir\":\"out\",\"text\":\"x\"}" \
+  "{\"ts\":\"$(iso_k 3 .000Z)\",\"dir\":\"out\",\"text\":\"x\"}" \
   >"$H/.claude/channels/telegram/msglog/1.jsonl"
 # audit: two sends to teammates, one failed send, one browser use, bob's use
 printf '%s\n' \
-  "{\"ts\":\"${TODAY}T10:00:00+00:00\",\"user\":\"agent-ann\",\"cmd\":\"agent send\",\"result\":\"ok\",\"args\":[\"to=bob\"],\"derived\":\"agent-ann\"}" \
-  "{\"ts\":\"${TODAY}T10:05:00+00:00\",\"user\":\"agent-ann\",\"cmd\":\"agent send\",\"result\":\"ok\",\"args\":[\"to=main\"],\"derived\":\"agent-ann\"}" \
-  "{\"ts\":\"${TODAY}T10:06:00+00:00\",\"user\":\"agent-ann\",\"cmd\":\"agent send\",\"result\":\"error\",\"args\":[\"to=main\"],\"derived\":\"agent-ann\"}" \
-  "{\"ts\":\"${TODAY}T11:00:00+00:00\",\"user\":\"agent-ann\",\"cmd\":\"plugin-verb\",\"result\":\"start\",\"args\":[\"verb=browser\",\"plugin=browser@5dive-browser\"],\"derived\":\"agent-ann\"}" \
-  "{\"ts\":\"${TODAY}T11:00:00+00:00\",\"user\":\"agent-bob\",\"cmd\":\"plugin-verb\",\"result\":\"start\",\"args\":[\"verb=browser\"],\"derived\":\"agent-bob\"}" \
+  "{\"ts\":\"$(iso_k 10 +00:00)\",\"user\":\"agent-ann\",\"cmd\":\"agent send\",\"result\":\"ok\",\"args\":[\"to=bob\"],\"derived\":\"agent-ann\"}" \
+  "{\"ts\":\"$(iso_k 11 +00:00)\",\"user\":\"agent-ann\",\"cmd\":\"agent send\",\"result\":\"ok\",\"args\":[\"to=main\"],\"derived\":\"agent-ann\"}" \
+  "{\"ts\":\"$(iso_k 12 +00:00)\",\"user\":\"agent-ann\",\"cmd\":\"agent send\",\"result\":\"error\",\"args\":[\"to=main\"],\"derived\":\"agent-ann\"}" \
+  "{\"ts\":\"$(iso_k 13 +00:00)\",\"user\":\"agent-ann\",\"cmd\":\"plugin-verb\",\"result\":\"start\",\"args\":[\"verb=browser\",\"plugin=browser@5dive-browser\"],\"derived\":\"agent-ann\"}" \
+  "{\"ts\":\"$(iso_k 14 +00:00)\",\"user\":\"agent-bob\",\"cmd\":\"plugin-verb\",\"result\":\"start\",\"args\":[\"verb=browser\"],\"derived\":\"agent-bob\"}" \
   >>"$AUDIT_LOG"
 # browser: one step the policy let through, one Pay ask the owner approved
-at=$(date -u -d "$TODAY 12:00:00" +%s)
+at=$(at_k 15)
 printf '{"at":%s,"seat":"agent-ann","site":"mail.example","class":"send","label":"Send","step":"2"}\n' "$at" >"$H/.5dive/browser-approvals/allowed.jsonl"
-printf '{"id":"agent-ann-1","site":"shop.example","class":"pay","label":"Pay","asked_at":%s}\n' "$((at+60))" >"$H/.5dive/browser-approvals/agent-ann-1.json"
+printf '{"id":"agent-ann-1","site":"shop.example","class":"pay","label":"Pay","asked_at":%s}\n' "$(at_k 16)" >"$H/.5dive/browser-approvals/agent-ann-1.json"
 : >"$H/.5dive/browser-approvals/agent-ann-1.granted"
 
 # usage: ann and bob share the account "work" (7-day figure 30%); ann moved
@@ -88,7 +100,7 @@ t "A2 today's task lines, newest first" "asked:T-2|started:T-2|accepted:T-1|hand
   "$(d0 '[.items[] | select(.task) | "\(.kind):\(.task)"] | join("|")')"
 t "A3 yesterday: one started (re-dispatch folded), handed in, sent back" "sent_back:T-1|handed_in:T-1|started:T-1" \
   "$(d1 '[.items[] | select(.task) | "\(.kind):\(.task)"] | join("|")')"
-t "A4 a line carries the task's title and local time" "Write the March invoices|08:30" \
+t "A4 a line carries the task's title and local time" "Write the March invoices|$(date -u -d "@$(at_k 5)" +%H:%M)" \
   "$(d0 '.items[] | select(.kind=="accepted") | "\(.title)|\(.at)"')"
 t "A5 bob's rows never show on ann's page" "0" "$(jq '[.data.days[].items[] | select(.task=="T-3")] | length' <<<"$out")"
 t "A6 an event older than the window is left out" "0" "$(jq '[.data.days[].items[] | select(.kind=="finished")] | length' <<<"$out")"
@@ -122,7 +134,7 @@ txt=$(JSON_MODE=0; A ann); t "B6 plain output reads as words" "1" "$(grep -c 'se
 # its totals: run the real collector on a one-turn transcript.
 unset -f usage_collect; source "$SRC/cmd_usage.sh"
 mkdir -p "$H/.claude/projects/-w"
-printf '{"type":"assistant","timestamp":"%sT06:00:00Z","sessionId":"s1","requestId":"r1","message":{"id":"m1","model":"claude-x","usage":{"input_tokens":1,"output_tokens":2,"cache_creation_input_tokens":3,"cache_read_input_tokens":4}}}\n' "$TODAY" >"$H/.claude/projects/-w/s1.jsonl"
+printf '{"type":"assistant","timestamp":"%s","sessionId":"s1","requestId":"r1","message":{"id":"m1","model":"claude-x","usage":{"input_tokens":1,"output_tokens":2,"cache_creation_input_tokens":3,"cache_read_input_tokens":4}}}\n' "$(iso_k 17 Z)" >"$H/.claude/projects/-w/s1.jsonl"
 u=$(USAGE_HOME_ROOT="$AGENT_HOME_ROOT" usage_collect "$(( $(date +%s) - 86400 ))" 2>/dev/null)
 t "C1 usage_collect: a day bucket equal to the turn" "10|6|1" \
   "$(jq -r --arg d "$TODAY" '.agents[] | select(.name=="ann") | .days[$d] | "\(.quota)|\(.total)|\(.turns)"' <<<"$u")"
