@@ -104,6 +104,28 @@ fi
 # re-check them on a bump; tests/usage_codex_cache_estimate_unit.sh goes red until you do.
 codex_model_default() { printf '%s' "gpt-6.2-sol"; }
 
+# codex_model_light -> the fast and middle tiers of Auto model on a Codex seat
+# (DIVE-9622; Claude's are Sonnet). The lightest model Codex offers a ChatGPT
+# sign-in, read off Codex's own catalog, never from memory: the app's Model
+# sheet already offers it as «Luna» (5dive-api partner-agents.ts MODEL_STOPS,
+# codex 0.164 catalog) and the dispatcher's plan-fallback list carries it. It
+# runs as a session override (telegram-codex `set-model`), so a plan that
+# refuses it drops back to the seat's own model on the same message.
+codex_model_light() { printf '%s' "gpt-6-luna"; }
+
+# codex_seat_on_chatgpt_login <name> -> rc 0 when the Codex seat signs in with a
+# ChatGPT login (auth.json holds a refresh token and an account id) and talks to
+# OpenAI (no other model_provider in config.toml). An API-key login or another
+# provider is rc 1: the light model id means nothing there (DIVE-9622).
+codex_seat_on_chatgpt_login() {
+  local home="${AGENT_HOME_ROOT:-/home}/agent-${1:-}" a c p
+  a="$home/.codex/auth.json"; c="$home/.codex/config.toml"
+  priv_read "$a" jq -e '((.tokens.refresh_token // "") != "") and ((.tokens.account_id // "") != "")' "$a" >/dev/null 2>&1 \
+    || return 1
+  p=$({ priv_read "$c" sed -nE 's/^[[:space:]]*model_provider[[:space:]]*=[[:space:]]*"?([^"#]*[^"# ])"?.*/\1/p' "$c" | head -1; } 2>/dev/null) || p=""
+  [[ -z "$p" || "$p" == openai ]]
+}
+
 # resolve_model_alias <alias-or-id> -> full resolved id on stdout.
 # A known family alias resolves to its current id; anything else (a full id, a
 # BYO/OpenRouter `vendor/model` string, or empty) passes through untouched.

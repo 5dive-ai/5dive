@@ -12,10 +12,11 @@ cmd_config() {
   #                                which 5dive-agent-start applies after the
   #                                account's config is synced in. DIVE-7333)
   #     effort                    (low|medium|high|xhigh|max; claude/codex)
-  #     model_mode                (claude only — auto|manual, default manual.
+  #     model_mode                (claude/codex — auto|manual, default manual.
   #                                auto = each task the heartbeat hands the seat
-  #                                runs on Sonnet when it is simple and on the
-  #                                seat's set model when it is hard (DIVE-9565).
+  #                                runs on Sonnet (Codex: codex_model_light) when
+  #                                it is simple and on the seat's set model when
+  #                                it is hard (DIVE-9565, DIVE-9622).
   #                                Registry only: no restart.)
   #     approval-policy           (on-request|never; codex only)
   #     sandbox                   (read-only|workspace-write|danger-full-access;
@@ -339,17 +340,25 @@ cmd_config() {
         # DIVE-9565: Auto model per agent. The heartbeat reads this at dispatch
         # and sends /model per task; the strong tier is the seat's set model,
         # so nothing else is stored. Claude seats on a Claude login only: the
-        # tier aliases mean nothing to codex or to an OpenRouter-mapped seat.
+        # tier aliases mean nothing to an OpenRouter-mapped seat.
+        # DIVE-9622: Codex seats on a ChatGPT login too (the light tier is an
+        # OpenAI id, meaningless to an API key on another provider). The
+        # frozen sentences below are what the API's partner route matches.
         case "$v" in
           auto|manual) ;;
           *) fail "$E_VALIDATION" "invalid model_mode '$v' (auto|manual)" ;;
         esac
         if [[ "$v" == auto ]]; then
-          [[ "$type" == "claude" ]] \
-            || fail "$E_VALIDATION" "Auto model works on Claude agents only (agent '$name' is type $type). It stays on its set model."
-          claude_seat_on_anthropic_login "$(jq -r --arg n "$name" '.agents[$n].authProfile // ""' <<<"$reg")" \
-              "${AGENT_HOME_ROOT:-/home}/agent-${name}/.claude/settings.json" \
-            || fail "$E_VALIDATION" "Auto model needs a Claude login, and agent '$name' runs on another AI account. It stays on its set model."
+          [[ "$type" == "claude" || "$type" == "codex" ]] \
+            || fail "$E_VALIDATION" "Auto model works on Claude and Codex agents only (agent '$name' is type $type). It stays on its set model."
+          if [[ "$type" == codex ]]; then
+            codex_seat_on_chatgpt_login "$name" \
+              || fail "$E_VALIDATION" "Auto model needs a ChatGPT login on a Codex agent, and agent '$name' runs on another AI account. It stays on its set model."
+          else
+            claude_seat_on_anthropic_login "$(jq -r --arg n "$name" '.agents[$n].authProfile // ""' <<<"$reg")" \
+                "${AGENT_HOME_ROOT:-/home}/agent-${name}/.claude/settings.json" \
+              || fail "$E_VALIDATION" "Auto model needs a Claude login, and agent '$name' runs on another AI account. It stays on its set model."
+          fi
           reg=$(jq --arg n "$name" '.agents[$n].modelMode = "auto"' <<<"$reg")
         else
           reg=$(jq --arg n "$name" 'del(.agents[$n].modelMode)' <<<"$reg")

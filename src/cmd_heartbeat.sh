@@ -6457,24 +6457,47 @@ _hb_wake_start_unit_if_needed() {
 # when the row runs below the strong tier, else to "".
 _HB_WAKE_MODEL_NOTE=""
 _hb_model_state_file() { printf '%s' "${STATE_DIR}/heartbeat-model-${1}"; }
+#
+# DIVE-9622 — CODEX. A Codex seat with Auto on takes the same pick, on OpenAI
+# models: fast and middle run on codex_model_light, strong on the seat's set
+# model. Codex has no typed /model on a running session, but its channel
+# dispatcher (telegram-codex 0.5.56+) runs a `set-model` control: a session
+# override every later turn/start carries, config.toml untouched. So the switch
+# goes ONLY to a dispatcher that lists `set-model` in its health controls; a
+# Codex seat with no channel (a bare TUI) or an older bridge gets nothing typed
+# and runs on its set model, said on the row as "could not switch".
 _hb_model_mode() { # <name> [reg] -> auto|manual
   local reg="${2:-}"; [[ -n "$reg" ]] || reg=$(registry_read 2>/dev/null) || reg='{}'
-  jq -r --arg n "$1" 'if (.agents[$n].type // "") == "claude" and (.agents[$n].modelMode // "") == "auto" then "auto" else "manual" end' <<<"$reg" 2>/dev/null || printf 'manual'
+  jq -r --arg n "$1" 'if ((.agents[$n].type // "") == "claude" or (.agents[$n].type // "") == "codex") and (.agents[$n].modelMode // "") == "auto" then "auto" else "manual" end' <<<"$reg" 2>/dev/null || printf 'manual'
 }
-# The strong tier: the seat's SET model, or "default" (Claude Code's own) if none.
-_hb_model_strong() {
-  local m=""
-  declare -F resolve_agent_model >/dev/null 2>&1 && m=$(resolve_agent_model claude "$1" 2>/dev/null) || true
+_hb_model_type() { # <name> -> claude|codex|… (claude when unreadable)
+  local reg t; reg=$(registry_read 2>/dev/null) || reg='{}'
+  t=$(jq -r --arg n "$1" '.agents[$n].type // "claude"' <<<"$reg" 2>/dev/null) || t=""
+  printf '%s' "${t:-claude}"
+}
+# The strong tier: the seat's SET model, or "default" (the harness's own) if none.
+_hb_model_strong() { # <name> [type]
+  local m="" type="${2:-}"
+  [[ -n "$type" ]] || type=$(_hb_model_type "$1")
+  declare -F resolve_agent_model >/dev/null 2>&1 && m=$(resolve_agent_model "$type" "$1" 2>/dev/null) || true
   printf '%s' "${m:-default}"
+}
+# DIVE-9622: does this Codex seat's dispatcher take a model switch? rc 0 = yes.
+_hb_model_codex_switchable() { # <name>
+  declare -F _agent_delivery_inbox >/dev/null 2>&1 || return 1
+  declare -F _agent_dispatch_supports_control >/dev/null 2>&1 || return 1
+  local inbox; inbox=$(_agent_delivery_inbox "$1" 2>/dev/null) || return 1
+  _agent_dispatch_supports_control "$1" set-model "$inbox"
 }
 _hb_model_switch() { # <name> <task_id> <task_ident>
   local name="$1" task_id="$2" task_ident="$3"
   _HB_WAKE_MODEL_NOTE=""
   [[ "$(_hb_model_mode "$name")" == auto ]] || return 0
   declare -F _task_model_pick >/dev/null 2>&1 || return 0
-  local strong; strong=$(_hb_model_strong "$name")
+  local mtype; mtype=$(_hb_model_type "$name")
+  local strong; strong=$(_hb_model_strong "$name" "$mtype")
   # Sonnet is the floor: a seat set to Haiku has nothing below it to save on.
-  if [[ "${strong,,}" == *haiku* ]]; then
+  if [[ "$mtype" == claude && "${strong,,}" == *haiku* ]]; then
     _hb_log "[$name] ${task_ident} Auto model: the seat is set to ${strong}, below the Sonnet floor — no switch (DIVE-9565)"
     return 0
   fi
@@ -6497,13 +6520,19 @@ _hb_model_switch() { # <name> <task_id> <task_ident>
     fi
     out=$(_task_model_pick "$title" "$body" "$prio" "$iter" "$back" "$pinned")
     tier="${out%%$'\t'*}"; why="${out#*$'\t'}"
-    alias=$(_task_model_alias "$tier" "$strong")
+    alias=$(_task_model_alias "$tier" "$strong" "$mtype")
   fi
   local sf; sf=$(_hb_model_state_file "$name")
   # A grade wake runs on the MAKER's row: the line on it is the maker's model, so
   # the grader's own pick is logged and never written over it.
   local record=1
   _hb_is_grade_wake "$name" "$task_id" 2>/dev/null && record=0
+  # DIVE-9622: nothing is typed at a Codex seat whose dispatcher cannot switch.
+  if [[ "$mtype" == codex ]] && ! _hb_model_codex_switchable "$name"; then
+    _hb_log "[$name] ${task_ident} Auto model: this Codex seat has no dispatcher that switches models (no channel, or telegram-codex before 0.5.56) — running on ${strong} (DIVE-9622)"
+    (( record )) && { db "UPDATE tasks SET model_pick=$(sqlq "$strong"), model_why='could not switch' WHERE id=${task_id};" >/dev/null 2>&1 || true; }
+    return 0
+  fi
   if ! _hb_send_line "$name" "/model ${alias}"; then
     local cur; cur=$(cat "$sf" 2>/dev/null) || cur=""
     _hb_log "[$name] ${task_ident} Auto model: '/model ${alias}' did not land (${_HB_SEND_FAIL_REASON:-no reason}) — running on ${cur:-its current model} (DIVE-9565)"
@@ -6533,7 +6562,7 @@ _hb_model_switch() { # <name> <task_id> <task_ident>
 _hb_model_restore_sweep() {
   local reg name sf last strong n=0
   reg=$(registry_read) || return 0
-  for name in $(jq -r '.agents | to_entries[] | select(.value.type == "claude" and (.value.modelMode // "") == "auto") | .key' <<<"$reg" 2>/dev/null); do
+  for name in $(jq -r '.agents | to_entries[] | select((.value.type == "claude" or .value.type == "codex") and (.value.modelMode // "") == "auto") | .key' <<<"$reg" 2>/dev/null); do
     sf=$(_hb_model_state_file "$name")
     last=$(cat "$sf" 2>/dev/null) || last=""
     [[ -n "$last" ]] || continue
