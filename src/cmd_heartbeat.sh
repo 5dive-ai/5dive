@@ -1065,8 +1065,8 @@ _hb_usage() {
         woken again by the next trigger. 'always_on' (default) is unchanged;
         main + marketing are pinned always-on and refuse 'cold'.
   fresh (DIVE-8189: ON by default for a seat that reports to an agent and
-        holds no human chat, and for a pinned reviewer; off otherwise, and
-        always off on codex; an existing enrolment keeps its mode; --fresh /
+        holds no human chat, and for a pinned reviewer; off otherwise, Codex
+        seats included; an existing enrolment keeps its mode; --fresh /
         --no-fresh always win): --fresh sends /clear before each task so
         context starts clean, at the cost of a full CLAUDE.md/project re-prime
         on every wake (up to ~48x/day on the default 30m cadence). Off keeps
@@ -1463,8 +1463,13 @@ _hb_parse_every() {
 #   off — everything else: an org root, a seat reporting to a human or to nobody,
 #         and any seat that holds a human chat (telegram, discord, dashboard…) —
 #         a fresh wake would wipe that live conversation;
-#   off — a codex seat, whatever the chart says, until a fresh wake on a codex
-#         pane works (the proposal cites 13495edd3576).
+#
+# A Codex seat follows the same chart (DIVE-9648). It used to be off whatever
+# the chart said, until a fresh wake on Codex worked. Both paths now do: a pane
+# seat takes /clear once it leaves the composer (DIVE-7870), and a dispatcher
+# seat starts a new session on it (DIVE-5502). Measured live on leo (Codex,
+# telegram, --fresh) 2026-11-30 07:09Z: the wake on DIVE-9608 opened a new
+# rollout at 07:09:42 whose first user message was that row's /goal.
 #
 # REJECTED: fresh for every subordinate (on the proposer's box 7 of 8 such seats
 # hold a human chat) and a print-only hint (the hint was the status quo).
@@ -1476,10 +1481,6 @@ _hb_fresh_default() { # <name> [<registry-json>]
   local type channels
   type=$(jq -r --arg n "$name" '.agents[$n].type // ""' <<<"$reg" 2>/dev/null) || type=""
   channels=$(jq -r --arg n "$name" '.agents[$n].channels // "none" | if . == "" then "none" else . end' <<<"$reg" 2>/dev/null) || channels="none"
-  if [[ "$type" == codex ]]; then
-    printf 'off|codex seat: a fresh wake does not work on a codex pane yet'
-    return 0
-  fi
   local pinned="0" mgr=""
   if [[ -n "${TASKS_DB:-}" && -f "$TASKS_DB" ]]; then
     pinned=$(db "SELECT COUNT(*) FROM tasks WHERE review_mode=$(sqlq "seat:$name");" 2>/dev/null) || pinned="0"
