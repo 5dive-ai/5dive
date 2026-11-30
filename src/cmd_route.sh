@@ -12,6 +12,7 @@
 #   route rm  <name>|/<name>     ->  removes a block this verb added (yours only)
 #   route ls                     ->  the blocks this verb added
 #   route set <name> --public|--private|--title=<t>|--icon=</path>  (DIVE-9579)
+#   route invite <name> --to=<who> | --rm=<n>                        (DIVE-9679)
 # DIVE-9579: an app is PRIVATE unless added with --public. Its block answers only
 # a browser holding that app's key in a cookie (Caddy's own matchers, no extra
 # service); everyone else gets a "this app is private" page. The key reaches the
@@ -23,6 +24,10 @@
 # (default /favicon.ico) answers without the key, so the owner's list can draw it.
 # `route set` changes visibility, title or icon in place (the owner's app: Make
 # private/public, Rename); the key of a route that stays private is kept.
+# DIVE-9679: the owner can invite one person: a SECOND key on the same gate
+# (`@5dive_open_<id>_<n>` and `@5dive_in_<id>_<n>`), its label kept as a
+# `# 5dive-route:guest <n> <label>` line inside the fence. Removing it drops that
+# key only; the owner's key never changes, and making the app public drops all.
 # Each block is fenced by `# 5dive-route:begin/end` comments, so rm can never
 # touch a block it did not write. The box's own names are refused, and a seat
 # may only publish a port IT is listening on: a route to shelld's port (3101)
@@ -108,6 +113,28 @@ _route_meta() {
     inb && index(line, f) == 1 { print substr(line, length(f) + 1); exit }' "$cf"
 }
 
+# DIVE-9679: the people invited to a private route, one "<n> <key> <label>" line
+# each: the label from `# 5dive-route:guest <n> <label>`, the key from that
+# guest's own open matcher. A guest line with no key (hand-edited) is skipped.
+_route_guests() {
+  local name="$1" cf="${2:-$ROUTE_CADDYFILE}"
+  [[ -r "$cf" ]] || return 0
+  awk -v n="$name" '
+    { line = $0; sub(/^[ \t]+/, "", line) }
+    line ~ "^# 5dive-route:begin " && $3 == n { inb = 1; next }
+    inb && line == "# 5dive-route:end " n { inb = 0; exit }
+    inb && line ~ /^# 5dive-route:guest [0-9]+ / {
+      split(line, w, " "); g = w[3]; lab = line; sub(/^# 5dive-route:guest [0-9]+ /, "", lab)
+      if (!(g in label)) { label[g] = lab; order[++cnt] = g } next }
+    inb && line ~ /^@5dive_open_[a-z0-9-]+_[0-9]+ query 5dive_key=[0-9a-f]+$/ {
+      split(line, w, " "); g = w[1]; sub(/.*_/, "", g); k = line; sub(/.*5dive_key=/, "", k); key[g] = k }
+    END { for (i = 1; i <= cnt; i++) { g = order[i]; if (key[g] != "") print g " " key[g] " " label[g] } }' "$cf"
+}
+ROUTE_GUEST_MAX=20
+
+# A guest's label: what the owner calls them ("Mom"), 1-40 characters, one line.
+_route_label_ok() { _route_title_ok "$1" && (( ${#1} <= 40 )); }
+
 # A title the owner reads: 1-120 bytes, no control characters (it lives on one
 # Caddyfile comment line). An icon: a path on the app, plain characters, no "..".
 _route_title_ok() { [[ -n "$1" && ${#1} -le 120 && "$1" != *[[:cntrl:]]* && "$1" != [[:space:]]* && "$1" != *[[:space:]] ]]; }
@@ -119,31 +146,46 @@ _route_new_key() { od -An -tx1 -N16 /dev/urandom | tr -d ' \n'; }
 # What a stranger sees at a private app's address.
 ROUTE_PRIVATE_PAGE='<!DOCTYPE html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Private app</title></head><body style=\"font-family:system-ui;max-width:28rem;margin:4rem auto;padding:0 1rem\"><h1>This app is private</h1><p>Its owner opens it from My apps in the 5dive app.</p><p><a href=\"https://my.5dive.ai\">Open 5dive</a></p></body></html>'
 
-# _route_private_body <indent> <name> <port> <key> <home> <icon> — the handlers
+# _route_private_body <indent> <name> <port> <key> <home> <icon> [<guests>] — the handlers
 # of a private route: the open link sets the cookie and moves to <home> (the key
 # leaves the address bar), the cookie passes, the icon path passes (the owner's
 # list draws it from another site, with no cookie), anything else gets the page.
 # The cookie and matcher names carry the route name: path routes share one site.
+# Each invited guest (DIVE-9679, "<n> <key> <label>" lines) gets the same pair of
+# handlers for its own key, matcher names suffixed _<n>; the cookie name is the same.
 # `redir *`: a bare `redir / 303` reads "/" as a path MATCHER and redirects to "303".
 _route_private_body() {
-  local i="$1" n="$2" p="$3" k="$4" home="$5" icon="${6:-/favicon.ico}" id="${2#/}" cpath="/"
+  local i="$1" n="$2" p="$3" k="$4" home="$5" icon="${6:-/favicon.ico}" guests="${7:-}" id="${2#/}" cpath="/"
   [[ "$n" == /* ]] && cpath="$n/"
   printf '%s@5dive_icon_%s path %s\n' "$i" "$id" "$icon"
   printf '%shandle @5dive_icon_%s {\n' "$i" "$id"
   printf '%s    reverse_proxy 127.0.0.1:%s\n' "$i" "$p"
   printf '%s}\n' "$i"
-  printf '%s@5dive_open_%s query 5dive_key=%s\n' "$i" "$id" "$k"
-  printf '%shandle @5dive_open_%s {\n' "$i" "$id"
-  printf '%s    header Set-Cookie "5dive_app_%s=%s; Path=%s; Max-Age=31536000; HttpOnly; Secure; SameSite=Lax"\n' "$i" "$id" "$k" "$cpath"
-  printf '%s    redir * %s 303\n' "$i" "$home"
-  printf '%s}\n' "$i"
-  printf '%s@5dive_in_%s header Cookie *5dive_app_%s=%s*\n' "$i" "$id" "$id" "$k"
-  printf '%shandle @5dive_in_%s {\n' "$i" "$id"
-  printf '%s    reverse_proxy 127.0.0.1:%s\n' "$i" "$p"
-  printf '%s}\n' "$i"
+  _route_key_handlers "$i" "$id" "" "$p" "$k" "$home" "$cpath"
+  local gn gk _gl
+  while read -r gn gk _gl; do
+    [[ "$gn" =~ ^[0-9]+$ && "$gk" =~ ^[0-9a-f]{32}$ ]] || continue
+    _route_key_handlers "$i" "$id" "_$gn" "$p" "$gk" "$home" "$cpath"
+  done <<<"$guests"
   printf '%shandle {\n' "$i"
   printf '%s    header Content-Type "text/html; charset=utf-8"\n' "$i"
   printf '%s    respond "%s" 403\n' "$i" "$ROUTE_PRIVATE_PAGE"
+  printf '%s}\n' "$i"
+}
+
+# _route_key_handlers <indent> <id> <suffix> <port> <key> <home> <cookie path> —
+# one key's open link (sets the cookie, drops the key from the address) and its
+# cookie pass. The owner's key has no suffix; a guest's is _<n>.
+_route_key_handlers() {
+  local i="$1" id="$2" sx="$3" p="$4" k="$5" home="$6" cpath="$7"
+  printf '%s@5dive_open_%s%s query 5dive_key=%s\n' "$i" "$id" "$sx" "$k"
+  printf '%shandle @5dive_open_%s%s {\n' "$i" "$id" "$sx"
+  printf '%s    header Set-Cookie "5dive_app_%s=%s; Path=%s; Max-Age=31536000; HttpOnly; Secure; SameSite=Lax"\n' "$i" "$id" "$k" "$cpath"
+  printf '%s    redir * %s 303\n' "$i" "$home"
+  printf '%s}\n' "$i"
+  printf '%s@5dive_in_%s%s header Cookie *5dive_app_%s=%s*\n' "$i" "$id" "$sx" "$id" "$k"
+  printf '%shandle @5dive_in_%s%s {\n' "$i" "$id" "$sx"
+  printf '%s    reverse_proxy 127.0.0.1:%s\n' "$i" "$p"
   printf '%s}\n' "$i"
 }
 
@@ -271,10 +313,35 @@ route_remove_seat() {
   return 0
 }
 
+# DIVE-9679: `agent rm --keep-apps` — the route on <port> published by <seat>
+# becomes <to>'s (the begin line's by=), key, guests and title untouched, so
+# every link already handed out keeps working. Never exits; 0 when moved.
+route_rehome_port() {
+  local seat="$1" port="$2" to="$3" cf n p by name="" cand rc=0
+  _route_trust_env
+  cf="$ROUTE_CADDYFILE"
+  [[ -n "$seat" && "$port" =~ ^[0-9]+$ && "$to" =~ ^[a-z0-9_-]+$ && -f "$cf" ]] || return 1
+  { exec 9>"$ROUTE_LOCK"; } 2>/dev/null && flock -w 30 9 2>/dev/null || true
+  while read -r n p by; do [[ -n "$n" && "$by" == "$seat" && "$p" == "$port" ]] && name="$n"; done < <(_route_list_lines "$cf")
+  [[ -n "$name" ]] || { exec 9>&-; return 1; }
+  cand=$(mktemp "${cf}.new.XXXXXX" 2>/dev/null) || { exec 9>&-; return 1; }
+  awk -v n="$name" -v p="$port" -v s="$seat" -v t="$to" '
+    { line = $0; sub(/^[ \t]+/, "", line) }
+    line == "# 5dive-route:begin " n " port=" p " by=" s { sub(/ by=[a-z0-9_-]+$/, " by=" t) }
+    { print }' "$cf" > "$cand"
+  _route_try_apply "$cand" || rc=$?
+  exec 9>&-
+  (( rc == 0 )) || return 1
+  declare -F audit_log >/dev/null 2>&1 && audit_log "agent rm" "route-kept" 0 -- "from=${seat}" "to=${to}" "$name"
+  _ROUTE_REHOMED="$name"
+  return 0
+}
+
 _route_usage() {
   printf '%s\n' \
     "usage: 5dive route add <name>|/<name> --port=<port> [--public] [--title=<title>] [--icon=</path>]" \
     "       5dive route set <name>|/<name> [--public|--private] [--title=<title>] [--icon=</path>]" \
+    "       5dive route invite <name>|/<name> --to=<who> | --rm=<n>  # a personal link for one person" \
     "       5dive route rm  <name>|/<name>                 # take down a route you added" \
     "       5dive route ls  [--json]                       # the routes added this way" \
     "" \
@@ -284,17 +351,19 @@ _route_usage() {
     "  --public lets anyone with the address open it (a public site, a webhook)." \
     "  --title  the name My apps shows (default: from <name>)." \
     "  --icon   the app's own icon, a path it serves (default /favicon.ico); serve one." \
+    "  invite   --to=<who> makes a private app's link for one person (route ls --json .guests);" \
+    "           --rm=<n> takes that link back. Your own link never changes." \
     "  Start the app first: a route is refused for a port you are not listening on."
 }
 
 cmd_route() {
   local sub="${1:-}"; shift || true
   case "$sub" in
-    add|set|rm|remove|ls|list) ;;
+    add|set|invite|rm|remove|ls|list) ;;
     -h|--help|"") _route_usage; return 0 ;;
-    *) fail "$E_USAGE" "unknown route subcommand '$sub' (add, set, rm, ls)" ;;
+    *) fail "$E_USAGE" "unknown route subcommand '$sub' (add, set, invite, rm, ls)" ;;
   esac
-  local name="" port="" vis="" a
+  local name="" port="" vis="" a inv=""
   local -a meta=()
   for a in "$@"; do
     case "$a" in
@@ -304,6 +373,8 @@ cmd_route() {
       --port=*) port="${a#*=}" ;;
       --title=*) _route_title_ok "${a#*=}" || fail "$E_USAGE" "--title: 1-120 characters on one line"; meta+=("title=${a#*=}") ;;
       --icon=*) _route_icon_ok "${a#*=}" || fail "$E_USAGE" "--icon: a path your app serves, like /icon.png"; meta+=("icon=${a#*=}") ;;
+      --to=*) [[ -z "$inv" ]] || fail "$E_USAGE" "--to or --rm, once"; _route_label_ok "${a#*=}" || fail "$E_USAGE" "--to: who the link is for, 1-40 characters"; inv="to=${a#*=}" ;;
+      --rm=*) [[ -z "$inv" ]] || fail "$E_USAGE" "--to or --rm, once"; [[ "${a#*=}" =~ ^[0-9]{1,4}$ ]] || fail "$E_USAGE" "--rm: the link's number (route ls --json .guests[].n)"; inv="rm=${a#*=}" ;;
       -*) fail "$E_USAGE" "unknown flag: $a" ;;
       *) [[ -z "$name" ]] || fail "$E_USAGE" "one route at a time"; name="$a" ;;
     esac
@@ -312,16 +383,21 @@ cmd_route() {
   if [[ "$sub" == ls || "$sub" == list ]]; then
     local rows; rows=$(_route_list_lines)
     if (( ${JSON_MODE:-0} )); then
-      local out="[]" n p by u k ti ic
+      local out="[]" n p by u k ti ic gs
       while read -r n p by; do
         [[ -n "$n" ]] || continue
         u=$(_route_url "$n"); k=$(_route_key "$n"); ti=$(_route_meta "$n" title); ic=$(_route_meta "$n" icon)
         _route_icon_ok "$ic" || ic=/favicon.ico
+        # DIVE-9679: who has a personal link (a private route only), each with its own open link.
+        gs="[]"
+        [[ -n "$k" ]] && gs=$(_route_guests "$n" | jq -Rnc --arg u "$u" \
+          '[inputs | capture("^(?<n>[0-9]+) (?<k>[0-9a-f]+) (?<l>.*)$") | {n:(.n|tonumber), label:.l, open_url:($u + "?5dive_key=" + .k)}]')
         # DIVE-9579: open_url is the one-tap link the owner's app opens; for a
         # private route it carries the key (the Caddyfile beside it already does).
         # icon_url answers without the key (the block lets that one path through).
         out=$(jq -c --arg n "$n" --argjson p "$p" --arg b "$by" --arg u "$u" --arg k "$k" --arg t "$ti" --arg i "${ic#/}" \
-          '. + [{name:$n, port:$p, by:$b, url:$u, private:($k != ""),
+          --argjson g "$gs" \
+          '. + [{name:$n, port:$p, by:$b, url:$u, private:($k != ""), guests:$g,
                  open_url:(if $k != "" then $u + "?5dive_key=" + $k else $u end),
                  title:(if $t != "" then $t else null end), icon_url:($u + $i)}]' <<<"$out")
       done <<<"$rows"
@@ -342,14 +418,19 @@ cmd_route() {
   [[ -n "$name" ]] || fail "$E_USAGE" "route $sub needs a name: route $sub <name> (route ls lists them)"
   case "$sub" in
     add)
+      [[ -z "$inv" ]] || fail "$E_USAGE" "--to and --rm are for route invite"
       [[ "$port" =~ ^[0-9]+$ ]] || fail "$E_USAGE" "route add needs --port=<port> (the port your app listens on)"
       [[ "$vis" != private ]] || fail "$E_USAGE" "route add is private already; --public is the other way" ;;
     set)
+      [[ -z "$inv" ]] || fail "$E_USAGE" "--to and --rm are for route invite"
       [[ -z "$port" ]] || fail "$E_USAGE" "route set takes no --port (rm it and add it again)"
       [[ -n "$vis" || ${#meta[@]} -gt 0 ]] || fail "$E_USAGE" "route set needs --public, --private, --title= or --icon=" ;;
+    invite)
+      [[ -n "$inv" ]] || fail "$E_USAGE" "route invite needs --to=<who> (a new link) or --rm=<n> (take one back)"
+      [[ -z "$port" && -z "$vis" && ${#meta[@]} -eq 0 ]] || fail "$E_USAGE" "route invite takes only --to= or --rm=" ;;
     rm)
       [[ -z "$port" ]] || fail "$E_USAGE" "route rm takes no --port"
-      [[ -z "$vis" && ${#meta[@]} -eq 0 ]] || fail "$E_USAGE" "route rm takes no other flags" ;;
+      [[ -z "$vis" && -z "$inv" && ${#meta[@]} -eq 0 ]] || fail "$E_USAGE" "route rm takes no other flags" ;;
   esac
 
   # The wire: mode, op, name, [port], then the optional fields (public|private,
@@ -358,6 +439,7 @@ cmd_route() {
   [[ "$sub" == add ]] && wire+=("$port")
   [[ -n "$vis" ]] && wire+=("$vis")
   wire+=("${meta[@]}")
+  [[ -n "$inv" ]] && wire+=("$inv")
 
   # Root runs it in-process (SUDO_UID is sudo's stamp, read only under this guard);
   # a non-root caller crosses the scoped root rail.
@@ -383,8 +465,9 @@ cmd_route_delegated() {
   case "${wire[1]}" in
     add) (( ${#wire[@]} >= 4 )) || fail "$E_VALIDATION" "_route_do add takes a name and a port." ;;
     set) (( ${#wire[@]} >= 4 )) || fail "$E_VALIDATION" "_route_do set takes a name and at least one change." ;;
+    invite) (( ${#wire[@]} == 4 )) || fail "$E_VALIDATION" "_route_do invite takes a name and to=<who> or rm=<n>." ;;
     rm)  (( ${#wire[@]} == 3 )) || fail "$E_VALIDATION" "_route_do rm takes a name." ;;
-    *)   fail "$E_VALIDATION" "_route_do allows only add, set or rm." ;;
+    *)   fail "$E_VALIDATION" "_route_do allows only add, set, invite or rm." ;;
   esac
   _route_exec "${SUDO_UID:-0}" "${wire[@]:1}"
 }
@@ -415,19 +498,24 @@ _route_fields() {
   done
 }
 
-# _route_render <base caddyfile> <name> <port> <by> <key> <title> <icon> <domain>
+# _route_render <base caddyfile> <name> <port> <by> <key> <title> <icon> <domain> [<guests>]
 # — prints <base> with this route's fenced block added (private when <key> is
-# set). Returns 1 for a path route on a file with no main-site anchor.
+# set; <guests> "<n> <key> <label>" lines are kept only then). Returns 1 for a
+# path route on a file with no main-site anchor.
 _route_render() {
-  local cf="$1" name="$2" port="$3" by="$4" key="$5" title="$6" icon="$7" domain="$8"
+  local cf="$1" name="$2" port="$3" by="$4" key="$5" title="$6" icon="$7" domain="$8" guests="${9:-}"
+  [[ -n "$key" ]] || guests=""
+  local glines=""
+  [[ -n "$guests" ]] && glines=$(awk 'NF >= 3 && $1 ~ /^[0-9]+$/ { n = $1; sub(/^[0-9]+ [^ ]+ /, ""); print "# 5dive-route:guest " n " " $0 }' <<<"$guests")
   if [[ "$name" != /* ]]; then
     cat "$cf"
     printf '\n# 5dive-route:begin %s port=%s by=%s\n' "$name" "$port" "$by"
     [[ -n "$title" ]] && printf '# 5dive-route:title %s\n' "$title"
     [[ -n "$icon" ]] && printf '# 5dive-route:icon %s\n' "$icon"
+    [[ -n "$glines" ]] && printf '%s\n' "$glines"
     printf '%s.%s {\n' "$name" "$domain"
     if [[ -n "$key" ]]; then
-      _route_private_body "    " "$name" "$port" "$key" "/" "$icon"
+      _route_private_body "    " "$name" "$port" "$key" "/" "$icon" "$guests"
     else
       printf '    reverse_proxy 127.0.0.1:%s\n' "$port"
     fi
@@ -440,14 +528,15 @@ _route_render() {
   ind=$(sed -n 's/^\([[:space:]]\{1,\}\)handle \/files\/\* {.*/\1/p' "$cf" | head -1)
   [[ -n "$ind" ]] || return 1
   local inner=""
-  [[ -n "$key" ]] && inner=$(_route_private_body "$ind$ind" "$name" "$port" "$key" "$name/" "$icon")
+  [[ -n "$key" ]] && inner=$(_route_private_body "$ind$ind" "$name" "$port" "$key" "$name/" "$icon" "$guests")
   # The handlers and the title go in through ENVIRON: awk -v would eat the page's \" escapes.
-  _ROUTE_INNER="$inner" _ROUTE_TITLE="$title" awk -v i="$ind" -v n="$name" -v p="$port" -v b="$by" -v ic="$icon" '
-    BEGIN { inner = ENVIRON["_ROUTE_INNER"]; title = ENVIRON["_ROUTE_TITLE"] }
+  _ROUTE_INNER="$inner" _ROUTE_TITLE="$title" _ROUTE_GUESTS="$glines" awk -v i="$ind" -v n="$name" -v p="$port" -v b="$by" -v ic="$icon" '
+    BEGIN { inner = ENVIRON["_ROUTE_INNER"]; title = ENVIRON["_ROUTE_TITLE"]; gl = ENVIRON["_ROUTE_GUESTS"] }
     !done && $0 ~ /^[ \t]+handle \/files\/\* \{/ {
       print i "# 5dive-route:begin " n " port=" p " by=" b
       if (title != "") print i "# 5dive-route:title " title
       if (ic != "") print i "# 5dive-route:icon " ic
+      if (gl != "") { ng = split(gl, gs, "\n"); for (g = 1; g <= ng; g++) print i gs[g] }
       print i "redir " n " " n "/ 308"
       print i "handle_path " n "/* {"
       if (inner != "") print inner; else print i i "reverse_proxy 127.0.0.1:" p
@@ -458,13 +547,23 @@ _route_render() {
     { print }' "$cf"
 }
 
-# _route_exec <caller uid> <add|set|rm> <name> [<port>] [<field>...] — runs as root.
+# _route_exec <caller uid> <add|set|invite|rm> <name> [<port>] [<field>...] — runs as root.
 _route_exec() {
   _route_trust_env
-  local uid="$1" op="$2" name="$3" port="" by="" privileged=0
+  local uid="$1" op="$2" name="$3" port="" by="" privileged=0 inv=""
   shift 3
   if [[ "$op" == add ]]; then port="${1:-}"; shift || true; fi
   if [[ "$op" == rm ]] && (( $# )); then fail "$E_VALIDATION" "route rm takes a name only"; fi
+  if [[ "$op" == invite ]]; then
+    # DIVE-9679: exactly one of to=<label> (a new guest key) or rm=<n> (revoke one).
+    (( $# == 1 )) || fail "$E_VALIDATION" "route invite takes to=<who> or rm=<n>"
+    inv="$1"; shift
+    case "$inv" in
+      to=*) _route_label_ok "${inv#to=}" || fail "$E_VALIDATION" "route invite: who it is for, 1-40 characters on one line" ;;
+      rm=*) [[ "${inv#rm=}" =~ ^[0-9]{1,4}$ ]] || fail "$E_VALIDATION" "route invite rm=<n>: a link's number" ;;
+      *) fail "$E_VALIDATION" "route invite takes to=<who> or rm=<n>" ;;
+    esac
+  fi
   _route_fields "$op" "$@"
   [[ "$op" != set || -n "$_RF_VIS$_RF_TITLE$_RF_ICON" ]] || fail "$E_VALIDATION" "route set: nothing to change"
   [[ "$uid" =~ ^[0-9]+$ ]] || fail "$E_AUTH_REQUIRED" "route: no caller uid"
@@ -489,7 +588,7 @@ _route_exec() {
   # One writer at a time; best-effort (no lock dir means no concurrent writer).
   { exec 9>"$ROUTE_LOCK"; } 2>/dev/null && flock -w 30 9 2>/dev/null || true
 
-  if [[ "$op" == rm || "$op" == set ]]; then
+  if [[ "$op" == rm || "$op" == set || "$op" == invite ]]; then
     local n p owner found="" fport="" rows
     rows=$(_route_list_lines "$cf")
     while read -r n p owner; do [[ -n "$n" && "$n" == "$name" ]] && { found="$owner"; fport="$p"; }; done <<<"$rows"
@@ -507,8 +606,29 @@ _route_exec() {
     # set: the same block, written again with the changes. The owner seat and
     # the port stay; a route that stays private keeps its key (the owner's
     # cookie keeps working), one made private gets a fresh one.
-    local key title icon base
+    local key title icon base guests
     key=$(_route_key "$name" "$cf"); title=$(_route_meta "$name" title "$cf"); icon=$(_route_meta "$name" icon "$cf")
+    guests=$(_route_guests "$name" "$cf")
+    if [[ "$op" == invite ]]; then
+      # DIVE-9679: a second key on the same gate, or one taken back. The owner's
+      # key is never touched, so the owner's own link keeps working either way.
+      [[ -n "$key" ]] || { rm -f "$cand"; fail "$E_CONFLICT" "route '$name' is public; anyone with the address opens it already (route set $name --private first)"; }
+      local gn="" glabel="" gkey="" gopen=""
+      if [[ "$inv" == to=* ]]; then
+        glabel="${inv#to=}"
+        (( $(grep -c . <<<"$guests") < ROUTE_GUEST_MAX )) \
+          || { rm -f "$cand"; fail "$E_CONFLICT" "route '$name' already has $ROUTE_GUEST_MAX personal links; take one back first"; }
+        gn=$(awk 'BEGIN { m = 0 } $1 + 0 > m { m = $1 + 0 } END { print m + 1 }' <<<"$guests")
+        gkey=$(_route_new_key)
+        [[ "$gkey" =~ ^[0-9a-f]{32}$ && "$gkey" != "$key" ]] || { rm -f "$cand"; fail "$E_GENERIC" "could not make a key for the link"; }
+        guests=$(printf '%s\n%s %s %s' "$guests" "$gn" "$gkey" "$glabel" | grep .)
+      else
+        gn="${inv#rm=}"
+        awk -v g="$gn" '$1 == g { f = 1 } END { exit !f }' <<<"$guests" \
+          || { rm -f "$cand"; fail "$E_NOT_FOUND" "route '$name' has no personal link $gn (route ls --json .guests)"; }
+        guests=$(awk -v g="$gn" '$1 != g' <<<"$guests")
+      fi
+    fi
     [[ -n "$_RF_TITLE" ]] && title="$_RF_TITLE"
     [[ -n "$_RF_ICON" ]] && icon="$_RF_ICON"
     if [[ "$_RF_VIS" == public ]]; then key=""
@@ -517,12 +637,24 @@ _route_exec() {
     [[ "$_RF_VIS" != private || "$key" =~ ^[0-9a-f]{32}$ ]] || { rm -f "$cand"; fail "$E_GENERIC" "could not make a key for a private route"; }
     base=$(mktemp "${cf}.new.XXXXXX") || { rm -f "$cand"; fail "$E_GENERIC" "could not stage $cf"; }
     _route_strip "$cf" "$name" > "$base"
-    if ! _route_render "$base" "$name" "$fport" "$found" "$key" "$title" "$icon" "$domain" > "$cand"; then
+    if ! _route_render "$base" "$name" "$fport" "$found" "$key" "$title" "$icon" "$domain" "$guests" > "$cand"; then
       rm -f "$base" "$cand"
       fail "$E_NOT_FOUND" "this box's Caddyfile has no main-site anchor for a path route"
     fi
     rm -f "$base"
     _route_apply "$cand"
+    if [[ "$op" == invite ]]; then
+      if [[ "$inv" == to=* ]]; then
+        gopen="$(_route_url "$name")?5dive_key=${gkey}"
+        audit_log "_route_do invite" ok 0 -- "by=$by" "$name" "guest=$gn"
+        ok "a link to $name for ${glabel}: $gopen" '{name:$n, guest:{n:$g, label:$l, open_url:$o}}' \
+          --arg n "$name" --argjson g "$gn" --arg l "$glabel" --arg o "$gopen"
+      else
+        audit_log "_route_do invite" ok 0 -- "by=$by" "$name" "removed=$gn"
+        ok "took back link $gn to $name; that browser now gets the private page" '{name:$n, removed:$g}' --arg n "$name" --argjson g "$gn"
+      fi
+      return 0
+    fi
     audit_log "_route_do set" ok 0 -- "by=$by" "$name" "$@"
     ok "updated route $name ($([[ -n "$key" ]] && echo private || echo public))" \
       '{name:$n, url:$u, private:$v, title:(if $t != "" then $t else null end)}' \
