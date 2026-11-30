@@ -754,6 +754,19 @@ printf -- '---\nname: use-phone\ndescription: drive the phone\n---\nbody v2\n' >
 plugin_seat_apply phone 5dive-plugins "verb skill" register "$PHDIR" >/dev/null 2>&1
 t  "T18i an upgrade refreshes the copy" "body v2" "$(tail -1 "$SK/use-phone/SKILL.md")"
 t  "T18j ...and leaves no temp dir behind" "0" "$(find "$SK" -maxdepth 1 -name '.*5dive-new' | wc -l | tr -d ' ')"
+# An upgrade that drops (or renames) a skill takes the old copy back off the seat.
+mkdir -p "$PHDIR/skills/old-skill"; printf -- '---\nname: old-skill\n---\nx\n' > "$PHDIR/skills/old-skill/SKILL.md"
+plugin_seat_apply phone 5dive-plugins "verb skill" register "$PHDIR" >/dev/null 2>&1
+t  "T18s0 control: the second skill was on the seat before the upgrade dropped it" "yes" \
+   "$([[ -f "$SK/old-skill/SKILL.md" ]] && echo yes || echo no)"
+mkdir -p "$SK/owner-skill"; echo 'mine' > "$SK/owner-skill/SKILL.md"
+rm -rf "$PHDIR/skills/old-skill"
+plugin_seat_apply phone 5dive-plugins "verb skill" register "$PHDIR" >/dev/null 2>&1
+t  "T18s an upgrade that drops a skill removes its old copy from the seat" "no" \
+   "$([[ -e "$SK/old-skill" ]] && echo yes || echo no)"
+t  "T18t ...keeps the skills it still ships" "yes" "$([[ -f "$SK/use-phone/SKILL.md" ]] && echo yes || echo no)"
+t  "T18u ...and never an unmarked skill of the owner's" "mine" "$(cat "$SK/owner-skill/SKILL.md" 2>/dev/null)"
+rm -rf "$SK/owner-skill"
 
 # The owner's own skill of the same name is never replaced.
 OWN="$PERSONA_HOME_ROOT/agent-newcodex/.agents/skills/use-phone"

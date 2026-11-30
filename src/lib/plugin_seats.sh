@@ -412,11 +412,17 @@ plugin_seat_doc_installed() { # <name> <type> <plugin>
 PLUGIN_SEAT_SKILL_MARK=".5dive-plugin"
 
 # _plugin_seat_skills_root <name> <type> -> the seat's skills dir; non-zero for a
-# claude seat (the plugin system owns its skills) or a harness with no skills dir.
+# claude seat (the plugin system owns its skills) or a type the map does not name.
+# The path comes from skills_install_dir (DIVE-2609: the one reader of the map's
+# values). Only membership is tested here, because the resolver is total: an
+# unmapped type would get its .claude/skills fallback, and copying a plugin's
+# skills into a dir no harness of that type reads would be a write for nothing.
 _plugin_seat_skills_root() {
-  local rel=""
-  [[ "${2:-}" != claude ]] || return 1
-  declare -p SKILLS_INSTALL_DIR >/dev/null 2>&1 && rel="${SKILLS_INSTALL_DIR[${2:-}]:-}"
+  local type="${2:-}" rel
+  [[ -n "$type" && "$type" != claude ]] || return 1
+  declare -p SKILLS_INSTALL_DIR >/dev/null 2>&1 || return 1
+  [[ -v "SKILLS_INSTALL_DIR[$type]" ]] || return 1
+  rel=$(skills_install_dir "$type")
   [[ -n "$rel" ]] || return 1
   printf '%s/%s\n' "$(_plugin_seat_home "${1:-}")" "$rel"
 }
@@ -431,6 +437,20 @@ plugin_seat_skill_names() {
   done
 }
 
+# _plugin_seat_skills_prune <root> <plugin> <names> — an upgrade that drops or
+# renames a skill must not leave the old copy loadable on the seat. Removes only
+# dirs whose marker names THIS plugin and whose name the new version no longer
+# ships; an owner's unmarked skill is never touched.
+_plugin_seat_skills_prune() {
+  local m n
+  for m in "${1:-}"/*/"$PLUGIN_SEAT_SKILL_MARK"; do
+    [[ -f "$m" && "$(cat "$m" 2>/dev/null)" == "${2:-}" ]] || continue
+    n="${m%/*}"; n="${n##*/}"
+    grep -qxF -- "$n" <<<"${3:-}" && continue
+    rm -rf "${m%/*}"
+  done
+}
+
 # plugin_seat_skills_install <name> <type> <plugin> <plugin-dir>
 #   0 = every skill the plugin ships is on the seat
 #   1 = nothing to give (no skills shipped, or the harness has no skills dir)
@@ -440,9 +460,12 @@ plugin_seat_skills_install() {
   local name="${1:-}" type="${2:-}" plugin="${3:-}" dir="${4:-}" root s dst tmp
   local user="agent-${1:-}" home rel p bad=0
   root=$(_plugin_seat_skills_root "$name" "$type") || return 1
+  local names
+  names=$(plugin_seat_skill_names "$dir")
+  _plugin_seat_skills_prune "$root" "$plugin" "$names"
+  [[ -n "$names" ]] || return 1
   local -a skills=()
-  mapfile -t skills < <(plugin_seat_skill_names "$dir")
-  (( ${#skills[@]} )) || return 1
+  mapfile -t skills <<<"$names"
   # Each missing component is created owned by the seat: a root-owned
   # ~/.agents would lock the agent out of installing its own skills later.
   home=$(_plugin_seat_home "$name"); rel="${root#"$home"/}"; p="$home"
@@ -490,12 +513,13 @@ plugin_seat_skills_remove() {
 # skill the plugin ships is present on the seat (ours, or the owner's own of the
 # same name — either way the harness has a skill by that name to load).
 plugin_seat_skills_installed() {
-  local root s
+  local root s names
   root=$(_plugin_seat_skills_root "${1:-}" "${2:-}") || return 1
+  names=$(plugin_seat_skill_names "${4:-}")
   while IFS= read -r s; do
     [[ -n "$s" ]] || continue
     [[ -f "$root/$s/SKILL.md" ]] || return 1
-  done < <(plugin_seat_skill_names "${4:-}")
+  done <<<"$names"
 }
 
 # _plugin_seat_has_skills <type> <plugin-dir> -> 0 when this harness can be given
