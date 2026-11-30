@@ -339,7 +339,7 @@ cmd_route() {
   fi
 
   [[ "$sub" == remove ]] && sub=rm
-  [[ -n "$name" ]] || fail "$E_USAGE" "$(_route_usage | head -1 | sed 's/^usage: *//')"
+  [[ -n "$name" ]] || fail "$E_USAGE" "route $sub needs a name: route $sub <name> (route ls lists them)"
   case "$sub" in
     add)
       [[ "$port" =~ ^[0-9]+$ ]] || fail "$E_USAGE" "route add needs --port=<port> (the port your app listens on)"
