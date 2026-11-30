@@ -3371,11 +3371,29 @@ _hb_send_keys_step() {
 # Same file and grown only: a NEW newest file is a new session, which is not
 # evidence that this payload landed, so that reads as not-landed and says so.
 _HB_TRANSCRIPT_ROOT=""      # test seam; empty = the seat's real ~/.claude/projects
+_HB_CODEX_SESSIONS_ROOT=""  # test seam; empty = the seat's real ~/.codex/sessions
 _HB_LANDED_FILE=""; _HB_LANDED_SIZE=""; _HB_LANDED_EVIDENCE=""
+# DIVE-9651: a Codex seat's transcript is its rollout files
+# (~/.codex/sessions/<y>/<m>/<d>/rollout-*.jsonl, src/lib/codex_rollout.sh), and
+# every receipt below read ~/.claude/projects only, so a send to a Codex seat had
+# no mark and every receipt said "could not tell". The newest file across BOTH
+# stores is the seat's live transcript, whatever its harness — no type lookup on
+# a path that runs before every injected line, and a seat switched between
+# Claude and Codex reads whichever it is writing now.
+_hb_transcript_globs() { # <agent> — the two globs, for a `ls -1t` in the seat's shell
+  local name="$1"
+  printf '%s/*/*.jsonl %s/*/*/*/rollout-*.jsonl' \
+    "${_HB_TRANSCRIPT_ROOT:-/home/agent-${name}/.claude/projects}" \
+    "${_HB_CODEX_SESSIONS_ROOT:-/home/agent-${name}/.codex/sessions}"
+}
+# A user record in either shape: Claude's `"type":"user"`, a Codex rollout's
+# `response_item` message with `"role":"user"`. A Codex tool output is a
+# `custom_tool_call_output`/`function_call_output` record with no role, so it can
+# never read as the seat receiving text it merely quoted back.
+_HB_USER_RECORD_RE='"type"[[:space:]]*:[[:space:]]*"user"|"role"[[:space:]]*:[[:space:]]*"user"'
 _hb_transcript_newest() {
   local name="$1"
-  local root="${_HB_TRANSCRIPT_ROOT:-/home/agent-${name}/.claude/projects}"
-  sudo -n -u "agent-${name}" bash -c "ls -1t ${root}/*/*.jsonl 2>/dev/null | head -1" 2>/dev/null
+  sudo -n -u "agent-${name}" bash -c "ls -1t $(_hb_transcript_globs "$name") 2>/dev/null | head -1" 2>/dev/null
 }
 # ONE fork on the healthy path: newest transcript + its byte size in a single
 # shell. This runs before every injected line, so it must stay cheap and must
@@ -3383,9 +3401,8 @@ _hb_transcript_newest() {
 # landed check then reports "could not tell" instead of guessing.
 _hb_landed_mark() {
   local name="$1" out
-  local root="${_HB_TRANSCRIPT_ROOT:-/home/agent-${name}/.claude/projects}"
   _HB_LANDED_FILE=""; _HB_LANDED_SIZE=""; _HB_LANDED_EVIDENCE=""
-  out=$(sudo -n -u "agent-${name}" bash -c "f=\$(ls -1t ${root}/*/*.jsonl 2>/dev/null | head -1); [ -n \"\$f\" ] && stat -c '%s %n' \"\$f\"" 2>/dev/null) || return 0
+  out=$(sudo -n -u "agent-${name}" bash -c "f=\$(ls -1t $(_hb_transcript_globs "$name") 2>/dev/null | head -1); [ -n \"\$f\" ] && stat -c '%s %n' \"\$f\"" 2>/dev/null) || return 0
   [[ "$out" == *" "* ]] || return 0
   _HB_LANDED_SIZE="${out%% *}"; _HB_LANDED_FILE="${out#* }"
   [[ "$_HB_LANDED_SIZE" =~ ^[0-9]+$ ]] || { _HB_LANDED_SIZE=""; _HB_LANDED_FILE=""; }
@@ -3470,7 +3487,7 @@ _hb_landed_check() {
       # seat receiving it.
       tail_rc=0
       sudo -n -u "agent-${name}" tail -c "+$(( _HB_LANDED_SIZE + 1 ))" "$_HB_LANDED_FILE" 2>/dev/null \
-        | grep -a '"type"[[:space:]]*:[[:space:]]*"user"' \
+        | grep -aE "$_HB_USER_RECORD_RE" \
         | grep -av -e '"type"[[:space:]]*:[[:space:]]*"tool_result"' -e '"tool_use_id"' \
         | grep -aqF -- "$needle" || tail_rc=1
       if (( tail_rc == 0 )); then
@@ -3491,6 +3508,28 @@ _hb_landed_check() {
 # a function for the same lazy-bundle reason as the two accessors above).
 _HB_LANDED_MISS=""
 _hb_landed_miss() { printf '%s' "$_HB_LANDED_MISS"; }
+
+# DIVE-9651 — the Codex reading of "submitted, model refused". A Codex seat's
+# pane does not carry Claude's "API Error" line; its rollout does: the turn the
+# payload opened closes as `task_complete` with an `error` (measured on leo
+# 2026-11-30: a usage-limit wall closed in 1.9 s with codex_error_info
+# usage_limit_exceeded and no reply). Reads only the bytes appended since the
+# mark, so an error from an EARLIER turn can never be pinned on this payload.
+# Prints the error's message, rc 0; rc 1 for no error, a non-Codex transcript or
+# no mark.
+_hb_landed_turn_error() { # <agent>
+  local name="$1"
+  [[ -n "$_HB_LANDED_FILE" && "$_HB_LANDED_SIZE" =~ ^[0-9]+$ ]] || return 1
+  [[ "$_HB_LANDED_FILE" == */rollout-*.jsonl ]] || return 1
+  local msg
+  msg=$(sudo -n -u "agent-${name}" tail -c "+$(( _HB_LANDED_SIZE + 1 ))" "$_HB_LANDED_FILE" 2>/dev/null \
+        | grep -a '"task_complete"' \
+        | jq -R -r 'fromjson? | select(.type == "event_msg" and .payload.type == "task_complete" and .payload.error != null)
+                    | (.payload.error.message // (.payload.error | tostring)) | gsub("\\s+"; " ")' 2>/dev/null \
+        | tail -n 1) || msg=""
+  [[ -n "$msg" ]] || return 1
+  printf '%s' "${msg:0:240}"
+}
 
 # DIVE-8269 — a /clear that ROTATED THE SESSION was submitted, whatever the pane
 # still showed. Measured 2026-11-11: vesper 09:00:19Z and quinn 02:40:08Z were
@@ -3816,7 +3855,7 @@ _hb_send_line() {
     if [[ "${text//[[:space:]]/}" != "/clear" ]] && _hb_landed_check "$name" "$_hb_body"; then
       local _hb_rpane _hb_rline
       _hb_rpane=$(_hb_pane_capture "$name" 2>/dev/null) || _hb_rpane=""
-      if _hb_rline=$(_hb_pane_model_error "$_hb_rpane" claude); then
+      if _hb_rline=$(_hb_landed_turn_error "$name") || _hb_rline=$(_hb_pane_model_error "$_hb_rpane" claude); then
         _HB_SEND_REFUSED_LINE="$_hb_rline"
         _HB_SEND_REFUSED_PANE=$(grep -v '^[[:space:]]*$' <<<"$_hb_rpane" | tail -n 15) || _HB_SEND_REFUSED_PANE=""
         _hb_composer_clear "$name" >/dev/null 2>&1 || true
@@ -9840,16 +9879,52 @@ _HB_STUCK_Q_SENDER=stuck-question   # relayed agent words: never the droppable t
 # nothing, and a gate withdrawn before the tick still owned the ask.
 _HB_STUCK_Q_GATE_MARK=$'\002gate\n'
 _HB_STUCK_Q_GATE_RE='(^|[;&|(`\n])[ \t]*(sudo[ \t]+)?([A-Za-z_][A-Za-z0-9_]*=[^ \t]*[ \t]+)*([^ \t;&|]*/)?5dive[ \t]+task[ \t]+need([ \t]|$)'
+#
+# DIVE-9651: a Codex seat's transcript is its rollouts (src/lib/codex_rollout.sh),
+# listed with the Claude ones by _hb_seat_transcripts and read by
+# _hb_codex_ended_turn_text. Ended = the last turn marker is a task_complete with
+# no error; its last_agent_message is the text. A `codex exec` run (memory
+# consolidation, the quota probe) and a sub-agent's rollout have nobody waiting
+# on them and are walked past like a headless Claude run.
+_hb_seat_transcripts() { # <agent> — "<mtime> <size> <path>" per transcript, newest first
+  local home="${_HB_SEAT_HOME_ROOT}/agent-${1}"
+  { find "$home/.claude/projects" -mindepth 2 -maxdepth 2 -type f -name '*.jsonl' -printf '%T@ %s %p\n' 2>/dev/null
+    find "$home/.codex/sessions" -mindepth 4 -maxdepth 4 -type f -name 'rollout-*.jsonl' -printf '%T@ %s %p\n' 2>/dev/null
+  } | sort -rn
+}
+_hb_codex_ended_turn_text() { # <rollout> — text, or \001headless / \001busy / \001none
+  local tx="$1" src
+  src=$(head -n 1 "$tx" 2>/dev/null | jq -r 'select(.type == "session_meta") | .payload
+          | if ((.source | type) == "object") or .source == "exec" or .originator == "codex_exec" then "headless" else "seat" end' 2>/dev/null) || src=""
+  [[ "$src" == headless ]] && { printf '\001headless'; return 0; }
+  tail -n "$_HB_CARRYOVER_TAIL_LINES" "$tx" 2>/dev/null | jq -rRn --arg re "$_HB_STUCK_Q_GATE_RE" --arg mark "$_HB_STUCK_Q_GATE_MARK" '
+    [ inputs | fromjson? | select(type == "object" and .type == "event_msg") | .payload | select(type == "object") ] as $e
+    | ([ $e | to_entries[] | select(.value.type == "task_started" or .value.type == "task_complete" or .value.type == "turn_aborted") ] | last) as $m
+    | if $m == null then "\u0001none"
+      elif $m.value.type != "task_complete" or $m.value.error != null then "\u0001busy"
+      else ([ $e[:$m.key] | to_entries[] | select(.value.type == "task_started") | .key ] | max // -1) as $s
+        | ([ $e[($s + 1):$m.key][] | select(.type == "item_completed" and (.item.type? // "") == "CommandExecution" and (.item.exit_code? // 1) == 0)
+             | (.item.command | if type == "array" then (.[-1] // "") else . end)
+             | select(type == "string" and test($re)) ] | length > 0) as $gated
+        | (if $gated then $mark else "" end) + ($m.value.last_agent_message // "")
+      end' 2>/dev/null
+}
 _hb_seat_ended_turn_text() { # <agent>
-  local name="$1" home tx out now mt n=0
-  home="${_HB_SEAT_HOME_ROOT}/agent-${name}"
-  [[ -d "$home/.claude/projects" ]] || return 1
+  local name="$1" tx out now mt n=0 _sz
   now=$(date +%s)
-  while IFS= read -r tx; do
+  while IFS=' ' read -r mt _sz tx; do
     n=$((n + 1)); (( n <= 5 )) || return 1
     [[ -r "$tx" ]] || continue
-    mt=$(stat -c %Y "$tx" 2>/dev/null) || continue
+    mt=${mt%%.*}; [[ "$mt" =~ ^[0-9]+$ ]] || continue
     (( now - mt <= _HB_STUCK_Q_MAX_AGE_MIN * 60 )) || return 1
+    if [[ "$tx" == */.codex/sessions/*/rollout-*.jsonl ]]; then
+      out=$(_hb_codex_ended_turn_text "$tx") || continue
+      case "$out" in
+        $'\001headless') continue ;;
+        $'\001'*|'') return 1 ;;
+      esac
+      printf '%s' "$out"; return 0
+    fi
     out=$(tail -n "$_HB_CARRYOVER_TAIL_LINES" "$tx" 2>/dev/null | jq -rRn --arg re "$_HB_STUCK_Q_GATE_RE" --arg mark "$_HB_STUCK_Q_GATE_MARK" '
       def blocks: (.message.content // []) | if type == "array" then .[] | select(type == "object") else empty end;
       [ inputs | fromjson? | select(type == "object" and (.type == "user" or .type == "assistant")) ] as $r
@@ -9870,8 +9945,7 @@ _hb_seat_ended_turn_text() { # <agent>
       $'\001'*|'') return 1 ;;
     esac
     printf '%s' "$out"; return 0
-  done < <(find "$home/.claude/projects" -mindepth 2 -maxdepth 2 -type f -name '*.jsonl' -printf '%T@ %p\n' 2>/dev/null \
-             | sort -rn | cut -d' ' -f2-)
+  done < <(_hb_seat_transcripts "$name")
   return 1
 }
 
@@ -10102,8 +10176,7 @@ _hb_stuck_question_sweep() {
     _task_agent_channel "$name" && continue          # a person already sees this seat
     # One stat per seat per tick; the transcript is parsed only when it moved, or
     # when an undelivered question is due for another try.
-    key=$(find "${_HB_SEAT_HOME_ROOT}/agent-${name}/.claude/projects" -mindepth 2 -maxdepth 2 -type f -name '*.jsonl' \
-            -printf '%T@ %s %p\n' 2>/dev/null | sort -rn | head -1)
+    key=$(_hb_seat_transcripts "$name" | head -1)     # DIVE-9651: Codex rollouts too
     [[ -n "$key" ]] || continue
     r_hash="" r_n=0 r_due=0
     [[ -f "$dir/${name}.retry" ]] && read -r r_hash r_n r_due < "$dir/${name}.retry" 2>/dev/null || true
