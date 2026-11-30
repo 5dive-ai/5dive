@@ -1327,7 +1327,16 @@ _agent_switch_apply() {
     else
       warn "Telegram allowlist NOT merged: an access.json is reached through a symlink"
     fi
-    if [[ "$to" != claude ]] && grep -q '^TELEGRAM_PROFILE=lite' "$home/.claude/channels/telegram/.env" 2>/dev/null; then
+    # DIVE-9659: the lite (partner-client) bot follows the seat between the two
+    # bridges that have it; the target gets exactly the source's two lines
+    # (an absent one is removed). Any other target cannot carry it.
+    if telegram_profile_type "$from" && telegram_profile_type "$to"; then
+      local _tg_k _tg_v
+      for _tg_k in TELEGRAM_PROFILE TELEGRAM_ACCOUNT_URL; do
+        _tg_v=$(_switch_env_value "$home" "$home/.$from/channels/telegram/.env" "$_tg_k")
+        set_claude_telegram_env_key "$name" "$_tg_k" "$_tg_v" "$to"
+      done
+    elif [[ "$to" != claude ]] && grep -q '^TELEGRAM_PROFILE=lite' "$home/.claude/channels/telegram/.env" 2>/dev/null; then
       tg_note="telegram lite profile ($(_switch_label "$to")'s bridge has no lite mode)"
     fi
   fi

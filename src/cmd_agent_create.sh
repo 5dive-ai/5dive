@@ -3796,14 +3796,14 @@ cmd_create() {
     isolation=$(_create_default_isolation "$(registry_read | jq -r '(.agents // {}) | length')")
   fi
   valid_isolation "$isolation" || fail "$E_VALIDATION" "invalid --isolation (admin|standard|sandboxed)"
-  # DIVE-5306: same values and the same claude-only rule as
-  # `agent config set telegram.profile=` (no accept-and-drop, DIVE-4413).
+  # DIVE-5306: same values and the same type rule (claude, and codex since
+  # DIVE-9659) as `agent config set telegram.profile=` (no accept-and-drop, DIVE-4413).
   if [[ -n "$telegram_profile" ]]; then
     case "$telegram_profile" in lite|default) ;; *)
       fail "$E_VALIDATION" "invalid --telegram-profile '$telegram_profile' (allowed: lite, default)" ;;
     esac
-    [[ "$type" == "claude" ]] \
-      || fail "$E_VALIDATION" "--telegram-profile is claude-only (type is $type) — no other type's telegram bridge has a lite profile"
+    telegram_profile_type "$type" \
+      || fail "$E_VALIDATION" "--telegram-profile is for claude and codex agents only (type is $type) — no other type's telegram bridge has a lite profile"
   fi
   valid_autonomy "$autonomy" || fail "$E_VALIDATION" "invalid --autonomy '$autonomy' (standard|yolo|son-of-anton|full)"
   # DIVE-1462/STEER-4: --can-push grants the delegated-push (builder) capability.
@@ -4574,7 +4574,7 @@ cmd_create() {
   _tg_create_profile=$(create_telegram_profile_default "$type" "$isolation" "$telegram_profile")
   if [[ -n "$_tg_create_profile" ]]; then
     step "Writing TELEGRAM_PROFILE=${_tg_create_profile} for agent '$name' (isolation ${isolation})"
-    set_claude_telegram_env_key "$name" TELEGRAM_PROFILE "$_tg_create_profile"
+    set_claude_telegram_env_key "$name" TELEGRAM_PROFILE "$_tg_create_profile" "$type"
   fi
 
   # DIVE-4522: a new seat gets every seat-facing plugin the BOX already has
