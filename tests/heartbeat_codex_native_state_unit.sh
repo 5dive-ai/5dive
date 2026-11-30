@@ -21,6 +21,9 @@ set -uo pipefail
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib/grading_tree.sh" \
   || printf 'grading tree: UNRESOLVED (tests/lib/grading_tree.sh not reachable; no tree named)\n' >&2
+# DIVE-2229: the pre-fix arm reads a PINNED commit, never origin/main (that is the post-fix tree once this merges).
+. "$(dirname "${BASH_SOURCE[0]}")/lib/pinned_baseline.sh" \
+  || printf 'pinned baseline helper: UNRESOLVED (tests/lib/pinned_baseline.sh not reachable)\n' >&2
 trap 'rc=$?; rm -rf "${TMP:-}"; echo "HARNESS-RC=$rc"' EXIT
 cd "$(dirname "$0")/.."
 SRC=src
@@ -134,14 +137,17 @@ eq "update: codex open turn, board idle -> busy (restart deferred)" "$(_agent_bu
 eq "update: codex closed turn, board idle -> idle"                  "$(_agent_busy_state closed)" idle
 
 # ---- 6. pre-fix tree -------------------------------------------------------------
-if git cat-file -e origin/main:src/cmd_heartbeat.sh 2>/dev/null; then
+# DIVE-9668: pinned to main immediately before DIVE-9643 (#1851). Reading origin/main here went red on main
+# the moment the fix merged (post-fix compared to post-fix), and baseline_pin_unit.sh fenced it.
+PRE_FIX_REF="fdd31b1cadb4e0377edf448d1423df601537a042"   # main immediately before DIVE-9643
+if pinned_blob "$PRE_FIX_REF" src/cmd_heartbeat.sh "$TMP/pre_heartbeat.sh"; then
   pre=$(
-    eval "$(git show origin/main:src/cmd_heartbeat.sh | sed -n '/^_hb_agent_native_state() {/,/^}/p')"
+    eval "$(sed -n '/^_hb_agent_native_state() {/,/^}/p' "$TMP/pre_heartbeat.sh")"
     _hb_agent_native_state open; echo "/$?"
   )
   eq "pre-fix: the same codex seat had NO native reading" "$pre" "/1"
 else
-  echo "skip - pre-fix arm (origin/main not fetched)"
+  bad_t "pre-fix arm NOT measured" "$(pinned_unavailable_msg "$PRE_FIX_REF")"
 fi
 
 printf '\nPASS=%d FAIL=%d\n' "$PASS" "$FAIL"
