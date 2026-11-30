@@ -1568,6 +1568,10 @@ TOOLENV
   if curl -fsSL "$REPO/${PIN_PROMPTS}team-CLAUDE.md" -o "$LIB_DIR/team-CLAUDE.md"; then
     chmod 644 "$LIB_DIR/team-CLAUDE.md"
     ok "team-CLAUDE.md"
+    # DIVE-9623: a Codex seat's baseline carries these rules too, read from this
+    # file; the baseline pass above ran before it was staged, so run it again.
+    "$BIN_DIR/5dive" agent _sync_codex_baseline >/dev/null 2>&1 \
+      || echo "warn: Codex seats did not get the refreshed team rules; they get them at the next upgrade" >&2
   else
     echo "warn: failed to stage team-CLAUDE.md — agents keep their current team instructions until the next refresh" >&2
   fi

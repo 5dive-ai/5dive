@@ -133,8 +133,12 @@ eq_t 'T4b NEGATIVE CONTROL: without the override it is still --type=claude' \
 # would merely warn, but a pin that cannot apply should not be carried either.
 eq_t 'T5 a Claude model alias is dropped when the target harness is not claude' \
      'null' "$(jq -r '.agents.editor.model // "null"' <<<"$OVR")"
-eq_t 'T5b effort (claude-only config) is dropped with it' \
-     'null' "$(jq -r '.agents.editor.effort // "null"' <<<"$OVR")"
+# DIVE-9623: effort is codex config too (model_reasoning_effort), so it is kept
+# on a codex target and dropped on any other non-claude one.
+eq_t 'T5b effort is kept on a codex target' \
+     'high' "$(jq -r '.agents.editor.effort // "null"' <<<"$OVR")"
+eq_t 'T5b2 effort is dropped on a harness with no effort knob' \
+     'null' "$(jq -r '.agents.editor.effort // "null"' <<<"$(_compose_apply_type_override "$BASE" opencode)")"
 # Reported in SPEC order, not sorted — the user reads it against the file they
 # wrote. `keys` would sort; `to_entries` preserves. Pinned so a refactor to
 # `keys` cannot quietly reorder the line.

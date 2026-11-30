@@ -9474,12 +9474,14 @@ _hb_budget_sweep() {
 #
 # _hb_poller_verdict: PURE decision for ONE agent (headless-tested). Echoes a
 # one-line reason when the poller looks DEAD, nothing when healthy or not
-# applicable. Only claude runtimes write the beacon; codex/grok/agy/pi use a
-# wait_for_message loop with their own liveness, so they are skipped. Only PAIRED
-# agents matter — an unpaired bot has no human whose taps could be dropped.
+# applicable. Claude and Codex seats write the beacon (DIVE-9623: telegram-codex's
+# server.ts bumps ~/.codex/channels/telegram/bot.heartbeat every 3s, on the pane
+# and as the dispatcher's adapter alike); grok/agy/pi use a wait_for_message loop
+# with their own liveness, so they are skipped. Only PAIRED agents matter — an
+# unpaired bot has no human whose taps could be dropped.
 _hb_poller_verdict() {
   local type="$1" mtime="$2" now="$3" allowfrom="$4" thresh="$5" supposed="${6:-1}" uptime="${7:-}"
-  [[ "$type" == "claude" ]] || return 0            # non-poller runtime — skip
+  [[ "$type" == "claude" || "$type" == "codex" ]] || return 0   # non-poller runtime — skip
   [[ "${allowfrom:-0}" -ge 1 ]] || return 0        # unpaired — no human to deafen
   # An operator-stopped agent (desiredState=stopped) or a unit that isn't active
   # has a stale beacon BY DEFINITION — that's not a dead transport. A
@@ -9539,13 +9541,21 @@ _hb_poller_liveness_sweep() {
     # Resolve this agent's paired channel (token + access.json) the same way the
     # gate-ttl sweep does — sets TASK_CH_ACCESS to <state_dir>/access.json.
     _task_agent_channel "$name" || continue
+    # DIVE-9623: a codex seat's beacon is under ITS OWN state dir. The resolver
+    # takes the first access.json it finds, claude's first, and a seat moved off
+    # Claude can still hold an old one there whose beacon never moves again.
+    if [[ "$type" == "codex" ]]; then
+      local _cxd; _cxd=$(_tg_access_state_dir "agent-${name}" codex)
+      [[ -r "${_cxd}/access.json" ]] || continue
+      TASK_CH_ACCESS="${_cxd}/access.json"
+    fi
     allowfrom=$(jq -r '(.allowFrom // []) | length' "$TASK_CH_ACCESS" 2>/dev/null || echo 0)
     beacon="${TASK_CH_ACCESS%/*}/bot.heartbeat"
     mtime=0; [[ -f "$beacon" ]] && mtime=$(stat -c %Y "$beacon" 2>/dev/null || echo 0)
     # supposed=1 only when this agent is BOTH desired-running and its unit is
     # actually active — otherwise a stale beacon is expected, not a dead poller.
     local desired supposed=1
-    if [[ "$type" == "claude" ]]; then
+    if [[ "$type" == "claude" || "$type" == "codex" ]]; then
       desired=$(jq -r --arg n "$name" '.agents[$n].desiredState // "running"' <<<"$reg")
       [[ "$desired" == "stopped" ]] && supposed=0
       (( supposed )) && ! systemctl is-active --quiet "5dive-agent@${name}.service" 2>/dev/null && supposed=0
@@ -9564,7 +9574,7 @@ _hb_poller_liveness_sweep() {
     # already active, so the guard is left catching only real clock skew.
     local aet="" aet_epoch seat_now
     uptime=""
-    if [[ "$type" == "claude" ]] && (( supposed )); then
+    if [[ "$type" == "claude" || "$type" == "codex" ]] && (( supposed )); then
       aet=$(systemctl show -p ActiveEnterTimestamp --value "5dive-agent@${name}.service" 2>/dev/null)
     fi
     seat_now=$(date +%s)

@@ -60,8 +60,15 @@ check "missing beacon flagged dead" "DEAD" "$r"
 # 5. UNPAIRED agent (allowFrom 0) with a stale beacon -> skip (no human to deafen).
 check "unpaired agent skipped" "" "$(verdict claude $((NOW-999)) 0)"
 
-# 6. Non-claude runtime (codex) with no beacon -> skip (own liveness model).
-check "codex runtime skipped" "" "$(verdict codex 0 1)"
+# 6. DIVE-9623: a codex seat's telegram-codex poller writes the same beacon, so
+#    a paired codex seat is covered: no beacon or a stale one -> DEAD, a fresh
+#    one -> OK, unpaired or stopped -> skip, exactly as on claude.
+r=$(verdict codex 0 1); [[ -n "$r" ]] && r=DEAD || r=OK
+check "codex: missing beacon flagged dead" "DEAD" "$r"
+r=$(verdict codex $((NOW-999)) 1); [[ -n "$r" ]] && r=DEAD || r=OK
+check "codex: stale beacon flagged dead" "DEAD" "$r"
+check "codex: fresh beacon is healthy" "" "$(verdict codex $((NOW-2)) 1)"
+check "codex: unpaired skipped" "" "$(verdict codex $((NOW-999)) 0)"
 
 # 7. Non-claude runtime (grok) even with a stale beacon -> skip.
 check "grok runtime skipped" "" "$(verdict grok $((NOW-999)) 1)"
