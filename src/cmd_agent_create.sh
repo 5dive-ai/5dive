@@ -3998,9 +3998,9 @@ cmd_create() {
     done
     fail "$E_VALIDATION" "type '$type' does not support channels (only: ${_ch_ok[*]})"
   fi
-  # codex + grok + antigravity + opencode ship a telegram bridge only — no discord build yet.
-  if [[ "$type" == "codex" || "$type" == "grok" || "$type" == "antigravity" || "$type" == "opencode" ]] \
-      && channel_in_list discord "$channels"; then
+  # grok + antigravity + opencode ship a telegram bridge only — no discord build yet
+  # (NO_DISCORD_TYPES). DIVE-9658: codex runs Discord as a dispatcher adapter.
+  if ! type_has_discord "$type" && channel_in_list discord "$channels"; then
     fail "$E_VALIDATION" "type '$type' supports --channels=telegram only (no discord build)"
   fi
   # Dashboard has native-push support in Claude, an app-server dispatcher

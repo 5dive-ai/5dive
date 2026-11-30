@@ -257,6 +257,17 @@ web_chat_types_text() {
   printf '%s or %s' "${head//,/, }" "${WEB_CHAT_TYPES[n-1]}"
 }
 
+# DIVE-9658: the types `agent create --channels=discord` refuses (they ship a
+# telegram bridge only). One list, read by the refusal and by `agent types`
+# (its `discord` field is how the app knows this box can wire Discord on a type).
+NO_DISCORD_TYPES=(grok antigravity opencode)
+type_has_discord() {
+  local t
+  [[ "${TYPE_CHANNELS[${1:-}]:-0}" == "1" ]] || return 1
+  for t in "${NO_DISCORD_TYPES[@]}"; do [[ "${1:-}" == "$t" ]] && return 1; done
+  return 0
+}
+
 # True when <channel> appears in the comma-separated channels <list>.
 # Every consumer of AGENT_CHANNELS / registry .channels must use this instead
 # of an exact string compare — "telegram,dashboard" != "telegram" silently

@@ -2082,11 +2082,12 @@ install_channel_for_codex_agent() {
   # DIVE-8464: teams and a plugin's own channel (email) run as dispatcher
   # adapters: nothing to write here beyond bun and the dispatcher itself, the
   # plugin keeps its config under ~/.claude/channels/<name> as on Claude.
-  [[ "$plugin" == "telegram" || "$plugin" == "dashboard" || "$plugin" == "teams" ]] \
+  # DIVE-9658: discord is telegram-codex's own bundled adapter (discord/adapter.ts).
+  [[ "$plugin" == "telegram" || "$plugin" == "dashboard" || "$plugin" == "teams" || "$plugin" == "discord" ]] \
     || { declare -F plugin_channel_runs_on >/dev/null && plugin_channel_runs_on "$plugin" codex; } \
-    || fail "$E_VALIDATION" "codex channel plugin unsupported: $plugin (telegram, dashboard, teams, or a plugin channel with a Codex adapter)"
-  if [[ "$plugin" == "telegram" && -z "$token" ]]; then
-    fail "$E_VALIDATION" "codex telegram channel requires a bot token"
+    || fail "$E_VALIDATION" "codex channel plugin unsupported: $plugin (telegram, discord, dashboard, teams, or a plugin channel with a Codex adapter)"
+  if [[ ( "$plugin" == "telegram" || "$plugin" == "discord" ) && -z "$token" ]]; then
+    fail "$E_VALIDATION" "codex $plugin channel requires a bot token"
   fi
   if [[ "$plugin" == "telegram" && -n "$allowed_users" ]]; then
     valid_telegram_chat_id_list "$allowed_users" \
@@ -2107,7 +2108,9 @@ install_channel_for_codex_agent() {
       "bun unavailable for $user (required by telegram-codex) and automatic install failed. Check network access to bun.sh, or install bun to /usr/local/bin manually, then retry."
   fi
 
-  if [[ "$plugin" == "dashboard" ]]; then
+  if [[ "$plugin" == "discord" ]]; then
+    install_discord_for_codex_agent "$user" "$token" "$allowed_users"
+  elif [[ "$plugin" == "dashboard" ]]; then
     # shelld/control-plane delivery uses the historical runtime-neutral path.
     # The Codex dashboard adapter drains it directly, including after downtime.
     step "Preparing dashboard inbox for $user"
@@ -2154,6 +2157,57 @@ CODEX_ENV
   # Default skills — the one DEFAULT_AGENT_SKILLS list (DIVE-4203). Upstream `npx skills add --agent codex` IS supported (see SKILLS_AGENT_ID),
   # so these route through the normal path, not the manual-install fallback.
   preseed_default_skills_for_type "$name" codex
+}
+
+# DIVE-9658: a Codex seat's Discord state, where telegram-codex's discord adapter
+# reads it: ~/.codex/channels/discord/.env (DISCORD_BOT_TOKEN) and access.json in
+# the official plugin's shape, so `5dive agent pair` approves a code the same way.
+# A token rotation keeps the file's allowlist; a new file starts at dmPolicy=pairing
+# (or allowlists the given ids). The values ride STDIN, never argv (DIVE-5805).
+install_discord_for_codex_agent() {
+  local user="$1" token="$2" allowed_users="${3:-}"
+  if [[ -n "$allowed_users" ]] && ! valid_telegram_chat_id_list "$allowed_users"; then
+    fail "$E_VALIDATION" "invalid allowed_users (comma-separated numeric Discord user ids)"
+  fi
+  step "Writing discord token and access into ~/.codex/channels/discord for $user"
+  if ! { printf 'export TOKEN=%q ALLOW=%q\n' "$token" "$allowed_users"; cat <<'CODEX_DISCORD'; } | sudo -u "$user" -H bash -s >&2
+set -euo pipefail
+STATE="$HOME/.codex/channels/discord"
+mkdir -p "$STATE"
+chmod 700 "$HOME/.codex" "$HOME/.codex/channels" "$STATE" 2>/dev/null || true
+ENV_FILE="$STATE/.env"
+touch "$ENV_FILE"; chmod 600 "$ENV_FILE"
+TMP=$(mktemp --tmpdir="$STATE" .env.XXXXXX); chmod 600 "$TMP"
+grep -v '^DISCORD_BOT_TOKEN=' "$ENV_FILE" > "$TMP" || true
+printf 'DISCORD_BOT_TOKEN=%s\n' "$TOKEN" >> "$TMP"
+mv "$TMP" "$ENV_FILE"
+STATE="$STATE" ALLOW="$ALLOW" python3 - <<'PY'
+import json, os, tempfile
+state = os.environ['STATE']
+path = os.path.join(state, 'access.json')
+try:
+    with open(path) as f:
+        data = json.load(f)
+except (FileNotFoundError, ValueError):
+    data = {}
+data.setdefault('dmPolicy', 'pairing')
+data.setdefault('groups', {})
+data.setdefault('pending', {})
+allow = [str(x) for x in (data.get('allowFrom') or [])]
+for uid in [u for u in os.environ.get('ALLOW', '').split(',') if u]:
+    if uid not in allow:
+        allow.append(uid)
+data['allowFrom'] = allow
+fd, tmp = tempfile.mkstemp(dir=state, prefix='.access.', suffix='.tmp')
+with os.fdopen(fd, 'w') as f:
+    json.dump(data, f, indent=2)
+os.chmod(tmp, 0o600)
+os.replace(tmp, path)
+PY
+CODEX_DISCORD
+  then
+    fail "$E_GENERIC" "codex discord state write failed for $user"
+  fi
 }
 
 # Write ~/.codex/channels/telegram/access.json for agent-<name> with allowFrom
