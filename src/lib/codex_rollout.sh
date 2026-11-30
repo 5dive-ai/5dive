@@ -109,4 +109,67 @@ def codex_turn_charges(f):
         inp, cached, out = d
         tok = max(0, inp - cached) + out
         if tok: yield ts, tok
+
+def _codex_file_turn(path, since):
+    """-> (state, reason) for ONE rollout: the last of task_started /
+    task_complete / turn_aborted in its tail. state is "idle", "busy", "none"
+    (no marker in the tail) or None (no reading: reason says why)."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2); size = f.tell()
+            f.seek(max(0, size - 4194304))
+            tail = f.read()
+    except OSError as e:
+        return None, "rollout %s unreadable: %s" % (path, e.strerror or e.errno)
+    for raw in reversed(tail.split(b"\n")):
+        if b"\"task_" not in raw and b"\"turn_aborted\"" not in raw: continue
+        try: o = _cr_json.loads(raw)
+        except Exception: continue
+        if o.get("type") != "event_msg": continue
+        p = o.get("payload") or {}
+        t = p.get("type")
+        if t == "task_complete":
+            if p.get("error"):
+                return None, "last turn in %s ended on an error" % _cr_os.path.basename(path)
+            return "idle", None
+        if t == "turn_aborted":
+            return "idle", None
+        if t == "task_started":
+            ts = codex_ts(o.get("timestamp"))
+            if ts is None:
+                return None, "open turn in %s has no readable start" % _cr_os.path.basename(path)
+            if since is not None and ts < since:
+                return None, "open turn in %s predates the running codex process" % _cr_os.path.basename(path)
+            return "busy", None
+    return "none", None
+
+def codex_turn_state(home, since, now, stale):
+    """-> (state, reason). DIVE-9643. The run-state of a Codex seat, from its rollouts:
+    "busy" (a turn is open), "idle" (every turn closed), or None + reason.
+    Reads the newest rollout AND every rollout written since <since> (the
+    start of the running codex process), because a sub-agent writes its own file and
+    the newest one closing says nothing about the parent turn. Any one open
+    turn is busy; any one unreadable or errored file is no reading; idle needs
+    every file closed. An open turn whose file has been silent for more than
+    <stale> seconds is no reading, not busy: the caller judges a wedge."""
+    paths, why = codex_list_rollouts(home)
+    if why is not None: return None, why
+    if not paths: return None, "no codex rollout"
+    stamped = []
+    for p in paths:
+        try: stamped.append((_cr_os.path.getmtime(p), p))
+        except OSError as e: return None, "rollout %s unstattable: %s" % (p, e.strerror or e.errno)
+    stamped.sort(reverse=True)
+    pick = [stamped[0]] + [x for x in stamped[1:20] if since is not None and x[0] >= since]
+    seen = False
+    for mtime, p in pick:
+        st, why = _codex_file_turn(p, since)
+        if st is None: return None, why
+        if st == "busy":
+            if now - mtime > stale:
+                return None, "open turn in %s silent for %ds" % (_cr_os.path.basename(p), now - mtime)
+            return "busy", None
+        if st == "idle": seen = True
+    if not seen: return None, "no turn marker in the newest rollout(s)"
+    return "idle", None
 '

@@ -40,7 +40,7 @@ cmd_config() {
   #     telegram.account-url      (claude only — https:// or tg:// URL behind the
   #                                lite bot's /account button; empty removes it)
   #     discord.token             (bot/app token for this agent's discord plugin)
-  #     autonomy                  (claude only — standard|yolo|full; full = YOLO team
+  #     autonomy                  (claude and codex — standard|yolo|full; full = YOLO team
   #                                freedom, no hard gates (DIVE-8853); yolo appends the
   #                                approved "act on your recs, still honor hard
   #                                gates" directive to the system prompt so it
@@ -366,10 +366,11 @@ cmd_config() {
         applied_keys+=("model_mode")
         ;;
       autonomy|--autonomy)
-        # DIVE-499: per-agent autonomy mode. claude-only (the directive uses
-        # --append-system-prompt); other types have no equivalent yet.
-        [[ "$type" == "claude" ]] \
-          || fail "$E_VALIDATION" "type '$type' does not support 'autonomy' (claude only)"
+        # DIVE-499: per-agent autonomy mode. claude takes the directive as
+        # --append-system-prompt, codex as a managed block of ~/.codex/AGENTS.md
+        # (DIVE-9634); other types have no equivalent yet.
+        [[ "$type" == "claude" || "$type" == "codex" ]] \
+          || fail "$E_VALIDATION" "type '$type' does not support 'autonomy' (claude and codex only)"
         valid_autonomy "$v" \
           || fail "$E_VALIDATION" "invalid autonomy '$v' (standard|yolo|son-of-anton|full)"
         _AUTONOMY_OVERRIDE="$v"

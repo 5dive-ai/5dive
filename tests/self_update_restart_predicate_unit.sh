@@ -339,7 +339,11 @@ fi
 if ch claude; then ok_t "_agent_config_hashable: claude is measurable (~/.claude/settings.json is hashed)"
 else bad_t "claude reported unmeasurable" "the literal settings.json entry is in the payload set"; fi
 
-for t in codex grok pi opencode antigravity ""; do
+# DIVE-9623: codex is measurable now (its config.toml and plugins are hashed when
+# the type is passed); graded in tests/codex_parity_dive9623_unit.sh.
+if ch codex; then ok_t "_agent_config_hashable: codex is measurable (~/.codex/config.toml is hashed)"
+else bad_t "codex reported unmeasurable" "DIVE-9623 hashes its config.toml and plugins"; fi
+for t in grok pi opencode antigravity ""; do
   if ch "$t"; then
     bad_t "_agent_config_hashable: '${t:-<empty>}' claimed measurable" \
           "no map derives that type's config file, so it must not be treated as hashable"
@@ -355,11 +359,11 @@ if rn "$base" "$base" claude; then
 else
   ok_t "SKIP: claude, identical fingerprints — the saving this change exists for"
 fi
-if rn "$base" "$base" codex; then
-  ok_t "RESTART: codex, identical fingerprints — non-derivable config, fails loud per type"
+if rn "$base" "$base" grok; then
+  ok_t "RESTART: grok, identical fingerprints — non-derivable config, fails loud per type"
 else
-  bad_t "codex was SKIPPED on identical fingerprints" \
-        "a ~/.codex/config.toml change ships today and would stop shipping — a regression this change would introduce"
+  bad_t "grok was SKIPPED on identical fingerprints" \
+        "a ~/.grok/config.toml change ships today and would stop shipping — a regression this change would introduce"
 fi
 
 # Regression cover (vacuous against the old tree, by the note above).

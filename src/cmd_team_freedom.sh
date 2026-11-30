@@ -19,7 +19,7 @@
 #   email inbound gate    on (waits)      on              off (new senders go through)
 #   email send gate       on (asks)       on              off (mails anyone)
 #   proactive             off (Normal)    little (High)   more (Very high)
-#   autonomy (claude)     standard        yolo            full
+#   autonomy (claude, codex) standard     yolo            full
 #
 # ON YOLO NOTHING ASKS THE OWNER, not paying, not passwords, not deleting
 # (lodar 02:05Z: "if money, passwords, steps you can't undo cannot be switched
@@ -49,7 +49,7 @@
 #
 # Who is "the team": every agent in the registry except system seats (the
 # 5dive helper) and sysadmin. Email counts only for an agent with email
-# connected; autonomy only for a claude agent; the browser only when the
+# connected; autonomy only for a claude or codex agent; the browser only when the
 # browser plugin answers `approvals policy`.
 #
 # NEW AGENTS take no level (DIVE-9637). A hire moves no switch and stores
@@ -191,7 +191,7 @@ _freedom_browser_prime() { _FREEDOM_BROWSER_MEMO=$(_freedom_browser_now); }
 _freedom_snapshot_agent() {  # <name> <type>
   local n="$1" t="$2" v au="" e_in e_send
   v=$(_freedom_proactive_now "$n")
-  [[ "$t" == claude ]] && au=$(_freedom_autonomy_now "$n")
+  [[ "$t" == claude || "$t" == codex ]] && au=$(_freedom_autonomy_now "$n")
   read -r e_in e_send <<<"$(_freedom_email_now "$n")"
   jq -cn --arg a "$n" --arg p "$v" --arg au "$au" --arg ei "${e_in:-}" --arg es "${e_send:-}" '
     (if $p  != "" then {switch:"proactive", agent:$a, now:$p} else empty end),
@@ -355,7 +355,7 @@ _freedom_apply_agent() {  # <level> <name> <type>
   if [[ -n "$now" && "$now" != "$want" ]]; then
     if _freedom_run agent proactive "$n" "$want" >/dev/null 2>&1; then echo "ok proactive $n $want"; else echo "fail proactive $n $want"; fi
   fi
-  if [[ "$t" == claude ]]; then
+  if [[ "$t" == claude || "$t" == codex ]]; then  # DIVE-9634: codex carries it too
     want=$(_freedom_want "$level" autonomy); now=$(_freedom_autonomy_now "$n")
     if [[ "$now" != "$want" ]]; then
       if _freedom_run agent config "$n" set "autonomy=$want" >/dev/null 2>&1; then echo "ok autonomy $n $want"; else echo "fail autonomy $n $want"; fi
