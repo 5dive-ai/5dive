@@ -15,6 +15,10 @@
 #      set model once, not every tick.
 #   5. `task show` / `task ls --json` carry the three columns, always as keys;
 #      `agent config set model_mode=` writes the registry and refuses non-claude.
+#   6. DIVE-9622, Codex: the light/strong alias (with a MUTATION arm on the
+#      codex branch), `/model <id>` reaching a dispatcher that lists set-model,
+#      nothing typed at a Codex seat that cannot switch, the restore sweep, the
+#      inbox message the dispatcher reads, and `agent config` on a ChatGPT login.
 # Run: bash tests/task_model_pick_unit.sh  (no root, no network, no live pane).
 set -uo pipefail
 
@@ -119,7 +123,7 @@ _hb_send_line()    {
 _hb_log()          { printf '%s\n' "$*" >>"$LOG"; }
 _hb_recall_cite()  { echo ""; }
 _hb_is_knowledge_task() { return 1; }
-resolve_agent_model() { case "$2" in hk) echo haiku ;; *) echo opus ;; esac; }
+resolve_agent_model() { case "$2" in hk) echo haiku ;; cdx*) echo gpt-6-astra ;; *) echo opus ;; esac; }
 
 mk() {  # mk <title> <body> <assignee> -> row id
   db "INSERT INTO tasks (title, body, priority, assignee, created_by, kind, status)
@@ -259,11 +263,145 @@ eq "config: model_mode=auto exits 0" "$rc" 0
 eq "config: registry says auto" "$(jq -r '.agents.man1.modelMode // "-"' "$REGISTRY")" auto
 ( cmd_config man1 set model_mode=manual ) >/dev/null 2>&1
 eq "config: manual removes the key" "$(jq -r '.agents.man1.modelMode // "-"' "$REGISTRY")" "-"
-( cmd_config cdx set model_mode=auto ) >/dev/null 2>&1; rc=$?
-[[ "$rc" != 0 ]] && ok_t "config: auto refused on a codex seat" || bad_t "config: auto refused on a codex seat"
 claude_seat_on_anthropic_login() { return 1; }
 ( cmd_config man1 set model_mode=auto ) >/dev/null 2>&1; rc=$?
 [[ "$rc" != 0 ]] && ok_t "config: auto refused off a Claude login" || bad_t "config: auto refused off a Claude login"
+
+# ---------------------------------------------------------------------------
+# 6. DIVE-9622 — Auto model on a Codex seat
+# ---------------------------------------------------------------------------
+LIGHT=$(codex_model_light)
+[[ "$LIGHT" =~ ^gpt- ]] && ok_t "codex light model is an OpenAI id ($LIGHT)" || bad_t "codex light model is an OpenAI id" "$LIGHT"
+eq "codex: fast -> light"                  "$(_task_model_alias fast gpt-6-astra codex)"   "$LIGHT"
+eq "codex: middle -> light"                "$(_task_model_alias middle gpt-6-astra codex)" "$LIGHT"
+eq "codex: strong -> the seat's model"     "$(_task_model_alias strong gpt-6-astra codex)" gpt-6-astra
+eq "codex: strong, no set model -> default" "$(_task_model_alias strong '' codex)"         default
+eq "codex: a sonnet pin -> light"          "$(_task_model_alias sonnet gpt-6-astra codex)" "$LIGHT"
+eq "codex: an opus pin -> the seat's model" "$(_task_model_alias opus gpt-6-astra codex)"  gpt-6-astra
+eq "codex: a fable pin -> the seat's model" "$(_task_model_alias fable gpt-6-astra codex)" gpt-6-astra
+eq "claude unchanged with the type given"  "$(_task_model_alias fast opus claude)"         sonnet
+eq "label: Luna"  "$(_task_model_label gpt-6-luna)"  Luna
+eq "label: Astra" "$(_task_model_label gpt-6-astra)" Astra
+# Mutation: the alias without its codex branch sends Claude's alias to Codex.
+_mut=$(declare -f _task_model_alias | sed '/if \[\[ "${3:-claude}" == codex \]\]; then/,/^    fi;$/d' | sed '0,/return 0;/{/return 0;/d}')
+if [[ "$_mut" == "$(declare -f _task_model_alias)" ]]; then
+  bad_t "mutation: codex branch cut out" "sed matched nothing — the arm would be vacuous"
+else
+  _saved=$(declare -f _task_model_alias)
+  eval "$_mut"
+  [[ "$(_task_model_alias fast gpt-6-astra codex)" == sonnet ]] \
+    && ok_t "mutation: without the codex branch, fast on codex goes red (sonnet)" \
+    || bad_t "mutation: without the codex branch, fast on codex goes red" "$(_task_model_alias fast gpt-6-astra codex)"
+  eval "$_saved"
+fi
+
+jq '.agents.cdxa = {"type":"codex","modelMode":"auto"} | .agents.cdxold = {"type":"codex","modelMode":"auto"}' "$REGISTRY" >"$TMP/r" && mv "$TMP/r" "$REGISTRY"
+eq "codex auto seat reads auto" "$(_hb_model_mode cdxa)" auto
+eq "codex strong is its set model" "$(_hb_model_strong cdxa)" gpt-6-astra
+_agent_delivery_inbox() { case "$1" in cdxa|cdxold) printf '%s\n' "$TMP/inbox-$1" ;; *) return 1 ;; esac; }
+_agent_dispatch_supports_control() { [[ "$1" == cdxa && "$2" == set-model ]]; }
+unset -f _hb_is_grade_wake 2>/dev/null
+_hb_is_grade_wake() { return 1; }
+
+# 6a. Simple row on a Codex Auto seat: /model <light>, then /goal; the row says so.
+C1=$(mk 'fix typo in the readme' '' cdxa); C1I=$(ident "$C1")
+: >"$INJECTED"
+_hb_wake cdxa false "$C1" "$C1I" >/dev/null 2>&1; rc=$?
+eq "codex simple wake returns 0" "$rc" 0
+mapfile -t L <"$INJECTED"
+eq "codex simple: /model <light> first" "${L[0]:-}" "/model $LIGHT"
+[[ "${L[1]:-}" == "/goal $C1I "* ]] && ok_t "codex simple: /goal next" || bad_t "codex simple: /goal next" "${L[1]:-<none>}"
+[[ "${L[1]:-}" == *"5dive task escalate $C1I --why="* ]] && ok_t "codex light pick: nudge names task escalate" || bad_t "codex light pick: nudge names task escalate"
+eq "codex simple: row model line" "$(col "$C1" model_pick) · $(col "$C1" model_why)" "$LIGHT · simple chore"
+eq "codex simple: task show reads Luna" "$(_task_model_label "$(col "$C1" model_pick)")" Luna
+
+# 6b. Hard row: the seat's own model, no escalate sentence.
+C2=$(mk 'Refactor the sync loop' 'refactor the whole thing across src/a.sh src/b.sh src/c.sh' cdxa); C2I=$(ident "$C2")
+: >"$INJECTED"
+_hb_wake cdxa false "$C2" "$C2I" >/dev/null 2>&1
+grep -qx '/model gpt-6-astra' "$INJECTED" && ok_t "codex hard: /model gpt-6-astra" || bad_t "codex hard: /model gpt-6-astra" "$(cat "$INJECTED")"
+eq "codex hard: why" "$(col "$C2" model_why)" "a refactor"
+grep -q 'task escalate' "$INJECTED" && bad_t "codex hard: no escalate sentence" || ok_t "codex hard: no escalate sentence"
+
+# 6c. A Codex seat whose dispatcher cannot switch: nothing typed but the /goal.
+C3=$(mk 'fix typo in the readme' '' cdxold); C3I=$(ident "$C3")
+: >"$INJECTED"
+_hb_wake cdxold false "$C3" "$C3I" >/dev/null 2>&1; rc=$?
+eq "codex no-switch: wake returns 0" "$rc" 0
+grep -q '^/model' "$INJECTED" && bad_t "codex no-switch: no /model typed" "$(cat "$INJECTED")" || ok_t "codex no-switch: no /model typed"
+grep -q "^/goal $C3I " "$INJECTED" && ok_t "codex no-switch: /goal still sent" || bad_t "codex no-switch: /goal still sent"
+eq "codex no-switch: row says it" "$(col "$C3" model_pick) · $(col "$C3" model_why)" "gpt-6-astra · could not switch"
+grep -q 'cdxold.*no dispatcher that switches models' "$LOG" && ok_t "codex no-switch: logged with the reason" || bad_t "codex no-switch: logged with the reason"
+grep -q 'task escalate' "$INJECTED" && bad_t "codex no-switch: no escalate sentence" || ok_t "codex no-switch: no escalate sentence"
+
+# 6d. Restore sweep: an idle Codex seat left on the light model goes back.
+db "UPDATE tasks SET status='done' WHERE assignee IN ('cdxa','cdxold');"
+printf '%s\n' "$LIGHT" >"$(_hb_model_state_file cdxa)"
+: >"$INJECTED"
+_hb_model_restore_sweep
+grep -qx '/model gpt-6-astra' "$INJECTED" && ok_t "codex restore: back to its set model" || bad_t "codex restore: back to its set model" "$(cat "$INJECTED")"
+
+# 6e. The dispatcher send path: `/model <id>` is a set-model control carrying
+#     the id, never a user turn (real functions from cmd_agent_runtime.sh).
+(
+  unset -f _agent_delivery_inbox _agent_dispatch_supports_control
+  # shellcheck source=/dev/null
+  source "$SRC/cmd_agent_runtime.sh" 2>/dev/null
+  sudo() { [[ "$1" == -u ]] && shift 2; "$@"; }
+  sleep() { command sleep "$@"; }   # the confirm loop really waits for the drain
+  _agent_dispatch_is_tui_control "/model gpt-6-luna" && echo "ctl=yes" || echo "ctl=no"
+  _agent_dispatch_is_tui_control "/model two words" && echo "ctl2=yes" || echo "ctl2=no"
+  _agent_dispatch_is_tui_control "/clear" && echo "clear=yes" || echo "clear=no"
+  _agent_dispatch_is_tui_control "please set /model x" && echo "prose=yes" || echo "prose=no"
+  echo "verb=$(_agent_dispatch_control_verb '/model gpt-6-luna')"
+  echo "cverb=$(_agent_dispatch_control_verb '/clear')"
+  mkdir -p "$TMP/ib"
+  # Drain like the dispatcher would, so the send confirms.
+  ( for _ in 1 2 3 4 5 6 7 8 9 10; do f=$(ls "$TMP/ib"/*.json 2>/dev/null | head -1); [[ -n "$f" ]] && { cp "$f" "$TMP/ib.seen"; rm -f "$f"; break; }; command sleep 0.1; done ) &
+  FIVE_DISPATCH_CONFIRM_SLEEP=0.1 _agent_dispatch_inbox_send x "/model gpt-6-luna" "$TMP/ib" set-model; echo "send=$?"
+  wait
+  echo "json=$(jq -c '{control, model, text}' "$TMP/ib.seen" 2>/dev/null)"
+  _agent_dispatch_inbox_send x "/model" "$TMP/ib" set-model; echo "bare=$?"
+) >"$TMP/rt.out" 2>&1
+grep -qx 'ctl=yes' "$TMP/rt.out"   && ok_t "runtime: /model <id> is a control line" || bad_t "runtime: /model <id> is a control line" "$(cat "$TMP/rt.out")"
+grep -qx 'ctl2=no' "$TMP/rt.out"   && ok_t "runtime: /model with two words is not" || bad_t "runtime: /model with two words is not"
+grep -qx 'clear=yes' "$TMP/rt.out" && ok_t "runtime: /clear still a control line" || bad_t "runtime: /clear still a control line"
+grep -qx 'prose=no' "$TMP/rt.out"  && ok_t "runtime: prose naming /model is a message" || bad_t "runtime: prose naming /model is a message"
+grep -qx 'verb=set-model' "$TMP/rt.out" && ok_t "runtime: its verb is set-model" || bad_t "runtime: its verb is set-model" "$(grep verb "$TMP/rt.out")"
+grep -qx 'cverb=new-session' "$TMP/rt.out" && ok_t "runtime: /clear still new-session" || bad_t "runtime: /clear still new-session"
+grep -qx 'send=0' "$TMP/rt.out" && ok_t "runtime: set-model send confirmed" || bad_t "runtime: set-model send confirmed" "$(cat "$TMP/rt.out")"
+grep -qx 'json={"control":"set-model","model":"gpt-6-luna","text":"/model gpt-6-luna"}' "$TMP/rt.out" \
+  && ok_t "runtime: inbox message carries control + model" || bad_t "runtime: inbox message carries control + model" "$(grep json "$TMP/rt.out")"
+grep -qx 'bare=2' "$TMP/rt.out" && ok_t "runtime: set-model with no id is never written" || bad_t "runtime: set-model with no id is never written" "$(grep bare "$TMP/rt.out")"
+
+# 6f. agent config on a Codex seat: a ChatGPT login takes Auto, another account does not.
+codex_seat_on_chatgpt_login() { return 0; }
+( cmd_config cdx set model_mode=auto ) >/dev/null 2>&1; rc=$?
+eq "config: auto on a codex seat on ChatGPT exits 0" "$rc" 0
+eq "config: codex registry says auto" "$(jq -r '.agents.cdx.modelMode // "-"' "$REGISTRY")" auto
+( cmd_config cdx set model_mode=manual ) >/dev/null 2>&1
+codex_seat_on_chatgpt_login() { return 1; }
+out=$( (cmd_config cdx set model_mode=auto) 2>&1 ); rc=$?
+[[ "$rc" != 0 && "$out" == *"needs a ChatGPT login"* ]] && ok_t "config: auto refused on a codex seat off ChatGPT" || bad_t "config: auto refused on a codex seat off ChatGPT" "$rc $out"
+jq '.agents.grk = {"type":"grok"}' "$REGISTRY" >"$TMP/r" && mv "$TMP/r" "$REGISTRY"
+out=$( (cmd_config grk set model_mode=auto) 2>&1 ); rc=$?
+[[ "$rc" != 0 && "$out" == *"works on Claude and Codex agents only"* ]] && ok_t "config: auto refused on another harness" || bad_t "config: auto refused on another harness" "$rc $out"
+
+# 6g. The ChatGPT-login check itself, on fixture homes.
+unset -f codex_seat_on_chatgpt_login
+# shellcheck source=/dev/null
+source "$SRC/lib/models.sh"
+priv_read() { shift; "$@"; }
+AH="$TMP/homes"; mkdir -p "$AH/agent-gpt/.codex" "$AH/agent-key/.codex" "$AH/agent-or/.codex"
+printf '%s' '{"tokens":{"refresh_token":"r","account_id":"acct"},"last_refresh":"2026-11-30T00:00:00Z"}' >"$AH/agent-gpt/.codex/auth.json"
+printf 'model = "gpt-6-astra"\n' >"$AH/agent-gpt/.codex/config.toml"
+printf '%s' '{"OPENAI_API_KEY":"sk-x"}' >"$AH/agent-key/.codex/auth.json"
+cp "$AH/agent-gpt/.codex/auth.json" "$AH/agent-or/.codex/auth.json"
+printf 'model_provider = "openrouter"\n' >"$AH/agent-or/.codex/config.toml"
+AGENT_HOME_ROOT="$AH" codex_seat_on_chatgpt_login gpt && ok_t "login check: ChatGPT seat" || bad_t "login check: ChatGPT seat"
+AGENT_HOME_ROOT="$AH" codex_seat_on_chatgpt_login key && bad_t "login check: API key seat refused" || ok_t "login check: API key seat refused"
+AGENT_HOME_ROOT="$AH" codex_seat_on_chatgpt_login or  && bad_t "login check: other provider refused" || ok_t "login check: other provider refused"
+AGENT_HOME_ROOT="$AH" codex_seat_on_chatgpt_login none && bad_t "login check: no seat refused" || ok_t "login check: no seat refused"
 
 echo "-----"
 printf 'PASS=%d FAIL=%d\n' "$PASS" "$FAIL"

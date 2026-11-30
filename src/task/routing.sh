@@ -322,11 +322,24 @@ _task_model_pick() {
   printf 'middle\tordinary task'
 }
 
-# <tier> <strong> -> the `/model` argument. fast and middle are Sonnet; strong
-# is the seat's own set model (what `agent config set model=` wrote), so
+# <tier> <strong> [type] -> the `/model` argument. fast and middle are Sonnet;
+# strong is the seat's own set model (what `agent config set model=` wrote), so
 # changing the model while Auto is on moves the strong tier with no extra key.
 # A pinned model passes through.
+# DIVE-9622: on a Codex seat fast and middle are the light OpenAI model
+# (codex_model_light) and strong is the seat's model, as on Claude. A pin is a
+# Claude alias, so it maps by weight: sonnet is the light model, opus and fable
+# the seat's own. A Claude alias is never sent to Codex.
 _task_model_alias() {
+  if [[ "${3:-claude}" == codex ]]; then
+    local _light=""
+    declare -F codex_model_light >/dev/null 2>&1 && _light=$(codex_model_light)
+    case "${1:-}" in
+      fast|middle|sonnet) printf '%s' "${_light:-${2:-default}}" ;;
+      *)                  printf '%s' "${2:-default}" ;;
+    esac
+    return 0
+  fi
   case "${1:-}" in
     fast|middle) printf 'sonnet' ;;
     strong)      printf '%s' "${2:-default}" ;;
@@ -342,6 +355,10 @@ _task_model_label() {
     *opus*)   printf 'Opus' ;;
     *fable*)  printf 'Fable' ;;
     *haiku*)  printf 'Haiku' ;;
+    gpt-*luna*)  printf 'Luna' ;;     # DIVE-9622: Codex, as the app's Model sheet names them
+    gpt-*terra*) printf 'Terra' ;;
+    gpt-*astra*) printf 'Astra' ;;
+    gpt-*sol*)   printf 'Sol' ;;
     default)  printf 'its set model' ;;
     *)        printf '%s' "$1" ;;
   esac

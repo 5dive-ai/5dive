@@ -1232,7 +1232,16 @@ _agent_dispatch_is_tui_control() {
   case "${1//[[:space:]]/}" in
     /clear|/goalclear|/compact) return 0 ;;
   esac
-  return 1
+  # DIVE-9622: `/model <id>` (the heartbeat's Auto model switch). Without its
+  # control it would reach the model as a user turn and switch nothing.
+  [[ -n "$(_agent_dispatch_model_arg "$1")" ]]
+}
+
+# DIVE-9622: the model id in a `/model <id>` line, or nothing. One plain id
+# only: the dispatcher refuses anything else at its inbox.
+_agent_dispatch_model_arg() {
+  [[ "${1:-}" =~ ^[[:space:]]*/model[[:space:]]+([A-Za-z0-9][A-Za-z0-9._:-]{0,79})[[:space:]]*$ ]] || return 0
+  printf '%s\n' "${BASH_REMATCH[1]}"
 }
 
 # DIVE-5502: the dispatcher's own verb for a TUI control line, or nothing.
@@ -1242,7 +1251,9 @@ _agent_dispatch_control_verb() {
   case "${1//[[:space:]]/}" in
     /clear) printf 'new-session\n' ;;
     /compact) printf 'compact\n' ;;
+    *) [[ -n "$(_agent_dispatch_model_arg "$1")" ]] && printf 'set-model\n' ;;
   esac
+  return 0
 }
 
 # Does the dispatcher behind <inbox> run <verb>? Read from its health.json
@@ -1380,9 +1391,13 @@ _agent_dispatch_inbox_send() {
   local name="$1" payload="$2" inbox="$3" control="${4:-}"
   local id json tmp dst waited
   id="5dive-$(date +%s%N)-$$-${RANDOM}"
-  json="$(jq -cn --arg id "$id" --arg text "$payload" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg ctl "$control" \
+  # DIVE-9622: set-model carries its id as `model` (telegram-codex 0.5.56).
+  local model=""
+  [[ "$control" == set-model ]] && { model="$(_agent_dispatch_model_arg "$payload")"; [[ -n "$model" ]] || return 2; }
+  json="$(jq -cn --arg id "$id" --arg text "$payload" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg ctl "$control" --arg model "$model" \
     '{id:$id, text:$text, route:{source:"agent", chat_id:"5dive-cli"}, received_at:$at}
-     + (if $ctl == "" then {} else {control:$ctl} end)')" || return 2
+     + (if $ctl == "" then {} else {control:$ctl} end)
+     + (if $model == "" then {} else {model:$model} end)')" || return 2
   # Dot-prefixed while partial: ingest() ignores anything not ending in .json,
   # and the rename into place is atomic within the directory, so the dispatcher
   # can never read a half-written message.
