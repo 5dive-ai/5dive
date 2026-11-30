@@ -112,6 +112,16 @@ account_types_authed_arr() {
   ACCOUNT_TYPES_AUTHED=(${out[@]+"${out[@]}"})
 }
 
+# account_codex_route <name> — rc 0 when the account carries a Codex route on a
+# third-party key (DIVE-9656: `account set --type=codex --provider=openrouter`,
+# the box's included AI). Deliberately NOT a type in account_types_authed: the
+# owner added no Codex login, so it must not become the default every new hire
+# takes (account_logins_sync), nor a Codex tile the app would name ChatGPT. A
+# hire binds a Codex seat to it by name.
+account_codex_route() {
+  [[ -n "$(profile_env_value "$1" FIVEDIVE_CODEX_PROVIDER)" ]]
+}
+
 # account_signin_detail <name> <type> — per-(profile, type) sign-in detail
 # for the new-agent wizard's "Which sign-in?" tile. Emits {provider, model,
 # signedInAt} JSON; any field that can't be cheaply extracted comes back
@@ -2095,6 +2105,8 @@ cmd_account_set() {
       [[ "$t" == "$type" ]] && { had=1; break; }
     done
   fi
+  # DIVE-9656: a Codex route on the account is a Codex credential too.
+  if [[ "$type" == codex ]] && (( ! had )) && account_codex_route "$name"; then had=1; fi
   if (( had )) && (( ! replace )); then
     fail "$E_CONFLICT" "account '$name' already carries $type credentials — refusing to replace them silently. Every agent bound to '$name' would change behaviour on its next restart. Re-run with --replace if that is what you mean (the replace is audited: profile and provider, never the key)."
   fi
@@ -2148,27 +2160,38 @@ cmd_account_set() {
 #      recorded family resolved to on this account, on that family's claude-*
 #      id, or (no family recorded) on the old opus/sonnet mapping. Any other id
 #      is a deliberate pin and is left. A bare alias follows the map by itself.
+#   4. DIVE-9656: the account's Codex route (FIVEDIVE_CODEX_MODEL), when it
+#      carries one, and each codex agent bound to it that FOLLOWS it (on the
+#      route's old model, or on no OpenRouter id at all). The route moves to
+#      --codex-model, else to --model when that is an OpenAI model; any other
+#      model leaves Codex where it is, because Codex is proven on OpenRouter only
+#      with OpenAI's models (header.sh CODEX_PROVIDER_VAR).
 #   3. A restart, because the map is an EnvironmentFile. Only an IDLE agent is
 #      restarted now; a busy one is marked and the heartbeat's pending-restart
 #      sweep bounces it at its next task boundary (_restart_decide, DIVE-5007).
 #      A client mid-conversation keeps its turn.
 _account_set_model_usage() {
   cat <<'ACCTSETMODEL'
-usage: 5dive account set-model <name> --model=<slug>
+usage: 5dive account set-model <name> --model=<slug> [--codex-model=<slug>]
 
   Move an alias-mapping account (one with its own base URL, e.g. the seeded
   OpenRouter account) to another model, keeping its key. Rewrites the opus and
   sonnet tiers, re-pins every claude agent bound to the account that follows
   it, and restarts those agents when idle (busy ones at their next task
   boundary). The haiku (background) tier is left as it is.
+
+  An account that also runs Codex (account set --type=codex --provider=...)
+  moves its Codex model to --codex-model, else to --model when that is an
+  OpenAI model (openai/...), and re-pins the codex agents that follow it.
 ACCTSETMODEL
 }
 
 cmd_account_set_model() {
-  local name="" model=""
+  local name="" model="" codex_model=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --model=*) model="${1#--model=}" ;;
+      --codex-model=*) codex_model="${1#--codex-model=}" ;;
       -*)        fail "$E_USAGE" "unknown flag: $1"$'\n'"$(_account_set_model_usage)" ;;
       *)         [[ -z "$name" ]] && name="$1" || fail "$E_USAGE" "extra arg: $1" ;;
     esac
@@ -2182,6 +2205,10 @@ cmd_account_set_model() {
   # and would be stripped bare from a fresh config dir: not a model to move to.
   ! model_latest "$model" >/dev/null \
     || fail "$E_VALIDATION" "'$model' is a family alias, not a model id — pass the provider's id (e.g. deepseek/deepseek-v4.1-flash)"
+  if [[ -n "$codex_model" ]]; then
+    valid_model "$codex_model" && [[ "$codex_model" == */* ]] \
+      || fail "$E_VALIDATION" "invalid --codex-model '$codex_model' — pass the provider's id (e.g. $(codex_included_model))"
+  fi
   require_root "account set-model"
   local file="${AUTH_PROFILES_DIR}/${name}/combined.env"
   [[ -f "$file" ]] || fail "$E_NOT_FOUND" "no account named '$name'"
@@ -2196,37 +2223,69 @@ cmd_account_set_model() {
     printf '%s' "$model" | profile_set_var "$name" ANTHROPIC_DEFAULT_SONNET_MODEL
     changed=1
   fi
+  # DIVE-9656: the Codex route, when the account carries one (see 4. above).
+  local codex_old="" codex_new="" codex_changed=0
+  if account_codex_route "$name"; then
+    codex_old=$(profile_env_value "$name" FIVEDIVE_CODEX_MODEL)
+    if [[ -n "$codex_model" ]]; then codex_new="$codex_model"
+    elif [[ "$model" == openai/* ]]; then codex_new="$model"
+    else codex_new="$codex_old"
+    fi
+    if [[ -n "$codex_new" && "$codex_new" != "$codex_old" ]]; then
+      printf '%s' "$codex_new" | profile_set_var "$name" FIVEDIVE_CODEX_MODEL
+      codex_changed=1
+    fi
+  fi
 
-  local reg bound agent type fam cur old_fam want repin restart rows=()
+  local reg bound agent type fam cur old_fam want repin restart rows=() moved
   reg=$(registry_read)
   bound=$(jq -r --arg p "$name" '.agents | to_entries[] | select(.value.authProfile == $p) | .key' <<<"$reg")
   while IFS= read -r agent; do
     [[ -n "$agent" ]] || continue
     type=$(jq -r --arg n "$agent" '.agents[$n].type // ""' <<<"$reg")
-    [[ "$type" == "claude" ]] || continue
-    cur=$(resolve_agent_model claude "$agent") || cur=""
-    fam=$(jq -r --arg n "$agent" '.agents[$n].modelFamily // ""' <<<"$reg")
-    [[ -n "$fam" ]] || fam=$(model_family_of "$cur")
-    case "$fam" in
-      opus)   old_fam="$old_opus" ;;
-      sonnet) old_fam="$old_sonnet" ;;
-      *)      old_fam="" ;;
-    esac
-    want="" repin=0
-    if [[ -z "$cur" ]] || model_latest "$cur" >/dev/null; then
-      :  # no pin, or a bare alias: the map carries it
-    elif [[ "$fam" == opus || "$fam" == sonnet ]]; then
-      [[ "$cur" == "$old_fam" || "$cur" == "$(model_latest "$fam")" ]] && want="$model"
-    elif [[ -z "$fam" ]] && [[ "$cur" == "$old_opus" || "$cur" == "$old_sonnet" ]]; then
-      want="$model"
-    fi
-    if [[ -n "$want" && "$want" != "$cur" ]]; then
-      step "Re-pinning agent '$agent': $cur -> $want"
-      write_runtime_model claude "$agent" "$want"
-      repin=1
+    if [[ "$type" == codex && -n "$codex_new" ]]; then
+      # Follows: on the route's old model, or on none / a ChatGPT id (no
+      # slash), which 5dive-agent-start swaps for the route's at every start.
+      cur=$(resolve_agent_model codex "$agent") || cur=""
+      want="" repin=0
+      # Only a moved route touches a seat: on an unmoved one a ChatGPT id is
+      # swapped at the seat's next start anyway, and a restart buys nothing.
+      if (( codex_changed )) && [[ -z "$cur" || "$cur" != */* || "$cur" == "$codex_old" ]]; then want="$codex_new"; fi
+      if [[ -n "$want" && "$want" != "$cur" ]]; then
+        step "Re-pinning codex agent '$agent': ${cur:-none} -> $want"
+        write_runtime_model codex "$agent" "$want"
+        repin=1
+      fi
+      # A pinned seat does not move with the route, so only a re-pin restarts.
+      moved=0
+    elif [[ "$type" == claude ]]; then
+      cur=$(resolve_agent_model claude "$agent") || cur=""
+      fam=$(jq -r --arg n "$agent" '.agents[$n].modelFamily // ""' <<<"$reg")
+      [[ -n "$fam" ]] || fam=$(model_family_of "$cur")
+      case "$fam" in
+        opus)   old_fam="$old_opus" ;;
+        sonnet) old_fam="$old_sonnet" ;;
+        *)      old_fam="" ;;
+      esac
+      want="" repin=0
+      if [[ -z "$cur" ]] || model_latest "$cur" >/dev/null; then
+        :  # no pin, or a bare alias: the map carries it
+      elif [[ "$fam" == opus || "$fam" == sonnet ]]; then
+        [[ "$cur" == "$old_fam" || "$cur" == "$(model_latest "$fam")" ]] && want="$model"
+      elif [[ -z "$fam" ]] && [[ "$cur" == "$old_opus" || "$cur" == "$old_sonnet" ]]; then
+        want="$model"
+      fi
+      if [[ -n "$want" && "$want" != "$cur" ]]; then
+        step "Re-pinning agent '$agent': $cur -> $want"
+        write_runtime_model claude "$agent" "$want"
+        repin=1
+      fi
+      moved=$changed
+    else
+      continue
     fi
     restart=none
-    if (( changed || repin )); then
+    if (( moved || repin )); then
       case "$(_restart_decide "$agent" "account $name moved to $model")" in
         "restart idle"|"restart mark-failed")
           if systemctl restart "5dive-agent@${agent}.service" >&2 2>&1; then restart=now; else
@@ -2238,16 +2297,19 @@ cmd_account_set_model() {
         *)         restart=failed ;;
       esac
     fi
-    rows+=("$(jq -cn --arg n "$agent" --arg f "$cur" --arg t "${want:-$cur}" --argjson r "$repin" --arg s "$restart" \
-      '{name:$n, from:$f, to:$t, repinned:($r == 1), restart:$s}')")
+    rows+=("$(jq -cn --arg n "$agent" --arg ty "$type" --arg f "$cur" --arg t "${want:-$cur}" --argjson r "$repin" --arg s "$restart" \
+      '{name:$n, type:$ty, from:$f, to:$t, repinned:($r == 1), restart:$s}')")
   done <<<"$bound"
 
   local agents_json
   agents_json=$(printf '%s\n' ${rows[@]+"${rows[@]}"} | jq -cs '.')
-  ok "account '$name' on $model ($(jq -r 'length' <<<"$agents_json") claude agent(s) bound)" \
-     '{account:$a, model:$m, changed:($c == 1), previous:{opus:$po, sonnet:$ps}, agents:$ag}' \
+  local codex_json=null
+  [[ -z "$codex_new" ]] || codex_json=$(jq -cn --arg m "$codex_new" --arg p "$codex_old" --argjson c "$codex_changed" \
+    '{model:$m, previous:$p, changed:($c == 1)}')
+  ok "account '$name' on $model ($(jq -r '[.[] | select(.type == "claude")] | length' <<<"$agents_json") claude agent(s) bound${codex_new:+; Codex on $codex_new, $(jq -r '[.[] | select(.type == "codex")] | length' <<<"$agents_json") codex agent(s) bound})" \
+     '{account:$a, model:$m, changed:($c == 1), previous:{opus:$po, sonnet:$ps}, codex:$cx, agents:$ag}' \
      --arg a "$name" --arg m "$model" --argjson c "$changed" \
-     --arg po "$old_opus" --arg ps "$old_sonnet" --argjson ag "$agents_json"
+     --arg po "$old_opus" --arg ps "$old_sonnet" --argjson cx "$codex_json" --argjson ag "$agents_json"
 }
 
 cmd_agent_set_account() {

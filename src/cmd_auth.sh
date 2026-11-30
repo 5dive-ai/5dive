@@ -1829,6 +1829,49 @@ codex_apply_provider_key() {
   fi
 }
 
+# DIVE-9656: codex_apply_account_provider <provider> <api_key> <profile> [model]
+# — Codex on a third-party key, for every Codex seat on an account. The key goes
+# to FIVEDIVE_CODEX_API_KEY in combined.env, which systemd loads into each seat
+# on the account; beside it, the route as four plain values 5dive-agent-start
+# writes into the seat's config.toml at every start (included_ai_codex_apply):
+# FIVEDIVE_CODEX_PROVIDER, _BASE_URL, _KEY_VAR and _MODEL. The model is --model,
+# else the one the account already has, else codex_included_model. The key is
+# never in config.toml or on argv. NOT the provider's own variable
+# (CODEX_PROVIDER_VAR, OPENROUTER_API_KEY): that one is how account_types_authed
+# recognises a pi login, so the box's included AI would turn up as a pi account
+# in every hire picker.
+codex_apply_account_provider() {
+  local provider="$1" api_key="$2" profile="$3" model="${4:-}" var=FIVEDIVE_CODEX_API_KEY url
+  codex_provider_var "$provider" >/dev/null \
+    || fail "$E_VALIDATION" "codex provider '$provider' not supported (known: ${!CODEX_PROVIDER_VAR[*]})"
+  url="${CODEX_PROVIDER_BASEURL[$provider]:-}"
+  require_root
+  valid_profile_name "$profile" \
+    || fail "$E_VALIDATION" "invalid --auth-profile (lowercase letters/digits/_-, start letter, <=32 chars)"
+  [[ -n "$model" ]] || model=$(profile_env_value "$profile" FIVEDIVE_CODEX_MODEL)
+  [[ -n "$model" ]] || model=$(codex_included_model)
+  valid_model "$model" \
+    || fail "$E_VALIDATION" "invalid model '$model' (allowed chars: letters/digits/._:/-)"
+  [[ "$model" == */* ]] \
+    || fail "$E_VALIDATION" "'$model' is not a $provider model id — pass the provider's id (e.g. $(codex_included_model))"
+  ensure_profile_dir "$profile" >/dev/null
+  step "Writing ${var} and the Codex route ($provider, $model) to auth profile '${profile}'"
+  printf '%s' "$api_key"  | profile_set_var "$profile" "$var"
+  printf '%s' "$provider" | profile_set_var "$profile" FIVEDIVE_CODEX_PROVIDER
+  printf '%s' "$url"      | profile_set_var "$profile" FIVEDIVE_CODEX_BASE_URL
+  printf '%s' "$var"      | profile_set_var "$profile" FIVEDIVE_CODEX_KEY_VAR
+  printf '%s' "$model"    | profile_set_var "$profile" FIVEDIVE_CODEX_MODEL
+}
+
+# codex_drop_account_provider <profile> — the account's Codex route and its
+# key off (an OpenAI key now carries its Codex seats).
+codex_drop_account_provider() {
+  local v
+  for v in FIVEDIVE_CODEX_PROVIDER FIVEDIVE_CODEX_BASE_URL FIVEDIVE_CODEX_KEY_VAR FIVEDIVE_CODEX_MODEL FIVEDIVE_CODEX_API_KEY; do
+    profile_unset_var "$1" "$v"
+  done
+}
+
 # DIVE-9633: codex_apply_openai_key <api_key> <profile> — the owner's OpenAI API
 # key as the account's Codex login. Codex reads a key from $CODEX_HOME/auth.json
 # (auth_mode "apikey", what `codex login --with-api-key` writes), not from
@@ -2077,8 +2120,10 @@ cmd_auth_set() {
   if [[ -n "$byo_model" ]]; then
     [[ -n "$byo_provider" ]] \
       || fail "$E_USAGE" "--model requires --provider=<id> (per-tier model ids are BYO-provider state)"
-    [[ "$type" == "claude" || "$type" == "hermes" || "$type" == "openclaw" ]] \
-      || fail "$E_VALIDATION" "--model is only supported for claude/hermes/openclaw (got: $type)"
+    # DIVE-9656: and codex, on an account's OpenRouter route (the model its
+    # Codex seats run).
+    [[ "$type" == "claude" || "$type" == "hermes" || "$type" == "openclaw" || "$type" == "codex" ]] \
+      || fail "$E_VALIDATION" "--model is only supported for claude/hermes/openclaw/codex (got: $type)"
   fi
   [[ -n "$api_key" ]] || fail "$E_USAGE" "--api-key=<key> required (use --api-key=- to read from stdin)"
 
@@ -2124,8 +2169,34 @@ cmd_auth_set() {
   # reads for sign-in. `--provider=openai` names the same thing. The shared
   # login (no account) keeps its connector write.
   [[ "$type" == codex && "$byo_provider" == openai ]] && byo_provider=""
+  # DIVE-9656: Codex on an account's third-party key (the box's seeded
+  # OpenRouter account: its included AI). The account carries the route, so
+  # every Codex seat bound to it runs there from its first turn and follows a
+  # move of the account; see codex_apply_account_provider.
+  if [[ "$type" == codex && -n "$byo_provider" ]] && codex_provider_var "$byo_provider" >/dev/null; then
+    [[ -n "$profile" ]] \
+      || fail "$E_USAGE" "codex on --provider=$byo_provider needs an account (--auth-profile=<name>); a single agent takes it at create: agent create --type=codex --provider=$byo_provider"
+    codex_apply_account_provider "$byo_provider" "$api_key" "$profile" "$byo_model"
+    local _cx _parked
+    while IFS=$'\t' read -r _cx _parked; do
+      [[ -n "$_cx" ]] || continue
+      [[ "$_parked" == stopped ]] && continue
+      step "Restarting 5dive-agent@${_cx}.service"
+      systemctl restart "5dive-agent@${_cx}.service" >&2 2>&1 \
+        || warn "restart of agent '$_cx' failed — check journalctl -u 5dive-agent@${_cx}"
+    done < <(registry_read | jq -r --arg p "$profile" \
+      '.agents // {} | to_entries[] | select(.value.authProfile == $p and .value.type == "codex")
+       | [.key, ((.value.desiredState // "") | tostring)] | @tsv')
+    ok "api key stored for codex/$byo_provider (profile=$profile, model $(profile_env_value "$profile" FIVEDIVE_CODEX_MODEL))" \
+       '{type:$t, provider:$pr, profile:$p, model:$m}' \
+       --arg t "codex" --arg pr "$byo_provider" --arg p "$profile" \
+       --arg m "$(profile_env_value "$profile" FIVEDIVE_CODEX_MODEL)"
+    return
+  fi
   if [[ "$type" == codex && -n "$profile" && -z "$byo_provider" ]]; then
     codex_apply_openai_key "$api_key" "$profile"
+    # DIVE-9656: the key replaces an OpenRouter route the account had.
+    codex_drop_account_provider "$profile"
     normalize_profile_seed_perms "$profile"
     # Reload it into the codex seats on the account (a parked one keeps its
     # park: `systemctl restart` would start it, DIVE-4399).

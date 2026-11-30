@@ -1397,6 +1397,88 @@ custom_ai_apply() {   # <type> — dispatch for THIS seat; never fatal
 }
 # <<< custom-ai renderers (DIVE-7568) <<<
 
+# >>> included-ai codex (DIVE-9656) >>>
+# The box's included AI for Codex: an account saved with `account set
+# --type=codex --provider=openrouter` (the seeded OpenRouter account) carries
+# FIVEDIVE_CODEX_{PROVIDER,BASE_URL,KEY_VAR,MODEL} in its combined.env, and the
+# key itself in the variable KEY_VAR names (FIVEDIVE_CODEX_API_KEY, written by
+# codex_apply_account_provider); systemd loaded all of it into this
+# process. At every start a Codex seat on such an account gets the route at the
+# top of its config.toml, so the account stays the one source: a seat moved
+# onto it runs there from its first turn, a seat moved off it drops the route.
+#   model_provider  -> INCLUDED_AI_CODEX_ID, and one [model_providers.<id>]
+#                      table (wire_api "responses": codex 0.153+ refuses "chat";
+#                      env_key names the variable, never its value).
+#   model           -> the account's, unless the seat is on another OpenRouter
+#                      id (one with a slash): that is a deliberate pin, kept.
+#                      A ChatGPT id (no slash) means nothing on OpenRouter.
+# Off the route, the table and model_provider go, and a model on OpenAI's
+# OpenRouter id goes back to the bare id (openai/gpt-6-luna -> gpt-6-luna), the
+# name Codex knows it by on a ChatGPT login or an OpenAI key; any other
+# OpenRouter id is dropped, so Codex takes its own default. «Your own AI» on
+# the account wins (custom_ai_apply runs after this and rewrites the top).
+# tests/dive9656_included_codex_unit.sh extracts this block between its markers.
+INCLUDED_AI_CODEX_ID="fivedive-included"
+included_ai_codex_on() {
+  [[ -n "${FIVEDIVE_CODEX_PROVIDER:-}" && "${FIVEDIVE_CUSTOM_HARNESS:-}" != codex ]] || return 1
+  [[ "${FIVEDIVE_CODEX_PROVIDER}" =~ ^[a-z][a-z0-9-]*$ \
+     && "${FIVEDIVE_CODEX_BASE_URL:-}" =~ ^https://[A-Za-z0-9._/:-]+$ \
+     && "${FIVEDIVE_CODEX_KEY_VAR:-}" =~ ^[A-Z][A-Z0-9_]*$ \
+     && "${FIVEDIVE_CODEX_MODEL:-}" =~ ^[A-Za-z0-9._:-]+/[A-Za-z0-9._:/-]+$ ]] \
+    || { echo "warn: the included AI route on this account has a value this start cannot write — skipped" >&2; return 1; }
+  [[ -n "${!FIVEDIVE_CODEX_KEY_VAR:-}" ]] \
+    || { echo "warn: the included AI route names ${FIVEDIVE_CODEX_KEY_VAR}, which is empty here — skipped" >&2; return 1; }
+}
+included_ai_codex_render() {   # <codex-home> on|off
+  local cfg="$1/config.toml" mode="$2" tmp cur
+  [[ -f "$cfg" ]] || { [[ "$mode" == on ]] || return 0; : > "$cfg"; }
+  # The model the seat is on now (top level, before any [table]).
+  cur=$(awk '/^[ \t]*\[/ { exit } /^[ \t]*model[ \t]*=/ { v = $0; sub(/^[^=]*=[ \t]*"?/, "", v); sub(/"?[ \t]*$/, "", v); print v; exit }' "$cfg")
+  if [[ "$mode" == off ]]; then
+    grep -q "^[[:space:]]*\[model_providers\.${INCLUDED_AI_CODEX_ID}\][[:space:]]*\$" "$cfg" \
+      || grep -q "^[[:space:]]*model_provider[[:space:]]*=[[:space:]]*\"${INCLUDED_AI_CODEX_ID}\"" "$cfg" \
+      || return 0
+  fi
+  tmp="$cfg.included.$$"
+  awk -v id="$INCLUDED_AI_CODEX_ID" -v mode="$mode" '
+    BEGIN { pre = 1; skip = 0 }
+    /^[ \t]*\[/ { pre = 0; skip = ($0 ~ "^[ \t]*\\[model_providers\\." id "\\][ \t]*$") }
+    skip { next }
+    pre && /^[ \t]*model_provider[ \t]*=/ { if (mode == "on" || index($0, "\"" id "\"")) next }
+    pre && /^[ \t]*model[ \t]*=/ { next }
+    /^[ \t]*$/ { blank++; next }
+    { while (blank > 0) { print ""; blank-- } print }' "$cfg" > "$tmp.body" || { rm -f "$tmp.body"; return 1; }
+  local want=""
+  if [[ "$mode" == on ]]; then
+    want="$FIVEDIVE_CODEX_MODEL"
+    [[ "$cur" == */* ]] && want="$cur"
+  else
+    case "$cur" in
+      openai/*) want="${cur#openai/}" ;;
+      */*)      want="" ;;
+      *)        want="$cur" ;;
+    esac
+  fi
+  {
+    if [[ "$mode" == on ]]; then printf 'model_provider = "%s"\n' "$INCLUDED_AI_CODEX_ID"; fi
+    if [[ -n "$want" ]]; then printf 'model = "%s"\n' "$want"; fi
+    cat "$tmp.body"
+    if [[ "$mode" == on ]]; then
+      printf '\n[model_providers.%s]\nname = "Included AI"\nbase_url = "%s"\nenv_key = "%s"\nwire_api = "responses"\n' \
+        "$INCLUDED_AI_CODEX_ID" "${FIVEDIVE_CODEX_BASE_URL%/}" "$FIVEDIVE_CODEX_KEY_VAR"
+    fi
+  } > "$tmp" && rm -f "$tmp.body" && chmod 600 "$tmp" && mv -f "$tmp" "$cfg"
+}
+included_ai_codex_apply() {   # <codex-home> — never fatal
+  local mode=off
+  included_ai_codex_on && mode=on
+  install -d -m 700 "$1"
+  included_ai_codex_render "$1" "$mode" \
+    || echo "warn: could not write the included AI route into $1/config.toml ($mode) — the seat runs its previous model" >&2
+  return 0
+}
+# <<< included-ai codex (DIVE-9656) <<<
+
 if [[ "$TYPE" == "hermes" ]]; then
   AGENT_HERMES_HOME="$HOME/.hermes"
   install -d -m 700 "$AGENT_HERMES_HOME"
@@ -2026,6 +2108,8 @@ fi
 
 # DIVE-7568: your own AI, written into this harness's config (hermes did it
 # above, before its gateway restart).
+# DIVE-9656: the included AI for Codex first, so your own AI still wins.
+[[ "$TYPE" != codex ]] || included_ai_codex_apply "$HOME/.codex"
 [[ "$TYPE" == hermes ]] || custom_ai_apply "$TYPE"
 
 SESSION="agent-${NAME}"
