@@ -11095,7 +11095,7 @@ _hb_quota_probe_codex_pass() {
     return 0
   }
   local pairs acct rep home m state window pct reset verdict out cls rel when
-  local -a seats
+  local -a seats=()
   pairs=$(_hb_quota_probe_codex_walled "$reg")
   [[ -n "$pairs" ]] || return 0
   while IFS= read -r acct; do
