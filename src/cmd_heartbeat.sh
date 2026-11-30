@@ -4093,6 +4093,63 @@ _hb_claude_started() {
   date -d "$lstart" +%s 2>/dev/null || return 1
 }
 
+# --- DIVE-9643: native run-state for a CODEX seat ----------------------------
+#
+# `claude agents --json` is Claude-only, so every codex seat read "no native
+# signal" and fell to the pane-scrape, which cannot read a codex pane (DIVE-7626:
+# a dispatcher pane is a log stream, byte-stable at rest, no composer glyph).
+# The codex seat writes its own run-state to disk: each turn opens with
+# `event_msg/task_started` and closes with `task_complete` or `turn_aborted` in
+# its rollout (the same marker pair telegram-codex's turnInFlight reads). Two
+# conditions, both measured, or no reading:
+#   * a codex process (app-server, TUI, or the bun dispatcher) runs as the seat.
+#     An open turn that STARTED BEFORE the newest such process is a turn a
+#     restart killed, not one in flight: no reading.
+#   * the rollout says so (codex_turn_state, src/lib/codex_rollout.sh). A turn
+#     that ended on an error (the usage-limit refusal is one) is no reading, NOT
+#     idle: a walled seat is not proof of headroom, and the wall paths
+#     (_hb_wall_class, codex_quota) already own it.
+# The dispatcher health record (DIVE-7626) answers FIRST when it is definite: it
+# also counts an inbox item the turn has not started yet, which the rollout
+# cannot see. Echoes idle|busy, rc 0; rc 1 and nothing when there is no reading.
+
+# Epoch the seat's NEWEST codex process started, or rc 1 when none runs. A
+# helper codex (the quota probe's `codex exec`) can be newest; that makes a
+# real open turn read "predates", i.e. no reading -- the fail-safe direction.
+_hb_codex_started() {
+  local name="$1"
+  ps -u "agent-${name}" -o etimes=,args= 2>/dev/null \
+    | awk -v now="$(date +%s)" '
+        { n = split($2, p, "/"); b = p[n]; hit = 0
+          if (b == "codex" || b == "codex.js") hit = 1
+          else if ((b == "node" || b == "bun" || b == "bun.exe") && ($3 ~ /codex/ || $4 ~ /codex/ || $5 ~ /codex/)) hit = 1
+          if (hit && (min == "" || $1 + 0 < min + 0)) min = $1 }
+        END { if (min == "") exit 1; print now - min }'
+}
+
+_HB_CODEX_TURN_STALE_SEC="${_HB_CODEX_TURN_STALE_SEC:-1800}"
+_hb_codex_native_state() {
+  local name="$1" home="${_HB_CODEX_HOME_ROOT:-/home}/agent-$1" since out disp=""
+  since=$(_hb_codex_started "$name") || return 1
+  [[ "$since" =~ ^[0-9]+$ ]] || return 1
+  if declare -F _agent_dispatcher_turn_state >/dev/null 2>&1 \
+     && disp=$(_agent_dispatcher_turn_state "$name" 2>/dev/null); then
+    case "$disp" in idle|busy) printf '%s' "$disp"; return 0 ;; esac
+  fi
+  [[ -n "${CODEX_ROLLOUT_PY:-}" ]] || return 1
+  local -a run=(env "CODEX_ROLLOUT_PY=$CODEX_ROLLOUT_PY" python3 - "$home" "$since" "$_HB_CODEX_TURN_STALE_SEC")
+  [[ "$(id -u)" == 0 || "$(id -un)" == "agent-${name}" ]] || run=(sudo -n -u "agent-${name}" "${run[@]}")
+  out=$("${run[@]}" 2>/dev/null <<'PY'
+import os, sys, time
+exec(os.environ.get("CODEX_ROLLOUT_PY") or "")
+st, _why = codex_turn_state(sys.argv[1], int(sys.argv[2]), int(time.time()), int(sys.argv[3]))
+if st in ("idle", "busy"): print(st)
+PY
+) || return 1
+  case "$out" in idle|busy) printf '%s' "$out"; return 0 ;; esac
+  return 1
+}
+
 # Native run-state for a claude agent via `claude agents --json` (CC ≥2.1.162).
 # Far more reliable than scraping the tmux pane, and it distinguishes a genuine
 # block (a permission prompt / dialog / input-needed) from working vs idle — a
@@ -4110,7 +4167,10 @@ _hb_claude_started() {
 # user's ~/.claude); the heartbeat tick runs as root, so the sudo is non-interactive.
 _hb_agent_native_state() {
   local name="$1" pid bin out st wf
-  pid=$(_hb_claude_pid "$name"); [[ -n "$pid" ]] || return 1
+  pid=$(_hb_claude_pid "$name")
+  # DIVE-9643: no claude process -> ask the codex reading (rc 1 when it is not
+  # a codex seat either, exactly as before).
+  [[ -n "$pid" ]] || { _hb_codex_native_state "$name"; return; }
   bin="/home/agent-${name}/.local/bin/claude"
   [[ -x "$bin" ]] || return 1
   # DIVE-7579 (D7): on a local-only box the probe carries the seat unit's quiet
@@ -4256,7 +4316,10 @@ _hb_agent_idle() {
     # DIVE-4298: `busy` also means "a background shell it launched is still
     # alive", not only "a turn is in flight" -- re-read the pane before
     # believing it. Anything short of a proven finished turn stays busy.
-    busy)       _hb_busy_pane_is_done "$name" "$gap" && return 0; return 1 ;;
+    # DIVE-9643: a codex `busy` is an OPEN TURN in its rollout, never a lingering
+    # shell, and its pane has no Claude status line to re-read.
+    busy)       [[ -n "$(_hb_claude_pid "$name")" ]] || return 1
+                _hb_busy_pane_is_done "$name" "$gap" && return 0; return 1 ;;
     blocked:*)  _HB_IDLE_REASON="${native#blocked:}"; return 3 ;;
   esac
   # DIVE-7626: a DISPATCHER seat (codex on telegram/dashboard) answers for

@@ -135,7 +135,7 @@ H_FILE=$(mk_home fileagent)     # dir readable, transcript file made 000 below
 H_IDLE="$TMP/home-idleagent";     mkdir -p "$H_IDLE"                        # no .claude at all
 H_EMPTY="$TMP/home-emptyagent";   mkdir -p "$H_EMPTY/.claude/projects"      # dir exists, nothing in it
 H_GONE="$TMP/home-goneagent"                                               # never created
-H_BOT=$(mk_home botagent)       # non-claude type: skipped, and must stay skipped
+H_BOT=$(mk_home botagent)       # opencode: no transcript this reader knows, skipped (DIVE-9630 moved codex OFF the skip list; its arms: codex_task_tokens_unit.sh)
 # DIVE-3468: a seat that DELEGATES. Same one in-window parent turn as H_OK, plus
 # a subagent turn one level deeper, plus the tool-results decoy beside it.
 H_FAN=$(mk_home_fanout fanoutagent)
@@ -152,7 +152,7 @@ cat > "$REGISTRY" <<'JSON'
 {"agents":{"okagent":{"type":"claude"},"denyagent":{"type":"claude"},
            "fileagent":{"type":"claude"},"idleagent":{"type":"claude"},
            "emptyagent":{"type":"claude"},"goneagent":{"type":"claude"},
-           "noaccountagent":{"type":"claude"},"botagent":{"type":"codex"},
+           "noaccountagent":{"type":"claude"},"botagent":{"type":"opencode"},
            "fanoutagent":{"type":"claude"},
            "subdiragent":{"type":"claude"},"loopdiragent":{"type":"claude"}}}
 JSON
@@ -335,7 +335,7 @@ scan "$T_EMPT"
   || bad_t "empty dir over-fired" "rc=$RC out='$OUT' err=$ERR"
 scan "$T_BOT"
 [[ "$RC" == "0" && "$OUT" == "0" ]] \
-  && ok_t "non-claude agent still SKIPPED, not NOT-REACHED (it has no claude transcripts)" \
+  && ok_t "opencode agent still SKIPPED, not NOT-REACHED (no transcript this reader knows)" \
   || bad_t "non-claude over-fired" "rc=$RC out='$OUT' err=$ERR"
 OUT=$(_spend_scan_task_ids '[]' 0 2>/dev/null); RC=$?
 [[ "$RC" == "0" && "$OUT" == "0" ]] \
