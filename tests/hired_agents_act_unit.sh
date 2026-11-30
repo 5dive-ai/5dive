@@ -148,7 +148,8 @@ B=$(sed -n '/# 5dive-route:begin app /,/# 5dive-route:end app/p' "$CF"); K=$(_ro
 [[ "$B" == *"@5dive_open_app query 5dive_key=${K}"* && "$B" == *"Set-Cookie \"5dive_app_app=${K}; Path=/;"*'HttpOnly; Secure; SameSite=Lax"'* && "$B" == *'redir * / 303'* ]] \
   && ok 'the open link sets the cookie and redirects with an explicit * matcher' || bad "open link ($B)"
 [[ "$B" == *'This app is private'*'" 403'* ]] && ok 'anyone else gets the private page, 403' || bad "fallback ($B)"
-[[ "$(grep -c 'reverse_proxy 127.0.0.1:3200' <<<"$B")" == 1 ]] && ok 'the app is proxied in exactly one handler' || bad 'one proxy handler'
+[[ "$(grep -c 'reverse_proxy 127.0.0.1:3200' <<<"$B")" == 2 && "$B" == *'@5dive_icon_app path /favicon.ico'*'handle @5dive_icon_app {'*'reverse_proxy 127.0.0.1:3200'* ]] \
+  && ok 'the app is proxied in exactly two handlers: the key cookie, and its icon path alone' || bad "proxy handlers ($B)"
 grep -qF '"private":true' "$TMP/out" && ok 'add answers private:true' || bad "add private flag ($(cat "$TMP/out"))"
 [[ "$(_route_list_lines)" == 'app 3200 olivia' ]] && ok 'the begin line keeps the shape older CLIs parse' || bad "list lines ($(_route_list_lines))"
 rr 1042 json add pub 3300 public; rc=$?
@@ -175,6 +176,48 @@ P_BLOCK=$(sed -n '/# 5dive-route:begin \/tool /,/# 5dive-route:end \/tool/p' "$C
 rr 1042 json rm /tool; rr 1042 json rm pub; rr 1042 json rm app; rc=$?
 cmp -s "$CF" "$TMP/Caddyfile.orig" && ok 'rm of private and public routes restores the original byte for byte' || bad "private rm restores ($(diff "$TMP/Caddyfile.orig" "$CF"))"
 
+# ── DIVE-9579 redesign: title, icon, and route set (the owner's Make private/public, Rename) ──
+cmp -s "$CF" "$TMP/Caddyfile.orig" || bad 'DIVE-9579 set arms start from the original file'
+rr 1042 json add files 3200 'title=Мои файлы' icon=/icon-192.png; rc=$?
+FB=$(sed -n '/# 5dive-route:begin files /,/# 5dive-route:end files/p' "$CF"); FK=$(_route_key files)
+[[ $rc == 0 && "$(_route_meta files title)" == 'Мои файлы' && "$(_route_meta files icon)" == /icon-192.png \
+   && "$FB" == *'@5dive_icon_files path /icon-192.png'* && "$FK" =~ ^[0-9a-f]{32}$ ]] \
+  && ok 'add records a title and an icon path, and lets that icon path through the gate' || bad "title/icon add (rc=$rc $FB)"
+[[ "$(_route_list_lines)" == 'files 3200 olivia' ]] && ok 'title and icon lines leave the begin line older CLIs parse' || bad "list lines ($(_route_list_lines))"
+( ok(){ cli_ok "$@"; }; cmd_route ls --json ) >"$TMP/ls" 2>&1
+jq -e '[.. | objects | select(.name? == "files")][0] | .title == "Мои файлы" and .icon_url == "https://files.box.example.com/icon-192.png"' "$TMP/ls" >/dev/null \
+  && ok 'ls --json carries the title and the icon url' || bad "ls title/icon ($(cat "$TMP/ls"))"
+neg 'a title with a newline'          1042 json add other 3200 $'title=a\nb'
+neg 'an icon path with ..'            1042 json add other 3200 icon=/../etc/passwd
+neg 'an icon that is not a path'      1042 json add other 3200 icon=https://evil.example/x.png
+neg 'add with private'                1042 json add other 3200 private
+neg 'two titles'                      1042 json add other 3200 title=a title=b
+neg 'set by a seat that does not own it' 1043 json set files public
+neg 'set with nothing to change'      1042 json set files
+neg 'set public and private at once'  1042 json set files public private
+neg 'set of a block the verb did not write' 1042 json set secrets public
+neg 'set with a port'                 1042 json set files 3300
+rr 1042 json set files 'title=Files'; rc=$?
+[[ $rc == 0 && "$(_route_meta files title)" == Files && "$(_route_key files)" == "$FK" && "$(_route_meta files icon)" == /icon-192.png ]] \
+  && ok 'rename changes the title only: the key (the owner cookie) and the icon stay' || bad "rename (rc=$rc $(cat "$TMP/out"))"
+rr 1042 json set files public; rc=$?
+FB=$(sed -n '/# 5dive-route:begin files /,/# 5dive-route:end files/p' "$CF")
+[[ $rc == 0 && -z "$(_route_key files)" && "$FB" != *5dive_key* && "$FB" == *'reverse_proxy 127.0.0.1:3200'* && "$(_route_meta files title)" == Files ]] \
+  && grep -qF '"private":false' "$TMP/out" && ok 'make public drops the gate and keeps the title' || bad "make public (rc=$rc $FB)"
+[[ "$(_route_list_lines)" == 'files 3200 olivia' ]] && ok 'set keeps the port and the owner seat' || bad "set owner ($(_route_list_lines))"
+rr 0 json set files private; rc=$?
+NK=$(_route_key files)
+[[ $rc == 0 && "$NK" =~ ^[0-9a-f]{32}$ && "$NK" != "$FK" && "$(_route_list_lines)" == 'files 3200 olivia' ]] \
+  && grep -qF '"private":true' "$TMP/out" && ok "make private (from the owner's app, root) gates it with a fresh key, owner kept" || bad "make private (rc=$rc $(cat "$TMP/out"))"
+rr 1042 json add /tool 3300 title=Tool; rc=$?
+rr 1042 json set /tool public; rc2=$?
+TB=$(sed -n '/# 5dive-route:begin \/tool /,/# 5dive-route:end \/tool/p' "$CF")
+[[ $rc == 0 && $rc2 == 0 && "$TB" == *'# 5dive-route:title Tool'* && "$TB" == *'handle_path /tool/* {'* && "$TB" != *5dive_key* ]] \
+  && awk '/# 5dive-route:end \/tool/{e=NR} /handle \/files\/\*/{f=NR} END{exit !(e && f && e < f)}' "$CF" \
+  && ok 'set on a path route rewrites it in the main site, before /files/*' || bad "path set ($TB)"
+rr 1042 json rm /tool; rr 1042 json rm files; rc=$?
+cmp -s "$CF" "$TMP/Caddyfile.orig" && ok 'rm after set restores the original byte for byte' || bad "rm after set ($(diff "$TMP/Caddyfile.orig" "$CF"))"
+
 # the REAL listener check, against a fake ss naming this shell's own pid
 ss(){ printf 'LISTEN 0 511 127.0.0.1:3200 0.0.0.0:* users:(("node",pid=%s,fd=19))\n' "$$"; }
 unset -f _route_port_owner_ok; source <(sed -n '/^_route_port_owner_ok() {/,/^}/p' "$SRC/cmd_route.sh")
@@ -193,6 +236,12 @@ if [[ $EUID -ne 0 ]]; then
   ( cmd_route add pub --port=3300 --public ) >/dev/null 2>&1 || true
   [[ "$(cat "$TMP/sudo-stdin")" == 'text|add|pub|3300|public|' ]] \
     && ok 'route add --public carries public as the fifth wire field' || bad "public caller half ($(cat "$TMP/sudo-stdin"))"
+  ( cmd_route set files --private --title='My files' --json ) >/dev/null 2>&1 || true
+  [[ "$(cat "$TMP/sudo-stdin")" == 'json|set|files|private|title=My files|' ]] \
+    && ok 'route set carries its changes as wire fields' || bad "set caller half ($(cat "$TMP/sudo-stdin"))"
+  : >"$TMP/sudo-stdin"
+  ( cmd_route set files ) >/dev/null 2>&1 || true
+  [[ ! -s "$TMP/sudo-stdin" ]] && ok 'route set with no change never reaches the root half' || bad "empty set crossed ($(cat "$TMP/sudo-stdin"))"
   ( cmd_pkg install jq ffmpeg --json ) >/dev/null 2>&1 || true
   [[ "$(cat "$TMP/sudo-argv")" == '-n /usr/local/bin/5dive _pkg_do' && "$(cat "$TMP/sudo-stdin")" == 'json|install|jq|ffmpeg|' ]] \
     && ok 'non-root pkg install crosses _pkg_do with the names on stdin' || bad "pkg caller half ($(cat "$TMP/sudo-argv") / $(cat "$TMP/sudo-stdin"))"

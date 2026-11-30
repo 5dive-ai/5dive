@@ -13,3 +13,7 @@ m2() { sed -i "s/redir \* %s 303/redir %s 303/" src/cmd_route.sh; }
 m3() { sed -i 's/open_url:(if \$k != "" then \$u + "?5dive_key=" + \$k else \$u end)/open_url:$u/' src/cmd_route.sh; }
 # m4: the key cookie is scoped to the whole host on a path route.
 m4() { sed -i 's/^  \[\[ "\$n" == \/\* \]\] && cpath="\$n\/"$/  :/' src/cmd_route.sh; }
+# m5: a rename (route set --title) re-keys a private route -> the owner's cookie stops opening it.
+m5() { sed -i 's/^    elif \[\[ "\$_RF_VIS" == private && -z "\$key" \]\]; then key=\$(_route_new_key)$/    elif [[ -n "$key" || "$_RF_VIS" == private ]]; then key=$(_route_new_key)/' src/cmd_route.sh; }
+# m6: the icon path is not let through the gate -> My apps cannot draw a private app's icon.
+m6() { sed -i "s/^  printf '%shandle @5dive_icon_%s {\\\\n' \"\$i\" \"\$id\"$/  printf '%shandle @5dive_icon_none {\\\\n' \"\$i\"/" src/cmd_route.sh; }
