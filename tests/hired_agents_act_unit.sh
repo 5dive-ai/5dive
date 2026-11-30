@@ -138,6 +138,86 @@ rr 1042 json add app 3200; rc=$?
 export ROUTE_RELOAD_CMD="true"
 ls "$TMP"/Caddyfile.new.* "$TMP"/Caddyfile.route.* >/dev/null 2>&1 && bad 'no staging files left behind' || ok 'no staging files left behind'
 
+# ── DIVE-9579: a route is PRIVATE unless --public ────────────────────────────
+cmp -s "$CF" "$TMP/Caddyfile.orig" || bad 'DIVE-9579 arms start from the original file'
+rr 1042 json add app 3200; rc=$?
+B=$(sed -n '/# 5dive-route:begin app /,/# 5dive-route:end app/p' "$CF"); K=$(_route_key app)
+[[ $rc == 0 && "$K" =~ ^[0-9a-f]{32}$ ]] && ok 'a plain add is private: its block carries a 128-bit key' || bad "private key (rc=$rc key=$K $(cat "$TMP/out"))"
+[[ "$B" == *"@5dive_in_app header Cookie *5dive_app_app=${K}*"* && "$B" == *'handle @5dive_in_app {'*'reverse_proxy 127.0.0.1:3200'* ]] \
+  && ok 'only a browser holding the key cookie reaches the app' || bad "cookie gate ($B)"
+[[ "$B" == *"@5dive_open_app query 5dive_key=${K}"* && "$B" == *"Set-Cookie \"5dive_app_app=${K}; Path=/;"*'HttpOnly; Secure; SameSite=Lax"'* && "$B" == *'redir * / 303'* ]] \
+  && ok 'the open link sets the cookie and redirects with an explicit * matcher' || bad "open link ($B)"
+[[ "$B" == *'This app is private'*'" 403'* ]] && ok 'anyone else gets the private page, 403' || bad "fallback ($B)"
+[[ "$(grep -c 'reverse_proxy 127.0.0.1:3200' <<<"$B")" == 2 && "$B" == *'@5dive_icon_app path /favicon.ico'*'handle @5dive_icon_app {'*'reverse_proxy 127.0.0.1:3200'* ]] \
+  && ok 'the app is proxied in exactly two handlers: the key cookie, and its icon path alone' || bad "proxy handlers ($B)"
+grep -qF '"private":true' "$TMP/out" && ok 'add answers private:true' || bad "add private flag ($(cat "$TMP/out"))"
+[[ "$(_route_list_lines)" == 'app 3200 olivia' ]] && ok 'the begin line keeps the shape older CLIs parse' || bad "list lines ($(_route_list_lines))"
+rr 1042 json add pub 3300 public; rc=$?
+PB=$(sed -n '/# 5dive-route:begin pub /,/# 5dive-route:end pub/p' "$CF")
+[[ $rc == 0 && -z "$(_route_key pub)" && "$PB" == *'pub.box.example.com {'*'reverse_proxy 127.0.0.1:3300'* && "$PB" != *5dive_key* ]] \
+  && ok "--public writes the old open block, no key" || bad "public block (rc=$rc $PB)"
+grep -qF '"private":false' "$TMP/out" && ok 'a public add answers private:false' || bad "public flag ($(cat "$TMP/out"))"
+neg 'a fifth wire field other than public' 1042 json add other 3200 publicx
+( ok(){ cli_ok "$@"; }; cmd_route ls --json ) >"$TMP/ls" 2>&1
+jq -e --arg k "$K" '[.. | objects | select(.name? == "app")][0] | .private == true and .by == "olivia"
+    and .open_url == ("https://app.box.example.com/?5dive_key=" + $k)' "$TMP/ls" >/dev/null \
+  && ok 'route ls --json hands the owner a one-tap open_url with the key' || bad "ls private ($(cat "$TMP/ls"))"
+jq -e '[.. | objects | select(.name? == "pub")][0] | .private == false and .open_url == "https://pub.box.example.com/"' "$TMP/ls" >/dev/null \
+  && ok 'a public route opens on its plain address' || bad "ls public ($(cat "$TMP/ls"))"
+( cmd_route ls ) >"$TMP/lst" 2>&1
+grep -qE '^app .* private ' "$TMP/lst" && grep -qE '^pub .* public ' "$TMP/lst" && ! grep -qF "$K" "$TMP/lst" \
+  && ok 'text ls says private/public and never prints a key' || bad "text ls ($(cat "$TMP/lst"))"
+rr 1042 json add /tool 3300; rc=$?
+P_BLOCK=$(sed -n '/# 5dive-route:begin \/tool /,/# 5dive-route:end \/tool/p' "$CF"); PK=$(_route_key /tool)
+[[ $rc == 0 && "$PK" =~ ^[0-9a-f]{32}$ && "$PK" != "$K" && "$P_BLOCK" == *'handle_path /tool/* {'* \
+   && "$P_BLOCK" == *"Path=/tool/;"* && "$P_BLOCK" == *'redir * /tool/ 303'* && "$P_BLOCK" == *"*5dive_app_tool=${PK}*"* \
+   && "$P_BLOCK" == *'This app is private'*'\"'* ]] \
+  && ok 'a private path route: own key, cookie scoped to its path, page escapes intact' || bad "private path ($P_BLOCK)"
+rr 1042 json rm /tool; rr 1042 json rm pub; rr 1042 json rm app; rc=$?
+cmp -s "$CF" "$TMP/Caddyfile.orig" && ok 'rm of private and public routes restores the original byte for byte' || bad "private rm restores ($(diff "$TMP/Caddyfile.orig" "$CF"))"
+
+# ── DIVE-9579 redesign: title, icon, and route set (the owner's Make private/public, Rename) ──
+cmp -s "$CF" "$TMP/Caddyfile.orig" || bad 'DIVE-9579 set arms start from the original file'
+rr 1042 json add files 3200 'title=Мои файлы' icon=/icon-192.png; rc=$?
+FB=$(sed -n '/# 5dive-route:begin files /,/# 5dive-route:end files/p' "$CF"); FK=$(_route_key files)
+[[ $rc == 0 && "$(_route_meta files title)" == 'Мои файлы' && "$(_route_meta files icon)" == /icon-192.png \
+   && "$FB" == *'@5dive_icon_files path /icon-192.png'* && "$FK" =~ ^[0-9a-f]{32}$ ]] \
+  && ok 'add records a title and an icon path, and lets that icon path through the gate' || bad "title/icon add (rc=$rc $FB)"
+[[ "$(_route_list_lines)" == 'files 3200 olivia' ]] && ok 'title and icon lines leave the begin line older CLIs parse' || bad "list lines ($(_route_list_lines))"
+( ok(){ cli_ok "$@"; }; cmd_route ls --json ) >"$TMP/ls" 2>&1
+jq -e '[.. | objects | select(.name? == "files")][0] | .title == "Мои файлы" and .icon_url == "https://files.box.example.com/icon-192.png"' "$TMP/ls" >/dev/null \
+  && ok 'ls --json carries the title and the icon url' || bad "ls title/icon ($(cat "$TMP/ls"))"
+neg 'a title with a newline'          1042 json add other 3200 $'title=a\nb'
+neg 'an icon path with ..'            1042 json add other 3200 icon=/../etc/passwd
+neg 'an icon that is not a path'      1042 json add other 3200 icon=https://evil.example/x.png
+neg 'add with private'                1042 json add other 3200 private
+neg 'two titles'                      1042 json add other 3200 title=a title=b
+neg 'set by a seat that does not own it' 1043 json set files public
+neg 'set with nothing to change'      1042 json set files
+neg 'set public and private at once'  1042 json set files public private
+neg 'set of a block the verb did not write' 1042 json set secrets public
+neg 'set with a port'                 1042 json set files 3300
+rr 1042 json set files 'title=Files'; rc=$?
+[[ $rc == 0 && "$(_route_meta files title)" == Files && "$(_route_key files)" == "$FK" && "$(_route_meta files icon)" == /icon-192.png ]] \
+  && ok 'rename changes the title only: the key (the owner cookie) and the icon stay' || bad "rename (rc=$rc $(cat "$TMP/out"))"
+rr 1042 json set files public; rc=$?
+FB=$(sed -n '/# 5dive-route:begin files /,/# 5dive-route:end files/p' "$CF")
+[[ $rc == 0 && -z "$(_route_key files)" && "$FB" != *5dive_key* && "$FB" == *'reverse_proxy 127.0.0.1:3200'* && "$(_route_meta files title)" == Files ]] \
+  && grep -qF '"private":false' "$TMP/out" && ok 'make public drops the gate and keeps the title' || bad "make public (rc=$rc $FB)"
+[[ "$(_route_list_lines)" == 'files 3200 olivia' ]] && ok 'set keeps the port and the owner seat' || bad "set owner ($(_route_list_lines))"
+rr 0 json set files private; rc=$?
+NK=$(_route_key files)
+[[ $rc == 0 && "$NK" =~ ^[0-9a-f]{32}$ && "$NK" != "$FK" && "$(_route_list_lines)" == 'files 3200 olivia' ]] \
+  && grep -qF '"private":true' "$TMP/out" && ok "make private (from the owner's app, root) gates it with a fresh key, owner kept" || bad "make private (rc=$rc $(cat "$TMP/out"))"
+rr 1042 json add /tool 3300 title=Tool; rc=$?
+rr 1042 json set /tool public; rc2=$?
+TB=$(sed -n '/# 5dive-route:begin \/tool /,/# 5dive-route:end \/tool/p' "$CF")
+[[ $rc == 0 && $rc2 == 0 && "$TB" == *'# 5dive-route:title Tool'* && "$TB" == *'handle_path /tool/* {'* && "$TB" != *5dive_key* ]] \
+  && awk '/# 5dive-route:end \/tool/{e=NR} /handle \/files\/\*/{f=NR} END{exit !(e && f && e < f)}' "$CF" \
+  && ok 'set on a path route rewrites it in the main site, before /files/*' || bad "path set ($TB)"
+rr 1042 json rm /tool; rr 1042 json rm files; rc=$?
+cmp -s "$CF" "$TMP/Caddyfile.orig" && ok 'rm after set restores the original byte for byte' || bad "rm after set ($(diff "$TMP/Caddyfile.orig" "$CF"))"
+
 # the REAL listener check, against a fake ss naming this shell's own pid
 ss(){ printf 'LISTEN 0 511 127.0.0.1:3200 0.0.0.0:* users:(("node",pid=%s,fd=19))\n' "$$"; }
 unset -f _route_port_owner_ok; source <(sed -n '/^_route_port_owner_ok() {/,/^}/p' "$SRC/cmd_route.sh")
@@ -153,6 +233,15 @@ sudo(){ printf '%s\n' "$*" >"$TMP/sudo-argv"; tr '\0' '|' >"$TMP/sudo-stdin"; re
 if [[ $EUID -ne 0 ]]; then
   [[ "$(cat "$TMP/sudo-argv")" == '-n /usr/local/bin/5dive _route_do' && "$(cat "$TMP/sudo-stdin")" == 'text|add|app|3200|' ]] \
     && ok 'non-root route add crosses _route_do with the op on stdin' || bad "caller half ($(cat "$TMP/sudo-argv") / $(cat "$TMP/sudo-stdin"))"
+  ( cmd_route add pub --port=3300 --public ) >/dev/null 2>&1 || true
+  [[ "$(cat "$TMP/sudo-stdin")" == 'text|add|pub|3300|public|' ]] \
+    && ok 'route add --public carries public as the fifth wire field' || bad "public caller half ($(cat "$TMP/sudo-stdin"))"
+  ( cmd_route set files --private --title='My files' --json ) >/dev/null 2>&1 || true
+  [[ "$(cat "$TMP/sudo-stdin")" == 'json|set|files|private|title=My files|' ]] \
+    && ok 'route set carries its changes as wire fields' || bad "set caller half ($(cat "$TMP/sudo-stdin"))"
+  : >"$TMP/sudo-stdin"
+  ( cmd_route set files ) >/dev/null 2>&1 || true
+  [[ ! -s "$TMP/sudo-stdin" ]] && ok 'route set with no change never reaches the root half' || bad "empty set crossed ($(cat "$TMP/sudo-stdin"))"
   ( cmd_pkg install jq ffmpeg --json ) >/dev/null 2>&1 || true
   [[ "$(cat "$TMP/sudo-argv")" == '-n /usr/local/bin/5dive _pkg_do' && "$(cat "$TMP/sudo-stdin")" == 'json|install|jq|ffmpeg|' ]] \
     && ok 'non-root pkg install crosses _pkg_do with the names on stdin' || bad "pkg caller half ($(cat "$TMP/sudo-argv") / $(cat "$TMP/sudo-stdin"))"
@@ -248,7 +337,11 @@ _tg_app_env_file(){ printf '%s' "$TMP/connectord.env"; }
 printf 'CONNECTORD_TOKEN=tok\n' >"$TMP/connectord.env"
 _marketplace_index(){ printf '{"packs":[{"slug":"marcus"},{"slug":"olivia"}]}'; }
 HL_CODE=200; HL_BODY='{"channel":"miniapp","url":"https://t.me/FiveDiveBot?startapp=agent-marcus"}'
-curl(){ printf '%s\n%s' "$HL_BODY" "$HL_CODE"; }
+# DIVE-9677: the stub drains its stdin. _hire_link_call pipes the auth header
+# into curl under the harness's pipefail; a stub that never reads it lets the
+# printf take SIGPIPE when it writes after the stub has exited, and the call
+# reads as no answer (~1 call in 75; it reddened partner box on main 17a304d3).
+curl(){ cat >/dev/null; printf '%s\n%s' "$HL_BODY" "$HL_CODE"; }
 hl(){ ( ok(){ cli_ok "$@"; }; cmd_hire_link "$@" ) >"$TMP/out" 2>&1; }
 hl marcus; rc=$?
 [[ $rc == 0 && "$(cat "$TMP/out")" == 'https://t.me/FiveDiveBot?startapp=agent-marcus' ]] \

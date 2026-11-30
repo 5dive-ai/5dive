@@ -148,14 +148,17 @@ _seat_recent_records() {
   local home="${AGENT_HOME_ROOT:-/home}/agent-${name}"
   local root="${SEAT_TRANSCRIPT_ROOT:-$home/.claude/projects}"
   local stamps="${SEAT_STOP_STAMP_DIR:-$home/.cache/5dive-telegram/resume}"
+  # DIVE-9651: a Codex seat's turns are in its rollouts; seat_turn_trouble reads
+  # their task_started / task_complete markers as prompts and replies.
+  local croot="${SEAT_CODEX_SESSIONS_ROOT:-$home/.codex/sessions}"
   # shellcheck disable=SC2016
-  local script='ls -1t "$1"/*/*.jsonl 2>/dev/null | head -n 5 | tac | while IFS= read -r f; do tail -n 400 "$f"; done
+  local script='ls -1t "$1"/*/*.jsonl "$3"/*/*/*/rollout-*.jsonl 2>/dev/null | head -n 5 | tac | while IFS= read -r f; do tail -n 400 "$f"; done
 m=0; for s in "$2"/notify-*_stop_*.stamp; do [ -f "$s" ] || continue; v=$(head -c 20 "$s" | tr -cd 0-9); [ -n "$v" ] && [ "$v" -gt "$m" ] && m=$v; done
 printf "{\"__stop_ms\":%s}\n" "$m"'
-  if [[ -n "${SEAT_TRANSCRIPT_ROOT:-}" || "$(id -u)" == 0 ]]; then
-    raw=$(sh -c "$script" _ "$root" "$stamps" 2>/dev/null) || raw=""
+  if [[ -n "${SEAT_TRANSCRIPT_ROOT:-}${SEAT_CODEX_SESSIONS_ROOT:-}" || "$(id -u)" == 0 ]]; then
+    raw=$(sh -c "$script" _ "$root" "$stamps" "$croot" 2>/dev/null) || raw=""
   else
-    raw=$(sudo -n -u "agent-${name}" sh -c "$script" _ "$root" "$stamps" 2>/dev/null) || raw=""
+    raw=$(sudo -n -u "agent-${name}" sh -c "$script" _ "$root" "$stamps" "$croot" 2>/dev/null) || raw=""
   fi
   [[ -n "$raw" ]] || return 1
   printf '%s\n' "$raw"
@@ -231,11 +234,23 @@ seat_turn_trouble() {
       and ((.message.content | type) == "string"
            or ([.message.content[]? | select(.type == "tool_result")] | length) == 0);
     def say: if .text == "" then .error else .text end;
+    # DIVE-9651: a Codex rollout turn. task_started opens it; task_complete
+    # closes it, with `error` when the turn failed (codex_error_info is a kind
+    # string, or a one-key object for a kind that carries data).
+    def cx(t): .type == "event_msg" and (.payload.type? // "") == t;
+    def cxkind: (.payload.error.codex_error_info // "other")
+      | if type == "string" then . elif type == "object" then (keys[0] // "other") else "other" end;
     [inputs | fromjson? | select(type == "object")] as $all
     | (([$all[] | .__stop_ms? // empty | numbers] | max // 0) / 1000 | floor) as $stop
     | [$all[] | select(has("__stop_ms") | not)]
     | reduce .[] as $r ([];
-        if ($r | prompt) then . + [{pt: ($r | ts), out: null}]
+        if ($r | prompt) or ($r | cx("task_started")) then . + [{pt: ($r | ts), out: null}]
+        elif ($r | cx("task_complete")) then
+          (if length == 0 then [{pt: ($r | ts), out: null}] else . end)
+          | .[-1].out = {err: ($r.payload.error != null),
+                         error: (if $r.payload.error != null then ($r | cxkind) else "" end),
+                         t: ($r | ts),
+                         text: (($r.payload.error.message? // $r.payload.last_agent_message // "") | tostring)}
         elif $r.type == "assistant" then
           (if length == 0 then [{pt: ($r | ts), out: null}] else . end)
           | .[-1].out = {err: ($r.isApiErrorMessage == true), error: ($r.error // ""), t: ($r | ts),
@@ -249,10 +264,18 @@ seat_turn_trouble() {
     | if length == 0 then empty else
         .[-1] as $last
         | if $last.err and (($last.error == "billing_error") or ($last.error == "authentication_failed")
+                            or ($last.error == "unauthorized")
                             or ($last.text | test($re; "i")))
           then "refused\t\($last | say)"
           else
-            (reverse | (map(.err and .error != "rate_limit" and ((.text | test($pass; "i")) | not))
+            # A Codex usage-limit wall is the plan window, the rate_limit of a
+            # ChatGPT login (DIVE-9650 probes and resumes it), and its transient
+            # transport kinds pass like an overload.
+            (reverse | (map(.err and ((.error | IN("rate_limit", "usage_limit_exceeded", "server_overloaded",
+                                                    "internal_server_error", "http_connection_failed",
+                                                    "response_stream_connection_failed",
+                                                    "response_stream_disconnected")) | not)
+                             and ((.text | test($pass; "i")) | not))
                         | index(false)) // length) as $n
             | if $n == 0 then empty else
                 .[length - $n] as $first
