@@ -119,6 +119,10 @@ chk "ElevenLabs post-call: the summary" "Webhook: Caller wants a refund." "$(tit
 printf '%s' '{"call":{"from_number":"+4930123"},"name":"file_task","args":{"task":"Reschedule Friday"}}' > "$TMP/retell.json"
 recv phone "$TMP/retell.json" retell-1 "$TOKEN" > "$TMP/retell.out" 2>/dev/null
 chk "Retell function call: the argument" "Webhook: Reschedule Friday" "$(title_of "$TMP/retell.out")"
+# the shape Retell sent in the live test (DIVE-9570): a chat-wrapped tool call
+printf '%s' '{"chat":{"chat_id":"chat_x","chat_type":"api_chat","transcript":"User: hi"},"name":"file_task","args":{"text":"Call Vasily back at 10"}}' > "$TMP/retell-chat.json"
+recv phone "$TMP/retell-chat.json" retell-chat-1 "$TOKEN" > "$TMP/retell-chat.out" 2>/dev/null
+chk "Retell chat-wrapped function call: the argument" "Webhook: Call Vasily back at 10" "$(title_of "$TMP/retell-chat.out")"
 printf '%s' '{"message":{"note":"no type here"},"text":"plain generic"}' > "$TMP/generic.json"
 recv phone "$TMP/generic.json" gen-1 "$TOKEN" > "$TMP/gen.out" 2>/dev/null
 chk "a non-platform body keeps the generic rule" "Webhook: plain generic" "$(title_of "$TMP/gen.out")"

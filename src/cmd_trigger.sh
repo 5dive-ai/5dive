@@ -442,8 +442,9 @@ def platform_text(doc):
         # ElevenLabs post-call webhook.
         text = dig(doc, "data", "analysis", "transcript_summary") or ""
         caller = dig(doc, "data", "metadata", "phone_call", "external_number") or ""
-    elif isinstance(doc.get("call"), dict) and ("args" in doc or "event" in doc):
-        # Retell: a custom function call, or a call event.
+    elif isinstance(doc.get("call") or doc.get("chat"), dict) and ("args" in doc or "event" in doc):
+        # Retell: a custom function call, or a call event. A test from Retell's
+        # chat (its dashboard or API) wraps the same call in "chat".
         caller = dig(doc, "call", "from_number") or ""
         text = first_text(doc["args"]) if "args" in doc else (dig(doc, "call", "call_analysis", "call_summary") or "")
     else:
