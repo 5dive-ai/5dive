@@ -52,11 +52,15 @@
 # connected; autonomy only for a claude agent; the browser only when the
 # browser plugin answers `approvals policy`.
 #
-# NEW AGENTS start on Balanced once Team freedom has been used on this box
-# (any level stored). Before that, nothing changes: a new agent keeps today's
-# defaults, so the CLI moves nobody while the app control is still dark.
-# cmd_agent_create takes Balanced's autonomy when no --autonomy/--yolo was
-# given, and stores the level + sets Proactive once the agent is up.
+# NEW AGENTS take no level (DIVE-9637). A hire moves no switch and stores
+# nothing: it keeps today's defaults (Proactive Normal, standard autonomy) and
+# reads "not set" until the owner picks a level on its page. Before, a hire on
+# a box where Team freedom had been used was put on Balanced a minute after the
+# owner saw it on Normal: Proactive went to High without the owner's tap, and
+# the sheet blamed the owner ("You changed 2 switches yourself"). Raising
+# Proactive is the owner's tap (DIVE-8838). A name can come back (remove, then
+# hire again): cmd_agent_create drops the old agent's stored level, so the new
+# one does not inherit it as "custom".
 #
 # State (task_prefs, no schema change):
 #   freedom.agent.<name>   {"level","set_at","set_by"}
@@ -126,12 +130,6 @@ _freedom_save() {  # <name> <level> <by>
 }
 # One agent's saved level, or nothing when the owner never chose one.
 _freedom_level() { jq -r '.level // empty' <<<"$(_freedom_saved "$1")"; }
-# Has Team freedom ever been set on this box? (New agents start on Balanced only then.)
-_freedom_used() {
-  tasks_db_init >/dev/null 2>&1 || true
-  [[ "$(db "SELECT count(*) FROM task_prefs WHERE key='freedom.team' OR key LIKE 'freedom.agent.%';" 2>/dev/null)" =~ ^[1-9] ]]
-}
-
 # The team: name<TAB>type, one per line. A status primes _FREEDOM_TEAM_MEMO
 # once (DIVE-9448): the registry does not move while one status is read.
 _freedom_team() {
@@ -433,30 +431,12 @@ _freedom_set() {  # <level> [<agent>]
     --arg l "$level" --arg lb "$(_freedom_label "$level")" --arg a "$only" --arg bl "$bl" --argjson c "$changed"
 }
 
-# cmd_agent_create: the level a new agent starts on. Balanced once Team freedom
-# has been used on this box; nothing before that (today's defaults stand).
-_freedom_new_agent_level() { _freedom_used && echo balanced; return 0; }
-# cmd_agent_create: the autonomy a new claude agent takes from its starting level.
-_freedom_new_agent_autonomy() {  # <type>
-  local level; level=$(_freedom_new_agent_level 2>/dev/null)
-  [[ -n "$level" && "$1" == claude ]] && _freedom_want "$level" autonomy
-  return 0
-}
-# cmd_agent_create, once the agent is up: store its level, set its Proactive,
-# and bring the shared browser to the most careful level. Best-effort: a miss
-# is one switch shown as custom, not a failed create.
-_freedom_new_agent_inherit() {  # <name>
-  local level want; level=$(_freedom_new_agent_level 2>/dev/null)
-  [[ -n "$level" ]] || return 0
-  [[ -n "$(_freedom_type_of "$1")" ]] || return 0
-  _freedom_save "$1" "$level" "new agent" >/dev/null 2>&1 || true
-  want=$(_freedom_want "$level" proactive)
-  if [[ "$want" != off ]]; then
-    _freedom_run agent proactive "$1" "$want" >/dev/null 2>&1 \
-      || warn "'$1' did not take Balanced's proactive level ($want); set it with: sudo 5dive agent proactive $1 $want"
-  fi
-  [[ "$(_freedom_apply_browser)" != fail* ]] \
-    || warn "the browser did not follow '$1''s level; see: 5dive team freedom"
+# cmd_agent_create: a new agent has no level of its own. A level stored under
+# its name belongs to an agent removed before it (remove keeps task_prefs), so
+# it goes. Best-effort: a miss shows that old level, never a failed create.
+_freedom_new_agent_fresh() {  # <name>
+  tasks_db_init >/dev/null 2>&1 || true
+  db "DELETE FROM task_prefs WHERE key=$(sqlq "freedom.agent.$1");" >/dev/null 2>&1 || true
   return 0
 }
 
@@ -485,7 +465,7 @@ sudo 5dive team freedom ask|balanced|yolo                  set every agent
   balanced  sends on its own and acts on its own calls; posting, paying, deleting still ask
   yolo      nothing asks: not paying, not passwords, not deleting (wallet caps still hold)
 The browser is one for the whole box: it follows the most careful agent's level.
-New agents start on Balanced once Team freedom has been used on this box.
+A new agent starts on no level: it keeps today's defaults until you pick one.
 HELP
       return 0 ;;
     ""|status) _freedom_status "$agent" ;;

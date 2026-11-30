@@ -2,7 +2,7 @@
 # DIVE-8853/DIVE-8872 isolated unit harness for `5dive team freedom [ask|balanced|yolo] [--agent=<n>]`:
 # one owner level that sets every switch that asks the owner (browser asks,
 # email gates, proactive, per-agent autonomy), reads back "custom" with what
-# differs once a switch is changed by hand, and is taken by new agents. On YOLO
+# differs once a switch is changed by hand; a new agent takes none (DIVE-9637). On YOLO
 # nothing asks: every browser kind `always`, email gates off, autonomy=full.
 # Every switch is driven through its own verb (_freedom_run), faked here over
 # files, so the harness checks what the level ASKS each verb to do.
@@ -130,22 +130,27 @@ F ask >/dev/null; mv "$TMP/browser.json" "$TMP/browser.off"
 t "T9 no browser: still ask, nothing differs" "ask|[]" "$(st '"\(.level)|\(.differs)"' | tr -d '"')"
 mv "$TMP/browser.off" "$TMP/browser.json"
 
-# T10 — DIVE-8872: a new agent starts on Balanced once Team freedom has been
-# used on this box (whatever the others are on); before that, today's defaults.
+# T10 — DIVE-9637: a new agent takes no level, even once Team freedom has
+# been used on this box: no switch moves (Proactive stays Normal), nothing is
+# stored, the shared browser stays put, and it never reads "custom". A level
+# left under its name by a removed agent goes.
 F yolo >/dev/null
-t "T10 new claude agent autonomy: Balanced's" "yolo" "$(_freedom_new_agent_autonomy claude)"
-t "T10 new codex agent: no autonomy" "" "$(_freedom_new_agent_autonomy codex)"
+t "T10 the Balanced-on-hire helpers are gone" "0" "$(grep -c '_freedom_new_agent_autonomy\|_freedom_new_agent_inherit\|_freedom_used' "$SRC/cmd_team_freedom.sh" "$SRC/cmd_agent_create.sh" | awk -F: '{s+=$2} END {print s}')"
+t "T10 create calls the fresh step" "1" "$(grep -c '^  _freedom_new_agent_fresh "\$name" || true$' "$SRC/cmd_agent_create.sh")"
+t "T10 create no longer reads a level for autonomy" "0" "$(grep -c 'autonomy_explicit' "$SRC/cmd_agent_create.sh")"
+_freedom_save cat ask "owner" >/dev/null
 jq '.agents.cat={type:"claude"}' "$REGISTRY" >"$TMP/r2" && mv "$TMP/r2" "$REGISTRY"
-printf 'AGENT_NAME=cat\nAGENT_AUTONOMY=yolo\n' >"$ENV_DIR/cat.env"; echo off >"$TMP/pro.cat"; _freedom_new_agent_inherit cat
-t "T10 new agent proactive: Balanced's" "little" "$(cat "$TMP/pro.cat")"
-t "T10 new agent stored on Balanced, matches it" "balanced|balanced|[]" "$(F --agent=cat --json | jq -r '.data | "\(.level)|\(.set_level)|\(.differs)"')"
-t "T10 the shared browser follows the most careful agent (cat)" "ask ask allow ask" "$(jq -r '"\(.pay) \(.publish) \(.send) \(.delete)"' "$TMP/browser.json")"
+printf 'AGENT_NAME=cat\n' >"$ENV_DIR/cat.env"; echo off >"$TMP/pro.cat"
+b0=$(cat "$TMP/browser.json"); calls_since; _freedom_new_agent_fresh cat
+t "T10 new agent: nothing written through a verb" "0" "$(writes)"
+t "T10 new agent proactive stays Normal" "off" "$(cat "$TMP/pro.cat")"
+t "T10 a removed agent's stored level is dropped" "0" "$(db "SELECT count(*) FROM task_prefs WHERE key='freedom.agent.cat';")"
+t "T10 new agent reads not set, never custom" "null|null|[]" "$(F --agent=cat --json | jq -r '.data | "\(.level)|\(.set_level)|\(.differs)"')"
+t "T10 the shared browser did not move" "$b0" "$(cat "$TMP/browser.json")"
 t "T10 ann stays YOLO" "yolo" "$(F --agent=ann --json | jq -r .data.level)"
 jq 'del(.agents.cat)' "$REGISTRY" >"$TMP/r2" && mv "$TMP/r2" "$REGISTRY"
+F ask >/dev/null   # leave the switches off YOLO: T13's clean set must have something to change
 db "DELETE FROM task_prefs WHERE key LIKE 'freedom.%';"
-t "T10 never used: new agent keeps today's default" "" "$(_freedom_new_agent_autonomy claude)"
-calls_since; _freedom_new_agent_inherit cat
-t "T10 never used: nothing stored or written" "0|0" "$(writes)|$(db "SELECT count(*) FROM task_prefs WHERE key LIKE 'freedom.%';")"
 
 # T11 — a bad level is a usage error, not a silent no-op.
 F free >/dev/null; rc=$?
