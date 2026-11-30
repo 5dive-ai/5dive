@@ -411,15 +411,22 @@ _tg_bot_first_name() {
 }
 
 # DIVE-7250: the installed telegram plugin knows `groupsOwnerOnly` (0.5.124+).
-# Checked in the installed copy rather than by number. Claude agents only: the
-# other bridges keep no owners record.
+# Checked in the installed copy rather than by number. DIVE-9628: telegram-codex
+# 0.5.60+ does too (it ships the same groupjoin.ts and records its owner); its
+# one shared checkout serves every Codex agent. Grok and pi keep no owners record.
 _tg_owner_only_ok() {
   local user="$1" type="$2" dir
-  [[ "$type" == claude ]] || return 1
-  dir=$(sudo -u "$user" jq -r '.plugins["telegram@5dive-plugins"][0].installPath // empty' \
-    "${AGENT_HOME_ROOT:-/home}/${user}/.claude/plugins/installed_plugins.json" 2>/dev/null) || return 1
-  [[ -n "$dir" ]] || return 1
-  sudo -u "$user" grep -q 'groupsOwnerOnly' "$dir/groupjoin.ts" 2>/dev/null
+  case "$type" in
+    claude)
+      dir=$(sudo -u "$user" jq -r '.plugins["telegram@5dive-plugins"][0].installPath // empty' \
+        "${AGENT_HOME_ROOT:-/home}/${user}/.claude/plugins/installed_plugins.json" 2>/dev/null) || return 1
+      [[ -n "$dir" ]] || return 1
+      sudo -u "$user" grep -q 'groupsOwnerOnly' "$dir/groupjoin.ts" 2>/dev/null ;;
+    codex)
+      dir=$(codex_plugin_dir 2>/dev/null) || return 1
+      grep -q 'groupsOwnerOnly' "$dir/groupjoin.ts" 2>/dev/null ;;
+    *) return 1 ;;
+  esac
 }
 
 cmd_telegram_access_groups() {

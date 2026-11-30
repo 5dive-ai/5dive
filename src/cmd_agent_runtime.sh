@@ -2149,11 +2149,17 @@ _agent_send_landed() {
     (( i > 0 )) && sleep "${_AGENT_SEND_LANDED_SEC:-0.5}"
     now_file=$(_hb_transcript_newest "$name")
     [[ -n "$now_file" && "$now_file" != "$mark_file" ]] || return 1   # same file: receipt 1's miss stands
+    # DIVE-9651: a Codex rollout is a user record too (`"role":"user"`), and a
+    # new one opens with the seat's injected AGENTS.md and environment context
+    # before the first message anyone sent — those are setup, not a payload.
     first=$(sudo -n -u "agent-${name}" head -n "${_AGENT_SEND_LANDED_LINES:-40}" "$now_file" 2>/dev/null \
-      | grep -a '"type"[[:space:]]*:[[:space:]]*"user"' \
+      | grep -aE '"type"[[:space:]]*:[[:space:]]*"user"|"role"[[:space:]]*:[[:space:]]*"user"' \
       | grep -av -e '"isMeta"[[:space:]]*:[[:space:]]*true' \
                  -e '"type"[[:space:]]*:[[:space:]]*"tool_result"' -e '"tool_use_id"' \
                  -e '<command-name>/clear</command-name>' \
+                 -e '"text"[[:space:]]*:[[:space:]]*"# AGENTS.md instructions' \
+                 -e '"text"[[:space:]]*:[[:space:]]*"<environment_context>' \
+                 -e '"text"[[:space:]]*:[[:space:]]*"<user_instructions>' \
       | head -n 1) || first=""
     [[ -n "$first" ]] && break
   done
@@ -2433,8 +2439,8 @@ _ask_timeout_diag() { # <msg-id> <pane-file> [scoped] [warned] [name]
 # fence for it can only be this ask's reply; the echoed instruction holds the
 # two markers adjacent, and _ask_reply_window's fence pass already refuses a
 # pair that encloses nothing. FENCE-ONLY by construction (allow_unfenced=0), so
-# this can never return scraped text. A seat with neither transcript (codex, …)
-# simply yields nothing and the pane path is unchanged.
+# this can never return scraped text. A seat with no transcript here simply
+# yields nothing and the pane path is unchanged. Codex is read since DIVE-9651.
 #
 # DIVE-7340: Grok too. Its full-screen interface never paints the answer at all
 # (measured on a fresh box: the pane showed the question, blank rows and "Worked
@@ -2449,18 +2455,22 @@ _ask_timeout_diag() { # <msg-id> <pane-file> [scoped] [warned] [name]
 # session files, only their last 4 MiB, and a cheap byte test for the opener
 # before any JSON is parsed — this runs once per poll while a reply is missing.
 # FIVE_ASK_TRANSCRIPT_ROOT / FIVE_ASK_GROK_SESSIONS_ROOT override the two
-# directories (tests only).
+# directories, FIVE_ASK_CODEX_HOME the home whose .codex/sessions is read
+# (tests only).
 _ask_transcript_reply() { # <agent> <msg-id>
   local name="$1" mid="$2" text reply
   [[ "$mid" =~ ^[A-Za-z0-9]{1,32}$ ]] || return 1
   text=$(sudo -n -u "agent-${name}" python3 -c '
 import sys, os, pwd, glob, json
-root, mid, groot = sys.argv[1], sys.argv[2], sys.argv[3]
+root, mid, groot, chome = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+exec(sys.argv[5])                          # CODEX_ROLLOUT_PY: src/lib/codex_rollout.sh
 home = pwd.getpwuid(os.getuid()).pw_dir
 if not root:
     root = os.path.join(home, ".claude", "projects")
 if not groot:
     groot = os.path.join(home, ".grok", "sessions")
+if not chome:
+    chome = home
 op = ("<5dive-r:" + mid + ">").encode()
 
 def newest(pattern):
@@ -2528,6 +2538,51 @@ for f in newest(os.path.join(groot, "*", "*", "updates.jsonl")):
         sys.stdout.write(text[text.find(op.decode()):])
         sys.exit(0)
 
+# DIVE-9651: Codex. The rollout writes each assistant message as a
+# `response_item` of type message, role assistant, its text in `output_text`
+# blocks (measured on leo, codex-cli 0.172.0). A dispatcher seat has no pane at
+# all, so this is the only read that can see its reply. The question itself is
+# a role-user record and is never read; `task_complete.last_agent_message`
+# repeats the final message and is skipped so the reply is not doubled. The
+# rollouts are listed by the shared reader (codex_list_rollouts), newest two.
+def codex_newest():
+    if "codex_list_rollouts" not in globals():
+        return []                          # the prelude was not loaded: no codex read
+    paths, why = codex_list_rollouts(chome)
+    files = []
+    for f in paths:
+        try:
+            files.append((os.path.getmtime(f), f))
+        except OSError:
+            pass
+    return [f for _, f in sorted(files, reverse=True)[:2]]
+
+for f in codex_newest():
+    raw = tail(f)
+    if op not in raw:
+        continue
+    out, seen = [], False
+    for line in raw.split(b"\n"):
+        if b"\"assistant\"" not in line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        p = rec.get("payload") or {}
+        if rec.get("type") != "response_item" or p.get("type") != "message" or p.get("role") != "assistant":
+            continue
+        for blk in p.get("content") or []:
+            if isinstance(blk, dict) and blk.get("type") == "output_text":
+                t = blk.get("text") or ""
+                if op.decode() in t:
+                    seen = True
+                if seen:
+                    out.append(t)
+    if out:
+        sys.stdout.write("\n".join(out))
+        sys.exit(0)
+
 for f in newest(os.path.join(root, "*", "*.jsonl")):
     raw = tail(f)
     if op not in raw:
@@ -2555,7 +2610,7 @@ for f in newest(os.path.join(root, "*", "*.jsonl")):
     if out:
         sys.stdout.write("\n".join(out))
         break
-' "${FIVE_ASK_TRANSCRIPT_ROOT:-}" "$mid" "${FIVE_ASK_GROK_SESSIONS_ROOT:-}" 2>/dev/null) || return 1
+' "${FIVE_ASK_TRANSCRIPT_ROOT:-}" "$mid" "${FIVE_ASK_GROK_SESSIONS_ROOT:-}" "${FIVE_ASK_CODEX_HOME:-}" "${CODEX_ROLLOUT_PY:-}" 2>/dev/null) || return 1
   [[ -n "$text" ]] || return 1
   reply=$(_ask_reply_window /dev/null /dev/null "$mid" 0 0 <<<"$text") || return 1
   [[ -n "$reply" ]] || return 1
