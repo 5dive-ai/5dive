@@ -131,10 +131,10 @@ _hb_owed_seat_reap s5
   || bad_t "owed idle" "$LOGGED reaps=$(reaps)"
 
 # ---- 6. pre-fix tree -------------------------------------------------------------
-if git cat-file -e origin/main:src/cmd_heartbeat.sh 2>/dev/null \
-   && ! git show origin/main:src/cmd_heartbeat.sh | grep -q '_hb_codex_bg_shell_sweep'; then
+main_hb=$(git show origin/main:src/cmd_heartbeat.sh 2>/dev/null) || main_hb=""
+if [[ -n "$main_hb" ]] && ! grep -q '_hb_codex_bg_shell_sweep' <<<"$main_hb"; then
   pre=$(
-    eval "$(git show origin/main:src/cmd_heartbeat.sh | sed -n '/^_hb_bg_shell_sweep() {/,/^}/p')"
+    eval "$(sed -n '/^_hb_bg_shell_sweep() {/,/^}/p' <<<"$main_hb")"
     printf '0' > "$TICKF"; : > "$REAPF"; SHELLS=2; turn_closed s6
     _hb_bg_shell_sweep s6; _hb_bg_shell_sweep s6; _hb_bg_shell_sweep s6
     echo "$(grep -c . "$REAPF")"
