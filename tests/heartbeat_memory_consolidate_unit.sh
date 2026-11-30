@@ -86,6 +86,9 @@ export TOKEN_SEEN="$TMP/token-seen"
 cat > "$SELF_BIN" <<'BINEOF'
 #!/usr/bin/env bash
 printf '%s\n' "${CLAUDE_CODE_OAUTH_TOKEN:-<absent>}" >> "$TOKEN_SEEN"
+# DIVE-9653: the argv the CLI was handed, per seat, so the harness can see
+# whether a Codex seat was told it is one.
+[ -n "${ARGV_SEEN:-}" ] && printf '%s\t%s\n' "${STUB_USER:-}" "$*" >> "$ARGV_SEEN"
 # DIVE-6287: one seat can be given its own answer (STUB_OUT_BOB/STUB_RC_BOB) so
 # a codex seat and a broken Claude seat can sit in the same sweep.
 if [ "${STUB_USER:-}" = agent-bob ] && [ -n "${STUB_OUT_BOB+x}" ]; then
@@ -651,6 +654,27 @@ case "$TICK_BODY" in
   *"_hb_memory_consolidate_sweep \"\$now\" || _hb_log"*) ok "the call carries the non-fatal isolation contract every sweep owes" ;;
   *) bad "the sweep call is not isolated — a failure could abort the wake loop" ;;
 esac
+
+echo "== DIVE-9653: a Codex seat is told to distil as Codex =="
+# The far end must SEE the flag, not just the sudo argv: the payload has to
+# forward its extra positionals to the CLI, or the flag is passed and dropped.
+reset
+export ARGV_SEEN="$TMP/argv-seen"; : > "$ARGV_SEEN"
+REG='{"agents":{"alice":{"type":"claude"},"bob":{"type":"codex"}}}'
+_hb_memory_consolidate_sweep "$NOW"
+grep -q '^agent-bob	memory consolidate --max-sessions=1 --json --harness=codex$' "$ARGV_SEEN" \
+  && ok "the codex seat's CLI receives --harness=codex" \
+  || bad "the codex seat's CLI did not receive --harness=codex: $(cat "$ARGV_SEEN")"
+grep -q '^agent-alice	memory consolidate --max-sessions=1 --json$' "$ARGV_SEEN" \
+  && ok "the claude seat's argv is unchanged (no harness flag)" \
+  || bad "the claude seat's argv changed: $(cat "$ARGV_SEEN")"
+check "both seats still counted as distilled" "$_HB_CONS_RAN" "2"
+REG='{"agents":{"alice":{},"bob":{}}}'
+_hb_memory_consolidate_sweep "$((NOW + 361*60))"
+[ "$(grep -c -- '--harness' "$ARGV_SEEN")" = 1 ] \
+  && ok "a seat with no type in the registry gets no flag (the CLI decides)" \
+  || bad "an untyped seat was handed a harness flag"
+unset ARGV_SEEN
 
 echo "== the instruction surfaces describe the POST-pipeline workflow =="
 # lodar's acceptance: "a reviewer can read each surface and see it describes the

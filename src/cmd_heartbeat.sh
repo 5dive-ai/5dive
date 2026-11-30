@@ -10326,8 +10326,9 @@ _hb_memory_consolidate_sweep() {
   # tick (a token rotating, a limit resetting at the top of the hour) and the
   # second is the standing condition that went unseen for sixteen days.
   _HB_CONS_UNAUTH=0; _HB_CONS_NOTX=0
-  # DIVE-6287 — NOSTORE is a seat that answered "no memory store" (a codex or
-  # opencode seat, or a Claude seat that has never booted). It has nothing to
+  # DIVE-6287 — NOSTORE is a seat that answered "no memory store" (an opencode
+  # seat, or a Claude seat that has never booted; a Codex seat makes its store
+  # on first use since DIVE-9653). It has nothing to
   # distil, so it is NOT a could-not-run: counting it there pinned that number
   # at 1 on a box for 24 days, and a real lapse on a Claude seat read as 1→2.
   _HB_CONS_NOSTORE=0
@@ -10431,6 +10432,12 @@ _hb_memory_consolidate_sweep() {
     local sharedenv="${CONNECTORS_DIR:-/etc/5dive/connectors}/anthropic.env"
     local authenv="${ENV_DIR:-${STATE_DIR:-/var/lib/5dive}/agents.d}/${name}-auth.env"
     local out="" rc=0
+    # DIVE-9653 — a Codex seat is distilled from its own session logs with its
+    # own CLI. Told here from the registry the heartbeat already holds, because
+    # a sandboxed seat cannot read the registry to find out for itself.
+    local -a harg=()
+    [[ "$(jq -r --arg n "$name" '.agents[$n].type // empty' <<<"$reg" 2>/dev/null)" == codex ]] \
+      && harg=(--harness=codex)
     # One line, deliberately: a multi-line -c payload carries newlines into every
     # log, `ps` line and test recorder that echoes the argv back.
     #
@@ -10441,8 +10448,8 @@ _hb_memory_consolidate_sweep() {
     out=$( _hb_distiller_seed_env "$sharedenv" "$authenv"
            _hb_distiller_env_feed \
            | timeout "${_HB_CONSOLIDATE_TIMEOUT_S}" sudo -n -u "$user" -H bash -c \
-             'eval "$(cat)"; set -a; [ -r "$1" ] && . "$1"; [ -r "$2" ] && . "$2"; set +a; exec "$3" memory consolidate --max-sessions=1 --json </dev/null' \
-             _ "$sharedenv" "$authenv" "${SELF_BIN:-/usr/local/bin/5dive}" 2>/dev/null ) || rc=$?
+             'eval "$(cat)"; set -a; [ -r "$1" ] && . "$1"; [ -r "$2" ] && . "$2"; set +a; exec "$3" memory consolidate --max-sessions=1 --json "${@:4}" </dev/null' \
+             _ "$sharedenv" "$authenv" "${SELF_BIN:-/usr/local/bin/5dive}" ${harg[@]+"${harg[@]}"} 2>/dev/null ) || rc=$?
     local n_atoms n_proc n_dfail
     # `--slurp` and take the FIRST object that carries the field, because the
     # stream can hold TWO envelopes: on a non-zero exit the CLI's EXIT-trap
