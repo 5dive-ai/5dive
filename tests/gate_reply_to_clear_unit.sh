@@ -452,12 +452,17 @@ fi
 # A prompt on a channel whose plugin has no inbound handler is a dead affordance
 # the human only discovers AFTER typing. This allowlist is NARROWER than the tap
 # buttons' (claude|codex|grok|antigravity) because the DIVE-2818 inbound handler
-# ships on the CLAUDE plugin only: the runtimes do not share a server (the
-# generator builds agy/qwen from telegram-grok, and codex/pi/opencode are separate
-# trees again), so each fork is its own job. codex is the arm that matters here —
-# it HAS a `tna:` handler, so a reader who assumed "tap list == prompt list" would
-# have shipped a dead prompt to it.
-for _ct in codex grok antigravity opencode; do
+# ships on the CLAUDE plugin and, since DIVE-9627, on telegram-codex only: the
+# runtimes do not share a server (the generator builds agy/qwen from
+# telegram-grok, and pi/opencode are separate trees again), so each fork is its
+# own job.
+eval "_task_owner_channel() { TASK_CH_TOKEN=stub; TASK_CH_ACCESS=/dev/null; TASK_CH_TYPE=codex; TASK_CH_AGENT=t; return 0; }"
+CAPTURED=""
+_task_need_notify_deliver DIVE-9001 approval "approve the spend" "" "" "" "" "" >/dev/null 2>&1
+[[ "$CAPTURED" == *"High-stakes"* ]] \
+  && ok_t "I4 codex gets the prompt (DIVE-9627: telegram-codex answers a typed reply)" \
+  || bad_t "I4 codex gets the prompt (DIVE-9627: telegram-codex answers a typed reply)" "text: ${CAPTURED:0:400}"
+for _ct in grok antigravity opencode; do
   eval "_task_owner_channel() { TASK_CH_TOKEN=stub; TASK_CH_ACCESS=/dev/null; TASK_CH_TYPE=$_ct; TASK_CH_AGENT=t; return 0; }"
   CAPTURED=""
   _task_need_notify_deliver DIVE-9001 approval "approve the spend" "" "" "" "" "" >/dev/null 2>&1

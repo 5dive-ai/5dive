@@ -399,6 +399,13 @@ _compose_create_args() {
   _compose_role_tier "$spec" "$isolation"
   [[ -n "$provider"  ]] && printf '%s\n' "--provider=${provider}"
   [[ -n "$api_key"   ]] && printf '%s\n' "--api-key=${api_key}"
+  # DIVE-9623: a codex seat's effort rides create's seed, written on its first
+  # start. The post-create `config set effort=` in _compose_wire_role needs a
+  # config.toml the seat may not have written yet, so it is skipped there.
+  if [[ "$type" == codex ]]; then
+    local _ceff; _ceff=$(jq -r '.effort // empty' <<<"$spec")
+    [[ -n "$_ceff" ]] && printf '%s\n' "--effort=${_ceff}"
+  fi
   # DIVE-2757: a self-hosted endpoint has no catalog row, so `agent create`
   # requires --model in the SAME call — it cannot be left to the post-create
   # `agent config set model=` that _compose_wire_role does for every other
@@ -874,6 +881,10 @@ _compose_wire_role() {
       warn "[$name] set model=$model failed (apply later: 5dive agent config $name set model=$model)"
     fi
   fi
+  # DIVE-9623: a plain codex seat got its effort at create (_compose_create_args).
+  if [[ "$type" == codex && -z "$(jq -r '(.pack // .pack_file // empty) | strings' <<<"$agent")" ]]; then
+    effort=""
+  fi
   if [[ -n "$effort" ]]; then
     bash "$self" agent config "$name" set "effort=$effort" >/dev/null 2>&1 \
       || warn "[$name] set effort=$effort failed (apply later: 5dive agent config $name set effort=$effort)"
@@ -1337,25 +1348,31 @@ _compose_apply_loops() {
 # _compose_wire_role's persona target, the ps view) sees one consistent type.
 #
 # It also drops Claude-only pins when the target is not claude. The templates
-# carry `model: opus|sonnet` + `effort:`, which are Claude aliases: `agent
-# config set effort=` REFUSES on a non-claude type (loud, harmless), but
-# `model=` is accepted for codex/grok/antigravity and only charset-validated —
-# so a resolved `claude-opus-5` would be written into a codex seat's runtime
-# config and the agent would be quietly broken. Dropping the pin lets the
-# target harness use its own default. A non-Claude model string (a full id, a
-# `vendor/model` BYO string) is NOT a Claude alias and passes through.
+# carry `model: opus|sonnet`, Claude aliases: `model=` is accepted for
+# codex/grok/antigravity and only charset-validated — so a resolved
+# `claude-opus-5` would be written into a codex seat's runtime config and the
+# agent would be quietly broken. Dropping the pin lets the target harness use
+# its own default. A non-Claude model string (a full id, a `vendor/model` BYO
+# string) is NOT a Claude alias and passes through.
+#
+# DIVE-9623: `effort:` is NOT Claude-only any more. `agent config set effort=`
+# takes codex too (model_reasoning_effort), so a codex seat keeps the pin; Codex
+# has no `max`, which becomes its highest, `xhigh`. Every other harness has no
+# effort knob, so the pin is dropped there as before.
+_COMPOSE_NONCLAUDE_PINS_JQ='
+  def nonclaude_pins($t):
+    (if ((.value.model // "") | test("^(opus|sonnet|fable|haiku)$|^claude-"))
+     then .value |= del(.model) else . end)
+    | if $t == "codex" and (((.value.effort // "") | tostring) | test("^(low|medium|high|xhigh|max)$"))
+      then .value.effort = (if .value.effort == "max" then "xhigh" else .value.effort end)
+      else .value |= del(.effort) end;'
 _compose_apply_type_override() {
   local spec="$1" t="$2"
-  jq --arg t "$t" '
+  jq --arg t "$t" "$_COMPOSE_NONCLAUDE_PINS_JQ"'
     .defaults = ((.defaults // {}) + {type: $t})
     | .agents |= with_entries(
         .value.type = $t
-        | if $t == "claude" then .
-          else
-            (if ((.value.model // "") | test("^(opus|sonnet|fable|haiku)$|^claude-"))
-             then .value |= del(.model) else . end)
-            | .value |= del(.effort)
-          end
+        | if $t == "claude" then . else nonclaude_pins($t) end
       )
   ' <<<"$spec"
 }
@@ -1972,16 +1989,11 @@ _compose_apply_prefer_type() {
   done < <(jq -r '.agents | to_entries[] | select((.value.prefer_type // "") != "")
                   | [.key, .value.prefer_type, (.value.type // "claude"), (.value.auth_profile // "")] | @tsv' <<<"$spec")
   jq --argjson mv "$(printf '%s\n' "${moved[@]+"${moved[@]}"}" | jq -R 'select(length>0) | split("\t") | {(.[0]): .[1]}' | jq -sc 'add // {}')" \
-     --argjson ms "$(printf '%s\n' "${missed[@]+"${missed[@]}"}" | jq -R 'select(length>0)' | jq -sc .)" '
+     --argjson ms "$(printf '%s\n' "${missed[@]+"${missed[@]}"}" | jq -R 'select(length>0)' | jq -sc .)" "$_COMPOSE_NONCLAUDE_PINS_JQ"'
     .agents |= with_entries(.key as $k |
       if $mv[$k] != null then
         .value.type = .value.prefer_type | .value.auth_profile = $mv[$k] | .value.prefer_applied = true
-        | if .value.type == "claude" then .
-          else
-            (if ((.value.model // "") | test("^(opus|sonnet|fable|haiku)$|^claude-"))
-             then .value |= del(.model) else . end)
-            | .value |= del(.effort)
-          end
+        | if .value.type == "claude" then . else nonclaude_pins(.value.type) end
       elif ($ms | index($k)) != null then .value.prefer_missed = true
       else . end)
   ' <<<"$spec"
@@ -2001,7 +2013,7 @@ _compose_apply_newest_login() {
   account_default_v "claude codex grok" || { printf '%s\n' "$spec"; return 0; }
   [[ "$ACCOUNT_DEFAULT_TYPE" == claude || "$ACCOUNT_DEFAULT_TYPE" == codex ]] \
     || { printf '%s\n' "$spec"; return 0; }
-  jq --arg a "$ACCOUNT_DEFAULT_ACCOUNT" --arg t "$ACCOUNT_DEFAULT_TYPE" '
+  jq --arg a "$ACCOUNT_DEFAULT_ACCOUNT" --arg t "$ACCOUNT_DEFAULT_TYPE" "$_COMPOSE_NONCLAUDE_PINS_JQ"'
     .agents |= with_entries(
       if ((.value.pack // "") == "") and ((.value.pack_file // "") == "")
          and ((.value.auth_profile // "") == "")
@@ -2016,10 +2028,7 @@ _compose_apply_newest_login() {
             | if $t == "claude" then
                 (if ((.value.model // "") != "") and ((.value.model | test("^(opus|sonnet|fable|haiku)$|^claude-")) | not)
                  then .value |= del(.model) else . end)
-              else
-                (if ((.value.model // "") | test("^(opus|sonnet|fable|haiku)$|^claude-"))
-                 then .value |= del(.model) else . end)
-                | .value |= del(.effort)
+              else nonclaude_pins($t)
               end
           end
       else . end)
@@ -2042,9 +2051,12 @@ _compose_prefer_hint() {
 _compose_type_override_pins() {
   local spec="$1" t="$2"
   [[ "$t" == "claude" ]] && { printf ''; return 0; }
-  jq -r '[ .agents | to_entries[]
+  # DIVE-9623: an effort a codex seat keeps (see nonclaude_pins) is not dropped.
+  jq -r --arg t "$t" '[ .agents | to_entries[]
            | select(((.value.model // "") | test("^(opus|sonnet|fable|haiku)$|^claude-"))
-                    or ((.value.effort // "") | tostring | length > 0))
+                    or (((.value.effort // "") | tostring) as $e
+                        | ($e | length > 0)
+                          and (($t != "codex") or ($e | test("^(low|medium|high|xhigh|max)$") | not))))
            | .key ] | join(", ")' <<<"$spec"
 }
 
@@ -2146,8 +2158,9 @@ usage: 5dive up [-f file] [--type=<harness>] [--auth-profile=<account>]
 
   --type=<harness>  Create the WHOLE roster on this harness, overriding the
                     spec's type:/defaults.type:. Known: ${!TYPE_BIN[*]}.
-                    Claude-only model/effort pins are dropped when the target
-                    is not claude. Omit the flag and nothing changes.
+                    Claude-only model pins are dropped when the target is not
+                    claude, effort pins unless it is codex. Omit the flag and
+                    nothing changes.
 
   --auth-profile=<account>
                     Sign every seat that names no account of its own in on this
@@ -2195,7 +2208,7 @@ HELP
       || fail "$E_VALIDATION" "could not apply --type=$type_override to the spec"
     step "harness override: creating the whole roster as '$type_override'"
     if [[ -n "$_pins" ]]; then
-      warn "dropped Claude-only model/effort pins (not valid on '$type_override'): $_pins — the harness default applies; set one later with: 5dive agent config <name> set model=<id>"
+      warn "dropped model/effort pins not valid on '$type_override': $_pins — the harness default applies; set one later with: 5dive agent config <name> set model=<id>"
     fi
   fi
   if [[ -n "$auth_profile" ]]; then

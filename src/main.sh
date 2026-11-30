@@ -337,6 +337,7 @@ Agents:
                                                      # (1 a day) / more (3 a day); claim|reaction are its run's verbs (DIVE-8718)
                                                      # only the owner raises it; offer yes|not-now answers a level-up (DIVE-8838)
   5dive agent history <name> [--to=<n>] [--json]  # every change to its setup, newest first; --to puts it back (memory and work untouched)
+  5dive agent memory <name> [--forget=<id>] [--json]  # what it stored about you, one line per fact, newest first; --forget deletes one
   5dive agent switch <name> --to=claude|codex|grok [--account=<account|default>] [--no-handoff] [--handoff-wait=<s>]
                                                      # move an agent between Claude Code, Codex and Grok IN PLACE: same name,
                                                      # unix user, bot, tasks and grants; memory + instructions converted,
@@ -1022,6 +1023,11 @@ _agent_verb_dispatch() {
           # keep one new version first); a rollback is audited.
           [[ " $* " == *" --to="* ]] && { AUDIT_CMD="agent history"; AUDIT_ARGS=("$@"); }
           cmd_agent_history "$@" ;;
+        memory)
+          # DIVE-9578: the app's «What {name} remembers». The list is a read; a
+          # --forget deletes one fact and is audited.
+          [[ " $* " == *" --forget="* ]] && { AUDIT_CMD="agent memory"; AUDIT_ARGS=("$@"); }
+          cmd_agent_memory "$@" ;;
         install)
           AUDIT_CMD="agent install"; AUDIT_ARGS=("$@")
           cmd_install "$@" ;;   # no registry mutation; auditable install recipe
