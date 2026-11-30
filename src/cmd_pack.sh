@@ -173,15 +173,17 @@ _marketplace_fetch_pack() {
   done < <(jq -r '.skills[]? // empty' "$dl/manifest.json" 2>/dev/null)
   rm -f "$dl/.probe"
   # DIVE-9644: an app's folder (apps[].dir, default apps/<name>) rides the same tree listing.
-  local app_dir
+  local app_dir app_dirs
+  app_dirs=$(jq -r '(.apps // []) | if type == "array" then .[:3][] else empty end | objects
+                  | (.dir // ("apps/" + (.name // "" | tostring))) | tostring | sub("/+$"; "")' "$dl/manifest.json" 2>/dev/null) || app_dirs=""
   while IFS= read -r app_dir; do
+    [[ -n "$app_dir" ]] || continue
     _pack_app_relpath_ok "$app_dir" || continue
     [[ -n "$tree" ]] || tree=$(_marketplace_tree) || tree="-"
     [[ "$tree" == "-" ]] && break
     mkdir -p "$dl/$app_dir"
     _marketplace_fetch_dir_files "$base" "$path/$app_dir/" "$dl/$app_dir" "" <<<"$tree"
-  done < <(jq -r '(.apps // []) | if type == "array" then .[:3][] else empty end | objects
-                  | (.dir // ("apps/" + (.name // "" | tostring))) | tostring | sub("/+$"; "")' "$dl/manifest.json" 2>/dev/null)
+  done <<<"$app_dirs"
   # DIVE-472 distilled memory: curl can't list a dir, so the manifest names its
   # memory files (memoryFiles[]). Fetch them + the MEMORY.md index when the pack
   # declares distilled memory, so cmd_import seeds them into the new agent.

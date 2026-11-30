@@ -322,7 +322,9 @@ route_rehome_port() {
   cf="$ROUTE_CADDYFILE"
   [[ -n "$seat" && "$port" =~ ^[0-9]+$ && "$to" =~ ^[a-z0-9_-]+$ && -f "$cf" ]] || return 1
   { exec 9>"$ROUTE_LOCK"; } 2>/dev/null && flock -w 30 9 2>/dev/null || true
-  while read -r n p by; do [[ -n "$n" && "$by" == "$seat" && "$p" == "$port" ]] && name="$n"; done < <(_route_list_lines "$cf")
+  local rows
+  rows=$(_route_list_lines "$cf")
+  while read -r n p by; do [[ -n "$n" && "$by" == "$seat" && "$p" == "$port" ]] && name="$n"; done <<<"$rows"
   [[ -n "$name" ]] || { exec 9>&-; return 1; }
   cand=$(mktemp "${cf}.new.XXXXXX" 2>/dev/null) || { exec 9>&-; return 1; }
   awk -v n="$name" -v p="$port" -v s="$seat" -v t="$to" '
@@ -621,7 +623,7 @@ _route_exec() {
         gn=$(awk 'BEGIN { m = 0 } $1 + 0 > m { m = $1 + 0 } END { print m + 1 }' <<<"$guests")
         gkey=$(_route_new_key)
         [[ "$gkey" =~ ^[0-9a-f]{32}$ && "$gkey" != "$key" ]] || { rm -f "$cand"; fail "$E_GENERIC" "could not make a key for the link"; }
-        guests=$(printf '%s\n%s %s %s' "$guests" "$gn" "$gkey" "$glabel" | grep .)
+        guests=$(printf '%s\n%s %s %s' "$guests" "$gn" "$gkey" "$glabel" | grep .) || guests=""
       else
         gn="${inv#rm=}"
         awk -v g="$gn" '$1 == g { f = 1 } END { exit !f }' <<<"$guests" \

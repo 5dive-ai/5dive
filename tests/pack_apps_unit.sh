@@ -138,7 +138,8 @@ jq -e '.[0].routed == false and (.[0].why | test("no folder"))' <<<"$R5" >/dev/n
 mkdir -p "$ST/apps/slow"; echo x >"$ST/apps/slow/index.html"
 printf '{"apps":[{"name":"slow"}]}' >"$ST/manifest.json"
 NOLISTEN=1; R6=$(_pack_install_apps olivia "$ST" 2>"$TMP/err"); NOLISTEN=0
-jq -e '.[0].routed == false and (.[0].why | test("not listening"))' <<<"$R6" >/dev/null && ! _route_list_lines | grep -q '^slow ' \
+RL6=$(_route_list_lines)
+jq -e '.[0].routed == false and (.[0].why | test("not listening"))' <<<"$R6" >/dev/null && ! grep -q '^slow ' <<<"$RL6" \
   && ok 'an app that never listens gets no route (no dead tile in My apps)' || bad "no listen ($R6)"
 
 # ── disclosure: the import says it before it runs anything ───────────────────

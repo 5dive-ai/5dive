@@ -337,7 +337,11 @@ _tg_app_env_file(){ printf '%s' "$TMP/connectord.env"; }
 printf 'CONNECTORD_TOKEN=tok\n' >"$TMP/connectord.env"
 _marketplace_index(){ printf '{"packs":[{"slug":"marcus"},{"slug":"olivia"}]}'; }
 HL_CODE=200; HL_BODY='{"channel":"miniapp","url":"https://t.me/FiveDiveBot?startapp=agent-marcus"}'
-curl(){ printf '%s\n%s' "$HL_BODY" "$HL_CODE"; }
+# DIVE-9677: the stub drains its stdin. _hire_link_call pipes the auth header
+# into curl under the harness's pipefail; a stub that never reads it lets the
+# printf take SIGPIPE when it writes after the stub has exited, and the call
+# reads as no answer (~1 call in 75; it reddened partner box on main 17a304d3).
+curl(){ cat >/dev/null; printf '%s\n%s' "$HL_BODY" "$HL_CODE"; }
 hl(){ ( ok(){ cli_ok "$@"; }; cmd_hire_link "$@" ) >"$TMP/out" 2>&1; }
 hl marcus; rc=$?
 [[ $rc == 0 && "$(cat "$TMP/out")" == 'https://t.me/FiveDiveBot?startapp=agent-marcus' ]] \

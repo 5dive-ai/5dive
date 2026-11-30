@@ -67,7 +67,7 @@ jq -e '.ok and .data.guest.n == 1 and .data.guest.label == "Mom"' <<<"$R" >/dev/
 B=$(blk family)
 [[ "$B" == *"@5dive_open_family_1 query 5dive_key=$G1"* && "$B" == *"@5dive_in_family_1 header Cookie *5dive_app_family=$G1*"* ]] \
   && pass "the guest key opens the gate: its open link sets the app's cookie, the cookie passes" || bad "guest handlers ($B)"
-awk '/@5dive_in_family_1 header/{f=1} f && /handle @5dive_in_family_1 \{/{g=1} g && /reverse_proxy 127\.0\.0\.1:20000/{print "y"; exit}' <<<"$B" | grep -q y \
+[[ "$(awk '/@5dive_in_family_1 header/{f=1} f && /handle @5dive_in_family_1 \{/{g=1} g && /reverse_proxy 127\.0\.0\.1:20000/{print "y"; exit}' <<<"$B")" == y ]] \
   && pass "the guest's cookie handler proxies to the app" || bad 'guest proxy'
 [[ "$(_route_key family)" == "$K" && "$B" == *"@5dive_in_family header Cookie *5dive_app_family=$K*"* ]] \
   && pass "the owner's key is unchanged" || bad "owner key moved ($(_route_key family) vs $K)"
