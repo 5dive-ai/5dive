@@ -1734,6 +1734,8 @@ _rm_disable_seat_units() {
     systemctl disable --now "$u" >/dev/null 2>&1 || true
     systemctl reset-failed "$u" >/dev/null 2>&1 || true
   done
+  # DIVE-9644: a pack app's unit file goes too (the loop above only disabled it).
+  declare -F _pack_apps_remove_units >/dev/null 2>&1 && _pack_apps_remove_units "$name"
   local dropin="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}/5dive-agent@${name}.service.d"
   if [[ -d "$dropin" && ! -L "$dropin" ]]; then
     rm -rf -- "$dropin" 2>/dev/null \
