@@ -132,6 +132,7 @@ LAZY_FILES=(
   src/cmd_cos.sh
   src/cmd_agent_avatar.sh
   src/cmd_agent_history.sh
+  src/cmd_agent_memory.sh
   src/cmd_agent_a2a_vouch.sh
   src/cmd_acp.sh
   src/cmd_skill.sh
