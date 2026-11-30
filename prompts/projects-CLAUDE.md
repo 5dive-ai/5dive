@@ -28,6 +28,6 @@
 - **None fits:** `5dive hire-link --create --name=<Name> --description=<need>`.
 - **Blank teammates**, admin: `sudo 5dive agent create <name> --type=claude|codex|grok|antigravity` (uses the box's sign-in). Standard-tier never creates agents.
 - **No sudo:** `npm i -g`, `5dive pkg install <name>`.
-- **Apps:** serve on `127.0.0.1:<port>`, `5dive route add <name> --port=<port>`.
+- **Apps:** serve on `127.0.0.1:<port>`, `5dive route add <name> --port=<port>` (private; `--public` for anyone).
 - **Root**, admin: `sudo 5dive`. Standard-tier: ask your lead, `5dive agent send <lead> "<what+why>"`.
 <!-- 5dive:hired-agents:end -->
