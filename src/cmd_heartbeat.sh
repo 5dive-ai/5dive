@@ -1065,8 +1065,8 @@ _hb_usage() {
         woken again by the next trigger. 'always_on' (default) is unchanged;
         main + marketing are pinned always-on and refuse 'cold'.
   fresh (DIVE-8189: ON by default for a seat that reports to an agent and
-        holds no human chat, and for a pinned reviewer; off otherwise, and
-        always off on codex; an existing enrolment keeps its mode; --fresh /
+        holds no human chat, and for a pinned reviewer; off otherwise, Codex
+        seats included; an existing enrolment keeps its mode; --fresh /
         --no-fresh always win): --fresh sends /clear before each task so
         context starts clean, at the cost of a full CLAUDE.md/project re-prime
         on every wake (up to ~48x/day on the default 30m cadence). Off keeps
@@ -1463,8 +1463,13 @@ _hb_parse_every() {
 #   off — everything else: an org root, a seat reporting to a human or to nobody,
 #         and any seat that holds a human chat (telegram, discord, dashboard…) —
 #         a fresh wake would wipe that live conversation;
-#   off — a codex seat, whatever the chart says, until a fresh wake on a codex
-#         pane works (the proposal cites 13495edd3576).
+#
+# A Codex seat follows the same chart (DIVE-9648). It used to be off whatever
+# the chart said, until a fresh wake on Codex worked. Both paths now do: a pane
+# seat takes /clear once it leaves the composer (DIVE-7870), and a dispatcher
+# seat starts a new session on it (DIVE-5502). Measured live on leo (Codex,
+# telegram, --fresh) 2026-11-30 07:09Z: the wake on DIVE-9608 opened a new
+# rollout at 07:09:42 whose first user message was that row's /goal.
 #
 # REJECTED: fresh for every subordinate (on the proposer's box 7 of 8 such seats
 # hold a human chat) and a print-only hint (the hint was the status quo).
@@ -1476,10 +1481,6 @@ _hb_fresh_default() { # <name> [<registry-json>]
   local type channels
   type=$(jq -r --arg n "$name" '.agents[$n].type // ""' <<<"$reg" 2>/dev/null) || type=""
   channels=$(jq -r --arg n "$name" '.agents[$n].channels // "none" | if . == "" then "none" else . end' <<<"$reg" 2>/dev/null) || channels="none"
-  if [[ "$type" == codex ]]; then
-    printf 'off|codex seat: a fresh wake does not work on a codex pane yet'
-    return 0
-  fi
   local pinned="0" mgr=""
   if [[ -n "${TASKS_DB:-}" && -f "$TASKS_DB" ]]; then
     pinned=$(db "SELECT COUNT(*) FROM tasks WHERE review_mode=$(sqlq "seat:$name");" 2>/dev/null) || pinned="0"
@@ -3371,11 +3372,29 @@ _hb_send_keys_step() {
 # Same file and grown only: a NEW newest file is a new session, which is not
 # evidence that this payload landed, so that reads as not-landed and says so.
 _HB_TRANSCRIPT_ROOT=""      # test seam; empty = the seat's real ~/.claude/projects
+_HB_CODEX_SESSIONS_ROOT=""  # test seam; empty = the seat's real ~/.codex/sessions
 _HB_LANDED_FILE=""; _HB_LANDED_SIZE=""; _HB_LANDED_EVIDENCE=""
+# DIVE-9651: a Codex seat's transcript is its rollout files
+# (~/.codex/sessions/<y>/<m>/<d>/rollout-*.jsonl, src/lib/codex_rollout.sh), and
+# every receipt below read ~/.claude/projects only, so a send to a Codex seat had
+# no mark and every receipt said "could not tell". The newest file across BOTH
+# stores is the seat's live transcript, whatever its harness — no type lookup on
+# a path that runs before every injected line, and a seat switched between
+# Claude and Codex reads whichever it is writing now.
+_hb_transcript_globs() { # <agent> — the two globs, for a `ls -1t` in the seat's shell
+  local name="$1"
+  printf '%s/*/*.jsonl %s/*/*/*/rollout-*.jsonl' \
+    "${_HB_TRANSCRIPT_ROOT:-/home/agent-${name}/.claude/projects}" \
+    "${_HB_CODEX_SESSIONS_ROOT:-/home/agent-${name}/.codex/sessions}"
+}
+# A user record in either shape: Claude's `"type":"user"`, a Codex rollout's
+# `response_item` message with `"role":"user"`. A Codex tool output is a
+# `custom_tool_call_output`/`function_call_output` record with no role, so it can
+# never read as the seat receiving text it merely quoted back.
+_HB_USER_RECORD_RE='"type"[[:space:]]*:[[:space:]]*"user"|"role"[[:space:]]*:[[:space:]]*"user"'
 _hb_transcript_newest() {
   local name="$1"
-  local root="${_HB_TRANSCRIPT_ROOT:-/home/agent-${name}/.claude/projects}"
-  sudo -n -u "agent-${name}" bash -c "ls -1t ${root}/*/*.jsonl 2>/dev/null | head -1" 2>/dev/null
+  sudo -n -u "agent-${name}" bash -c "ls -1t $(_hb_transcript_globs "$name") 2>/dev/null | head -1" 2>/dev/null
 }
 # ONE fork on the healthy path: newest transcript + its byte size in a single
 # shell. This runs before every injected line, so it must stay cheap and must
@@ -3383,9 +3402,8 @@ _hb_transcript_newest() {
 # landed check then reports "could not tell" instead of guessing.
 _hb_landed_mark() {
   local name="$1" out
-  local root="${_HB_TRANSCRIPT_ROOT:-/home/agent-${name}/.claude/projects}"
   _HB_LANDED_FILE=""; _HB_LANDED_SIZE=""; _HB_LANDED_EVIDENCE=""
-  out=$(sudo -n -u "agent-${name}" bash -c "f=\$(ls -1t ${root}/*/*.jsonl 2>/dev/null | head -1); [ -n \"\$f\" ] && stat -c '%s %n' \"\$f\"" 2>/dev/null) || return 0
+  out=$(sudo -n -u "agent-${name}" bash -c "f=\$(ls -1t $(_hb_transcript_globs "$name") 2>/dev/null | head -1); [ -n \"\$f\" ] && stat -c '%s %n' \"\$f\"" 2>/dev/null) || return 0
   [[ "$out" == *" "* ]] || return 0
   _HB_LANDED_SIZE="${out%% *}"; _HB_LANDED_FILE="${out#* }"
   [[ "$_HB_LANDED_SIZE" =~ ^[0-9]+$ ]] || { _HB_LANDED_SIZE=""; _HB_LANDED_FILE=""; }
@@ -3470,7 +3488,7 @@ _hb_landed_check() {
       # seat receiving it.
       tail_rc=0
       sudo -n -u "agent-${name}" tail -c "+$(( _HB_LANDED_SIZE + 1 ))" "$_HB_LANDED_FILE" 2>/dev/null \
-        | grep -a '"type"[[:space:]]*:[[:space:]]*"user"' \
+        | grep -aE "$_HB_USER_RECORD_RE" \
         | grep -av -e '"type"[[:space:]]*:[[:space:]]*"tool_result"' -e '"tool_use_id"' \
         | grep -aqF -- "$needle" || tail_rc=1
       if (( tail_rc == 0 )); then
@@ -3491,6 +3509,28 @@ _hb_landed_check() {
 # a function for the same lazy-bundle reason as the two accessors above).
 _HB_LANDED_MISS=""
 _hb_landed_miss() { printf '%s' "$_HB_LANDED_MISS"; }
+
+# DIVE-9651 — the Codex reading of "submitted, model refused". A Codex seat's
+# pane does not carry Claude's "API Error" line; its rollout does: the turn the
+# payload opened closes as `task_complete` with an `error` (measured on leo
+# 2026-11-30: a usage-limit wall closed in 1.9 s with codex_error_info
+# usage_limit_exceeded and no reply). Reads only the bytes appended since the
+# mark, so an error from an EARLIER turn can never be pinned on this payload.
+# Prints the error's message, rc 0; rc 1 for no error, a non-Codex transcript or
+# no mark.
+_hb_landed_turn_error() { # <agent>
+  local name="$1"
+  [[ -n "$_HB_LANDED_FILE" && "$_HB_LANDED_SIZE" =~ ^[0-9]+$ ]] || return 1
+  [[ "$_HB_LANDED_FILE" == */rollout-*.jsonl ]] || return 1
+  local msg
+  msg=$(sudo -n -u "agent-${name}" tail -c "+$(( _HB_LANDED_SIZE + 1 ))" "$_HB_LANDED_FILE" 2>/dev/null \
+        | grep -a '"task_complete"' \
+        | jq -R -r 'fromjson? | select(.type == "event_msg" and .payload.type == "task_complete" and .payload.error != null)
+                    | (.payload.error.message // (.payload.error | tostring)) | gsub("\\s+"; " ")' 2>/dev/null \
+        | tail -n 1) || msg=""
+  [[ -n "$msg" ]] || return 1
+  printf '%s' "${msg:0:240}"
+}
 
 # DIVE-8269 — a /clear that ROTATED THE SESSION was submitted, whatever the pane
 # still showed. Measured 2026-11-11: vesper 09:00:19Z and quinn 02:40:08Z were
@@ -3816,7 +3856,7 @@ _hb_send_line() {
     if [[ "${text//[[:space:]]/}" != "/clear" ]] && _hb_landed_check "$name" "$_hb_body"; then
       local _hb_rpane _hb_rline
       _hb_rpane=$(_hb_pane_capture "$name" 2>/dev/null) || _hb_rpane=""
-      if _hb_rline=$(_hb_pane_model_error "$_hb_rpane" claude); then
+      if _hb_rline=$(_hb_landed_turn_error "$name") || _hb_rline=$(_hb_pane_model_error "$_hb_rpane" claude); then
         _HB_SEND_REFUSED_LINE="$_hb_rline"
         _HB_SEND_REFUSED_PANE=$(grep -v '^[[:space:]]*$' <<<"$_hb_rpane" | tail -n 15) || _HB_SEND_REFUSED_PANE=""
         _hb_composer_clear "$name" >/dev/null 2>&1 || true
@@ -4093,6 +4133,63 @@ _hb_claude_started() {
   date -d "$lstart" +%s 2>/dev/null || return 1
 }
 
+# --- DIVE-9643: native run-state for a CODEX seat ----------------------------
+#
+# `claude agents --json` is Claude-only, so every codex seat read "no native
+# signal" and fell to the pane-scrape, which cannot read a codex pane (DIVE-7626:
+# a dispatcher pane is a log stream, byte-stable at rest, no composer glyph).
+# The codex seat writes its own run-state to disk: each turn opens with
+# `event_msg/task_started` and closes with `task_complete` or `turn_aborted` in
+# its rollout (the same marker pair telegram-codex's turnInFlight reads). Two
+# conditions, both measured, or no reading:
+#   * a codex process (app-server, TUI, or the bun dispatcher) runs as the seat.
+#     An open turn that STARTED BEFORE the newest such process is a turn a
+#     restart killed, not one in flight: no reading.
+#   * the rollout says so (codex_turn_state, src/lib/codex_rollout.sh). A turn
+#     that ended on an error (the usage-limit refusal is one) is no reading, NOT
+#     idle: a walled seat is not proof of headroom, and the wall paths
+#     (_hb_wall_class, codex_quota) already own it.
+# The dispatcher health record (DIVE-7626) answers FIRST when it is definite: it
+# also counts an inbox item the turn has not started yet, which the rollout
+# cannot see. Echoes idle|busy, rc 0; rc 1 and nothing when there is no reading.
+
+# Epoch the seat's NEWEST codex process started, or rc 1 when none runs. A
+# helper codex (the quota probe's `codex exec`) can be newest; that makes a
+# real open turn read "predates", i.e. no reading -- the fail-safe direction.
+_hb_codex_started() {
+  local name="$1"
+  ps -u "agent-${name}" -o etimes=,args= 2>/dev/null \
+    | awk -v now="$(date +%s)" '
+        { n = split($2, p, "/"); b = p[n]; hit = 0
+          if (b == "codex" || b == "codex.js") hit = 1
+          else if ((b == "node" || b == "bun" || b == "bun.exe") && ($3 ~ /codex/ || $4 ~ /codex/ || $5 ~ /codex/)) hit = 1
+          if (hit && (min == "" || $1 + 0 < min + 0)) min = $1 }
+        END { if (min == "") exit 1; print now - min }'
+}
+
+_HB_CODEX_TURN_STALE_SEC="${_HB_CODEX_TURN_STALE_SEC:-1800}"
+_hb_codex_native_state() {
+  local name="$1" home="${_HB_CODEX_HOME_ROOT:-/home}/agent-$1" since out disp=""
+  since=$(_hb_codex_started "$name") || return 1
+  [[ "$since" =~ ^[0-9]+$ ]] || return 1
+  if declare -F _agent_dispatcher_turn_state >/dev/null 2>&1 \
+     && disp=$(_agent_dispatcher_turn_state "$name" 2>/dev/null); then
+    case "$disp" in idle|busy) printf '%s' "$disp"; return 0 ;; esac
+  fi
+  [[ -n "${CODEX_ROLLOUT_PY:-}" ]] || return 1
+  local -a run=(env "CODEX_ROLLOUT_PY=$CODEX_ROLLOUT_PY" python3 - "$home" "$since" "$_HB_CODEX_TURN_STALE_SEC")
+  [[ "$(id -u)" == 0 || "$(id -un)" == "agent-${name}" ]] || run=(sudo -n -u "agent-${name}" "${run[@]}")
+  out=$("${run[@]}" 2>/dev/null <<'PY'
+import os, sys, time
+exec(os.environ.get("CODEX_ROLLOUT_PY") or "")
+st, _why = codex_turn_state(sys.argv[1], int(sys.argv[2]), int(time.time()), int(sys.argv[3]))
+if st in ("idle", "busy"): print(st)
+PY
+) || return 1
+  case "$out" in idle|busy) printf '%s' "$out"; return 0 ;; esac
+  return 1
+}
+
 # Native run-state for a claude agent via `claude agents --json` (CC ≥2.1.162).
 # Far more reliable than scraping the tmux pane, and it distinguishes a genuine
 # block (a permission prompt / dialog / input-needed) from working vs idle — a
@@ -4110,7 +4207,10 @@ _hb_claude_started() {
 # user's ~/.claude); the heartbeat tick runs as root, so the sudo is non-interactive.
 _hb_agent_native_state() {
   local name="$1" pid bin out st wf
-  pid=$(_hb_claude_pid "$name"); [[ -n "$pid" ]] || return 1
+  pid=$(_hb_claude_pid "$name")
+  # DIVE-9643: no claude process -> ask the codex reading (rc 1 when it is not
+  # a codex seat either, exactly as before).
+  [[ -n "$pid" ]] || { _hb_codex_native_state "$name"; return; }
   bin="/home/agent-${name}/.local/bin/claude"
   [[ -x "$bin" ]] || return 1
   # DIVE-7579 (D7): on a local-only box the probe carries the seat unit's quiet
@@ -4256,7 +4356,10 @@ _hb_agent_idle() {
     # DIVE-4298: `busy` also means "a background shell it launched is still
     # alive", not only "a turn is in flight" -- re-read the pane before
     # believing it. Anything short of a proven finished turn stays busy.
-    busy)       _hb_busy_pane_is_done "$name" "$gap" && return 0; return 1 ;;
+    # DIVE-9643: a codex `busy` is an OPEN TURN in its rollout, never a lingering
+    # shell, and its pane has no Claude status line to re-read.
+    busy)       [[ -n "$(_hb_claude_pid "$name")" ]] || return 1
+                _hb_busy_pane_is_done "$name" "$gap" && return 0; return 1 ;;
     blocked:*)  _HB_IDLE_REASON="${native#blocked:}"; return 3 ;;
   esac
   # DIVE-7626: a DISPATCHER seat (codex on telegram/dashboard) answers for
@@ -9503,12 +9606,14 @@ _hb_budget_sweep() {
 #
 # _hb_poller_verdict: PURE decision for ONE agent (headless-tested). Echoes a
 # one-line reason when the poller looks DEAD, nothing when healthy or not
-# applicable. Only claude runtimes write the beacon; codex/grok/agy/pi use a
-# wait_for_message loop with their own liveness, so they are skipped. Only PAIRED
-# agents matter — an unpaired bot has no human whose taps could be dropped.
+# applicable. Claude and Codex seats write the beacon (DIVE-9623: telegram-codex's
+# server.ts bumps ~/.codex/channels/telegram/bot.heartbeat every 3s, on the pane
+# and as the dispatcher's adapter alike); grok/agy/pi use a wait_for_message loop
+# with their own liveness, so they are skipped. Only PAIRED agents matter — an
+# unpaired bot has no human whose taps could be dropped.
 _hb_poller_verdict() {
   local type="$1" mtime="$2" now="$3" allowfrom="$4" thresh="$5" supposed="${6:-1}" uptime="${7:-}"
-  [[ "$type" == "claude" ]] || return 0            # non-poller runtime — skip
+  [[ "$type" == "claude" || "$type" == "codex" ]] || return 0   # non-poller runtime — skip
   [[ "${allowfrom:-0}" -ge 1 ]] || return 0        # unpaired — no human to deafen
   # An operator-stopped agent (desiredState=stopped) or a unit that isn't active
   # has a stale beacon BY DEFINITION — that's not a dead transport. A
@@ -9568,13 +9673,21 @@ _hb_poller_liveness_sweep() {
     # Resolve this agent's paired channel (token + access.json) the same way the
     # gate-ttl sweep does — sets TASK_CH_ACCESS to <state_dir>/access.json.
     _task_agent_channel "$name" || continue
+    # DIVE-9623: a codex seat's beacon is under ITS OWN state dir. The resolver
+    # takes the first access.json it finds, claude's first, and a seat moved off
+    # Claude can still hold an old one there whose beacon never moves again.
+    if [[ "$type" == "codex" ]]; then
+      local _cxd; _cxd=$(_tg_access_state_dir "agent-${name}" codex)
+      [[ -r "${_cxd}/access.json" ]] || continue
+      TASK_CH_ACCESS="${_cxd}/access.json"
+    fi
     allowfrom=$(jq -r '(.allowFrom // []) | length' "$TASK_CH_ACCESS" 2>/dev/null || echo 0)
     beacon="${TASK_CH_ACCESS%/*}/bot.heartbeat"
     mtime=0; [[ -f "$beacon" ]] && mtime=$(stat -c %Y "$beacon" 2>/dev/null || echo 0)
     # supposed=1 only when this agent is BOTH desired-running and its unit is
     # actually active — otherwise a stale beacon is expected, not a dead poller.
     local desired supposed=1
-    if [[ "$type" == "claude" ]]; then
+    if [[ "$type" == "claude" || "$type" == "codex" ]]; then
       desired=$(jq -r --arg n "$name" '.agents[$n].desiredState // "running"' <<<"$reg")
       [[ "$desired" == "stopped" ]] && supposed=0
       (( supposed )) && ! systemctl is-active --quiet "5dive-agent@${name}.service" 2>/dev/null && supposed=0
@@ -9593,7 +9706,7 @@ _hb_poller_liveness_sweep() {
     # already active, so the guard is left catching only real clock skew.
     local aet="" aet_epoch seat_now
     uptime=""
-    if [[ "$type" == "claude" ]] && (( supposed )); then
+    if [[ "$type" == "claude" || "$type" == "codex" ]] && (( supposed )); then
       aet=$(systemctl show -p ActiveEnterTimestamp --value "5dive-agent@${name}.service" 2>/dev/null)
     fi
     seat_now=$(date +%s)
@@ -9777,16 +9890,56 @@ _HB_STUCK_Q_SENDER=stuck-question   # relayed agent words: never the droppable t
 # nothing, and a gate withdrawn before the tick still owned the ask.
 _HB_STUCK_Q_GATE_MARK=$'\002gate\n'
 _HB_STUCK_Q_GATE_RE='(^|[;&|(`\n])[ \t]*(sudo[ \t]+)?([A-Za-z_][A-Za-z0-9_]*=[^ \t]*[ \t]+)*([^ \t;&|]*/)?5dive[ \t]+task[ \t]+need([ \t]|$)'
+#
+# DIVE-9651: a Codex seat's transcript is its rollouts (src/lib/codex_rollout.sh),
+# listed with the Claude ones by _hb_seat_transcripts and read by
+# _hb_codex_ended_turn_text. Ended = the last turn marker is a task_complete with
+# no error; its last_agent_message is the text. A `codex exec` run (memory
+# consolidation, the quota probe) and a sub-agent's rollout have nobody waiting
+# on them and are walked past like a headless Claude run.
+_hb_seat_transcripts() { # <agent> — "<mtime> <size> <path>" per transcript, newest first
+  local home="${_HB_SEAT_HOME_ROOT}/agent-${1}"
+  { find "$home/.claude/projects" -mindepth 2 -maxdepth 2 -type f -name '*.jsonl' -printf '%T@ %s %p\n' 2>/dev/null
+    find "$home/.codex/sessions" -mindepth 4 -maxdepth 4 -type f -name 'rollout-*.jsonl' -printf '%T@ %s %p\n' 2>/dev/null
+  } | sort -rn
+}
+_hb_codex_ended_turn_text() { # <rollout> — text, or \001headless / \001busy / \001none
+  local tx="$1" src
+  src=$(head -n 1 "$tx" 2>/dev/null | jq -r 'select(.type == "session_meta") | .payload
+          | if ((.source | type) == "object") or .source == "exec" or .originator == "codex_exec" then "headless" else "seat" end' 2>/dev/null) || src=""
+  [[ "$src" == headless ]] && { printf '\001headless'; return 0; }
+  tail -n "$_HB_CARRYOVER_TAIL_LINES" "$tx" 2>/dev/null | jq -rRn --arg re "$_HB_STUCK_Q_GATE_RE" --arg mark "$_HB_STUCK_Q_GATE_MARK" '
+    [ inputs | fromjson? | select(type == "object" and .type == "event_msg") | .payload | select(type == "object") ] as $e
+    | ([ $e | to_entries[] | select(.value.type == "task_started" or .value.type == "task_complete" or .value.type == "turn_aborted") ] | last) as $m
+    | if $m == null then "\u0001none"
+      elif $m.value.type != "task_complete" or $m.value.error != null then "\u0001busy"
+      else ([ $e[:$m.key] | to_entries[] | select(.value.type == "task_started") | .key ] | max // -1) as $s
+        | ([ $e[($s + 1):$m.key][] | select(.type == "item_completed" and (.item.type? // "") == "CommandExecution" and (.item.exit_code? // 1) == 0)
+             | (.item.command | if type == "array" then (.[-1] // "") else . end)
+             | select(type == "string" and test($re)) ] | length > 0) as $gated
+        | (if $gated then $mark else "" end) + ($m.value.last_agent_message // "")
+      end' 2>/dev/null
+}
 _hb_seat_ended_turn_text() { # <agent>
-  local name="$1" home tx out now mt n=0
-  home="${_HB_SEAT_HOME_ROOT}/agent-${name}"
-  [[ -d "$home/.claude/projects" ]] || return 1
+  local name="$1" tx out now mt n=0 _sz list
   now=$(date +%s)
-  while IFS= read -r tx; do
+  # Capture the list first: the loop returns early, and a process
+  # substitution on a corpus function would be cut mid-write (EPIPE guard).
+  list=$(_hb_seat_transcripts "$name")
+  while IFS=' ' read -r mt _sz tx; do
+    [[ -n "$tx" ]] || continue
     n=$((n + 1)); (( n <= 5 )) || return 1
     [[ -r "$tx" ]] || continue
-    mt=$(stat -c %Y "$tx" 2>/dev/null) || continue
+    mt=${mt%%.*}; [[ "$mt" =~ ^[0-9]+$ ]] || continue
     (( now - mt <= _HB_STUCK_Q_MAX_AGE_MIN * 60 )) || return 1
+    if [[ "$tx" == */.codex/sessions/*/rollout-*.jsonl ]]; then
+      out=$(_hb_codex_ended_turn_text "$tx") || continue
+      case "$out" in
+        $'\001headless') continue ;;
+        $'\001'*|'') return 1 ;;
+      esac
+      printf '%s' "$out"; return 0
+    fi
     out=$(tail -n "$_HB_CARRYOVER_TAIL_LINES" "$tx" 2>/dev/null | jq -rRn --arg re "$_HB_STUCK_Q_GATE_RE" --arg mark "$_HB_STUCK_Q_GATE_MARK" '
       def blocks: (.message.content // []) | if type == "array" then .[] | select(type == "object") else empty end;
       [ inputs | fromjson? | select(type == "object" and (.type == "user" or .type == "assistant")) ] as $r
@@ -9807,8 +9960,7 @@ _hb_seat_ended_turn_text() { # <agent>
       $'\001'*|'') return 1 ;;
     esac
     printf '%s' "$out"; return 0
-  done < <(find "$home/.claude/projects" -mindepth 2 -maxdepth 2 -type f -name '*.jsonl' -printf '%T@ %p\n' 2>/dev/null \
-             | sort -rn | cut -d' ' -f2-)
+  done <<<"$list"
   return 1
 }
 
@@ -10039,8 +10191,7 @@ _hb_stuck_question_sweep() {
     _task_agent_channel "$name" && continue          # a person already sees this seat
     # One stat per seat per tick; the transcript is parsed only when it moved, or
     # when an undelivered question is due for another try.
-    key=$(find "${_HB_SEAT_HOME_ROOT}/agent-${name}/.claude/projects" -mindepth 2 -maxdepth 2 -type f -name '*.jsonl' \
-            -printf '%T@ %s %p\n' 2>/dev/null | sort -rn | head -1)
+    key=$(_hb_seat_transcripts "$name" | head -1)     # DIVE-9651: Codex rollouts too
     [[ -n "$key" ]] || continue
     r_hash="" r_n=0 r_due=0
     [[ -f "$dir/${name}.retry" ]] && read -r r_hash r_n r_due < "$dir/${name}.retry" 2>/dev/null || true

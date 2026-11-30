@@ -98,6 +98,7 @@ CORE_FILES=(
   src/lib/quota_wall.sh
   src/lib/seat_refusal.sh
   src/lib/codex_quota.sh
+  src/lib/codex_rollout.sh
   src/lib/codex_login_sync.sh
   src/lib/agent_env.sh
   src/lib/verify_policy.sh
@@ -132,6 +133,7 @@ LAZY_FILES=(
   src/cmd_cos.sh
   src/cmd_agent_avatar.sh
   src/cmd_agent_history.sh
+  src/cmd_agent_memory.sh
   src/cmd_agent_a2a_vouch.sh
   src/cmd_acp.sh
   src/cmd_skill.sh

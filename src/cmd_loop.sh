@@ -143,8 +143,10 @@ _loop_eff_ceiling() {
 #   * transcript root readable, nothing in it  -> 0, rc 0
 _spend_scan_task_ids() {
   REGISTRY="$REGISTRY" TASK_DB="${TASKS_DB:-${STATE_DIR}/tasks/tasks.db}" \
+    CODEX_ROLLOUT_PY="${CODEX_ROLLOUT_PY:-}" \
     LOOP_KIDS="$1" LOOP_SINCE="${2:-0}" python3 - <<'PY'
 import os, json, glob, time, sqlite3, datetime as dt, pwd, errno, sys
+exec(os.environ.get("CODEX_ROLLOUT_PY") or "")   # DIVE-9630: src/lib/codex_rollout.sh
 # DIVE-3345: reasons collect here and are reported ONCE, at the end, by finish().
 # Accumulating rather than exiting on the first one is deliberate: with several
 # agents in the window the operator wants every blind spot named, not the first.
@@ -295,12 +297,41 @@ for name, ws in wins.items():
         # classify it nor locate it, and that is a failed read, not an idle one.
         not_reached("%s: not in the agent registry — cannot classify or locate" % name)
         continue
-    # A non-claude agent has no claude transcripts to read: a real skip, not a
-    # failed one, and the only `continue` in this loop that still means 0.
-    if meta.get("type", "claude") != "claude": continue
+    atype = meta.get("type", "claude")
+    # A seat with no transcript this reader knows (opencode, openclaw, hermes)
+    # is a real skip, not a failed one, and the only `continue` here that still
+    # means 0. DIVE-9630: codex is no longer one of them.
+    if atype not in ("claude", "codex"): continue
     home = home_of(name)
     if home is None:
         not_reached("%s: no agent-%s account on this host — transcript root unresolvable" % (name, name))
+        continue
+    if atype == "codex":
+        # DIVE-9630: a Codex seat's transcript is its rollout tree. Same window
+        # rule as the claude branch below (newest-started window wins); the
+        # per-turn charge and the cumulative-counter trap are the shared reader's.
+        if "codex_list_rollouts" not in globals():
+            not_reached("%s: codex rollout reader not loaded (CODEX_ROLLOUT_PY unset)" % name); continue
+        lo = min(w["start"] for w in ws)
+        rollouts, why = codex_list_rollouts(home)
+        if why is not None:
+            not_reached("%s: %s" % (name, why)); continue
+        blind = False
+        for path in rollouts:
+            try:
+                if os.path.getmtime(path) < lo: continue
+                f = open(path, "r", errors="ignore")
+            except OSError as e:
+                if e.errno == errno.ENOENT: continue
+                not_reached("%s: rollout %s unreadable: %s" % (name, path, e.strerror or e.errno))
+                blind = True; break
+            with f:
+                for ts, tot in codex_turn_charges(f):
+                    for w in ws:
+                        if w["start"] <= ts <= w["end"]:
+                            w["tok"] += tot; break
+        if blind: continue
+        total += sum(w["tok"] for w in ws)
         continue
     projects = os.path.join(home, ".claude", "projects")
     readable, why = probe_readable(home, projects)
@@ -426,9 +457,11 @@ PY
 # for the reason written above _spend_scan_task_ids: a `2>/dev/null` on that call
 # is what hid the broken ceiling for its whole life. Do not add one here.
 _spend_scan_task_sessions() {
-  TASK_DB="${TASKS_DB:-${STATE_DIR}/tasks/tasks.db}" \
+  TASK_DB="${TASKS_DB:-${STATE_DIR}/tasks/tasks.db}" REGISTRY="${REGISTRY:-}" \
+    CODEX_ROLLOUT_PY="${CODEX_ROLLOUT_PY:-}" \
     SESS_KIDS="$1" python3 - <<'PY'
 import os, json, errno, time, sqlite3, datetime as dt, pwd, sys
+exec(os.environ.get("CODEX_ROLLOUT_PY") or "")   # DIVE-9630: src/lib/codex_rollout.sh
 now = int(time.time())
 def bail(word, rc, why):
     print(word); sys.stderr.write("task-sessions: %s (%s)\n" % (word, why)); raise SystemExit(rc)
@@ -573,8 +606,33 @@ def unbilled(seen, rkey, vals):
     return [max(0, v - p) for v, p in zip(vals, prev)]
 buckets = {}
 for g in segs: buckets.setdefault((g["sid"], g["agent"]), []).append(g)
+# DIVE-9630: which transcript a segment's session id names depends on the seat's
+# runtime. A Claude seat's id is CLAUDE_CODE_SESSION_ID (a .claude/projects
+# transcript); a Codex seat's is CODEX_THREAD_ID (a .codex/sessions rollout).
+# A seat the registry does not list keeps the pre-9630 reading (claude).
+try:    _reg = (json.load(open(os.environ["REGISTRY"])) or {}).get("agents", {})
+except Exception: _reg = {}
+def agent_type(name): return ((_reg.get(name) or {}).get("type") or "claude")
 total = 0
 for (sid, agent), ws in buckets.items():
+    if agent_type(agent) == "codex":
+        if "codex_thread_rollouts" not in globals():
+            bail("NOT-REACHED", 4, "%s: codex rollout reader not loaded (CODEX_ROLLOUT_PY unset)" % agent)
+        paths, why = codex_thread_rollouts(home_of(agent), sid)
+        if why is not None:
+            bail("NOT-REACHED", 4, "%s: %s" % (agent, why))
+        if not paths:
+            bail("NOT-REACHED", 4, "no codex rollout for thread %s under %s's home" % (sid, agent))
+        for path in paths:
+            try: f = open(path, "r", errors="ignore")
+            except OSError as e:
+                bail("NOT-REACHED", 4, "rollout %s unreadable: %s" % (path, e.strerror or e.errno))
+            with f:
+                for ts, tot in codex_turn_charges(f):
+                    for w in ws:
+                        if w["s"] <= ts < w["e"]:      # DIVE-3374 half-open, as below
+                            total += tot; break
+        continue
     paths, why = session_paths(home_of(agent), sid)
     if why is not None:
         bail("NOT-REACHED", 4, "%s: %s" % (agent, why))

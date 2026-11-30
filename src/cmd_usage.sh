@@ -1833,11 +1833,12 @@ usage_budget_save() {
 
 # Resolve SOME agent's Telegram channel so budget alerts can reach the paired
 # human via _task_send_owner. Mirrors the heartbeat gate-TTL sweep: try the
-# invoking owner first, else the first claude agent that yields a channel.
+# invoking owner first, else the first claude agent that yields a channel, else
+# (DIVE-9623) the first codex one: a box whose seats are all Codex got no alert.
 usage_resolve_owner_channel() {
   _task_owner_channel 2>/dev/null && [[ -n "$TASK_CH_TOKEN" ]] && return 0
   local reg n; reg=$(registry_read 2>/dev/null || echo '{"agents":{}}')
-  for n in $(jq -r '.agents | to_entries[] | select((.value.type//"claude")=="claude") | .key' <<<"$reg" 2>/dev/null); do
+  for n in $(jq -r '.agents | to_entries | (map(select((.value.type//"claude")=="claude")) + map(select(.value.type=="codex")))[] | .key' <<<"$reg" 2>/dev/null); do
     _task_agent_channel "$n" 2>/dev/null && [[ -n "$TASK_CH_TOKEN" ]] && return 0
   done
   return 1

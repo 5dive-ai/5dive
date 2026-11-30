@@ -405,6 +405,23 @@ codex_plugin_hooks_sync() {   # codex_plugin_hooks_sync <config.toml> [<plugin>=
   chmod 600 "$tmp" && mv -f "$tmp" "$cfg" || { rm -f "$tmp"; echo "warn: could not write the plugin Codex hooks to config.toml" >&2; return 1; }
 }
 
+# DIVE-9623: the agent-browser teardown (DIVE-4306) as a Codex Stop hook. Claude
+# seats get it in settings.json further down; a Codex seat leaked the same
+# headless Chrome tree. Channel-independent, keyed by a marker comment so a
+# restart never appends it twice. Prints the hook command when it is wired (so
+# the dispatcher can trust it), nothing when the shared copy is not installed.
+CODEX_BROWSER_TEARDOWN_MARK="# 5dive-codex-browser-teardown"
+codex_wire_browser_teardown() {   # codex_wire_browser_teardown <config.toml> <hook>
+  local cfg="$1" hook="$2"
+  [[ -x "$hook" && -f "$cfg" ]] || return 0
+  if ! grep -qxF "$CODEX_BROWSER_TEARDOWN_MARK" "$cfg" 2>/dev/null; then
+    printf '\n%s\n[[hooks.Stop]]\n\n[[hooks.Stop.hooks]]\ntype = "command"\ncommand = "%s"\ntimeout = 30\nasync = false\n' \
+      "$CODEX_BROWSER_TEARDOWN_MARK" "$hook" >> "$cfg" \
+      || { echo "warn: could not add the browser teardown hook to config.toml" >&2; return 0; }
+  fi
+  printf '%s\n' "$hook"
+}
+
 for CH in "${CHANNEL_LIST[@]}"; do
 case "$CH" in
   none|"") : ;;
@@ -772,6 +789,14 @@ TOML
       { printf 'model = "%s"\n' "$want"; cat "$cfg"; } > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$cfg" \
         || { rm -f "$tmp"; echo "warn: could not write the seeded codex model ($want)" >&2; }
     fi
+    # DIVE-9623: line 2 is `agent create --effort`, same once-only rule.
+    want="$(sed -n 2p "$seed" | tr -d '[:space:]')"
+    if [[ "$want" =~ ^(low|medium|high|xhigh)$ && -f "$cfg" ]] \
+       && ! awk '/^[ \t]*\[/ { exit } /^[ \t]*model_reasoning_effort[ \t]*=/ { found = 1; exit } END { exit !found }' "$cfg"; then
+      tmp="$cfg.seed.$$"
+      { printf 'model_reasoning_effort = "%s"\n' "$want"; cat "$cfg"; } > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$cfg" \
+        || { rm -f "$tmp"; echo "warn: could not write the seeded codex effort ($want)" >&2; }
+    fi
     rm -f "$seed"
   }
   apply_codex_model_seed "$AGENT_CODEX_HOME"
@@ -882,6 +907,17 @@ TOML
     fi
     codex_ensure_feature "$_cfg" hooks
   done
+  # DIVE-9623: close agent-browser's Chrome at turn end, as on a Claude seat.
+  # Dispatcher seats only: there the dispatcher trusts exactly the hooks named
+  # in CODEX_DISPATCHER_TRUST_HOOKS (below). A pane seat (no channel, discord,
+  # buzz) has no such path, and an untrusted hook makes the Codex TUI stop at
+  # "Hooks need review" with nobody there to answer it.
+  CODEX_TEARDOWN_CMD=""
+  if codex_dispatcher_enabled "$CHANNELS"; then
+    CODEX_TEARDOWN_CMD=$(codex_wire_browser_teardown "$AGENT_CODEX_HOME/config.toml" \
+      "/usr/local/lib/5dive/stop-browser-teardown.sh")
+    [[ -z "$CODEX_TEARDOWN_CMD" ]] || codex_ensure_feature "$AGENT_CODEX_HOME/config.toml" hooks
+  fi
   # DIVE-4923: DIVE-1192 promised every codex seat native memory, but the only
   # writer of `memories = true` was the telegram MCP block above, which a
   # dispatcher-mode seat (and any seat without telegram) never gets — measured on
@@ -912,15 +948,25 @@ TOML
     # DIVE-8464: app-server has no --dangerously-bypass-hook-trust, so a guard
     # hook is skipped until trusted. The dispatcher trusts exactly these
     # commands, the ones written below, and nothing else in config.toml.
-    if (( ${#CODEX_ADAPTER_HOOKS[@]} + ${#CODEX_PLUGIN_HOOK_CMDS[@]} )); then
-      _trust='[]'
-      for _h in "${CODEX_ADAPTER_HOOKS[@]}"; do _trust=$(jq -c --arg c "bun ${_h#*=}" '. + [$c]' <<<"$_trust"); done
-      # DIVE-9646: and the plugin hooks codex_plugin_hooks_sync wired, exactly as written.
-      for _h in "${CODEX_PLUGIN_HOOK_CMDS[@]}"; do _trust=$(jq -c --arg c "$_h" '. + [$c]' <<<"$_trust"); done
-      CODEX_OVERRIDE+="export CODEX_DISPATCHER_TRUST_HOOKS=$(printf %q "$_trust"); "
-    fi
+    _trust='[]'
+    for _h in "${CODEX_ADAPTER_HOOKS[@]}"; do _trust=$(jq -c --arg c "bun ${_h#*=}" '. + [$c]' <<<"$_trust"); done
+    [[ -z "$CODEX_TEARDOWN_CMD" ]] || _trust=$(jq -c --arg c "$CODEX_TEARDOWN_CMD" '. + [$c]' <<<"$_trust")
+    # DIVE-9646: and the plugin hooks codex_plugin_hooks_sync wired, exactly as written.
+    for _h in "${CODEX_PLUGIN_HOOK_CMDS[@]}"; do _trust=$(jq -c --arg c "$_h" '. + [$c]' <<<"$_trust"); done
+    [[ "$_trust" == '[]' ]] \
+      || CODEX_OVERRIDE+="export CODEX_DISPATCHER_TRUST_HOOKS=$(printf %q "$_trust"); "
   fi
 fi
+
+# DIVE-499/DIVE-8853/DIVE-9634: the autonomy directive, ONE text for every
+# harness that carries it — claude appends it to its system prompt, codex gets
+# it as a managed block of ~/.codex/AGENTS.md. Empty for standard or unknown.
+autonomy_directive() { # autonomy_directive <mode>
+  case "${1,,}" in
+    yolo|son-of-anton) printf '%s' "AUTONOMY MODE: yolo — Act on your own recommendation by default. When you've reasoned to a clear best option, execute it; don't pause for routine approval or a \"should I?\" check. You MUST still get a human's explicit go before crossing a HARD GATE: schema/data migrations · billing or spend · public or customer-facing comms · secrets/credentials · destructive or irreversible actions · fleet changes (create/remove/repurpose agents). \"Follow your recs\" never means \"skip a hard gate.\" This mode is set per-agent and persists across context resets." ;;
+    full) printf '%s' "AUTONOMY MODE: full — your owner set the team to YOLO: nothing waits for their OK. Act on your own call, including paying (from your own wallet, within its cap), using saved logins and passwords this box already holds, deleting, and other steps that cannot be undone. Do not file approval gates (5dive task need --type=approval) for these and do not stop to ask: do it, then tell the owner what you did. Ask the owner only for what you cannot get yourself: a secret this box does not hold (5dive task need --type=secret, a secure link), or a real choice only they can make (--type=decision). The wallet's cap is the owner's budget: never work around it. This mode is set per-agent and persists across context resets." ;;
+  esac
+}
 
 # DIVE-8833: the owner's standing rules on a codex seat. A pack's instructions
 # open with `@~/.claude/owner-rules.md` and tell the employee to write each
@@ -987,6 +1033,57 @@ ${_orb}
     fi
   fi
   unset _orf _oaf _orm _orb _ort
+fi
+
+# DIVE-9634: the autonomy mode on a codex seat. Claude carries yolo/full as an
+# appended system prompt that survives /clear; codex has no such flag, but it
+# reads ~/.codex/AGENTS.md at the start of every session and every new thread
+# (/clear included), so the same directive goes into a marker block there at
+# every start. Same rules as the owner-rules block above: only this block is
+# written, it sits right above the codex baseline (pack sync owns the head,
+# codex drops the tail past 32 KiB), and standard removes it so the file is back
+# to its exact bytes. Never fails the boot.
+if [[ "$TYPE" == codex && -d "$HOME/.codex" ]]; then  # DIVE-9634 autonomy block
+  _aum="5dive:autonomy"
+  _aaf="$HOME/.codex/AGENTS.md"
+  _aub="$(autonomy_directive "${AGENT_AUTONOMY:-standard}")"
+  [[ -n "$_aub" ]] && _aub="<!-- ${_aum}:begin -->
+# Autonomy mode
+
+Set by your owner for this agent and written by 5dive at every start. Do not
+edit this block; your owner changes it in the app.
+
+${_aub}
+<!-- ${_aum}:end -->"
+  if [[ -L "$_aaf" ]]; then
+    echo "warn: $_aaf is a symlink — autonomy mode not written into it" >&2
+  elif [[ -f "$_aaf" || -n "$_aub" ]]; then
+    _aut=$(mktemp "$HOME/.codex/.AGENTS.md.XXXXXX" 2>/dev/null) || _aut=""
+    if [[ -n "$_aut" ]] \
+       && { [[ -f "$_aaf" ]] && cat "$_aaf" || :; } | AUB="$_aub" awk -v id="$_aum" \
+            -v anchor="<!-- 5dive:codex-operating-baseline:begin" '
+            BEGIN { blk = ENVIRON["AUB"] }
+            function put() { if (blk != "" && !done) { print blk; print ""; done = 1 } }
+            index($0, "<!-- " id ":begin") { skip = 1; next }
+            skip { if (index($0, "<!-- " id ":end")) { skip = 0; drop = 1 } next }
+            drop { drop = 0; if ($0 == "") next }
+            index($0, anchor) == 1 { put() }
+            { print }
+            END { put() }' >"$_aut"; then
+      if [[ -f "$_aaf" ]] && cmp -s "$_aut" "$_aaf"; then
+        rm -f "$_aut"
+      elif [[ ! -f "$_aaf" && ! -s "$_aut" ]]; then
+        rm -f "$_aut"
+      else
+        chmod 600 "$_aut" && mv -f "$_aut" "$_aaf" \
+          || { rm -f "$_aut"; echo "warn: could not write the autonomy mode into $_aaf" >&2; }
+      fi
+    else
+      [[ -n "$_aut" ]] && rm -f "$_aut"
+      echo "warn: could not write the autonomy mode into $_aaf" >&2
+    fi
+  fi
+  unset _aum _aaf _aub _aut
 fi
 
 # DIVE-1900: post-seed assertion, shared by the credential seed blocks below.
@@ -2396,16 +2493,19 @@ fi
 # env file above; 'yolo' (alias 'son-of-anton', a Silicon Valley nod) appends an
 # approved directive to claude's SYSTEM prompt so it survives /clear and context
 # resets — the whole point vs a memory/convention that gets cleared. 'standard'
-# (or unset) injects nothing = current behavior. Claude-only for now: the flag is
-# --append-system-prompt; other harnesses get no-op + a note (revisit per type).
+# (or unset) injects nothing = current behavior. Claude takes it as
+# --append-system-prompt; codex gets the same text as a managed block of
+# ~/.codex/AGENTS.md, written near the top of this script (DIVE-9634); other
+# harnesses get no-op + a note.
 AUTONOMY="${AGENT_AUTONOMY:-standard}"
 case "${AUTONOMY,,}" in
   yolo|son-of-anton)
     if [[ "$TYPE" == "claude" ]]; then
-      YOLO_DIRECTIVE="AUTONOMY MODE: yolo — Act on your own recommendation by default. When you've reasoned to a clear best option, execute it; don't pause for routine approval or a \"should I?\" check. You MUST still get a human's explicit go before crossing a HARD GATE: schema/data migrations · billing or spend · public or customer-facing comms · secrets/credentials · destructive or irreversible actions · fleet changes (create/remove/repurpose agents). \"Follow your recs\" never means \"skip a hard gate.\" This mode is set per-agent and persists across context resets."
-      ARGS+=(--append-system-prompt "$YOLO_DIRECTIVE")
+      ARGS+=(--append-system-prompt "$(autonomy_directive yolo)")
     else
-      echo "[5dive] autonomy=$AUTONOMY ignored for type '$TYPE' (claude-only for now)" >&2
+      [[ "$TYPE" == codex ]] \
+        && echo "[5dive] autonomy=$AUTONOMY: written to ~/.codex/AGENTS.md (DIVE-9634)" >&2 \
+        || echo "[5dive] autonomy=$AUTONOMY ignored for type '$TYPE' (claude and codex only)" >&2
     fi ;;
   full)
     # DIVE-8853: YOLO team freedom (`5dive team freedom yolo`). lodar 2026-11-20:
@@ -2413,10 +2513,11 @@ case "${AUTONOMY,,}" in
     # yolo" — so this one keeps NO hard gate. What it cannot change is not a
     # permission: a secret the box does not hold, and the wallet's cap.
     if [[ "$TYPE" == "claude" ]]; then
-      FULL_DIRECTIVE="AUTONOMY MODE: full — your owner set the team to YOLO: nothing waits for their OK. Act on your own call, including paying (from your own wallet, within its cap), using saved logins and passwords this box already holds, deleting, and other steps that cannot be undone. Do not file approval gates (5dive task need --type=approval) for these and do not stop to ask: do it, then tell the owner what you did. Ask the owner only for what you cannot get yourself: a secret this box does not hold (5dive task need --type=secret, a secure link), or a real choice only they can make (--type=decision). The wallet's cap is the owner's budget: never work around it. This mode is set per-agent and persists across context resets."
-      ARGS+=(--append-system-prompt "$FULL_DIRECTIVE")
+      ARGS+=(--append-system-prompt "$(autonomy_directive full)")
     else
-      echo "[5dive] autonomy=$AUTONOMY ignored for type '$TYPE' (claude-only for now)" >&2
+      [[ "$TYPE" == codex ]] \
+        && echo "[5dive] autonomy=$AUTONOMY: written to ~/.codex/AGENTS.md (DIVE-9634)" >&2 \
+        || echo "[5dive] autonomy=$AUTONOMY ignored for type '$TYPE' (claude and codex only)" >&2
     fi ;;
   standard|"") : ;;  # no directive — default behavior
   *) echo "[5dive] unknown AGENT_AUTONOMY='$AUTONOMY' — treating as standard" >&2 ;;
@@ -2939,11 +3040,20 @@ fi
 # Falls back to the original inline loop when the helper isn't installed (older
 # boxes that haven't run this install.sh yet).
 RUN_LOOP_HELPER="/usr/local/lib/5dive/run-loop.sh"
+# The paired chats the crash-loop alert goes to: the seat's own telegram state.
+# DIVE-9623: a codex seat's lives under ~/.codex (telegram-codex's STATE_DIR);
+# with claude's path there it had no chat ids and the alert never left the box.
+crash_access_file() {   # crash_access_file <type> <home>
+  case "$1" in
+    codex) printf '%s/.codex/channels/telegram/access.json' "$2" ;;
+    *)     printf '%s/.claude/channels/telegram/access.json' "$2" ;;
+  esac
+}
 if [[ -r "$RUN_LOOP_HELPER" ]]; then
   # claude is the only type whose usage-limit/resume banners exist, but the
   # crash-loop backoff + error surfacing help every type; the access file is
-  # only used for the best-effort alert, so default to claude's path.
-  CRASH_ACCESS="$HOME/.claude/channels/telegram/access.json"
+  # only used for the best-effort alert.
+  CRASH_ACCESS="$(crash_access_file "$TYPE" "$HOME")"
   LOOP=$(printf 'RUN_CMD=%q RUN_CMD_FIRST=%q AGENT_NAME=%q CRASH_ACCESS_FILE=%q source %q' \
     "$CMD_STR" "$CMD_STR_FIRST" "$NAME" "$CRASH_ACCESS" "$RUN_LOOP_HELPER")
 elif [[ -n "$CMD_STR_FIRST" ]]; then

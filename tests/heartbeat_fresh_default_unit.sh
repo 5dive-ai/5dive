@@ -15,7 +15,8 @@
 #   F4 explicit --no-fresh wins over F1's default   -> fresh off
 #   F5 an existing enrolment keeps its mode on a re-run with no flag
 #   F6 org set re-derives a DEFAULT-sourced mode, never an explicit one
-#   F7 codex seat stays off even when the chart says on
+#   F7 codex seat follows the chart like any seat (DIVE-9648): on here;
+#   F7b a codex seat with a human chat           -> fresh off
 #   F8 org root (reports to no agent)               -> fresh off
 #   C1-C3 `agent create`: the enrolment passes --fresh/--no-fresh through, and
 #         the line create prints after it names the mode and the reason
@@ -56,12 +57,13 @@ cat > "$REGISTRY" <<'JSON'
   "review-x": {"type":"claude","channels":"telegram"},
   "pinned-x": {"type":"claude","channels":"none"},
   "codex-x":  {"type":"codex","channels":"none"},
+  "codexchat-x": {"type":"codex","channels":"telegram"},
   "moved-x":  {"type":"claude","channels":"none"},
   "manual-x": {"type":"claude","channels":"none"}
 }}
 JSON
 tasks_db_init >/dev/null 2>&1 || { bad_t 'F0 tasks_db_init failed — every arm is vacuous'; exit 1; }
-for s in worker-x chatty-x pinned-x codex-x; do
+for s in worker-x chatty-x pinned-x codex-x codexchat-x; do
   cmd_org_set "$s" --manager=lead-x >/dev/null 2>&1
 done
 db "INSERT INTO tasks (title, review_mode) VALUES ('fixture row', 'seat:review-x');" 2>"$TMP/ins.err" \
@@ -123,9 +125,13 @@ cmd_org_set pinned-x --manager=none >/dev/null 2>&1; cmd_org_set pinned-x --mana
 
 # F7
 out=$(on codex-x)
-[[ "$(fresh_of codex-x)" == false && "$out" == *"codex seat"* ]] \
-  && ok_t 'F7 codex seat stays fresh=off until a codex fresh wake works' \
+[[ "$(fresh_of codex-x)" == true && "$out" == *"no human channel"* && "$out" != *"codex seat"* ]] \
+  && ok_t 'F7 codex seat reporting to an agent with no chat starts each task fresh (DIVE-9648)' \
   || bad_t 'F7' "fresh=$(fresh_of codex-x) out=$out"
+out=$(on codexchat-x)
+[[ "$(fresh_of codexchat-x)" == false ]] \
+  && ok_t 'F7b codex seat holding a human chat keeps its context: fresh=off' \
+  || bad_t 'F7b' "fresh=$(fresh_of codexchat-x) out=$out"
 
 # F8
 out=$(on lead-x)

@@ -3893,14 +3893,16 @@ _task_need_notify_deliver_now() {
   # human has to type before finding out. The tap list is
   # claude|codex|grok|antigravity because all four ship a `tna:` callback handler
   # — but the inbound-message handler this prompt depends on
-  # (`plugins/telegram/gatereply.ts`, DIVE-2818) exists on the CLAUDE plugin only.
+  # (`plugins/telegram/gatereply.ts`, DIVE-2818) exists on the CLAUDE plugin and,
+  # since DIVE-9627, on telegram-codex (the same gatereply.ts, wired through
+  # owner-taps.ts tryGateReply). grok/antigravity still have none.
   #
   # The runtimes do NOT share a server: `plugins/telegram` is hand-maintained at
   # ~5.5k lines while `generator/generate.ts` builds agy/qwen from a DIFFERENT base
   # (`telegram-grok`, ~2.8k lines), and codex/pi/opencode are separate again. So
   # "add it to the plugin" is one job per runtime, not one job. Widen this regex in
   # the same change that lands each fork's handler, never before.
-  if [[ "$TASK_CH_TYPE" == "claude" ]] && _task_gate_high_stakes "$numid"; then
+  if [[ "$TASK_CH_TYPE" == "claude" || "$TASK_CH_TYPE" == "codex" ]] && _task_gate_high_stakes "$numid"; then
     local _reply_cta; _reply_cta=$(_task_gate_reply_cta "$ident" "$need_type" "$options" "$recommend" "$reply_markup")
     [[ -n "$_reply_cta" ]] && _task_gate_text_both $'\n\n'"$_reply_cta"
   fi
