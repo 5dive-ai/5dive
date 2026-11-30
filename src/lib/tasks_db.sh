@@ -4902,8 +4902,14 @@ policy_refuse() {
 # from a hostile or broken environment would widen that glob past the one
 # transcript it is supposed to name, so anything that is not a plain basename is
 # treated as ABSENT (NULL → NOT-REACHED) rather than stored and trusted.
+#
+# DIVE-9630: a Codex seat has no CLAUDE_CODE_SESSION_ID; Codex hands every tool
+# call's shell CODEX_THREAD_ID, which is the suffix of that thread's rollout file
+# (`rollout-<stamp>-<thread id>.jsonl`). The reader picks the transcript tree by
+# the seat's registry type, so one column carries either id. Claude's wins when
+# both are set (a Claude session run under a Codex parent is the Claude turn).
 _task_session_env_id() {
-  local s="${CLAUDE_CODE_SESSION_ID:-}"
+  local s="${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}"
   [[ "$s" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{7,}$ ]] || return 0
   printf '%s' "$s"
 }
