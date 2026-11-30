@@ -138,6 +138,43 @@ rr 1042 json add app 3200; rc=$?
 export ROUTE_RELOAD_CMD="true"
 ls "$TMP"/Caddyfile.new.* "$TMP"/Caddyfile.route.* >/dev/null 2>&1 && bad 'no staging files left behind' || ok 'no staging files left behind'
 
+# ── DIVE-9579: a route is PRIVATE unless --public ────────────────────────────
+cmp -s "$CF" "$TMP/Caddyfile.orig" || bad 'DIVE-9579 arms start from the original file'
+rr 1042 json add app 3200; rc=$?
+B=$(sed -n '/# 5dive-route:begin app /,/# 5dive-route:end app/p' "$CF"); K=$(_route_key app)
+[[ $rc == 0 && "$K" =~ ^[0-9a-f]{32}$ ]] && ok 'a plain add is private: its block carries a 128-bit key' || bad "private key (rc=$rc key=$K $(cat "$TMP/out"))"
+[[ "$B" == *"@5dive_in_app header Cookie *5dive_app_app=${K}*"* && "$B" == *'handle @5dive_in_app {'*'reverse_proxy 127.0.0.1:3200'* ]] \
+  && ok 'only a browser holding the key cookie reaches the app' || bad "cookie gate ($B)"
+[[ "$B" == *"@5dive_open_app query 5dive_key=${K}"* && "$B" == *"Set-Cookie \"5dive_app_app=${K}; Path=/;"*'HttpOnly; Secure; SameSite=Lax"'* && "$B" == *'redir * / 303'* ]] \
+  && ok 'the open link sets the cookie and redirects with an explicit * matcher' || bad "open link ($B)"
+[[ "$B" == *'This app is private'*'" 403'* ]] && ok 'anyone else gets the private page, 403' || bad "fallback ($B)"
+[[ "$(grep -c 'reverse_proxy 127.0.0.1:3200' <<<"$B")" == 1 ]] && ok 'the app is proxied in exactly one handler' || bad 'one proxy handler'
+grep -qF '"private":true' "$TMP/out" && ok 'add answers private:true' || bad "add private flag ($(cat "$TMP/out"))"
+[[ "$(_route_list_lines)" == 'app 3200 olivia' ]] && ok 'the begin line keeps the shape older CLIs parse' || bad "list lines ($(_route_list_lines))"
+rr 1042 json add pub 3300 public; rc=$?
+PB=$(sed -n '/# 5dive-route:begin pub /,/# 5dive-route:end pub/p' "$CF")
+[[ $rc == 0 && -z "$(_route_key pub)" && "$PB" == *'pub.box.example.com {'*'reverse_proxy 127.0.0.1:3300'* && "$PB" != *5dive_key* ]] \
+  && ok "--public writes the old open block, no key" || bad "public block (rc=$rc $PB)"
+grep -qF '"private":false' "$TMP/out" && ok 'a public add answers private:false' || bad "public flag ($(cat "$TMP/out"))"
+neg 'a fifth wire field other than public' 1042 json add other 3200 publicx
+( ok(){ cli_ok "$@"; }; cmd_route ls --json ) >"$TMP/ls" 2>&1
+jq -e --arg k "$K" '[.. | objects | select(.name? == "app")][0] | .private == true and .by == "olivia"
+    and .open_url == ("https://app.box.example.com/?5dive_key=" + $k)' "$TMP/ls" >/dev/null \
+  && ok 'route ls --json hands the owner a one-tap open_url with the key' || bad "ls private ($(cat "$TMP/ls"))"
+jq -e '[.. | objects | select(.name? == "pub")][0] | .private == false and .open_url == "https://pub.box.example.com/"' "$TMP/ls" >/dev/null \
+  && ok 'a public route opens on its plain address' || bad "ls public ($(cat "$TMP/ls"))"
+( cmd_route ls ) >"$TMP/lst" 2>&1
+grep -qE '^app .* private ' "$TMP/lst" && grep -qE '^pub .* public ' "$TMP/lst" && ! grep -qF "$K" "$TMP/lst" \
+  && ok 'text ls says private/public and never prints a key' || bad "text ls ($(cat "$TMP/lst"))"
+rr 1042 json add /tool 3300; rc=$?
+P_BLOCK=$(sed -n '/# 5dive-route:begin \/tool /,/# 5dive-route:end \/tool/p' "$CF"); PK=$(_route_key /tool)
+[[ $rc == 0 && "$PK" =~ ^[0-9a-f]{32}$ && "$PK" != "$K" && "$P_BLOCK" == *'handle_path /tool/* {'* \
+   && "$P_BLOCK" == *"Path=/tool/;"* && "$P_BLOCK" == *'redir * /tool/ 303'* && "$P_BLOCK" == *"*5dive_app_tool=${PK}*"* \
+   && "$P_BLOCK" == *'This app is private'*'\"'* ]] \
+  && ok 'a private path route: own key, cookie scoped to its path, page escapes intact' || bad "private path ($P_BLOCK)"
+rr 1042 json rm /tool; rr 1042 json rm pub; rr 1042 json rm app; rc=$?
+cmp -s "$CF" "$TMP/Caddyfile.orig" && ok 'rm of private and public routes restores the original byte for byte' || bad "private rm restores ($(diff "$TMP/Caddyfile.orig" "$CF"))"
+
 # the REAL listener check, against a fake ss naming this shell's own pid
 ss(){ printf 'LISTEN 0 511 127.0.0.1:3200 0.0.0.0:* users:(("node",pid=%s,fd=19))\n' "$$"; }
 unset -f _route_port_owner_ok; source <(sed -n '/^_route_port_owner_ok() {/,/^}/p' "$SRC/cmd_route.sh")
@@ -153,6 +190,9 @@ sudo(){ printf '%s\n' "$*" >"$TMP/sudo-argv"; tr '\0' '|' >"$TMP/sudo-stdin"; re
 if [[ $EUID -ne 0 ]]; then
   [[ "$(cat "$TMP/sudo-argv")" == '-n /usr/local/bin/5dive _route_do' && "$(cat "$TMP/sudo-stdin")" == 'text|add|app|3200|' ]] \
     && ok 'non-root route add crosses _route_do with the op on stdin' || bad "caller half ($(cat "$TMP/sudo-argv") / $(cat "$TMP/sudo-stdin"))"
+  ( cmd_route add pub --port=3300 --public ) >/dev/null 2>&1 || true
+  [[ "$(cat "$TMP/sudo-stdin")" == 'text|add|pub|3300|public|' ]] \
+    && ok 'route add --public carries public as the fifth wire field' || bad "public caller half ($(cat "$TMP/sudo-stdin"))"
   ( cmd_pkg install jq ffmpeg --json ) >/dev/null 2>&1 || true
   [[ "$(cat "$TMP/sudo-argv")" == '-n /usr/local/bin/5dive _pkg_do' && "$(cat "$TMP/sudo-stdin")" == 'json|install|jq|ffmpeg|' ]] \
     && ok 'non-root pkg install crosses _pkg_do with the names on stdin' || bad "pkg caller half ($(cat "$TMP/sudo-argv") / $(cat "$TMP/sudo-stdin"))"

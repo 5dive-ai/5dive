@@ -11,6 +11,12 @@
 #   route add /<name> --port=N   ->  handle_path /<name>/* inside the main site
 #   route rm  <name>|/<name>     ->  removes a block this verb added (yours only)
 #   route ls                     ->  the blocks this verb added
+# DIVE-9579: an app is PRIVATE unless added with --public. Its block answers only
+# a browser holding that app's key in a cookie (Caddy's own matchers, no extra
+# service); everyone else gets a "this app is private" page. The key reaches the
+# owner one way: `route ls --json` (over the owner's signed-in tunnel) hands the
+# app an `open_url` carrying it, which sets the cookie and drops the key from the
+# address. «My apps» in the 5dive app is that list, one tile per route.
 # Each block is fenced by `# 5dive-route:begin/end` comments, so rm can never
 # touch a block it did not write. The box's own names are refused, and a seat
 # may only publish a port IT is listening on: a route to shelld's port (3101)
@@ -70,6 +76,47 @@ _route_list_lines() {
   local cf="${1:-$ROUTE_CADDYFILE}"
   [[ -r "$cf" ]] || return 0
   sed -n 's/^[[:space:]]*# 5dive-route:begin \([^ ]*\) port=\([0-9]*\) by=\([a-z0-9_-]*\)$/\1 \2 \3/p' "$cf"
+}
+
+# DIVE-9579: the key a private block checks, or nothing for a public one. Read
+# from inside the fenced block, so the begin line keeps the shape older CLIs parse.
+_route_key() {
+  local name="$1" cf="${2:-$ROUTE_CADDYFILE}"
+  [[ -r "$cf" ]] || return 0
+  awk -v n="$name" '
+    { line = $0; sub(/^[ \t]+/, "", line) }
+    line ~ "^# 5dive-route:begin " && $3 == n { inb = 1; next }
+    inb && line == "# 5dive-route:end " n { exit }
+    inb && line ~ /^@5dive_open_[a-z0-9-]+ query 5dive_key=[0-9a-f]+$/ { sub(/.*5dive_key=/, "", line); print line; exit }' "$cf"
+}
+
+# A fresh key: 128 random bits, hex, so it is safe in a Caddyfile, a cookie and a URL.
+_route_new_key() { od -An -tx1 -N16 /dev/urandom | tr -d ' \n'; }
+
+# What a stranger sees at a private app's address.
+ROUTE_PRIVATE_PAGE='<!DOCTYPE html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Private app</title></head><body style=\"font-family:system-ui;max-width:28rem;margin:4rem auto;padding:0 1rem\"><h1>This app is private</h1><p>Its owner opens it from My apps in the 5dive app.</p><p><a href=\"https://my.5dive.ai\">Open 5dive</a></p></body></html>'
+
+# _route_private_body <indent> <name> <port> <key> <home> — the handlers of a
+# private route: the open link sets the cookie and moves to <home> (the key
+# leaves the address bar), the cookie passes, anything else gets the page.
+# The cookie and matcher names carry the route name: path routes share one site.
+# `redir *`: a bare `redir / 303` reads "/" as a path MATCHER and redirects to "303".
+_route_private_body() {
+  local i="$1" n="$2" p="$3" k="$4" home="$5" id="${2#/}" cpath="/"
+  [[ "$n" == /* ]] && cpath="$n/"
+  printf '%s@5dive_open_%s query 5dive_key=%s\n' "$i" "$id" "$k"
+  printf '%shandle @5dive_open_%s {\n' "$i" "$id"
+  printf '%s    header Set-Cookie "5dive_app_%s=%s; Path=%s; Max-Age=31536000; HttpOnly; Secure; SameSite=Lax"\n' "$i" "$id" "$k" "$cpath"
+  printf '%s    redir * %s 303\n' "$i" "$home"
+  printf '%s}\n' "$i"
+  printf '%s@5dive_in_%s header Cookie *5dive_app_%s=%s*\n' "$i" "$id" "$id" "$k"
+  printf '%shandle @5dive_in_%s {\n' "$i" "$id"
+  printf '%s    reverse_proxy 127.0.0.1:%s\n' "$i" "$p"
+  printf '%s}\n' "$i"
+  printf '%shandle {\n' "$i"
+  printf '%s    header Content-Type "text/html; charset=utf-8"\n' "$i"
+  printf '%s    respond "%s" 403\n' "$i" "$ROUTE_PRIVATE_PAGE"
+  printf '%s}\n' "$i"
 }
 
 # _route_taken <caddyfile> <name|/name> <domain> — true when the name is
@@ -198,12 +245,14 @@ route_remove_seat() {
 
 _route_usage() {
   printf '%s\n' \
-    "usage: 5dive route add <name>|/<name> --port=<port>   # publish an app you run on 127.0.0.1:<port>" \
+    "usage: 5dive route add <name>|/<name> --port=<port> [--public]  # publish an app you run on 127.0.0.1:<port>" \
     "       5dive route rm  <name>|/<name>                 # take down a route you added" \
     "       5dive route ls  [--json]                       # the routes added this way" \
     "" \
     "  <name>   https://<name>.<your-domain>/  (its own subdomain)" \
     "  /<name>  https://<your-domain>/<name>/  (a path; the app sees paths from /)" \
+    "  Private by default: only your owner opens it, from My apps in the 5dive app." \
+    "  --public lets anyone with the address open it (a public site, a webhook)." \
     "  Start the app first: a route is refused for a port you are not listening on."
 }
 
@@ -214,10 +263,11 @@ cmd_route() {
     -h|--help|"") _route_usage; return 0 ;;
     *) fail "$E_USAGE" "unknown route subcommand '$sub' (add, rm, ls)" ;;
   esac
-  local name="" port="" a
+  local name="" port="" public=0 a
   for a in "$@"; do
     case "$a" in
       --json) JSON_MODE=1 ;;
+      --public) public=1 ;;
       --port=*) port="${a#*=}" ;;
       -*) fail "$E_USAGE" "unknown flag: $a" ;;
       *) [[ -z "$name" ]] || fail "$E_USAGE" "one route at a time"; name="$a" ;;
@@ -227,17 +277,25 @@ cmd_route() {
   if [[ "$sub" == ls || "$sub" == list ]]; then
     local rows; rows=$(_route_list_lines)
     if (( ${JSON_MODE:-0} )); then
-      local out="[]" n p by
+      local out="[]" n p by u k
       while read -r n p by; do
         [[ -n "$n" ]] || continue
-        out=$(jq -c --arg n "$n" --argjson p "$p" --arg b "$by" --arg u "$(_route_url "$n")" \
-          '. + [{name:$n, port:$p, by:$b, url:$u}]' <<<"$out")
+        u=$(_route_url "$n"); k=$(_route_key "$n")
+        # DIVE-9579: open_url is the one-tap link the owner's app opens; for a
+        # private route it carries the key (the Caddyfile beside it already does).
+        out=$(jq -c --arg n "$n" --argjson p "$p" --arg b "$by" --arg u "$u" --arg k "$k" \
+          '. + [{name:$n, port:$p, by:$b, url:$u, private:($k != ""),
+                 open_url:(if $k != "" then $u + "?5dive_key=" + $k else $u end)}]' <<<"$out")
       done <<<"$rows"
       ok "routes" '{routes:$r}' --argjson r "$out"
     else
       [[ -n "$rows" ]] || { echo "no routes added with 5dive route"; return 0; }
       local n p by
-      while read -r n p by; do printf '%-20s port %-5s by %-12s %s\n' "$n" "$p" "$by" "$(_route_url "$n")"; done <<<"$rows"
+      local vis
+      while read -r n p by; do
+        vis=public; [[ -n "$(_route_key "$n")" ]] && vis=private
+        printf '%-20s port %-5s by %-12s %-8s %s\n' "$n" "$p" "$by" "$vis" "$(_route_url "$n")"
+      done <<<"$rows"
     fi
     return 0
   fi
@@ -248,17 +306,20 @@ cmd_route() {
     [[ "$port" =~ ^[0-9]+$ ]] || fail "$E_USAGE" "route add needs --port=<port> (the port your app listens on)"
   else
     [[ -z "$port" ]] || fail "$E_USAGE" "route rm takes no --port"
+    (( ! public )) || fail "$E_USAGE" "route rm takes no --public"
   fi
 
   # Root runs it in-process (SUDO_UID is sudo's stamp, read only under this guard);
   # a non-root caller crosses the scoped root rail.
   if [[ $EUID -eq 0 ]]; then
-    _route_exec "$sub" "$name" "$port" "${SUDO_UID:-0}"
+    _route_exec "$sub" "$name" "$port" "${SUDO_UID:-0}" "$public"
     return
   fi
   local mode=text rc=0
   (( ${JSON_MODE:-0} )) && mode=json
-  if [[ "$sub" == add ]]; then
+  if [[ "$sub" == add ]] && (( public )); then
+    printf '%s\0' "$mode" add "$name" "$port" public | sudo -n /usr/local/bin/5dive _route_do || rc=$?
+  elif [[ "$sub" == add ]]; then
     printf '%s\0' "$mode" add "$name" "$port" | sudo -n /usr/local/bin/5dive _route_do || rc=$?
   else
     printf '%s\0' "$mode" rm "$name" | sudo -n /usr/local/bin/5dive _route_do || rc=$?
@@ -276,17 +337,19 @@ cmd_route_delegated() {
   (( ${#wire[@]} >= 3 )) || fail "$E_VALIDATION" "_route_do requires an output mode, an operation and a name on stdin."
   case "${wire[0]}" in json) JSON_MODE=1 ;; text) JSON_MODE=0 ;; *) fail "$E_VALIDATION" "_route_do output mode must be json or text." ;; esac
   case "${wire[1]}" in
-    add) (( ${#wire[@]} == 4 )) || fail "$E_VALIDATION" "_route_do add takes a name and a port." ;;
+    add) (( ${#wire[@]} == 4 )) || { (( ${#wire[@]} == 5 )) && [[ "${wire[4]}" == public ]]; } \
+           || fail "$E_VALIDATION" "_route_do add takes a name, a port and optionally 'public'." ;;
     rm)  (( ${#wire[@]} == 3 )) || fail "$E_VALIDATION" "_route_do rm takes a name." ;;
     *)   fail "$E_VALIDATION" "_route_do allows only add or rm." ;;
   esac
-  _route_exec "${wire[1]}" "${wire[2]}" "${wire[3]:-}" "${SUDO_UID:-0}"
+  local pub=0; [[ "${wire[4]:-}" == public ]] && pub=1
+  _route_exec "${wire[1]}" "${wire[2]}" "${wire[3]:-}" "${SUDO_UID:-0}" "$pub"
 }
 
-# _route_exec <add|rm> <name> <port> <caller uid> — runs as root.
+# _route_exec <add|rm> <name> <port> <caller uid> [<public 0|1>] — runs as root.
 _route_exec() {
   _route_trust_env
-  local op="$1" name="$2" port="$3" uid="$4" by="" privileged=0
+  local op="$1" name="$2" port="$3" uid="$4" public="${5:-0}" by="" privileged=0
   [[ "$uid" =~ ^[0-9]+$ ]] || fail "$E_AUTH_REQUIRED" "route: no caller uid"
   if [[ "$uid" == 0 ]]; then
     by=root; privileged=1
@@ -340,7 +403,14 @@ _route_exec() {
   fi
 
   local cand; cand=$(mktemp "${cf}.new.XXXXXX") || fail "$E_GENERIC" "could not stage $cf"
-  if [[ "$kind" == sub ]]; then
+  local key=""
+  (( public )) || key=$(_route_new_key)
+  [[ "$public" == 1 || "$key" =~ ^[0-9a-f]{32}$ ]] || { rm -f "$cand"; fail "$E_GENERIC" "could not make a key for a private route"; }
+  if [[ "$kind" == sub && -n "$key" ]]; then
+    { cat "$cf"; printf '\n# 5dive-route:begin %s port=%s by=%s\n%s.%s {\n' "$name" "$port" "$by" "$name" "$domain"
+      _route_private_body "    " "$name" "$port" "$key" "/"
+      printf '}\n# 5dive-route:end %s\n' "$name"; } > "$cand"
+  elif [[ "$kind" == sub ]]; then
     { cat "$cf"; printf '\n# 5dive-route:begin %s port=%s by=%s\n%s.%s {\n    reverse_proxy 127.0.0.1:%s\n}\n# 5dive-route:end %s\n' \
         "$name" "$port" "$by" "$name" "$domain" "$port" "$name"; } > "$cand"
   else
@@ -352,12 +422,16 @@ _route_exec() {
       rm -f "$cand"
       fail "$E_NOT_FOUND" "this box's Caddyfile has no main-site anchor for a path route; use a subdomain (route add $bare --port=$port)"
     fi
-    awk -v i="$ind" -v n="$name" -v p="$port" -v b="$by" '
+    local inner=""
+    [[ -n "$key" ]] && inner=$(_route_private_body "$ind$ind" "$name" "$port" "$key" "$name/")
+    # The handlers go in through ENVIRON: awk -v would eat the page's \" escapes.
+    _ROUTE_INNER="$inner" awk -v i="$ind" -v n="$name" -v p="$port" -v b="$by" '
+      BEGIN { inner = ENVIRON["_ROUTE_INNER"] }
       !done && $0 ~ /^[ \t]+handle \/files\/\* \{/ {
         print i "# 5dive-route:begin " n " port=" p " by=" b
         print i "redir " n " " n "/ 308"
         print i "handle_path " n "/* {"
-        print i i "reverse_proxy 127.0.0.1:" p
+        if (inner != "") print inner; else print i i "reverse_proxy 127.0.0.1:" p
         print i "}"
         print i "# 5dive-route:end " n
         done = 1
@@ -366,7 +440,12 @@ _route_exec() {
   fi
   _route_apply "$cand"
   audit_log "_route_do add" ok 0 -- "by=$by" "$name" "--port=$port"
-  local url; url=$(_route_url "$name")
-  ok "$url -> 127.0.0.1:$port (a new subdomain can take a minute for its certificate)" \
-    '{name:$n, port:$p, url:$u}' --arg n "$name" --argjson p "$port" --arg u "$url"
+  local url vis; url=$(_route_url "$name")
+  if [[ -n "$key" ]]; then
+    vis="private: your owner opens it from My apps in the 5dive app; add it with --public for anyone"
+  else
+    vis="public: anyone with the address can open it"
+  fi
+  ok "$url -> 127.0.0.1:$port, $vis (a new subdomain can take a minute for its certificate)" \
+    '{name:$n, port:$p, url:$u, private:$v}' --arg n "$name" --argjson p "$port" --arg u "$url" --argjson v "$([[ -n "$key" ]] && echo true || echo false)"
 }
