@@ -82,7 +82,7 @@ setmodel() { : >"$TMP/restarts"; ( JSON_MODE=1; cmd_account_set_model "$@" ) >"$
 restarted() { sort "$TMP/restarts" | tr '\n' ' ' | sed 's/ $//'; }
 
 fixture() {
-  rm -rf "$AUTH_PROFILES_DIR" "$TMP/home"; mkdir -p "$AUTH_PROFILES_DIR/openrouter"
+  rm -rf "${AUTH_PROFILES_DIR:?}" "${TMP:?}/home"; mkdir -p "$AUTH_PROFILES_DIR/openrouter"
   printf '%s' '{"agents":{}}' >"$TMP/reg"
   # The seeded account as the claude write leaves it (_apply_byo_claude).
   printf 'ANTHROPIC_BASE_URL=https://openrouter.ai/api\nANTHROPIC_AUTH_TOKEN=%s\nANTHROPIC_DEFAULT_OPUS_MODEL=%s\nANTHROPIC_DEFAULT_SONNET_MODEL=%s\nCLAUDE_CODE_OAUTH_TOKEN=\nANTHROPIC_API_KEY=\n' \
