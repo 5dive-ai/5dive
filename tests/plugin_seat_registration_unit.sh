@@ -721,5 +721,91 @@ else
 fi
 cp "$IJ_SAVED" "$(_plugin_installed_json)"
 
+# ---------------------------------------------------------------------------
+# T18 — DIVE-9631: a codex seat gets the plugin's SKILLS, not only its prose.
+# phone ships skills/use-phone and NO AGENTS.md: before this row a codex seat got
+# nothing from it at all.
+# ---------------------------------------------------------------------------
+IJ_9631="$TMP/ij-9631.json"; cp "$(_plugin_installed_json)" "$IJ_9631"
+PHDIR="$TMP/plugins/phone"; mkdir -p "$PHDIR/skills/use-phone/scripts" "$PHDIR/skills/notaskill"
+printf -- '---\nname: use-phone\ndescription: drive the phone\n---\nbody v1\n' > "$PHDIR/skills/use-phone/SKILL.md"
+echo 'echo hi' > "$PHDIR/skills/use-phone/scripts/run.sh"
+echo 'no SKILL.md here' > "$PHDIR/skills/notaskill/README"
+ln -sfn "$PHDIR" "$(_plugin_enabled_dir)/phone@5dive-plugins"
+jq '. + {"phone@5dive-plugins":{plugin:"phone",marketplace:"5dive-plugins",version:"1.0.0",
+        enabled:true,capabilities:["verb","skill"]}}' "$IJ_9631" > "$(_plugin_installed_json)"
+SK="$PERSONA_HOME_ROOT/agent-researcher/.agents/skills"
+rm -rf "$SK"; : > "$SEAT_SCRIPTS"
+out18=$(plugin_seat_apply phone 5dive-plugins "verb skill" register "$PHDIR" 2>&1)
+t  "T18a a skill-only plugin's skill lands in the codex seat's skills dir (SKILLS_INSTALL_DIR[codex])" "yes" \
+   "$([[ -f "$SK/use-phone/SKILL.md" ]] && echo yes || echo no)"
+t  "T18b the whole skill dir rides along, not just SKILL.md" "yes" \
+   "$([[ -f "$SK/use-phone/scripts/run.sh" ]] && echo yes || echo no)"
+t  "T18c the copy carries the marker naming its plugin" "phone" "$(cat "$SK/use-phone/.5dive-plugin" 2>/dev/null)"
+t  "T18d a skills/ dir with no SKILL.md is not a skill" "no" \
+   "$([[ -e "$SK/notaskill" ]] && echo yes || echo no)"
+tc "T18e the walk reports the skills per seat" "researcher (codex): phone skills installed: use-phone" "$out18"
+tc "T18f ...and counts the codex seat as ok, not skipped" "0 failed" "$out18"
+t  "T18g no AGENTS.md section is invented for a plugin that ships none" "0" \
+   "$(cat "$CODEX_MD" 2>/dev/null | grep -c '5dive:phone:begin')"
+t  "T18h a claude seat gets no .agents/skills copy (its plugin system owns skills)" "no" \
+   "$([[ -e "$PERSONA_HOME_ROOT/agent-ceo/.agents/skills/use-phone" ]] && echo yes || echo no)"
+printf -- '---\nname: use-phone\ndescription: drive the phone\n---\nbody v2\n' > "$PHDIR/skills/use-phone/SKILL.md"
+plugin_seat_apply phone 5dive-plugins "verb skill" register "$PHDIR" >/dev/null 2>&1
+t  "T18i an upgrade refreshes the copy" "body v2" "$(tail -1 "$SK/use-phone/SKILL.md")"
+t  "T18j ...and leaves no temp dir behind" "0" "$(find "$SK" -maxdepth 1 -name '.*5dive-new' | wc -l | tr -d ' ')"
+# An upgrade that drops (or renames) a skill takes the old copy back off the seat.
+mkdir -p "$PHDIR/skills/old-skill"; printf -- '---\nname: old-skill\n---\nx\n' > "$PHDIR/skills/old-skill/SKILL.md"
+plugin_seat_apply phone 5dive-plugins "verb skill" register "$PHDIR" >/dev/null 2>&1
+t  "T18s0 control: the second skill was on the seat before the upgrade dropped it" "yes" \
+   "$([[ -f "$SK/old-skill/SKILL.md" ]] && echo yes || echo no)"
+mkdir -p "$SK/owner-skill"; echo 'mine' > "$SK/owner-skill/SKILL.md"
+rm -rf "$PHDIR/skills/old-skill"
+plugin_seat_apply phone 5dive-plugins "verb skill" register "$PHDIR" >/dev/null 2>&1
+t  "T18s an upgrade that drops a skill removes its old copy from the seat" "no" \
+   "$([[ -e "$SK/old-skill" ]] && echo yes || echo no)"
+t  "T18t ...keeps the skills it still ships" "yes" "$([[ -f "$SK/use-phone/SKILL.md" ]] && echo yes || echo no)"
+t  "T18u ...and never an unmarked skill of the owner's" "mine" "$(cat "$SK/owner-skill/SKILL.md" 2>/dev/null)"
+rm -rf "$SK/owner-skill"
+
+# The owner's own skill of the same name is never replaced.
+OWN="$PERSONA_HOME_ROOT/agent-newcodex/.agents/skills/use-phone"
+mkdir -p "$OWN"; echo 'mine' > "$OWN/SKILL.md"
+# newcodex is not in the registry, so it is reached the way a new seat is: backfill.
+out18k=$(plugin_seat_backfill newcodex codex 2>&1)
+t  "T18k an owner's own same-named skill is kept byte for byte" "mine" "$(cat "$OWN/SKILL.md")"
+tc "T18l ...and the walk says it kept it" "newcodex (codex): kept the seat's own 'use-phone' skill" "$out18k"
+
+# doctor's report grades the skills on a codex seat.
+miss18=$(plugin_seat_unregistered_rows)
+tnc "T18m a codex seat carrying the skill is not reported" "researcher	codex	phone@5dive-plugins" "$miss18"
+rm -rf "$SK/use-phone"
+miss18=$(plugin_seat_unregistered_rows)
+tc "T18n a codex seat MISSING the skill is reported" "researcher	codex	phone@5dive-plugins" "$miss18"
+
+# A brand-new codex seat created after the box enabled the plugin.
+mkdir -p "$PERSONA_HOME_ROOT/agent-late"
+plugin_seat_backfill late codex >/dev/null 2>&1
+t  "T18o agent create backfills the skill to a new codex seat" "yes" \
+   "$([[ -f "$PERSONA_HOME_ROOT/agent-late/.agents/skills/use-phone/SKILL.md" ]] && echo yes || echo no)"
+
+# plugin remove takes back exactly what it gave.
+plugin_seat_apply phone 5dive-plugins "verb skill" register "$PHDIR" >/dev/null 2>&1
+STUB_MODE=uninstall
+out18r=$(plugin_seat_apply phone 5dive-plugins "verb skill" unregister "$PHDIR" 2>&1)
+STUB_MODE=install
+t  "T18p remove deletes the plugin's skill from the codex seat" "no" \
+   "$([[ -e "$SK/use-phone" ]] && echo yes || echo no)"
+t  "T18q ...but never the owner's own skill of that name" "mine" "$(cat "$OWN/SKILL.md" 2>/dev/null)"
+tc "T18r ...and says so" "researcher (codex): phone skills removed" "$out18r"
+
+# M18: drop the marker guard — the owner's skill is overwritten, so T18k grades something.
+m18=$(declare -f plugin_seat_skills_install | sed 's/\[\[ -e "\$dst" && /[[ -z "x" \&\& -e "$dst" \&\& /')
+t "M18a the mutation landed" "1" "$(grep -c '\-z "x"' <<<"$m18")"
+( eval "$m18"; plugin_seat_skills_install newcodex codex phone "$PHDIR" >/dev/null 2>&1 )
+t "M18b without the marker guard the owner's skill is clobbered (T18k is not vacuous)" "body v2" \
+  "$(tail -1 "$OWN/SKILL.md" 2>/dev/null)"
+rm -f "$(_plugin_enabled_dir)/phone@5dive-plugins"; cp "$IJ_9631" "$(_plugin_installed_json)"
+
 printf 'plugin_seat_registration_unit: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 && "$PASS" -ge 60 ]]

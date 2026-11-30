@@ -3736,8 +3736,13 @@ cmd_create() {
   valid_name "$name" || fail "$E_VALIDATION" "invalid name (lowercase letters/digits/hyphens, start letter, <=16 chars)"
   is_known_type "$type" || fail "$E_NOT_FOUND" "unknown type: $type (known: ${!TYPE_BIN[*]})"
   if [[ -n "$byo_effort" ]]; then
-    [[ "$type" == "claude" ]] || fail "$E_VALIDATION" "--effort is supported only for claude agents"
-    case "$byo_effort" in low|medium|high|xhigh|max) ;; *) fail "$E_VALIDATION" "invalid --effort '$byo_effort' (allowed: low, medium, high, xhigh, max)" ;; esac
+    # DIVE-9623: a codex seat takes it too (model_reasoning_effort in config.toml,
+    # applied on first start with the model seed). Codex has no 'max' level.
+    case "$type" in
+      claude) case "$byo_effort" in low|medium|high|xhigh|max) ;; *) fail "$E_VALIDATION" "invalid --effort '$byo_effort' (allowed: low, medium, high, xhigh, max)" ;; esac ;;
+      codex)  case "$byo_effort" in low|medium|high|xhigh) ;; *) fail "$E_VALIDATION" "invalid --effort '$byo_effort' for a codex agent (allowed: low, medium, high, xhigh)" ;; esac ;;
+      *) fail "$E_VALIDATION" "--effort is supported only for claude and codex agents" ;;
+    esac
   fi
   # DIVE-1221/1222 -> DIVE-7802: Grok is ON by default on every server.
   # History, short: Grok provisioning was frozen 2026-07-14 (Grok Build CLI
@@ -4508,8 +4513,8 @@ cmd_create() {
       seed_codex_provider "$name" "$byo_provider" \
         || fail "$E_GENERIC" "could not seed the codex provider for agent-${name}: without it the seat would start on OpenAI with no OpenAI key"
     fi
-    step "Codex model for agent-${name}: ${_codex_model} (applied on first start)"
-    seed_codex_model "$name" "$_codex_model" \
+    step "Codex model for agent-${name}: ${_codex_model}${byo_effort:+, effort ${byo_effort}} (applied on first start)"
+    seed_codex_model "$name" "$_codex_model" "$byo_effort" \
       || warn "could not seed the codex model for agent-${name} — it will start on the Codex CLI default (rerun: 5dive agent config ${name} set model=${_codex_model} after its first start)"
   fi
 

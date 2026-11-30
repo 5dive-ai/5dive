@@ -669,11 +669,32 @@ CODEX_BASELINE_MARKER="5dive:codex-operating-baseline"
 # every OTHER codex worker booted with no return channel. This makes it the
 # default. Idempotent + non-destructive: an existing AGENTS.md keeps all content
 # outside the managed markers, while an older managed block is upgraded in place.
+# DIVE-9623: the team rules a Claude seat gets (TEAM_CLAUDE_MD, DIVE-6635), read
+# from the same file so the two never drift: how to reach a teammate, that the
+# owner has no terminal, never to ask for a key in chat, a "can't" checked
+# twice. The three rules the baseline below already states in its own words
+# (5dive bug, --tell-me, the parked promise) are left out so none is said twice.
+# Prints nothing when the file is not installed; the baseline is complete
+# without it, and the upgrade sync adds it once the file lands.
+_codex_team_rules() {
+  [[ -r "${TEAM_CLAUDE_MD:-}" ]] || return 0
+  printf '\n## Your team on this box\n\n'
+  awk '
+    /^<!-- 5dive:team:/ || /^# / { next }
+    /^- \*\*/ { skip = (index($0, "- **Routed your owner") == 1 \
+                      || index($0, "- **Promised a later check") == 1 \
+                      || index($0, "- **When 5dive itself blocks") == 1) }
+    skip || /^[[:space:]]*$/ { next }
+    { print }' "$TEAM_CLAUDE_MD"
+}
+
 # Pure: emit the standing-instructions AGENTS.md body for a codex agent to stdout.
 # Kept separate from the filesystem/ownership plumbing so the content (and the
 # agent-name interpolation) is unit-testable without touching sudo or a real user.
 _codex_operating_baseline_doc() {
-  local name="$1"
+  local name="$1" team
+  team="$(_codex_team_rules)"
+  [[ -z "$team" ]] || team+=$'\n'
   cat <<AGENTS_MD
 <!-- ${CODEX_BASELINE_MARKER}:begin v1 -->
 # 5dive managed operating baseline
@@ -700,7 +721,7 @@ owner, their business or past work, search it:
 \`5dive memory get <slug>\` for the bodies you need. Save a durable fact as
 \`echo "<fact>" | 5dive memory add --name=<slug> --type=user|feedback|project|reference --description="<one line>"\`.
 Your finished sessions are also distilled into it automatically.
-
+${team}
 ## When 5dive itself fails
 
 When 5dive itself blocks your work (a \`5dive\` command fails or does the
@@ -819,12 +840,15 @@ _codex_sync_operating_baseline_file() { # <file> <agent-name>
 # baseline (see write_runtime_model). agent-start writes it as the top-level
 # `model` only when config.toml names none, then deletes it. The filename is a
 # contract with 5dive-agent-start's apply_codex_model_seed.
+# DIVE-9623: an optional third argument, the reasoning effort (`agent create
+# --effort`), rides the same seed as its line 2; 5dive-agent-start writes it as
+# model_reasoning_effort on first start. A start that predates it reads line 1 only.
 seed_codex_model() {
-  local name="$1" model="$2"
+  local name="$1" model="$2" effort="${3:-}"
   local dir="${AGENT_HOME_ROOT:-/home}/agent-${name}/.codex"
   [[ -n "$model" ]] || return 1
   mkdir -p "$dir" || return 1
-  printf '%s\n' "$model" > "$dir/.5dive-model-seed" || return 1
+  printf '%s\n' "$model" ${effort:+"$effort"} > "$dir/.5dive-model-seed" || return 1
   chmod 600 "$dir/.5dive-model-seed"
   chown "agent-${name}:agent-${name}" "$dir" "$dir/.5dive-model-seed" 2>/dev/null || true
   chmod 700 "$dir"

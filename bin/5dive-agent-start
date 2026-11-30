@@ -337,6 +337,23 @@ codex_adapter_add() {      # codex_adapter_add <channel> <plugin dir>
   return 0
 }
 
+# DIVE-9623: the agent-browser teardown (DIVE-4306) as a Codex Stop hook. Claude
+# seats get it in settings.json further down; a Codex seat leaked the same
+# headless Chrome tree. Channel-independent, keyed by a marker comment so a
+# restart never appends it twice. Prints the hook command when it is wired (so
+# the dispatcher can trust it), nothing when the shared copy is not installed.
+CODEX_BROWSER_TEARDOWN_MARK="# 5dive-codex-browser-teardown"
+codex_wire_browser_teardown() {   # codex_wire_browser_teardown <config.toml> <hook>
+  local cfg="$1" hook="$2"
+  [[ -x "$hook" && -f "$cfg" ]] || return 0
+  if ! grep -qxF "$CODEX_BROWSER_TEARDOWN_MARK" "$cfg" 2>/dev/null; then
+    printf '\n%s\n[[hooks.Stop]]\n\n[[hooks.Stop.hooks]]\ntype = "command"\ncommand = "%s"\ntimeout = 30\nasync = false\n' \
+      "$CODEX_BROWSER_TEARDOWN_MARK" "$hook" >> "$cfg" \
+      || { echo "warn: could not add the browser teardown hook to config.toml" >&2; return 0; }
+  fi
+  printf '%s\n' "$hook"
+}
+
 for CH in "${CHANNEL_LIST[@]}"; do
 case "$CH" in
   none|"") : ;;
@@ -704,6 +721,14 @@ TOML
       { printf 'model = "%s"\n' "$want"; cat "$cfg"; } > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$cfg" \
         || { rm -f "$tmp"; echo "warn: could not write the seeded codex model ($want)" >&2; }
     fi
+    # DIVE-9623: line 2 is `agent create --effort`, same once-only rule.
+    want="$(sed -n 2p "$seed" | tr -d '[:space:]')"
+    if [[ "$want" =~ ^(low|medium|high|xhigh)$ && -f "$cfg" ]] \
+       && ! awk '/^[ \t]*\[/ { exit } /^[ \t]*model_reasoning_effort[ \t]*=/ { found = 1; exit } END { exit !found }' "$cfg"; then
+      tmp="$cfg.seed.$$"
+      { printf 'model_reasoning_effort = "%s"\n' "$want"; cat "$cfg"; } > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$cfg" \
+        || { rm -f "$tmp"; echo "warn: could not write the seeded codex effort ($want)" >&2; }
+    fi
     rm -f "$seed"
   }
   apply_codex_model_seed "$AGENT_CODEX_HOME"
@@ -814,6 +839,17 @@ TOML
     fi
     codex_ensure_feature "$_cfg" hooks
   done
+  # DIVE-9623: close agent-browser's Chrome at turn end, as on a Claude seat.
+  # Dispatcher seats only: there the dispatcher trusts exactly the hooks named
+  # in CODEX_DISPATCHER_TRUST_HOOKS (below). A pane seat (no channel, discord,
+  # buzz) has no such path, and an untrusted hook makes the Codex TUI stop at
+  # "Hooks need review" with nobody there to answer it.
+  CODEX_TEARDOWN_CMD=""
+  if codex_dispatcher_enabled "$CHANNELS"; then
+    CODEX_TEARDOWN_CMD=$(codex_wire_browser_teardown "$AGENT_CODEX_HOME/config.toml" \
+      "/usr/local/lib/5dive/stop-browser-teardown.sh")
+    [[ -z "$CODEX_TEARDOWN_CMD" ]] || codex_ensure_feature "$AGENT_CODEX_HOME/config.toml" hooks
+  fi
   # DIVE-4923: DIVE-1192 promised every codex seat native memory, but the only
   # writer of `memories = true` was the telegram MCP block above, which a
   # dispatcher-mode seat (and any seat without telegram) never gets — measured on
@@ -828,11 +864,11 @@ TOML
     # DIVE-8464: app-server has no --dangerously-bypass-hook-trust, so a guard
     # hook is skipped until trusted. The dispatcher trusts exactly these
     # commands, the ones written below, and nothing else in config.toml.
-    if (( ${#CODEX_ADAPTER_HOOKS[@]} )); then
-      _trust='[]'
-      for _h in "${CODEX_ADAPTER_HOOKS[@]}"; do _trust=$(jq -c --arg c "bun ${_h#*=}" '. + [$c]' <<<"$_trust"); done
-      CODEX_OVERRIDE+="export CODEX_DISPATCHER_TRUST_HOOKS=$(printf %q "$_trust"); "
-    fi
+    _trust='[]'
+    for _h in "${CODEX_ADAPTER_HOOKS[@]}"; do _trust=$(jq -c --arg c "bun ${_h#*=}" '. + [$c]' <<<"$_trust"); done
+    [[ -z "$CODEX_TEARDOWN_CMD" ]] || _trust=$(jq -c --arg c "$CODEX_TEARDOWN_CMD" '. + [$c]' <<<"$_trust")
+    [[ "$_trust" == '[]' ]] \
+      || CODEX_OVERRIDE+="export CODEX_DISPATCHER_TRUST_HOOKS=$(printf %q "$_trust"); "
   fi
 fi
 
@@ -2918,11 +2954,20 @@ fi
 # Falls back to the original inline loop when the helper isn't installed (older
 # boxes that haven't run this install.sh yet).
 RUN_LOOP_HELPER="/usr/local/lib/5dive/run-loop.sh"
+# The paired chats the crash-loop alert goes to: the seat's own telegram state.
+# DIVE-9623: a codex seat's lives under ~/.codex (telegram-codex's STATE_DIR);
+# with claude's path there it had no chat ids and the alert never left the box.
+crash_access_file() {   # crash_access_file <type> <home>
+  case "$1" in
+    codex) printf '%s/.codex/channels/telegram/access.json' "$2" ;;
+    *)     printf '%s/.claude/channels/telegram/access.json' "$2" ;;
+  esac
+}
 if [[ -r "$RUN_LOOP_HELPER" ]]; then
   # claude is the only type whose usage-limit/resume banners exist, but the
   # crash-loop backoff + error surfacing help every type; the access file is
-  # only used for the best-effort alert, so default to claude's path.
-  CRASH_ACCESS="$HOME/.claude/channels/telegram/access.json"
+  # only used for the best-effort alert.
+  CRASH_ACCESS="$(crash_access_file "$TYPE" "$HOME")"
   LOOP=$(printf 'RUN_CMD=%q RUN_CMD_FIRST=%q AGENT_NAME=%q CRASH_ACCESS_FILE=%q source %q' \
     "$CMD_STR" "$CMD_STR_FIRST" "$NAME" "$CRASH_ACCESS" "$RUN_LOOP_HELPER")
 elif [[ -n "$CMD_STR_FIRST" ]]; then
