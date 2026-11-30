@@ -203,8 +203,9 @@ _pack_install_app() {
   fi
 
   # Route: the seat's own, private. One the seat already has is kept as it is.
-  local n p by owner=""
-  while read -r n p by; do [[ -n "$n" && "$n" == "$name" ]] && owner="$by"; done < <(_route_list_lines)
+  local n p by owner="" routes
+  routes=$(_route_list_lines)
+  while read -r n p by; do [[ -n "$n" && "$n" == "$name" ]] && owner="$by"; done <<<"$routes"
   if [[ "$owner" == "$seat" ]]; then
     step "pack app '$name' already in My apps: $(_route_url "$name")"
     _pack_app_result "$(_route_url "$name")" "$port" true ""; return 0
