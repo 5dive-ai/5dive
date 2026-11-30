@@ -10974,6 +10974,180 @@ _hb_quota_probe_accounts() {
                             | .authProfile // ""] | unique | .[]' <<<"$reg" 2>/dev/null)
 }
 
+# ---------------------------------------------------------------------------
+# DIVE-9650 — THE SAME EARLY-RESET QUESTION, FOR CODEX SEATS.
+#
+# Everything above is Claude-shaped: the reading is the account snapshot, the
+# turn is `claude --print` as the `claude` user, the release restarts the seat.
+# A Codex seat differs in three places, and each one is why this is a second
+# pass and not a branch inside the first:
+#
+#   1. THE READING IS THE SEAT'S OWN ROLLOUT (`codex_quota_read_seat`,
+#      src/lib/codex_quota.sh), classified against the clock: `exhausted` is a
+#      refusal whose printed reset is still ahead, `recovered` is one whose reset
+#      has passed (the heartbeat's un-park owns that, DIVE-7626), anything else
+#      has headroom or no reading. One walled seat per login is probed, because
+#      the wall is the login's: the other seats on it are released with it.
+#   2. THE TURN RUNS AS THE SEAT, in its own CODEX_HOME. ChatGPT refresh tokens
+#      are single-use (DIVE-7724): a refresh in any other copy of the login would
+#      spend the token every seat holds. `--ephemeral` writes no rollout, so the
+#      probe never becomes the seat's newest session (the dispatcher resumes that
+#      thread, and run-state reads it); `--ignore-user-config` starts none of
+#      the seat's MCP servers or hooks (a second Telegram poller would steal the
+#      seat's updates). The reply is read from `-o` (the last message only),
+#      and the sentinel is redacted from the transcript, which echoes the
+#      prompt: an auth error beside an echoed prompt must never read `live`.
+#   3. THE RELEASE DOES NOT RESTART. A Codex seat does not wait on its own clock:
+#      the refused turn already ended, and its dispatcher serves the next one.
+#      What WOULD keep it parked is the rollout, which still says "refused,
+#      resets at <printed>" until the seat takes a turn. So the measured instant
+#      is recorded per seat (`codex_quota_early_reset_mark`), every reader of
+#      the rollout folds it in, and the stored deadline is corrected so the
+#      un-park, the one owner of that transition, wakes the seat onto its row.
+# _hb_quota_probe_seat_user <seat> — the unix user a seat runs as.
+_hb_quota_probe_seat_user() {
+  local seat="$1"
+  if getent passwd "agent-${seat}" >/dev/null 2>&1; then printf 'agent-%s' "$seat"
+  elif getent passwd "$seat" >/dev/null 2>&1; then printf '%s' "$seat"
+  fi
+}
+
+# _hb_quota_probe_seat_home <seat> — its home. _HB_QUOTA_PROBE_HOME_ROOT is a
+# harness seam (homes at <root>/agent-<seat>), never set in production.
+_hb_quota_probe_seat_home() {
+  local seat="$1" user
+  if [[ -n "${_HB_QUOTA_PROBE_HOME_ROOT:-}" ]]; then
+    printf '%s/agent-%s' "$_HB_QUOTA_PROBE_HOME_ROOT" "$seat"; return 0
+  fi
+  user=$(_hb_quota_probe_seat_user "$seat")
+  [[ -n "$user" ]] && getent passwd "$user" 2>/dev/null | cut -d: -f6
+}
+
+# _hb_quota_probe_codex_walled <registry-json> — "<login>\t<seat>" for every
+# codex seat whose NEWEST supervisor observation is quota-exhausted (the same
+# authority as `_hb_quota_probe_walled_seats`). <login> is the seat's auth
+# profile, empty for the shared default login: seats on one login share a wall.
+_hb_quota_probe_codex_walled() {
+  local reg="$1" walled
+  walled=$(db "SELECT agent FROM supervisor_events
+                WHERE id IN (SELECT MAX(id) FROM supervisor_events GROUP BY agent)
+                  AND classification='quota-exhausted';" 2>/dev/null) || return 0
+  [[ -n "$walled" ]] || return 0
+  jq -r --arg w "$walled" '
+    ($w | split("\n") | map(select(. != ""))) as $ws
+    | .agents | to_entries[]
+    | select((.value.type // "claude") == "codex" and (.key as $k | $ws | index($k)) != null)
+    | "\(.value.authProfile // "")\t\(.key)"' <<<"$reg" 2>/dev/null | sort
+}
+
+# _hb_quota_probe_run_codex <seat> <login> — ONE `codex exec` turn as that seat;
+# echoes the transcript (sentinel redacted) then the reply. The seam
+# `_HB_QUOTA_PROBE_CODEX_CMD` lets a harness drive the pass with no provider.
+_hb_quota_probe_run_codex() {
+  local seat="$1" profile="${2:-}" user bin cmd sent q
+  if [[ -n "${_HB_QUOTA_PROBE_CODEX_CMD:-}" ]]; then
+    "${_HB_QUOTA_PROBE_CODEX_CMD}" "$seat" "$profile" 2>&1 || true
+    return 0
+  fi
+  declare -F auth_probe_output >/dev/null 2>&1 || return 0
+  user=$(_hb_quota_probe_seat_user "$seat")
+  [[ -n "$user" ]] || return 0
+  bin="${TYPE_BIN[codex]:-/home/claude/.local/bin/codex}"
+  sent="$_HB_QUOTA_PROBE_SENTINEL"
+  [[ "$sent" =~ ^[A-Za-z0-9]+$ ]] || return 0
+  q=$(printf '%q' "Reply with exactly this word and nothing else: ${sent}")
+  cmd="f=\$(mktemp) || exit 0; $(printf '%q' "$bin") exec --ephemeral --skip-git-repo-check --ignore-user-config"
+  cmd+=" --color never -s read-only -C /tmp -o \"\$f\" ${q} 2>&1 | sed 's/${sent}/[probe-word]/g';"
+  cmd+=" printf '\\n'; cat \"\$f\" 2>/dev/null; rm -f \"\$f\""
+  auth_probe_output codex "$profile" "$_HB_QUOTA_PROBE_TIMEOUT_SEC" "$cmd" "$user" || true
+  return 0
+}
+
+# _hb_quota_probe_release_codex <login> <now> <seat>... — the login served a
+# turn early. Echoes "<released> <corrected>". Per seat: (1) record the measured
+# instant, so no rollout reader re-parks it on the printed time; (2) correct the
+# stored deadline; (3) unless an operator parked it, hand it to the un-park with
+# zero grace, which re-stamps its held rows and wakes it onto one.
+_hb_quota_probe_release_codex() {
+  local profile="$1" now="$2" seat released=0 corrected=0 moved
+  shift 2
+  for seat in "$@"; do
+    [[ -n "$seat" ]] || continue
+    declare -F codex_quota_early_reset_mark >/dev/null 2>&1 && codex_quota_early_reset_mark "$seat" "$now"
+    moved=$(_hb_quota_probe_correct_deadline "$seat" "$now")
+    (( moved > 0 )) && corrected=$((corrected + 1))
+    if declare -F _hb_agent_is_parked >/dev/null 2>&1 && _hb_agent_is_parked "$seat"; then
+      _hb_log "[$seat] codex login '${profile:-default}' reset early, but this seat is parked by operator intent — deadline corrected, NOT woken (DIVE-9650)"
+      continue
+    fi
+    released=$((released + 1))
+    _hb_quota_unpark "$seat" 0 || true
+  done
+  printf '%s %s' "$released" "$corrected"
+}
+
+# _hb_quota_probe_codex_pass <now> <registry-json> <started> <budget> — the
+# codex half of the hourly pass. Shares the sweep's counters and its budget.
+_hb_quota_probe_codex_pass() {
+  local now="$1" reg="$2" started="$3" budget="$4"
+  declare -F codex_quota_read_seat >/dev/null 2>&1 || {
+    _hb_log "[quota-probe] PACKAGING DEFECT: codex_quota_read_seat is not defined in this process — src/lib/codex_quota.sh is missing from the bundle manifest (build.sh). An early reset cannot be noticed for Codex seats on this box (DIVE-9650)."
+    return 0
+  }
+  local pairs acct rep home m state window pct reset verdict out cls rel when
+  local -a seats
+  pairs=$(_hb_quota_probe_codex_walled "$reg")
+  [[ -n "$pairs" ]] || return 0
+  while IFS= read -r acct; do
+    seats=()
+    mapfile -t seats < <(awk -F'\t' -v a="$acct" '$1 == a { print $2 }' <<<"$pairs")
+    (( ${#seats[@]} > 0 )) || continue
+    rep="${seats[0]}"
+    home=$(_hb_quota_probe_seat_home "$rep")
+    m=""; [[ -n "$home" ]] && m=$(codex_quota_read_seat "$rep" "$home")
+    state=""; window=""; pct=""; reset=""
+    IFS=$'\037' read -r state window pct reset _ _ <<<"$(codex_quota_state "$m" "$now")"
+    case "$state" in
+      exhausted)          verdict=$(_hb_quota_probe_decide exhausted "$reset" "$now") ;;
+      recovered)          verdict=$(_hb_quota_probe_decide exhausted "${reset:-$now}" "$now") ;;
+      healthy|near-limit) verdict="skip:headroom" ;;
+      *)                  verdict="skip:unmeasured" ;;
+    esac
+    if [[ "$verdict" != "probe" ]]; then
+      _HB_QPROBE_SKIPPED=$((_HB_QPROBE_SKIPPED + 1))
+      [[ "$verdict" == "skip:deadline-passed" ]] && \
+        _hb_log "[quota-probe] codex login '${acct:-default}' (seat ${rep}) is walled but its printed reset has passed — NOT probed; the heartbeat's own un-park owns that transition (DIVE-9650)"
+      continue
+    fi
+    if (( _HB_QPROBE_FIRED > 0 )) && (( $(date +%s) - started >= budget )); then
+      _HB_QPROBE_SKIPPED=$((_HB_QPROBE_SKIPPED + 1))
+      _hb_log "[quota-probe] codex login '${acct:-default}' is due a probe but this pass has spent its ${budget}s wall-clock budget — deferred to the next cadence (DIVE-9650)"
+      continue
+    fi
+    when="unknown"; [[ -n "$reset" ]] && when="still ahead"
+    _hb_log "[quota-probe] codex login '${acct:-default}' (seat ${rep}) reads ${pct:-?}% of its ${window:-?} limit and its printed reset is ${when} — SPENDING ONE SHORT TURN (codex exec, ephemeral, as the seat) to ask whether the window moved early. Cost: one short turn on this login (~2.2k tokens, measured 2026-11-30, mostly the system prompt); a still-walled login REFUSES it and spends nothing (DIVE-9650)"
+    _HB_QPROBE_FIRED=$((_HB_QPROBE_FIRED + 1))
+    out=$(_hb_quota_probe_run_codex "$rep" "$acct")
+    cls=$(printf '%s' "$out" | _hb_quota_probe_classify)
+    case "$cls" in
+      live)
+        _HB_QPROBE_RESET=$((_HB_QPROBE_RESET + 1))
+        rel=$(_hb_quota_probe_release_codex "$acct" "$now" "${seats[@]}")
+        _hb_log "[quota-probe] codex login '${acct:-default}' EARLY RESET: the provider served a turn before the reset its own wall printed — ${rel% *} seat(s) released, ${rel#* } stored deadline(s) corrected to the measured instant so nothing re-parks them (DIVE-9650)"
+        ;;
+      walled)
+        _HB_QPROBE_WALLED=$((_HB_QPROBE_WALLED + 1))
+        _hb_log "[quota-probe] codex login '${acct:-default}' still walled — the turn was refused, nothing released (DIVE-9650)"
+        ;;
+      *)
+        _HB_QPROBE_UNKNOWN=$((_HB_QPROBE_UNKNOWN + 1))
+        _hb_log "[quota-probe] codex login '${acct:-default}' probe returned NEITHER the sentinel nor a wall (empty, timeout, network or auth) — COULD-NOT-DETERMINE, so nothing changes (DIVE-9650)"
+        ;;
+    esac
+  done < <(cut -f1 <<<"$pairs" | sort -u)
+  return 0
+}
+
 # _hb_quota_probe_sweep <now> <registry-json> — the hourly pass. Same isolation
 # contract as every other sweep: it must never abort the wake loop, and it must
 # never report a probe it did not fire.
@@ -11053,6 +11227,8 @@ _hb_quota_probe_sweep() {
         ;;
     esac
   done < <(_hb_quota_probe_accounts "$reg")
+  # DIVE-9650: the Codex seats, same cadence, same budget, same counters.
+  _hb_quota_probe_codex_pass "$now" "$reg" "$started" "$budget"
   return 0
 }
 

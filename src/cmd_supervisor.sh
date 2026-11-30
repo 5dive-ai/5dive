@@ -2892,7 +2892,13 @@ _sup_agent_record() {
   # at 7:00 AM" is only a rendering of the `resets_at` the rollout carries.
   local codex_quota="" _cq_join
   if [[ "$type" == "codex" ]] && declare -f codex_quota_read >/dev/null 2>&1; then
-    codex_quota=$(codex_quota_read "$home")
+    # DIVE-9650: with the seat's measured early reset folded in, or the next
+    # tick re-parks a seat the heartbeat probe just released on the printed time.
+    if declare -f codex_quota_read_seat >/dev/null 2>&1; then
+      codex_quota=$(codex_quota_read_seat "$name" "$home")
+    else
+      codex_quota=$(codex_quota_read "$home")
+    fi
     _cq_join=$(_sup_codex_quota_join "$codex_quota" "$now" "$quota_excerpt" \
                  "$quota_deadline" "$quota_deadline_epoch" "$_sup_wall")
     IFS=$'\x1f' read -r quota_deadline quota_deadline_epoch _sup_wall <<<"$_cq_join"
