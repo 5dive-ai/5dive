@@ -132,8 +132,8 @@ _route_guests() {
 }
 ROUTE_GUEST_MAX=20
 
-# A guest's label: what the owner calls them ("Mom"), 1-40 characters, one line.
-_route_label_ok() { _route_title_ok "$1" && (( ${#1} <= 40 )); }
+# A guest's label: what the owner calls them ("Mom"), held to a title's rule (one line, 1-120 bytes).
+_route_label_ok() { _route_title_ok "$1"; }
 
 # A title the owner reads: 1-120 bytes, no control characters (it lives on one
 # Caddyfile comment line). An icon: a path on the app, plain characters, no "..".
@@ -373,7 +373,7 @@ cmd_route() {
       --port=*) port="${a#*=}" ;;
       --title=*) _route_title_ok "${a#*=}" || fail "$E_USAGE" "--title: 1-120 characters on one line"; meta+=("title=${a#*=}") ;;
       --icon=*) _route_icon_ok "${a#*=}" || fail "$E_USAGE" "--icon: a path your app serves, like /icon.png"; meta+=("icon=${a#*=}") ;;
-      --to=*) [[ -z "$inv" ]] || fail "$E_USAGE" "--to or --rm, once"; _route_label_ok "${a#*=}" || fail "$E_USAGE" "--to: who the link is for, 1-40 characters"; inv="to=${a#*=}" ;;
+      --to=*) [[ -z "$inv" ]] || fail "$E_USAGE" "--to or --rm, once"; _route_label_ok "${a#*=}" || fail "$E_USAGE" "--to: who the link is for, 1-120 characters on one line"; inv="to=${a#*=}" ;;
       --rm=*) [[ -z "$inv" ]] || fail "$E_USAGE" "--to or --rm, once"; [[ "${a#*=}" =~ ^[0-9]{1,4}$ ]] || fail "$E_USAGE" "--rm: the link's number (route ls --json .guests[].n)"; inv="rm=${a#*=}" ;;
       -*) fail "$E_USAGE" "unknown flag: $a" ;;
       *) [[ -z "$name" ]] || fail "$E_USAGE" "one route at a time"; name="$a" ;;
@@ -559,7 +559,7 @@ _route_exec() {
     (( $# == 1 )) || fail "$E_VALIDATION" "route invite takes to=<who> or rm=<n>"
     inv="$1"; shift
     case "$inv" in
-      to=*) _route_label_ok "${inv#to=}" || fail "$E_VALIDATION" "route invite: who it is for, 1-40 characters on one line" ;;
+      to=*) _route_label_ok "${inv#to=}" || fail "$E_VALIDATION" "route invite: who it is for, 1-120 characters on one line" ;;
       rm=*) [[ "${inv#rm=}" =~ ^[0-9]{1,4}$ ]] || fail "$E_VALIDATION" "route invite rm=<n>: a link's number" ;;
       *) fail "$E_VALIDATION" "route invite takes to=<who> or rm=<n>" ;;
     esac
