@@ -80,8 +80,8 @@ _pack_app_entries() {
   jq -c --argjson m "$PACK_APP_MAX" '(.apps // [])[:$m][] | select(type == "object")' "$mf"
 }
 
-# Test seams: ownership, the port probe, systemctl, and the wait.
-_pack_app_chown() { local r=""; [[ "$1" == -R ]] && { r=-R; shift; }; local u="$1"; shift; chown $r "$u:$u" "$@"; }
+# Test seams: running as the seat, the port probe, systemctl, and the wait.
+_pack_app_as() { local u="$1"; shift; runuser -u "$u" -- "$@"; }
 _pack_app_port_busy() { [[ -n "$(ss -Hltn "( sport = :$1 )" 2>/dev/null)" ]]; }
 _pack_app_systemctl() { systemctl "$@" >/dev/null 2>&1; }
 _pack_app_wait_port() {
@@ -169,9 +169,16 @@ _pack_install_app() {
   uid=$(id -u "$user" 2>/dev/null) || { _pack_app_result "" "" false "no user $user"; return 0; }
 
   # Files: the pack's copy wins on every run; anything the agent added stays.
-  local dest="$home/apps/$name"
-  if ! { install -d -m 755 "$home/apps" "$dest" && cp -R --no-preserve=ownership "$src/." "$dest/" \
-         && _pack_app_chown "$user" "$home/apps" && _pack_app_chown -R "$user" "$dest"; } 2>/dev/null; then
+  # The write into the home runs AS the seat, so a link the agent left there
+  # can only ever redirect it to somewhere the agent could write anyway. Root
+  # only fills a fresh readable copy for it to take from.
+  local dest="$home/apps/$name" tmpd cprc=1
+  if tmpd=$(mktemp -d 2>/dev/null); then
+    { chmod 755 "$tmpd" && cp -R --no-preserve=ownership "$src/." "$tmpd/" && chmod -R a+rX "$tmpd" \
+      && _pack_app_as "$user" mkdir -p "$dest" && _pack_app_as "$user" cp -R "$tmpd/." "$dest/"; } 2>/dev/null && cprc=0
+    rm -rf "$tmpd"
+  fi
+  if (( cprc )); then
     warn "pack app '$name' skipped: could not copy its files to $dest"; _pack_app_result "" "" false "could not copy files"; return 0
   fi
 

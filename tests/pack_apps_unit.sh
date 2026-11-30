@@ -45,7 +45,7 @@ export PACK_APP_UNIT_DIR="$TMP/units" PACK_APP_HOME_ROOT="$TMP/home" PACK_APP_WA
 mkdir -p "$PACK_APP_UNIT_DIR" "$TMP/home/agent-felix" "$TMP/home/agent-olivia"
 _gate_uid_to_agent(){ case "$1" in 1042) printf felix ;; 1043) printf olivia ;; *) printf '' ;; esac; }
 id(){ [[ "$1" == -u ]] || return 1; case "$2" in agent-felix) echo 1042 ;; agent-olivia) echo 1043 ;; *) return 1 ;; esac; }
-_pack_app_chown(){ printf 'CHOWN %s\n' "$*" >>"$TMP/chown"; }
+_pack_app_as(){ printf 'AS %s\n' "$*" >>"$TMP/as"; shift; "$@"; }
 # A port listens once a unit that names it is (re)started, or when pre-seeded.
 : >"$TMP/listening"
 _pack_app_port_busy(){ grep -qx "$1" "$TMP/listening"; }
@@ -83,8 +83,8 @@ jq -e --arg k "$K1" '.data.routes[0] | .name == "family" and .by == "felix" and 
   && ok 'route ls --json (what My apps reads) shows it with its open link' || bad "ls ($(cat "$TMP/ls"))"
 cmp -s "$ST/apps/family/index.html" "$TMP/home/agent-felix/apps/family/index.html" \
   && ok "the app's files land in the seat's ~/apps/family" || bad 'files copied'
-grep -qx "CHOWN -R agent-felix $TMP/home/agent-felix/apps/family" "$TMP/chown" \
-  && ok "the files are the seat's (the agent can edit its app)" || bad "chown ($(cat "$TMP/chown"))"
+grep -q "^AS agent-felix cp -R .*/\. $TMP/home/agent-felix/apps/family/\$" "$TMP/as" && ! grep -qv '^AS agent-' "$TMP/as" \
+  && ok "the files are written into the home AS the seat (its own files; a planted link gains nothing)" || bad "as-seat copy ($(cat "$TMP/as"))"
 U="$PACK_APP_UNIT_DIR/$(un felix family)"
 [[ -f "$U" ]] && grep -qx 'User=agent-felix' "$U" && grep -qx 'Environment=PORT=20000 HOST=127.0.0.1' "$U" \
   && grep -qx "ExecStart=/usr/bin/env python3 -m http.server 20000 --bind 127.0.0.1 --directory $TMP/home/agent-felix/apps/family" "$U" \

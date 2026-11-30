@@ -18,3 +18,5 @@ m5() { sed -i 's/ s="\${s\/\/\\\$\/\\\$\\\$}"$//' src/cmd_pack_apps.sh; }
 m6() { sed -i '/_pack_apps_remove_units "\$name"$/d' src/cmd_agent_create.sh; }
 # m7: an app that never listens is routed anyway -> a dead tile in My apps.
 m7() { sed -i 's/  if ! _pack_app_wait_port "\$port"; then/  if false; then/' src/cmd_pack_apps.sh; }
+# m8: root writes into the seat's home directly -> a link the agent left there redirects a root write.
+m8() { sed -i 's/&& _pack_app_as "\$user" cp -R "\$tmpd\/\." "\$dest\/"/\&\& cp -R "$tmpd\/." "$dest\/"/' src/cmd_pack_apps.sh; }
