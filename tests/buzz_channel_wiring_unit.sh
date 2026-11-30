@@ -64,12 +64,19 @@ else
         "buzz missing from the marketplace predicate in $AS — it would install from claude-plugins-official, which has no buzz plugin"
 fi
 
-# --- 3. claude-only refusal names the channel -------------------------------
-if grep -qE 'plugin" == "buzz" && "\$type" != "claude"' "$AS"; then
-  ok_t "install_channel_for_agent refuses buzz on non-claude types"
+# --- 3. the type refusal names the channel ----------------------------------
+# DIVE-9647: claude and codex (a dispatcher adapter); every other type refused.
+if grep -qE 'plugin" == "buzz" && "\$type" != "claude" && "\$type" != "codex"' "$AS"; then
+  ok_t "install_channel_for_agent refuses buzz on types other than claude and codex"
 else
-  bad_t "install_channel_for_agent refuses buzz on non-claude types" \
-        "no claude-only guard for buzz in $AS"
+  bad_t "install_channel_for_agent refuses buzz on types other than claude and codex" \
+        "no type guard for buzz in $AS"
+fi
+if grep -qE '"\$plugin" == "teams" \|\| "\$plugin" == "buzz" \]\]' "$AS"; then
+  ok_t "install_channel_for_codex_agent accepts buzz (DIVE-9647)"
+else
+  bad_t "install_channel_for_codex_agent accepts buzz (DIVE-9647)" \
+        "a codex seat's buzz install fails 'codex channel plugin unsupported'"
 fi
 
 # --- 4. the config staging gate knows buzz's marketplace --------------------
@@ -104,11 +111,12 @@ fi
 # install_channel_for_agent refuses buzz on non-claude types (arm 3), but it
 # runs AFTER `registry_write`. Without a pre-loop check the refusal still leaves
 # a codex/grok/pi seat declaring a channel it can never have.
-if grep -qE 'channels=buzz is claude-only' "$SRC/cmd_agent_config.sh"; then
-  ok_t "cmd_agent_config rejects buzz on non-claude BEFORE the registry write"
+if grep -qE '"\$type" != "claude" && "\$type" != "codex" \]\] && channel_in_list buzz' "$SRC/cmd_agent_config.sh" \
+   && grep -qE 'channels=buzz runs on claude and codex agents only' "$SRC/cmd_agent_config.sh"; then
+  ok_t "cmd_agent_config rejects buzz on types other than claude/codex BEFORE the registry write"
 else
-  bad_t "cmd_agent_config rejects buzz on non-claude BEFORE the registry write" \
-        "a non-claude seat is left declaring buzz by a call that always fails"
+  bad_t "cmd_agent_config rejects buzz on types other than claude/codex BEFORE the registry write" \
+        "a grok/pi seat is left declaring buzz by a call that always fails"
 fi
 
 # --- 4d. BEHAVIORAL: a gate refusal ROLLS BACK the declared channel ---------
@@ -248,10 +256,16 @@ else
   bad_t "5dive-agent-start emits --channels plugin:buzz@5dive-plugins" \
         "channels=buzz would hit the 'unknown channels' arm and exit 2"
 fi
-if grep -qE 'channels=buzz is claude-only' bin/5dive-agent-start; then
-  ok_t "5dive-agent-start refuses buzz on non-claude types"
+if grep -qE 'channels=buzz runs on claude and codex agents only' bin/5dive-agent-start; then
+  ok_t "5dive-agent-start refuses buzz on types other than claude and codex"
 else
-  bad_t "5dive-agent-start refuses buzz on non-claude types"
+  bad_t "5dive-agent-start refuses buzz on types other than claude and codex"
+fi
+# DIVE-9647: a codex seat runs the plugin's codex_adapter under the dispatcher.
+if grep -qE 'PDIR=\$\(plugin_store_dir_for buzz\) && codex_adapter_add buzz "\$PDIR"' bin/5dive-agent-start; then
+  ok_t "5dive-agent-start wires buzz on codex as a dispatcher adapter"
+else
+  bad_t "5dive-agent-start wires buzz on codex as a dispatcher adapter" "no codex_adapter_add buzz in the buzz case"
 fi
 
 # --- 6. managed-settings reconcile allowlists buzz --------------------------

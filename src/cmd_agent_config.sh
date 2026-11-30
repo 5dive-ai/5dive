@@ -126,12 +126,13 @@ cmd_config() {
         if ! type_has_web_chat "$type" && channel_in_list dashboard "$v"; then
           fail "$E_VALIDATION" "channels=dashboard requires type=$(web_chat_types_text) (agent '$name' is type $type)"
         fi
-        # DIVE-3333: same claude-only rule for buzz (agent_setup.sh refuses it
-        # in install_channel_for_agent, and 5dive-agent-start refuses it again).
-        # Catch it HERE, ahead of the registry write, so a codex/grok/pi seat
-        # can't be left declaring buzz by a call that was always going to fail.
-        if [[ "$type" != "claude" ]] && channel_in_list buzz "$v"; then
-          fail "$E_VALIDATION" "channels=buzz is claude-only (agent '$name' is type $type)"
+        # DIVE-3333: same type rule for buzz (agent_setup.sh refuses it in
+        # install_channel_for_agent, and 5dive-agent-start refuses it again).
+        # Catch it HERE, ahead of the registry write, so a grok/pi seat can't be
+        # left declaring buzz by a call that was always going to fail.
+        # DIVE-9647: Codex runs Buzz through its dispatcher (a channel adapter).
+        if [[ "$type" != "claude" && "$type" != "codex" ]] && channel_in_list buzz "$v"; then
+          fail "$E_VALIDATION" "channels=buzz runs on claude and codex agents only (agent '$name' is type $type)"
         fi
         # DIVE-8464: Codex runs Teams through its dispatcher (a channel adapter).
         if [[ "$type" != "claude" && "$type" != "codex" ]] && channel_in_list teams "$v"; then

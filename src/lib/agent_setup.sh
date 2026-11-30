@@ -2058,9 +2058,10 @@ install_channel_for_codex_agent() {
   # DIVE-8464: teams and a plugin's own channel (email) run as dispatcher
   # adapters: nothing to write here beyond bun and the dispatcher itself, the
   # plugin keeps its config under ~/.claude/channels/<name> as on Claude.
-  [[ "$plugin" == "telegram" || "$plugin" == "dashboard" || "$plugin" == "teams" ]] \
+  # DIVE-9647: buzz too (`5dive agent buzz enable` writes that config).
+  [[ "$plugin" == "telegram" || "$plugin" == "dashboard" || "$plugin" == "teams" || "$plugin" == "buzz" ]] \
     || { declare -F plugin_channel_runs_on >/dev/null && plugin_channel_runs_on "$plugin" codex; } \
-    || fail "$E_VALIDATION" "codex channel plugin unsupported: $plugin (telegram, dashboard, teams, or a plugin channel with a Codex adapter)"
+    || fail "$E_VALIDATION" "codex channel plugin unsupported: $plugin (telegram, dashboard, teams, buzz, or a plugin channel with a Codex adapter)"
   if [[ "$plugin" == "telegram" && -z "$token" ]]; then
     fail "$E_VALIDATION" "codex telegram channel requires a bot token"
   fi
@@ -2987,11 +2988,12 @@ install_channel_for_agent() {
   if [[ "$plugin" == "dashboard" ]] && ! type_has_web_chat "$type"; then
     fail "$E_VALIDATION" "channels=dashboard requires type=$(web_chat_types_text) (agent '$name' is type $type)"
   fi
-  # DIVE-2895: same for buzz — it is a claude channel plugin (MCP notification
-  # inbound), and the poll-fork runtimes have no Buzz variant. Refuse here so
-  # the failure names the reason, rather than at 5dive-agent-start's dispatch.
-  if [[ "$plugin" == "buzz" && "$type" != "claude" ]]; then
-    fail "$E_VALIDATION" "channels=buzz is claude-only (agent '$name' is type $type)"
+  # DIVE-2895: same for buzz — a Claude Code channel plugin (MCP notification
+  # inbound); DIVE-9647: and a Codex dispatcher adapter. The poll-fork runtimes
+  # have no Buzz variant. Refuse here so the failure names the reason, rather
+  # than at 5dive-agent-start's dispatch.
+  if [[ "$plugin" == "buzz" && "$type" != "claude" && "$type" != "codex" ]]; then
+    fail "$E_VALIDATION" "channels=buzz runs on claude and codex agents only (agent '$name' is type $type)"
   fi
   # DIVE-7658: Teams is a Claude Code channel plugin; DIVE-8464: and a Codex
   # dispatcher adapter. Other harnesses later.

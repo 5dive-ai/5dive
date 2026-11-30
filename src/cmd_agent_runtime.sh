@@ -1213,7 +1213,7 @@ _codex_dispatcher_enabled() {
   local c IFS=,
   for c in ${1:-}; do
     case "$c" in
-      none|discord|buzz|"") ;;
+      none|discord|"") ;;
       *) return 0 ;;
     esac
   done

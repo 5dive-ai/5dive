@@ -127,7 +127,7 @@ codex_dispatcher_enabled() {
   local c IFS=,
   for c in ${1:-}; do
     case "$c" in
-      none|discord|buzz|"") ;;
+      none|discord|"") ;;
       *) return 0 ;;
     esac
   done
@@ -379,13 +379,19 @@ case "$CH" in
     mkdir -p "$HOME/.claude/channels/dashboard/agent-inbox" 2>/dev/null \
       || echo "ERROR: the app chat cannot start: $(id -un) cannot write $HOME/.claude (owner: $(stat -c %U "$HOME/.claude" 2>/dev/null || echo unknown)). Fix: sudo 5dive doctor --fix, then restart this agent" >&2
     ;;
-  # DIVE-2895 Buzz (Nostr) channel — claude-only, same shape as dashboard. The
-  # plugin polls the relay itself and reads its keypair + watched channel UUIDs
-  # from ~/.claude/channels/buzz/config.json, so nothing is passed in argv.
+  # DIVE-2895 Buzz (Nostr) channel, same shape as dashboard. The plugin polls
+  # the relay itself and reads its keypair + watched channel UUIDs from
+  # ~/.claude/channels/buzz/config.json, so nothing is passed in argv.
   buzz)
     case "$TYPE" in
       claude) ARGS+=(--channels "plugin:buzz@5dive-plugins") ;;
-      *) echo "channels=buzz is claude-only (got type=$TYPE)" >&2; exit 2 ;;
+      # DIVE-9647: the dispatcher runs the buzz plugin as a channel adapter.
+      codex)
+        if PDIR=$(plugin_store_dir_for buzz) && codex_adapter_add buzz "$PDIR"; then :
+        else
+          echo "[5dive] agent=$NAME channels=buzz: the buzz plugin is not installed, not enabled or has no Codex adapter — starting without it. Install or update it: sudo 5dive plugin install buzz" >&2
+        fi ;;
+      *) echo "channels=buzz runs on claude and codex agents only (got type=$TYPE)" >&2; exit 2 ;;
     esac ;;
   # DIVE-7658 Microsoft Teams — claude-only for now. The plugin reads the bot's
   # ids, secret and port from ~/.claude/channels/teams/config.json (written by

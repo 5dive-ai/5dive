@@ -18,6 +18,8 @@ check codex_dispatcher_enabled dashboard
 check codex_dispatcher_enabled telegram
 check codex_dispatcher_enabled telegram,dashboard
 check codex_dispatcher_enabled dashboard,telegram
+# DIVE-9647: buzz runs as a dispatcher adapter on codex, so it alone starts the dispatcher.
+check codex_dispatcher_enabled buzz
 if codex_dispatcher_enabled none || codex_dispatcher_enabled discord; then
   fail "dispatcher selected for a non-Codex channel"
 fi
