@@ -569,6 +569,125 @@ else
 fi
 db "DELETE FROM humans WHERE id IS NULL;"
 
+# --- B22..B28 DIVE-9607: a todo row on a REGISTERED seat the heartbeat never
+#     wakes (a "dead lane") is not fleet-actionable. The session probe walks only
+#     heartbeat.enabled seats, so the page said "N idle" about a population that
+#     never held the assignee — 40 pages in 25h on teal-fox for one row. The row is
+#     named as context instead, from `task doctor`'s own dead-lane predicate.
+#     Fixture registry, written ON DISK because both `_task_roster` and
+#     `_task_doctor_lane_wakeable` read ${STATE_DIR}/agents.json directly:
+#       ops     enrolled (heartbeat.enabled true)    -> wakeable
+#       seat-a  registered, heartbeat.enabled false  -> dead lane
+#       seat-b  registered, no heartbeat key at all  -> dead lane
+#     ghost-seat is in NEITHER the registry nor humans -> must keep alarming.
+#     Rows are added BEFORE the registry is written: once a roster exists
+#     `task add` refuses an unregistered assignee, and ghost-seat is the point.
+DL_LOG="$TMP/dl-sweep.log"
+dl_alert() {  # $@ assignees, one todo row each; prints the ops alert line ("" = none)
+  reset_all
+  rm -f "$STATE_DIR/agents.json"
+  local a
+  for a in "$@"; do addt --assignee="$a" -- "todo for $a" >/dev/null; done
+  cat >"$STATE_DIR/agents.json" <<'JSON'
+{"agents":{"ops":{"heartbeat":{"enabled":true}},
+           "seat-a":{"heartbeat":{"enabled":false}},
+           "seat-b":{}}}
+JSON
+  FLEET=$(mkfleet ops)
+  _TASK_ROSTER_STATE=""; _TASK_ROSTER=""; _TASK_ROSTER_REG=""
+  db "INSERT INTO task_prefs (key,value) VALUES ('stall_first_seen_at', datetime('now','-${_HB_STALL_MIN_MINUTES} minutes','-1 minutes'));"
+  : >"$SEND_LOG"; : >"$DIGEST_SPOOL"
+  _hb_stall_sweep >/dev/null 2>"$DL_LOG"
+  grep $'^ops\t' "$SEND_LOG" | grep 'fleet-stall' | head -1
+}
+dl_ident() { db "SELECT ident FROM tasks WHERE assignee='$1' AND status='todo' LIMIT 1;"; }
+
+# --- B22: THE REPORTED ROW (criterion 1). One todo on a registered,
+#     heartbeat-disabled seat on an idle fleet -> no page; the sweep's log line
+#     names the row and the seat.
+_alert=$(dl_alert seat-a); _i=$(dl_ident seat-a)
+[[ -n "$_i" ]] \
+  && ok_t "B22 fixture live: the dead-lane todo row exists (${_i})" \
+  || bad_t "B22 fixture row missing — the arms below would pass vacuously" ""
+[[ -z "$_alert" ]] \
+  && ok_t "B22 a todo on a heartbeat-disabled seat does NOT raise the fleet-stall page" \
+  || bad_t "B22 dead-lane todo still pages" "$_alert"
+grep -q "no page: 1 todo row(s) on a dead lane.*${_i} → seat-a: \`5dive heartbeat on seat-a\`, or reassign" "$DL_LOG" \
+  && ok_t "B22 ...and the sweep's line names the row and its seat as dead-lane context" \
+  || bad_t "B22 dead-lane context line missing or unnamed" "$(grep stall-sweep "$DL_LOG" | head -3)"
+[[ -z "$(db "SELECT value FROM task_prefs WHERE key='stall_first_seen_at';")" ]] \
+  && ok_t "B22 ...and the stall clock is cleared, not left running on it" \
+  || bad_t "B22 stall clock still set" ""
+
+# --- B23: heartbeat key ABSENT (not false) is the same dead lane.
+_alert=$(dl_alert seat-b)
+[[ -z "$_alert" ]] && grep -q "$(dl_ident seat-b) → seat-b" "$DL_LOG" \
+  && ok_t "B23 a registered seat with no heartbeat key at all is a dead lane too (no page, named)" \
+  || bad_t "B23 heartbeat-absent seat still pages or is unnamed" "${_alert:-<no alert>} / $(grep stall-sweep "$DL_LOG" | head -2)"
+
+# --- B24: NEGATIVE CONTROL (criterion 2) — the same row on an ENROLLED idle seat
+#     still counts and still pages.
+_alert=$(dl_alert ops)
+[[ "$_alert" == *"1 stranded actionable item(s) (1 assigned-but-unstarted, 0 fleet-actionable gate(s))"* \
+   && "$_alert" != *"dead lane"* ]] \
+  && ok_t "B24 a todo on an enrolled idle seat still pages (1 assigned-but-unstarted, no dead-lane clause)" \
+  || bad_t "B24 enrolled-seat todo dropped or mislabelled" "${_alert:-<no alert>}"
+
+# --- B25: NEGATIVE CONTROL (criterion 3) — an assignee that is neither a
+#     registered seat nor a human still pages, with a roster present.
+_alert=$(dl_alert ghost-seat)
+[[ "$_alert" == *"(1 assigned-but-unstarted, 0 fleet-actionable gate(s))"* && "$_alert" != *"dead lane"* ]] \
+  && ok_t "B25 a todo on an unregistered name still pages (DIVE-8965's case stays alarming)" \
+  || bad_t "B25 unregistered-assignee todo dropped from stranded_todo" "${_alert:-<no alert>}"
+
+# --- B26: mixed board — an enrolled-seat row makes the page fire; the dead-lane
+#     row is OUT of the count and IN the page, by name.
+_alert=$(dl_alert seat-a ops); _i=$(dl_ident seat-a)
+[[ "$_alert" == *"(1 assigned-but-unstarted, 0 fleet-actionable gate(s))"* \
+   && "$_alert" == *"1 todo row(s) on a dead lane"*"${_i} → seat-a"*"context, not counted"* ]] \
+  && ok_t "B26 the page counts only the enrolled-seat row and names the dead-lane row as context" \
+  || bad_t "B26 wrong split on a mixed board" "${_alert:-<no alert>}"
+
+# --- B27: SHARED PREDICATE (criterion 4). On one fixture holding every lane
+#     shape, the rows the sweep names as dead-lane must be EXACTLY the rows
+#     `task doctor` labels dead-lane whose assignee is a registered seat. A second
+#     predicate in the sweep (or a drift in doctor's) turns this red.
+_alert=$(dl_alert seat-a seat-b ops ghost-seat person1)
+_doc=$( ( cmd_task_doctor ) 2>/dev/null | tail -n1 )
+_want=$(printf '%s' "$_doc" | jq -r '.data.rows[]? | select(.reason=="dead-lane")
+          | select(.assignee=="seat-a" or .assignee=="seat-b" or .assignee=="ops") | .ident' 2>/dev/null | sort | tr '\n' ' ')
+_got=$(grep -o 'DIVE-[0-9]* → [a-z-]*' <<<"$_alert" | cut -d' ' -f1 | sort | tr '\n' ' ')
+_ghost_doc=$(printf '%s' "$_doc" | jq -r --arg i "$(dl_ident ghost-seat)" '.data.rows[]? | select(.ident==$i) | .reason' 2>/dev/null)
+[[ -n "$_want" && "$_want" == "$_got" && "$(wc -w <<<"$_got")" == "2" ]] \
+  && ok_t "B27 sweep's dead-lane rows == task doctor's dead-lane rows on registered seats (${_got% })" \
+  || bad_t "B27 sweep and task doctor disagree on dead-lane rows" "doctor=[${_want}] sweep=[${_got}] alert=${_alert:-<none>}"
+# 2 = the enrolled seat (ops) + ghost-seat; seat-a/seat-b are context, person1 is parked.
+[[ "$_ghost_doc" == "dead-lane" && "$_alert" == *"(2 assigned-but-unstarted"* \
+   && "$_alert" != *"$(dl_ident ghost-seat) → "* ]] \
+  && ok_t "B27 ...doctor's unregistered sub-case (ghost-seat) is the one the sweep keeps alarming on, by design" \
+  || bad_t "B27 ghost-seat split unexpected" "doctor=${_ghost_doc:-<none>} alert=${_alert:-<none>}"
+
+# --- B28: FAILS OPEN (criterion 5). If the dead-lane read errors, the sweep
+#     falls back to the pre-DIVE-9607 count (over-alarm), never 0.
+eval "_saved_dead_seat_sql() $(declare -f _task_doctor_dead_seat_sql | tail -n +2)"
+_task_doctor_dead_seat_sql() { return 1; }
+_alert=$(dl_alert seat-a)
+[[ "$_alert" == *"(1 assigned-but-unstarted, 0 fleet-actionable gate(s))"* ]] \
+  && ok_t "B28 dead-lane helper errors -> the row is counted (over-alarm), not dropped" \
+  || bad_t "B28 helper error silenced the alarm" "${_alert:-<no alert>}"
+_task_doctor_dead_seat_sql() { printf '(tasks.assignee IN (broken'; }
+_alert=$(dl_alert seat-a)
+[[ "$_alert" == *"(1 assigned-but-unstarted, 0 fleet-actionable gate(s))"* ]] \
+  && ok_t "B28 dead-lane SQL errors -> the row is counted (over-alarm), not dropped" \
+  || bad_t "B28 SQL error silenced the alarm" "${_alert:-<no alert>}"
+eval "_task_doctor_dead_seat_sql() $(declare -f _saved_dead_seat_sql | tail -n +2)"
+_alert=$(dl_alert seat-a)
+[[ -z "$_alert" ]] \
+  && ok_t "B28 helper restored: the dead-lane row is context again (the two arms above graded the fallback, not a broken fixture)" \
+  || bad_t "B28 restore failed" "$_alert"
+rm -f "$STATE_DIR/agents.json"; FLEET='{"agents":{}}'
+_TASK_ROSTER_STATE=""; _TASK_ROSTER=""; _TASK_ROSTER_REG=""
+
 # =============================================================================
 # (c) gap#3 canary — pinger liveness
 # =============================================================================

@@ -8840,7 +8840,7 @@ _hb_stall_sweep() {
                  AND COALESCE(first_started_at,created_at) <= datetime('now','-${_HB_STRANDED_HOURS} hours');")
 
   # (b) GAP#3 core — fleet-idle-while-actionable-work-is-open, persisting.
-  local in_prog running_loops stranded_todo open_gates parked_gates parked_todo total_stranded
+  local in_prog running_loops stranded_todo open_gates parked_gates parked_todo total_stranded _dl_clause=""
   in_prog=$(db "SELECT COUNT(*) FROM tasks WHERE status='in_progress' AND kind='standard';" 2>/dev/null || echo 0)
   running_loops=$(db "SELECT COUNT(*) FROM loop_runs WHERE status='running';" 2>/dev/null || echo 0)
   [[ "$in_prog" =~ ^[0-9]+$ ]] || in_prog=0
@@ -8888,9 +8888,50 @@ _hb_stall_sweep() {
                                    AND handoff_delivered_at IS NOT NULL
                                    AND handoff_ack_at IS NULL)"
     local _to_human="EXISTS (SELECT 1 FROM humans h WHERE h.id = tasks.assignee)"
+    # DIVE-9607: a todo row on a REGISTERED seat the heartbeat never wakes (a
+    # "dead lane") is not fleet-actionable either. _hb_fleet_activity_probe walks
+    # only heartbeat.enabled seats, so the page said "N idle" about a population
+    # that never contained the assignee, and re-sent every ~25 min naming nothing
+    # (teal-fox, 2026-11-29: 40 pages in 25h on one row). The predicate is
+    # `task doctor`'s own dead-lane set (_task_doctor_dead_seat_sql), so the two
+    # surfaces cannot disagree about which rows these are. The rows are rendered
+    # BY NAME as context, like parked_todo, and the [stranded] rail above still
+    # delivers each one — taking them out of the count does not make them silent
+    # (sig 3b89416353d7 was the silent version). An UNREGISTERED assignee is not
+    # in the set and keeps alarming (DIVE-8965's case).
+    # Fails OPEN: "" from the helper (undecided) excludes nothing, and any read
+    # error below drops back to the humans-aware count — over-alarm, never 0.
+    local _dead_seat="" _dl_rows="" _dl_n=0
+    if declare -F _task_doctor_dead_seat_sql >/dev/null 2>&1; then
+      _dead_seat=$(_task_doctor_dead_seat_sql 2>/dev/null) || _dead_seat=""
+    fi
+    stranded_todo=""
+    if [[ -n "$_dead_seat" ]]; then
+      if _dl_rows=$(db "SELECT COALESCE(ident,'DIVE-'||id)||x'1f'||assignee FROM tasks
+                        WHERE ${_todo_base} AND NOT ${_to_human} AND ${_dead_seat}
+                        ORDER BY id;" 2>/dev/null); then
+        stranded_todo=$(db "SELECT COUNT(*) FROM tasks
+                            WHERE ${_todo_base} AND NOT ${_to_human}
+                              AND NOT ${_dead_seat};" 2>/dev/null) || stranded_todo=""
+      fi
+      [[ "$stranded_todo" =~ ^[0-9]+$ ]] || { stranded_todo=""; _dl_rows=""; }
+    fi
+    if [[ -n "$_dl_rows" ]]; then
+      local _dl_line _dl_id _dl_seat _dl_named=""
+      while IFS= read -r _dl_line; do
+        [[ -n "$_dl_line" ]] || continue
+        IFS=$'\x1f' read -r _dl_id _dl_seat <<<"$_dl_line"
+        _dl_n=$((_dl_n + 1))
+        # Name at most 5; the [stranded] rail and `task doctor` carry the rest.
+        (( _dl_n <= 5 )) && _dl_named+="${_dl_named:+; }${_dl_id} → ${_dl_seat}: \`5dive heartbeat on ${_dl_seat}\`, or reassign"
+      done <<<"$_dl_rows"
+      (( _dl_n > 5 )) && _dl_named+="; +$((_dl_n - 5)) more in \`5dive task doctor\`"
+      (( _dl_n > 0 )) && _dl_clause="${_dl_n} todo row(s) on a dead lane, a seat the heartbeat never wakes (${_dl_named}; context, not counted)"
+    fi
     # Fails OPEN: if the humans-aware read errors, fall back to the pre-DIVE-8965
     # count (over-alarm) rather than reading 0 (a silent alarm).
-    stranded_todo=$(db "SELECT COUNT(*) FROM tasks
+    [[ -n "$stranded_todo" ]] \
+      || stranded_todo=$(db "SELECT COUNT(*) FROM tasks
                         WHERE ${_todo_base} AND NOT ${_to_human};" 2>/dev/null) \
       || stranded_todo=$(db "SELECT COUNT(*) FROM tasks WHERE ${_todo_base};" 2>/dev/null || echo 0)
     parked_todo=$(db "SELECT COUNT(*) FROM tasks
@@ -9008,7 +9049,7 @@ _hb_stall_sweep() {
             _tail="The session probe could not measure every agent, so this is a QUESTION, not a finding — is the fleet actually stalled? Check \`5dive task ls\` / \`5dive task inbox\`"
           fi
           _hb_escalate "stall-sweep" "task-engine" "fleet-stall" \
-              "${_hdr}: ${total_stranded} stranded actionable item(s) (${stranded_todo} assigned-but-unstarted, ${open_gates} fleet-actionable gate(s)) idle $((since_secs / 60))m+ with 0 in_progress and 0 running loops, $(( parked_gates + parked_todo )) parked on the human (${parked_gates} gate(s), ${parked_todo} todo row(s) assigned to a person; context, not counted) — and ${_act_detail}. ${_tail} (DIVE-1416 gap#3, session probe DIVE-2122, claim/probe honesty DIVE-2244, labels DIVE-2207)." \
+              "${_hdr}: ${total_stranded} stranded actionable item(s) (${stranded_todo} assigned-but-unstarted, ${open_gates} fleet-actionable gate(s)) idle $((since_secs / 60))m+ with 0 in_progress and 0 running loops, $(( parked_gates + parked_todo )) parked on the human (${parked_gates} gate(s), ${parked_todo} todo row(s) assigned to a person; context, not counted)${_dl_clause:+, ${_dl_clause}} — and ${_act_detail}. ${_tail} (DIVE-1416 gap#3, session probe DIVE-2122, claim/probe honesty DIVE-2244, labels DIVE-2207)." \
         "$(_hb_ops_recipient)" || _esc_rc=$?
           # DIVE-7684: stamp the throttle only on a delivery. A failed send left
           # stall_alerted_at stamped, so the alarm went quiet for a window while
@@ -9025,6 +9066,9 @@ _hb_stall_sweep() {
     fi
   else
     db "DELETE FROM task_prefs WHERE key='stall_first_seen_at';"
+    # DIVE-9607: say why there was no page, by name, so the log still shows the
+    # stuck row while the alarm stays quiet about it.
+    [[ -n "${_dl_clause:-}" ]] && _hb_log "[stall-sweep] no page: ${_dl_clause}"
   fi
 
   # (c) GAP#3 canary — pinger liveness (DIVE-1434 class). Independent of

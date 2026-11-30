@@ -213,6 +213,43 @@ _task_doctor_scan_column() {  # <sql for DISTINCT names> <out-var name>
   printf -v "$_out" '%s' "$bad"
 }
 
+# _task_doctor_dead_seat_sql — DIVE-9607. A SQL predicate over `tasks.assignee`
+# that holds for a row this report labels `dead-lane` AND whose assignee is a
+# REGISTERED seat (named in agents.json, heartbeat not enabled). Prints "" when
+# nothing qualifies OR when it could not be decided (no roster, unreadable
+# registry) — callers must read "" as "exclude nothing", never as "all clear".
+#
+# WHY A HELPER HERE AND NOT A SECOND PREDICATE IN THE STALL SWEEP. The stall
+# alarm (`_hb_stall_sweep`) counted a todo row on a never-woken seat as
+# fleet-actionable while its own session probe skipped that seat — 40 pages in
+# 25h on teal-fox for one row `task doctor` already called dead-lane. The sweep
+# takes those rows out of its count; it must take out EXACTLY the rows this
+# report names, so it reads the same seat set (`_task_doctor_lane_sets`) rather
+# than re-deriving "heartbeat off". tests/heartbeat_stall_sweep_unit.sh B22-B27
+# fail if the two disagree on a fixture.
+#
+# WHY THE REGISTERED-SEAT NARROWING. Doctor's dead-lane class has two sub-cases
+# with one remedy (unregistered name, or registered-but-not-enrolled). Only the
+# second is "a real seat the heartbeat never wakes"; an unregistered name (a
+# deleted seat, a sentinel) stays alarming in the stall sweep, as DIVE-8965 left
+# it. The registry half of the roster (`_TASK_ROSTER_REG`) is used, not the org
+# chart: a chart-only name is not a seat that `5dive heartbeat on` can enrol.
+_task_doctor_dead_seat_sql() {
+  _task_doctor_lane_sets
+  [[ -n "$_TASK_DOCTOR_BAD_LANES" ]] || return 0
+  # Load the roster in THIS shell: _task_doctor_lane_sets reads it inside a
+  # command substitution, so its _TASK_ROSTER_REG never reaches us.
+  _task_roster
+  [[ "${_TASK_ROSTER_STATE:-}" == "ok" ]] || return 0
+  local reg="" n
+  while IFS= read -r n; do
+    [[ -n "$n" ]] || continue
+    reg+="${reg:+,}$(sqlq "$n")"
+  done <<<"${_TASK_ROSTER_REG:-}"
+  [[ -n "$reg" ]] || return 0
+  printf '(tasks.assignee IN (%s) AND tasks.assignee IN (%s))' "$_TASK_DOCTOR_BAD_LANES" "$reg"
+}
+
 # The classification ladder, as ONE SQL CASE over `tasks`, shared by this
 # report and by `task ls --json`'s dispatch_reason projection (DIVE-4558).
 #
