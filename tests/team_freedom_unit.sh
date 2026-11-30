@@ -82,12 +82,12 @@ t "T2 refusal names sudo" "1" "$(grep -c 'sudo 5dive team freedom yolo' "$TMP/er
 t "T2 nothing saved" "null" "$(st .set_level)"
 
 # T3 — YOLO: nothing asks. Every browser kind always, email gates off, autonomy
-# full (claude only), proactive Very high; the helper and sysadmin untouched.
+# full (claude and codex, DIVE-9634), proactive Very high; the helper and sysadmin untouched.
 out=$(F yolo); t "T3 set yolo ok" "yolo|YOLO" "$(jq -r '.data | "\(.level)|\(.label)"' <<<"$out")"
 t "T3 browser all four always" "always always always always" "$(jq -r '"\(.pay) \(.publish) \(.send) \(.delete)"' "$TMP/browser.json")"
 t "T3 email: new senders go through, mails anyone" "false false" "$(jq -r '"\(.approve_inbound) \(.approve_new)"' "$EMAIL")"
 t "T3 ann autonomy full" "AGENT_AUTONOMY=full" "$(grep AUTONOMY "$ENV_DIR/ann.env")"
-t "T3 bob (codex) has no autonomy written" "0" "$(grep -c AUTONOMY "$ENV_DIR/bob.env")"
+t "T3 bob (codex) autonomy full too (DIVE-9634)" "AGENT_AUTONOMY=full" "$(grep AUTONOMY "$ENV_DIR/bob.env")"
 t "T3 proactive more for the team" "more more" "$(cat "$TMP/pro.ann") $(cat "$TMP/pro.bob")"
 t "T3 helper and sysadmin untouched" "off off 0 0" "$(cat "$TMP/pro.5dive-helper") $(cat "$TMP/pro.sysadmin") $(grep -c AUTONOMY "$ENV_DIR/5dive-helper.env") $(grep -c AUTONOMY "$ENV_DIR/sysadmin.env")"
 t "T3 status yolo, nothing differs" "yolo|yolo|[]" "$(st '"\(.level)|\(.set_level)|\(.differs)"' | tr -d '"')"
@@ -105,6 +105,7 @@ F balanced >/dev/null
 t "T5 browser balanced" "ask ask allow ask" "$(jq -r '"\(.pay) \(.publish) \(.send) \(.delete)"' "$TMP/browser.json")"
 t "T5 email gates back on" "true true" "$(jq -r '"\(.approve_inbound) \(.approve_new)"' "$EMAIL")"
 t "T5 ann autonomy yolo (keeps hard gates)" "AGENT_AUTONOMY=yolo" "$(grep AUTONOMY "$ENV_DIR/ann.env")"
+t "T5 bob (codex) autonomy yolo" "AGENT_AUTONOMY=yolo" "$(grep AUTONOMY "$ENV_DIR/bob.env")"
 t "T5 proactive little" "little little" "$(cat "$TMP/pro.ann") $(cat "$TMP/pro.bob")"
 t "T5 status balanced" "balanced" "$(st .level | tr -d '"')"
 
@@ -116,6 +117,7 @@ t "T6 no write on a re-set" "0" "$(writes)"
 F ask >/dev/null
 t "T7 browser all ask" "ask ask ask ask" "$(jq -r '"\(.pay) \(.publish) \(.send) \(.delete)"' "$TMP/browser.json")"
 t "T7 ann autonomy standard" "0" "$(grep -c AUTONOMY "$ENV_DIR/ann.env")"
+t "T7 bob (codex) autonomy standard" "0" "$(grep -c AUTONOMY "$ENV_DIR/bob.env")"
 t "T7 proactive off" "off off" "$(cat "$TMP/pro.ann") $(cat "$TMP/pro.bob")"
 
 # T8 — a switch that refuses: exit non-zero, the level is still saved, and the
