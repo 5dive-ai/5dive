@@ -18,7 +18,8 @@
 # a path and a forged id can only ever match a file that is already listed.
 #
 # FORGET removes the fact's file and every index line that points at it
-# (MEMORY.md and index_*.md in that folder, by "(<file>)" link or `slug`). The
+# (MEMORY.md and index_*.md in that folder, by "(<file>)" link, or an entry
+# starting `slug` or [[slug]], slug being the file stem or its name:). The
 # agent loads its index at the start of every conversation and searches the
 # files live (`5dive memory search` reads the files each time; there is no
 # cache to go stale), so a deleted fact is gone from the next conversation.
@@ -39,7 +40,9 @@ _am_type() {
 }
 
 # _am_scan <projects-root> → JSON array of every fact, newest first:
-# {id, text, at (unix), type, rel (project/file — never leaves the box)}
+# {id, text, at (unix), type, rel (project/file) and name (the frontmatter
+# name:, which index lines may use instead of the file name); rel and name
+# never leave the box}
 _am_scan() {
   python3 - "$1" <<'PY'
 import hashlib, json, os, re, sys
@@ -74,11 +77,14 @@ for p in projects:
             st = os.stat(path)
         except OSError:
             continue
-        desc, typ, body = "", "", raw
+        desc, typ, slug, body = "", "", "", raw
         if raw.startswith("---"):
             end = raw.find("\n---", 3)
             if end != -1:
                 fm, body = raw[3:end], raw[end + 4:]
+                m = re.search(r"^name:\s*(.+)$", fm, re.M)
+                if m:
+                    slug = m.group(1).strip().strip("\"'").strip()
                 m = re.search(r"^description:\s*(.+)$", fm, re.M)
                 if m:
                     desc = clean(m.group(1))
@@ -97,19 +103,31 @@ for p in projects:
             desc = desc[:237].rstrip() + "…"
         rel = p + "/" + f
         out.append({"id": hashlib.sha1(rel.encode()).hexdigest()[:16], "text": desc,
-                    "at": int(st.st_mtime), "type": typ, "rel": rel})
+                    "at": int(st.st_mtime), "type": typ, "rel": rel, "name": slug})
 out.sort(key=lambda x: (-x["at"], x["id"]))
 json.dump(out, sys.stdout)
 PY
 }
 
-# _am_unindex <memory-dir> <file> — drop every index line that points at <file>.
+# _am_unindex <memory-dir> <file> [<name>] — drop every index line that points
+# at <file>: a "(<file>)" link anywhere in the line, or an entry that starts
+# with `<slug>` or [[<slug>]], where <slug> is the file stem or the fact's
+# frontmatter name: (the router's newest-atoms lines use the name, and on a
+# real seat about a third of facts have a name that is not the file stem).
+# The slug forms only match at the start of a list entry, so another fact's
+# line that merely mentions this one is kept.
 _am_unindex() {
-  python3 - "$1" "$2" <<'PY'
-import os, sys
-d, f = sys.argv[1], sys.argv[2]
-slug = f[:-3]
-needles = ["(" + f + ")", "`" + slug + "`", "[[" + slug + "]]"]
+  python3 - "$1" "$2" "${3:-}" <<'PY'
+import os, re, sys
+d, f, name = sys.argv[1], sys.argv[2], sys.argv[3]
+slugs = {f[:-3]}
+if name:
+    slugs.add(name)
+alt = "|".join(re.escape(s) for s in sorted(slugs))
+entry = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+(?:`(?:" + alt + r")`|\[\[(?:" + alt + r")\]\])")
+link = "(" + f + ")"
+def points_here(l):
+    return link in l or entry.match(l) is not None
 for idx in os.listdir(d):
     if not (idx == "MEMORY.md" or (idx.startswith("index_") and idx.endswith(".md"))):
         continue
@@ -118,7 +136,7 @@ for idx in os.listdir(d):
         continue
     with open(p, encoding="utf-8", errors="surrogateescape") as fh:
         lines = fh.readlines()
-    keep = [l for l in lines if not any(n in l for n in needles)]
+    keep = [l for l in lines if not points_here(l)]
     if len(keep) != len(lines):
         st = os.stat(p)
         tmp = p + ".5dive-forget"
@@ -183,14 +201,15 @@ HELP
   all=$(_am_scan "$root") || all='[]'
 
   if [[ -n "$forget" ]]; then
-    local rel text
+    local rel text slug
     rel=$(jq -r --arg i "$forget" 'map(select(.id == $i))[0].rel // empty' <<<"$all")
     [[ -n "$rel" ]] || fail "$E_NOT_FOUND" "${name} has no memory with that id (it may already be deleted)"
     text=$(jq -r --arg i "$forget" 'map(select(.id == $i))[0].text' <<<"$all")
+    slug=$(jq -r --arg i "$forget" 'map(select(.id == $i))[0].name // ""' <<<"$all")
     local dir="$root/${rel%/*}/memory" file="${rel##*/}"
     rm -f -- "$dir/$file" || fail "$E_GENERIC" "could not delete it"
     [[ ! -e "$dir/$file" ]] || fail "$E_GENERIC" "could not delete it"
-    _am_unindex "$dir" "$file" || true
+    _am_unindex "$dir" "$file" "$slug" || true
     _am_tell_agent "$name" "$text"
     ok "Deleted from ${name}'s memory: ${text}" \
       '{agent:$a, harness:"claude", forgot:$i, text:$t}' --arg a "$name" --arg i "$forget" --arg t "$text"

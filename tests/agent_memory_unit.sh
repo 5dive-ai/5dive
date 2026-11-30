@@ -67,6 +67,22 @@ t "forget: the other facts stay"   "2"      "$(mem ann --json | jq '.data.total'
 t "forget: the running agent is told" "1"   "$(grep -c '^ann --from=owner-app --message=Your owner deleted this from your memory in the app: «The client pays invoices on the 5th»' "$SENT")"
 t "forget again: not found"        "$E_NOT_FOUND" "$(rc_of ann --forget="$id")"
 
+# 2b. a fact whose name: is not its file name, indexed by the name the way the
+#     router's newest-atoms lines are (- `<name>` — <fact>): forget drops that
+#     line and a [[<name>]] entry too, and keeps a line that only mentions it
+printf -- '---\nname: owner-home-address\ndescription: Owner lives at 12 Elm St\nmetadata:\n  type: user\n---\nHome.\n' >"$M1/user_owner_home_address.md"
+printf -- '- `owner-home-address` — Owner lives at 12 Elm St\n- see `owner-home-address` for where to ship — keep me too\n' >>"$M1/MEMORY.md"
+printf -- '  * [[owner-home-address]] — Elm St again\n' >>"$M1/index_more.md"
+hid=$(mem ann --json | jq -r '.data.items[] | select(.text == "Owner lives at 12 Elm St") | .id')
+t "forget by name: ok"             "true"   "$(mem ann --forget="$hid" --json | jq '.ok')"
+t "forget by name: fact text gone from MEMORY.md" "0" "$(grep -c 'Owner lives at 12 Elm St' "$M1/MEMORY.md")"
+t "forget by name: [[name]] entry gone from overflow" "0" "$(grep -c 'Elm St again' "$M1/index_more.md")"
+t "forget by name: a line that only mentions it is kept" "1" "$(grep -c 'keep me too' "$M1/MEMORY.md")"
+t "forget by name: unrelated index lines kept" "1 1" \
+  "$(grep -c 'feedback_owner_likes_short.md' "$M1/MEMORY.md") $(grep -c 'keep me$' "$M1/index_more.md")"
+t "forget by name: the name never left the box" "none" \
+  "$(mem ann --json | grep -q 'owner-likes-short' && echo leaked || echo none)"
+
 # 3. refusals: a forged id, a path, an unknown agent
 t "forget: a made-up id matches nothing" "$E_NOT_FOUND" "$(rc_of ann --forget=0123456789abcdef)"
 t "forget: a path is refused"      "$E_VALIDATION" "$(rc_of ann --forget=../../etc/passwd)"
