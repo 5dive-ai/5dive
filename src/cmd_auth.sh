@@ -1892,6 +1892,9 @@ codex_apply_openai_key() {
     || fail "$E_VALIDATION" "invalid --auth-profile (lowercase letters/digits/_-, start letter, <=32 chars)"
   ensure_profile_dir "$profile" >/dev/null
   dir=$(profile_type_dir "$profile" codex)
+  # profile_type_dir's chowned install is best-effort (no claude user, it does
+  # nothing); the key still needs its directory before Codex or mktemp write.
+  [[ -d "$dir" ]] || mkdir -p -m 2750 "$dir" || fail "$E_GENERIC" "could not create ${dir}"
   f="${dir}/auth.json"
   step "Saving the OpenAI key as the Codex login of account '${profile}'"
   if [[ -n "$bin" && -x "$bin" ]]; then

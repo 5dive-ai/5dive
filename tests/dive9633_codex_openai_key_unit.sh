@@ -55,6 +55,9 @@ mkdir -p "$AUTH_PROFILES_DIR" "$ENV_DIR" "$AGENT_HOME_ROOT" "$FIVEDIVE_DEFAULT_C
 # --- The box, stubbed out ----------------------------------------------------
 require_root()  { :; }
 chown()         { :; }
+# Like a CI runner, the harness has no claude user: an install owned by claude
+# fails (profile_type_dir swallows it), so the code must make the dir itself.
+install()       { [[ " $* " == *" claude "* ]] && return 1; command install "$@"; }
 step()          { :; }
 warn()          { :; }
 _self_account_eligible() { return 1; }
@@ -216,7 +219,7 @@ eq_t "S4 moved back to a ChatGPT account, the seat gets the ChatGPT login (DIVE-
 
 # --- M1: without the DIVE-9633 rule, S2 is red --------------------------------------
 MUT=$(awk '/# DIVE-9633: an OpenAI API key on the account/ { skip=1 } skip && /^  fi$/ { skip=0; next } !skip { print }' <<<"$SEED")
-if [[ "$MUT" == "$SEED" ]] || grep -q 'DIVE-9633' <<<"$MUT"; then
+if [[ "$MUT" == "$SEED" || "$MUT" == *DIVE-9633* ]]; then
   bad_t "M1 the mutation did not apply"
 else
   cp "$TMP/mover.chatgpt" "$(seat_auth mover)"
