@@ -3153,6 +3153,8 @@ cmd_export() {
   if [[ -f "$cdir/avatar.png" ]]; then
     cp "$cdir/avatar.png" "$stage/avatar.png" 2>/dev/null && has_avatar=1
   fi
+  # DIVE-9724: the agent's demo page (~/.claude/demo) travels with it.
+  _pack_demo_export "$cdir" "$stage"
   # Skills as source refs (reuse the skills spec; import re-adds them).
   #
   # DIVE-2678: this used to emit the skills DIRECTORY NAMES and nothing else, which
@@ -3270,8 +3272,10 @@ cmd_export() {
     fi
     chmod 644 "$out"
     local n_hooks; n_hooks=$(jq -r '(.hooks // {}) | length' "$stage/manifest.json" 2>/dev/null || echo 0)
+    local has_demo=0; [[ -d "$stage/demo" ]] && has_demo=1
     rm -rf "$stage"; [[ -n "$mem_tmp" ]] && rm -rf "$mem_tmp"
     (( has_avatar )) && warn "dropped the avatar (binary): a single-file export carries no image — use --format=pack to keep avatar.png"
+    (( has_demo )) && warn "dropped the demo page (a video and pictures): a single-file export carries no media — use --format=pack to keep demo/"
     (( n_hooks > 0 )) && warn "dropped $n_hooks hook block(s): a single-file export never carries arbitrary shell (export --format=pack if you need them)"
     # DIVE-2749: hooks and avatar get a `dropped` declaration because they
     # VISIBLY cannot travel. Tool references inside the persona body get none,
@@ -4166,6 +4170,8 @@ cmd_import() {
     install -o "agent-${as}" -g "agent-${as}" -m 644 "$stage/avatar.png" "$cdir/avatar.png" 2>/dev/null \
       && avatar_note="$cdir/avatar.png"
   fi
+  # DIVE-9724: keep the pack's demo page with the agent, so its next export carries it.
+  _pack_demo_import "$stage" "$cdir" "agent-${as}"
 
   # Layer model/effort/hooks/plugins into settings.json (claude-only keys; others
   # ignore them). settings.json may not exist until first boot.
