@@ -289,6 +289,71 @@ chk "unknown trigger is hidden behind not found" 404 "$(jq -r '.[0].status' "$TM
 chk "bad signature does not reveal registered trigger" 404 "$(jq -r '.[1].status' "$TMP/http-enum.json")"
 chk "enumeration responses are indistinguishable" "$(jq -r '.[0].body' "$TMP/http-enum.json")" "$(jq -r '.[1].body' "$TMP/http-enum.json")"
 
+# DIVE-9689: an owner deletes a webhook. The row, its log, its secret and its
+# saved payloads go; a signed call to its link is then the same 404 as an
+# unknown name; the tasks it made stay; a second rm is a no-op.
+INBOX_TASKS="$(sq "SELECT COUNT(*) FROM event_deliveries d JOIN event_triggers g ON g.id=d.trigger_id WHERE g.name='inbox' AND d.task_id IS NOT NULL;")"
+mapfile -t INBOX_DIDS < <(sq "SELECT d.id FROM event_deliveries d JOIN event_triggers g ON g.id=d.trigger_id WHERE g.name='inbox';")
+INBOX_PAYLOADS=0; for i in "${INBOX_DIDS[@]}"; do [[ -e "$STATE_DIR/triggers/payloads/$i.json" ]] && INBOX_PAYLOADS=$((INBOX_PAYLOADS+1)); done
+chk "inbox has saved payloads before rm" 1 "$(( INBOX_PAYLOADS > 0 ))"
+chk "inbox made tasks before rm" 1 "$(( INBOX_TASKS > 0 ))"
+TASKS_BEFORE_RM="$(tasks_now)"
+set +e
+"$FIVE" trigger rm inbox --json > "$TMP/rm.json" 2>"$TMP/rm.err"
+chk "rm exits 0" 0 "$?"
+chk "rm reports the trigger removed" true "$(jq -r '.data.removed' "$TMP/rm.json")"
+chk "rm counts the deliveries it dropped" "${#INBOX_DIDS[@]}" "$(jq -r '.data.deliveries' "$TMP/rm.json")"
+chk "rm drops the trigger row" 0 "$(sq "SELECT COUNT(*) FROM event_triggers WHERE name='inbox';")"
+chk "rm drops the delivery log" 0 "$(sq "SELECT COUNT(*) FROM event_deliveries WHERE trigger_id NOT IN (SELECT id FROM event_triggers);")"
+chk "rm drops the delivery attempts" 0 "$(sq "SELECT COUNT(*) FROM event_delivery_attempts WHERE delivery_id NOT IN (SELECT id FROM event_deliveries);")"
+chk "rm deletes the signing secret" 0 "$([[ -e "$STATE_DIR/triggers/secrets/inbox.secret" ]] && echo 1 || echo 0)"
+LEFT=0; for i in "${INBOX_DIDS[@]}"; do [[ -e "$STATE_DIR/triggers/payloads/$i.json" ]] && LEFT=$((LEFT+1)); done
+chk "rm deletes the saved payloads" 0 "$LEFT"
+chk "rm keeps the tasks the trigger made" "$TASKS_BEFORE_RM" "$(tasks_now)"
+chk "rm leaves other triggers alone" 1 "$(sq "SELECT COUNT(*) FROM event_triggers WHERE name='issues';")"
+chk "rm leaves other triggers' payloads alone" 600 "$(stat -c %a "$STATE_DIR/triggers/payloads/1.json")"
+"$FIVE" trigger rm inbox --json > "$TMP/rm2.json" 2>"$TMP/rm2.err"
+chk "second rm exits 0" 0 "$?"
+chk "second rm is a no-op" false "$(jq -r '.data.removed' "$TMP/rm2.json")"
+"$FIVE" trigger delete inbox >/dev/null 2>&1
+chk "delete alias is accepted" 0 "$?"
+"$FIVE" trigger receive inbox --payload-file="$TMP/any.json" --signature="$(sign "$TMP/any.json")" \
+  --delivery-id=after-rm --json >/dev/null 2>&1
+chk "signed call after rm is not found" 4 "$?"
+set -e
+"$FIVE" trigger serve --listen="127.0.0.1:$PORT" --once >"$TMP/server-rm.out" 2>"$TMP/server-rm.err" &
+SRV_PID=$!
+python3 - "$PORT" "$TMP/any.json" "$(sign "$TMP/any.json")" <<'PY' > "$TMP/http-rm.json"
+import json, sys, time, urllib.error, urllib.request
+port, path, sig = sys.argv[1:]
+raw = open(path, "rb").read()
+out = {"status": 0, "body": "no response"}
+for _ in range(40):
+    req = urllib.request.Request("http://127.0.0.1:%s/hooks/inbox" % port, data=raw, method="POST",
+        headers={"Content-Type": "application/json", "X-5dive-Signature-256": sig, "X-5dive-Delivery": "after-rm-http"})
+    try:
+        with urllib.request.urlopen(req, timeout=3) as r:
+            out = {"status": r.status, "body": r.read().decode()}
+        break
+    except urllib.error.HTTPError as e:
+        out = {"status": e.code, "body": e.read().decode()}
+        break
+    except Exception:
+        time.sleep(.05)
+print(json.dumps(out))
+PY
+wait "$SRV_PID" 2>/dev/null || true; SRV_PID=""
+chk "signed HTTP call after rm is 404" 404 "$(jq -r '.status' "$TMP/http-rm.json")"
+chk "deleted link looks like an unknown one" "$(jq -r '.[0].body' "$TMP/http-enum.json")" "$(jq -r '.body' "$TMP/http-rm.json")"
+chk "no task made after rm" "$TASKS_BEFORE_RM" "$(tasks_now)"
+printf '%s\n' "$SECRET" | "$FIVE" trigger add webhook --name=inbox --event='*' \
+  --assignee=alpha --secret-from-stdin --json > "$TMP/inbox-readd.json" 2>/dev/null
+chk "the name can be reused after rm" true "$(jq -r '.ok' "$TMP/inbox-readd.json")"
+chk "a re-made trigger starts with no log" 0 "$(sq "SELECT COUNT(*) FROM event_deliveries d JOIN event_triggers g ON g.id=d.trigger_id WHERE g.name='inbox';")"
+HELP="$("$FIVE" trigger add webhook --help 2>&1)"
+chk "webhook help lists --assignee" 1 "$([[ "$HELP" == *"--assignee=<agent>|--role=<role>"* ]] && echo 1 || echo 0)"
+chk "help lists rm" 1 "$([[ "$HELP" == *"trigger rm <name>"* ]] && echo 1 || echo 0)"
+
 # DIVE-4783 released the `ui` verb to the 5dive-ai/5dive-ui plugin: core owns the board
 # document (`5dive board --json`, the same JSON `ui --data` used to delegate to), the plugin owns
 # the rendered views. The two HTML arms that lived here moved with the views to that repo's harness.

@@ -79,7 +79,10 @@ sudo 5dive trigger disable github-issues
 sudo 5dive trigger enable github-issues
 printf '%s\n' "$NEW_SECRET" | sudo 5dive trigger rotate github-issues --secret-from-stdin
 sudo 5dive trigger replay 42
+sudo 5dive trigger rm github-issues
 ```
+
+`trigger rm` (also `remove`, `delete`) deletes the trigger, its signing secret, its delivery log and its saved payloads. A later call to `/hooks/<name>` gets the same 404 as a name that never existed. Tasks the trigger already made stay. Removing a trigger that is not there is a no-op, so a retry is safe.
 
 Signing secrets and authenticated raw payloads are owner-only files below `/var/lib/5dive/triggers`; the group-readable task database stores references and bounded normalized metadata, not secret values. Invalid signatures are recorded without parsing or preserving the body. Replay uses the sender's original signature and the normal verification path, so it cannot bypass authentication; rotation may intentionally make an older delivery unreplayable.
 
