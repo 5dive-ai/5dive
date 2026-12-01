@@ -195,7 +195,7 @@ Agents:
                                                      # access.json/openclaw.allowFrom/hermes env so the bot
                                                      # forwards DMs from these users without a pair-code gate.
   5dive agent config <name> set telegram.profile=lite|default [telegram.account-url=<https://…|tg://…>]
-                                                     # claude only. lite = a partner client's bot: six commands,
+                                                     # claude and codex. lite = a partner client's bot: its own commands,
                                                      # no org machinery; account-url is its /account button.
                                                      # Written into the channel .env; default / an empty url
                                                      # removes the line. profile alone works before a bot is
@@ -369,6 +369,7 @@ Accounts (a named auth profile — group sign-ins so multiple agents share one l
   5dive account set <name> --type=<type> --provider=<id> --api-key=-
                                                        # BYO provider key on an account, no agent needed;
                                                        # key on stdin, --replace to overwrite existing creds
+  5dive account set <name> --type=codex --api-key=-    # an OpenAI API key: Codex agents on it run on the key
   5dive account set-model <name> --model=<slug>        # move an alias-mapping account (e.g. the seeded
                                                        # OpenRouter one) to another model, keeping its key;
                                                        # re-pins its agents, restarts them when idle

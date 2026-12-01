@@ -56,10 +56,16 @@ declare -gA TOOL_ENV=(
   [lexoffice]="LEXOFFICE_API_KEY"
   [sevdesk]="SEVDESK_API_TOKEN"
   [holded]="HOLDED_API_KEY"
+  # Phone calls (DIVE-9570): the owner's own voice-platform account. The agent
+  # calls the platform's API with this key to set up its phone assistant, and
+  # calls and numbers bill on that account, never through 5dive. ElevenLabs
+  # (above) doubles as one. Each is the variable the platform's docs name.
+  [vapi]="VAPI_API_KEY"
+  [retell]="RETELL_API_KEY"
 )
 TOOL_IDS=(github vercel stripe cloudflare meta elevenlabs fal higgsfield aws
   bitrix24 amocrm hubspot pipedrive notion asana calendly lexoffice sevdesk
-  holded)
+  holded vapi retell)
 
 # Any other app (DIVE-5627): the CALLER names its variables, so a partner keeps
 # its own app list in its own code and this catalog stays the shared one.
@@ -102,6 +108,9 @@ _tool_usage() {
     hubspot HUBSPOT_TOKEN · pipedrive PIPEDRIVE_TOKEN
     notion NOTION_TOKEN · asana ASANA_TOKEN · calendly CALENDLY_TOKEN
     lexoffice LEXOFFICE_API_KEY · sevdesk SEVDESK_API_TOKEN · holded HOLDED_API_KEY
+
+  Phone calls (your own account; calls bill there):
+    vapi VAPI_API_KEY · retell RETELL_API_KEY · elevenlabs ELEVENLABS_API_KEY
 
   Any other app: name its variables (credential names, or *_LOGIN/_USER/_DOMAIN)
     5dive tool set <id> --env="APP_LOGIN APP_TOKEN"

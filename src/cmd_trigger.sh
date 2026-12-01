@@ -17,7 +17,8 @@ _trigger_usage() {
     --secret-from-stdin [--task-title=<title>] [--max-pending=50]
 
   sudo 5dive trigger add webhook --name=<slug> --event=<event.type>|'*' \
-    --assignee=<agent>|--role=<role> --secret-from-stdin [--where='actor == "service"']
+    --assignee=<agent>|--role=<role> --secret-from-stdin [--where='actor == "service"'] \
+    [--auth=bearer]
 
   5dive trigger ls
   5dive trigger show <name>
@@ -26,7 +27,8 @@ _trigger_usage() {
   sudo 5dive trigger enable|disable <name>
   sudo 5dive trigger rm <name>          (also: remove, delete)
   sudo 5dive trigger receive <name> --payload-file=<path> \
-    --signature=sha256=<hex> --event=<type> [--delivery-id=<id>]
+    --signature=sha256=<hex> --event=<type> [--delivery-id=<id>] \
+    [--bearer-from-stdin]
   sudo 5dive trigger replay <delivery-id>
   sudo 5dive trigger test <name> --payload=<file>
   sudo 5dive trigger serve [--listen=127.0.0.1:8740] [--once]
@@ -35,6 +37,11 @@ Receiver routes are POST /hooks/<name>. GitHub uses X-Hub-Signature-256,
 X-GitHub-Delivery and X-GitHub-Event. Generic webhooks use
 X-5dive-Signature-256, X-5dive-Delivery (or Idempotency-Key) and
 X-5dive-Event. Signatures are sha256=<hex> over the exact request bytes.
+
+A webhook trigger made with --auth=bearer ALSO takes the secret itself as
+"Authorization: Bearer <secret>", for senders that can set a header but cannot
+sign a body (phone platforms: Vapi, ElevenLabs, Retell tools). The signed form
+still works on it; a trigger without --auth=bearer never takes a bearer token.
 
 A webhook trigger made with --event='*' takes any event; the event header is
 then optional and defaults to "webhook". A webhook body may be JSON or plain
@@ -86,6 +93,34 @@ _trigger_write_secret() {
   mv -f "$tmp" "$path" || fail "$E_GENERIC" "could not install trigger secret"
 }
 
+# DIVE-9570: a bearer-mode trigger's secret travels as an HTTP header value, so
+# it must be one header-safe token: printable ASCII, no space, at most 256.
+_trigger_bearer_secret_ok() {
+  local LC_ALL=C
+  [[ "$1" =~ ^[!-~]{16,256}$ ]] \
+    || fail "$E_VALIDATION" "a bearer secret must be 16-256 printable characters with no spaces (it is sent as a header)"
+}
+
+# The auth mode lives in a root-only file beside the secret, never in the
+# group-writable task database: a seat that can write tasks.db must not be able
+# to switch a signed trigger into one that takes a bare header.
+_trigger_auth_path() { printf '%s/%s.auth' "$TRIGGER_SECRET_DIR" "$1"; }
+_trigger_write_auth() {
+  local name="$1" auth="$2" path
+  path=$(_trigger_auth_path "$name")
+  if [[ "$auth" == "bearer" ]]; then
+    umask 077
+    printf 'bearer\n' > "${path}.tmp.$$" && chmod 600 "${path}.tmp.$$" 2>/dev/null; mv -f "${path}.tmp.$$" "$path" \
+      || fail "$E_GENERIC" "could not record the trigger's auth mode"
+  else
+    rm -f "$path"
+  fi
+}
+_trigger_auth_of() {
+  local path; path=$(_trigger_auth_path "$1")
+  [[ -f "$path" && "$(head -c 16 "$path" 2>/dev/null)" == bearer* ]] && echo bearer || echo hmac
+}
+
 _trigger_filter_json() {
   python3 - "$@" <<'PY'
 import json, re, sys
@@ -130,6 +165,7 @@ cmd_trigger_add() {
   _trigger_init
   local source="${1:-}" name="" event="" repo="" assignee="" role="" title=""
   local secret_from_stdin=0 max_pending=50 on_overflow="park" max_bytes="$FIVE_TRIGGER_DEFAULT_MAX_BYTES"
+  local auth="hmac"
   local -a wheres=()
   [[ "$source" == "github" || "$source" == "webhook" ]] \
     || fail "$E_USAGE" "usage: 5dive trigger add github|webhook [flags]"
@@ -147,6 +183,7 @@ cmd_trigger_add() {
       --on-overflow=*) on_overflow="${1#*=}" ;;
       --max-bytes=*) max_bytes="${1#*=}" ;;
       --secret-from-stdin) secret_from_stdin=1 ;;
+      --auth=*) auth="${1#*=}" ;;
       -h|--help) _trigger_usage; return 0 ;;
       *) fail "$E_USAGE" "unknown flag: $1" ;;
     esac
@@ -166,6 +203,9 @@ cmd_trigger_add() {
   [[ "$source" != "github" || -n "$repo" ]] \
     || fail "$E_VALIDATION" "GitHub triggers require --repo=owner/repo"
   (( secret_from_stdin )) || fail "$E_USAGE" "pass the signing secret on stdin with --secret-from-stdin"
+  [[ "$auth" == "hmac" || "$auth" == "bearer" ]] || fail "$E_VALIDATION" "--auth must be bearer (or hmac, the default)"
+  [[ "$auth" == "hmac" || "$source" == "webhook" ]] \
+    || fail "$E_VALIDATION" "--auth=bearer is for webhook triggers only; GitHub always signs"
   [[ -z "$assignee" || -z "$role" ]] || fail "$E_VALIDATION" "choose one target: --assignee or --role"
   [[ -n "$assignee" || -n "$role" ]] || fail "$E_VALIDATION" "a trigger needs --assignee=<agent> or --role=<role>"
   [[ "$max_pending" =~ ^[1-9][0-9]*$ ]] || fail "$E_VALIDATION" "--max-pending must be a positive integer"
@@ -197,7 +237,9 @@ cmd_trigger_add() {
   local secret=""
   IFS= read -r secret || true
   local secret_ref="${TRIGGER_SECRET_DIR}/${name}.secret"
+  [[ "$auth" != "bearer" ]] || _trigger_bearer_secret_ok "$secret"
   _trigger_write_secret "$secret_ref" "$secret"
+  _trigger_write_auth "$name" "$auth"
   if ! db "INSERT INTO event_triggers
       (name,source,event_pattern,source_scope,filter_json,target,task_title,max_pending,on_overflow,max_payload_bytes,secret_ref)
       VALUES ($(sqlq "$name"),$(sqlq "$source"),$(sqlq "$event"),$(sqlq_or_null "$repo"),
@@ -205,9 +247,9 @@ cmd_trigger_add() {
               $(sqlq "$on_overflow"),$max_bytes,$(sqlq "$secret_ref"));"; then
     fail "$E_GENERIC" "could not create trigger '$name'"
   fi
-  ok "created signed $source trigger '$name' -> $target (POST /hooks/$name)" \
-    '{name:$n,source:$s,event:$e,repo:(if $r == "" then null else $r end),target:$t,endpoint:("/hooks/"+$n),enabled:true,max_pending:$m,max_payload_bytes:$b}' \
-    --arg n "$name" --arg s "$source" --arg e "$event" --arg r "$repo" --arg t "$target" \
+  ok "created signed $source trigger '$name' -> $target (POST /hooks/$name)$([[ "$auth" == bearer ]] && echo '; also takes Authorization: Bearer <secret>')" \
+    '{name:$n,source:$s,event:$e,repo:(if $r == "" then null else $r end),target:$t,endpoint:("/hooks/"+$n),enabled:true,auth:$a,max_pending:$m,max_payload_bytes:$b}' \
+    --arg n "$name" --arg s "$source" --arg e "$event" --arg r "$repo" --arg t "$target" --arg a "$auth" \
     --argjson m "$max_pending" --argjson b "$max_bytes"
 }
 
@@ -299,6 +341,7 @@ cmd_trigger_rotate() {
   # metadata for downgrade/debug visibility.
   path="${TRIGGER_SECRET_DIR}/${name}.secret"
   IFS= read -r secret || true
+  [[ "$(_trigger_auth_of "$name")" != "bearer" ]] || _trigger_bearer_secret_ok "$secret"
   _trigger_write_secret "$path" "$secret"
   db "UPDATE event_triggers SET updated_at=datetime('now') WHERE name=$(sqlq "$name");"
   ok "rotated signing secret for '$name'" '{name:$n,rotated:true}' --arg n "$name"
@@ -332,7 +375,8 @@ cmd_trigger_rm() {
   _trigger_valid_name "$name" || fail "$E_USAGE" "usage: 5dive trigger rm <name>"
   shift || true
   (( $# == 0 )) || fail "$E_USAGE" "unknown flag: $1"
-  local secret_path="${TRIGGER_SECRET_DIR}/${name}.secret"
+  local secret_path="${TRIGGER_SECRET_DIR}/${name}.secret" auth_path
+  auth_path=$(_trigger_auth_path "$name")
   mkdir -p "$TRIGGER_STATE_DIR"
   chmod 700 "$TRIGGER_STATE_DIR" 2>/dev/null || true
   local lock_fd
@@ -341,7 +385,7 @@ cmd_trigger_rm() {
   local trigger_id
   trigger_id=$(db "SELECT id FROM event_triggers WHERE name=$(sqlq "$name");")
   if [[ -z "$trigger_id" ]]; then
-    rm -f -- "$secret_path"
+    rm -f -- "$secret_path" "$auth_path"
     flock -u "$lock_fd"
     ok "no trigger '$name'; nothing to remove" '{name:$n,removed:false,deliveries:0}' --arg n "$name"
     return 0
@@ -358,7 +402,9 @@ cmd_trigger_rm() {
     flock -u "$lock_fd"
     fail "$E_GENERIC" "could not remove trigger '$name'"
   fi
-  rm -f -- "$secret_path"
+  # DIVE-9689: the auth-mode file goes with the secret, or a later `add` of the
+  # same name would inherit bearer mode it never asked for.
+  rm -f -- "$secret_path" "$auth_path"
   local id
   for id in "${delivery_ids[@]}"; do
     [[ "$id" =~ ^[1-9][0-9]*$ ]] && rm -f -- "${TRIGGER_PAYLOAD_DIR}/${id}.json"
@@ -372,10 +418,12 @@ cmd_trigger_rm() {
 # bounded normalized projection; external prose never becomes executable text.
 _trigger_inspect_payload() {
   local source="$1" secret_ref="$2" signature="$3" payload="$4" event_header="$5"
-  local expected_event="$6" expected_repo="$7" filter_json="$8"
-  python3 - "$source" "$secret_ref" "$signature" "$payload" "$event_header" "$expected_event" "$expected_repo" "$filter_json" <<'PY'
+  local expected_event="$6" expected_repo="$7" filter_json="$8" auth_mode="${9:-hmac}"
+  # The bearer token reaches python through its environment, never argv.
+  python3 - "$source" "$secret_ref" "$signature" "$payload" "$event_header" "$expected_event" "$expected_repo" "$filter_json" "$auth_mode" <<'PY'
 import hashlib, hmac, json, os, re, sys
-source, secret_path, supplied, payload_path, event_header, expected_event, expected_repo, filter_raw = sys.argv[1:]
+source, secret_path, supplied, payload_path, event_header, expected_event, expected_repo, filter_raw, auth_mode = sys.argv[1:]
+bearer = os.environ.pop("FIVE_TRIGGER_BEARER", "")
 raw = open(payload_path, "rb").read()
 sha = hashlib.sha256(raw).hexdigest()
 try:
@@ -384,7 +432,14 @@ except OSError as exc:
     print(json.dumps({"signature_status":"unverified","payload_sha256":sha,"parse_error":"secret unreadable: %s" % exc}))
     raise SystemExit(0)
 expected_sig = "sha256=" + hmac.new(secret, raw, hashlib.sha256).hexdigest()
-valid = isinstance(supplied, str) and hmac.compare_digest(supplied, expected_sig)
+auth_used = "hmac"
+if bearer:
+    # DIVE-9570: only a trigger made with --auth=bearer takes a bare token, and
+    # then only the exact secret, compared in constant time.
+    auth_used = "bearer"
+    valid = source == "webhook" and auth_mode == "bearer" and hmac.compare_digest(bearer.encode(), secret)
+else:
+    valid = isinstance(supplied, str) and hmac.compare_digest(supplied, expected_sig)
 if not valid:
     # Do not parse, normalize, or quote one byte of an unauthenticated payload.
     print(json.dumps({"signature_status":"invalid","payload_sha256":sha}, separators=(",", ":")))
@@ -408,6 +463,57 @@ def clean_text(value):
     if len(value) > TEXT_CAP:
         value = value[:TEXT_CAP].rstrip() + " [truncated]"
     return value
+# DIVE-9570: phone platforms wrap what was said. Their text is found at known
+# places first; anything else falls through to the generic keys below.
+def first_text(obj):
+    if isinstance(obj, str):
+        try:
+            obj = json.loads(obj)
+        except Exception:
+            return obj
+    if isinstance(obj, dict):
+        for key in TEXT_KEYS + ("summary", "request", "task"):
+            value = obj.get(key)
+            if isinstance(value, str) and value.strip():
+                return value
+        return compact(obj) if obj else ""
+    return ""
+def dig(obj, *path):
+    for key in path:
+        if isinstance(key, int):
+            obj = obj[key] if isinstance(obj, list) and len(obj) > key else None
+        else:
+            obj = obj.get(key) if isinstance(obj, dict) else None
+    return obj
+def platform_text(doc):
+    caller = ""
+    msg = doc.get("message")
+    if isinstance(msg, dict) and isinstance(msg.get("type"), str):
+        # Vapi server message: a tool call's arguments, or the end-of-call report.
+        caller = dig(msg, "call", "customer", "number") or dig(msg, "customer", "number") or ""
+        if msg["type"] in ("tool-calls", "function-call"):
+            args = dig(msg, "toolCallList", 0, "function", "arguments") \
+                or dig(msg, "toolCalls", 0, "function", "arguments") \
+                or dig(msg, "functionCall", "parameters")
+            text = first_text(args) if args is not None else ""
+        else:
+            text = dig(msg, "analysis", "summary") or msg.get("summary") or ""
+    elif doc.get("type") == "post_call_transcription" and isinstance(doc.get("data"), dict):
+        # ElevenLabs post-call webhook.
+        text = dig(doc, "data", "analysis", "transcript_summary") or ""
+        caller = dig(doc, "data", "metadata", "phone_call", "external_number") or ""
+    elif isinstance(doc.get("call") or doc.get("chat"), dict) and ("args" in doc or "event" in doc):
+        # Retell: a custom function call, or a call event. A test from Retell's
+        # chat (its dashboard or API) wraps the same call in "chat".
+        caller = dig(doc, "call", "from_number") or ""
+        text = first_text(doc["args"]) if "args" in doc else (dig(doc, "call", "call_analysis", "call_summary") or "")
+    else:
+        return ""
+    if not isinstance(text, str) or not text.strip():
+        return ""
+    if isinstance(caller, str) and caller.strip():
+        text = text.rstrip() + "\nCaller: " + caller.strip()[:64]
+    return text
 event_text = ""
 try:
     doc = json.loads(raw)
@@ -416,6 +522,8 @@ try:
             raise ValueError("top-level JSON must be an object")
         event_text = doc if isinstance(doc, str) else compact(doc)
         doc = {}
+    elif source != "github" and platform_text(doc):
+        event_text = platform_text(doc)
     elif source != "github":
         for key in TEXT_KEYS:
             value = doc.get(key)
@@ -482,6 +590,11 @@ if source != "github":
     normalized["text_preview"] = text_title or None
     normalized["text_chars"] = len(event_text)
     result_extra = {"text": event_text, "text_title": text_title}
+if auth_used == "bearer":
+    # Recorded instead of the token, so a replay re-verifies through the
+    # signed path and the token itself is never written anywhere.
+    result_extra["hmac_signature"] = expected_sig
+result_extra["auth"] = auth_used
 print(json.dumps(dict({
     "signature_status":"valid", "payload_sha256":sha, "event_type":actual_event,
     "event_match": actual_event == expected_event or (source == "webhook" and expected_event == "*"),
@@ -522,7 +635,7 @@ cmd_trigger_receive() {
   _trigger_init
   command -v python3 >/dev/null 2>&1 || fail "$E_NOT_INSTALLED" "trigger receive needs python3"
   command -v flock >/dev/null 2>&1 || fail "$E_NOT_INSTALLED" "trigger receive needs flock"
-  local name="${1:-}" payload="" signature="" delivery="" event_header="" replay_id=""
+  local name="${1:-}" payload="" signature="" delivery="" event_header="" replay_id="" bearer_stdin=0 bearer=""
   shift || true
   while (( $# )); do
     case "$1" in
@@ -531,6 +644,7 @@ cmd_trigger_receive() {
       --delivery-id=*) delivery="${1#*=}" ;;
       --event=*) event_header="${1#*=}" ;;
       --replay-id=*) replay_id="${1#*=}" ;;
+      --bearer-from-stdin) bearer_stdin=1 ;;
       *) fail "$E_USAGE" "unknown flag: $1" ;;
     esac
     shift
@@ -539,6 +653,12 @@ cmd_trigger_receive() {
   [[ -f "$payload" && -r "$payload" ]] || fail "$E_VALIDATION" "--payload-file must name a readable regular file"
   (( ${#signature} <= 80 && ${#delivery} <= 256 && ${#event_header} <= 128 )) \
     || fail "$E_VALIDATION" "delivery headers exceed their bounds"
+  # DIVE-9570: the Authorization header's token, on stdin (argv is audited).
+  # An over-long one is simply wrong: it fails as a bad credential below.
+  if (( bearer_stdin )); then
+    IFS= read -r -n 1024 bearer || true
+    [[ -n "$bearer" ]] || bearer="-"
+  fi
 
   local row
   row=$(dbfmt -json "SELECT * FROM event_triggers WHERE name=$(sqlq "$name");")
@@ -576,9 +696,15 @@ cmd_trigger_receive() {
   [[ -n "$event_header" ]] || fail "$E_VALIDATION" "missing event header"
 
   local inspected
-  inspected=$(_trigger_inspect_payload "$source" "$secret_ref" "$signature" "$payload" "$event_header" \
-    "$expected_event" "$expected_repo" "$filter_json") \
+  inspected=$(FIVE_TRIGGER_BEARER="$bearer" _trigger_inspect_payload "$source" "$secret_ref" "$signature" "$payload" "$event_header" \
+    "$expected_event" "$expected_repo" "$filter_json" "$(_trigger_auth_of "$name")") \
     || fail "$E_GENERIC" "could not authenticate trigger payload"
+  bearer=""
+  # A delivery that came in on a bearer token keeps the HMAC of its bytes, never
+  # the token; a rejected token keeps nothing of it.
+  if [[ "$(jq -r '.auth // "hmac"' <<<"$inspected")" == "bearer" ]]; then
+    signature=$(jq -r '.hmac_signature // ""' <<<"$inspected")
+  fi
   local sig sha parse_error actual_event normalized summary repo actor label branch
   sig=$(jq -r '.signature_status' <<<"$inspected"); sha=$(jq -r '.payload_sha256' <<<"$inspected")
   parse_error=$(jq -r '.parse_error // ""' <<<"$inspected"); actual_event=$(jq -r '.event_type // ""' <<<"$inspected")
@@ -886,13 +1012,18 @@ class Handler(BaseHTTPRequestHandler):
         signature = self.headers.get("X-Hub-Signature-256") or self.headers.get("X-5dive-Signature-256") or ""
         delivery = self.headers.get("X-GitHub-Delivery") or self.headers.get("X-5dive-Delivery") or self.headers.get("Idempotency-Key") or ""
         event = self.headers.get("X-GitHub-Event") or self.headers.get("X-5dive-Event") or ""
+        authz = self.headers.get("Authorization") or ""
+        # DIVE-9570: a token only when no signature came (shelld's rule too).
+        bearer = authz[7:].strip() if authz[:7].lower() == "bearer " and not signature else ""
         fd, payload = tempfile.mkstemp(prefix="5dive-hook-", suffix=".json")
         try:
             os.fchmod(fd, 0o600)
             with os.fdopen(fd, "wb") as out: out.write(raw)
             proc = subprocess.run([BUNDLE, "trigger", "receive", parts[2],
                 "--payload-file="+payload, "--signature="+signature,
-                "--delivery-id="+delivery, "--event="+event, "--json"],
+                "--delivery-id="+delivery, "--event="+event, "--json"]
+                + (["--bearer-from-stdin"] if bearer else []),
+                input=(bearer + "\n").encode() if bearer else None,
                 capture_output=True, timeout=30)
         except subprocess.TimeoutExpired:
             return self.send_json(504, b'{"ok":false,"error":"receiver timeout"}')

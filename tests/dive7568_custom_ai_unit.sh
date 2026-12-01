@@ -161,6 +161,14 @@ grep -q '^base_url = "http://192.168.1.20:11434/v1"$' "$cfg" && grep -q '^wire_a
   || bad_t "RENDER codex: $(cat "$cfg")"
 HOME="$H" FIVEDIVE_CUSTOM_HARNESS=codex FIVEDIVE_CUSTOM_API_KEY="" custom_ai_apply codex
 ! grep -q '^env_key' "$cfg" && ok_t "RENDER codex: a keyless server gets no env_key" || bad_t "RENDER codex: env_key with no key"
+# DIVE-9633: the account moves to another model (`account add --replace`): the
+# seat's next start puts it on the new one, the old one is gone everywhere.
+HOME="$H" FIVEDIVE_CUSTOM_HARNESS=codex FIVEDIVE_CUSTOM_MODEL=llama3.3:70b FIVEDIVE_CUSTOM_BASE_URL=http://192.0.2.10:8000 custom_ai_apply codex
+{ [[ "$(head -2 "$cfg" | paste -sd'|')" == 'model_provider = "fivedive-custom"|model = "llama3.3:70b"' ]] \
+  && ! grep -q 'qwen3:32b' "$cfg" && [[ "$(grep -c '^model = ' "$cfg")" == 1 ]] \
+  && grep -q '^base_url = "http://192.0.2.10:8000/v1"$' "$cfg" && [[ "$(grep -c '^\[model_providers.fivedive-custom\]$' "$cfg")" == 1 ]]; } \
+  && ok_t "RENDER codex: a model change on the account reaches the seat at its next start (old model and address gone)" \
+  || bad_t "RENDER codex: model change: $(cat "$cfg")"
 
 # hermes
 H="$TMP/hermes"; mkdir -p "$H/.hermes"

@@ -31,13 +31,14 @@ cmd_config() {
   #                                Accepts <chat> or <chat>:<topic> for a forum topic)
   #     telegram.allowed-users    (csv of numeric ids allowed to DM the bot;
   #                                seeds access.json/openclaw.allowFrom/hermes env)
-  #     telegram.profile          (claude only — lite|default. lite = the partner-
-  #                                client bot: six commands, no org machinery.
+  #     telegram.profile          (claude and codex — lite|default. lite = the partner-
+  #                                client bot: its own commands, no org machinery.
+  #                                Codex since DIVE-9659 (telegram-codex 0.5.61).
   #                                Written as TELEGRAM_PROFILE into the channel's
   #                                .env; default removes the line. DIVE-5133.
   #                                On a seat with no bot yet it is staged there
   #                                and applies when one is connected. DIVE-5227)
-  #     telegram.account-url      (claude only — https:// or tg:// URL behind the
+  #     telegram.account-url      (claude and codex — https:// or tg:// URL behind the
   #                                lite bot's /account button; empty removes it)
   #     discord.token             (bot/app token for this agent's discord plugin)
   #     autonomy                  (claude and codex — standard|yolo|full; full = YOLO team
@@ -220,11 +221,12 @@ cmd_config() {
         applied_keys+=("telegram.allowed-users")
         ;;
       telegram.profile|telegram.account-url)
-        # DIVE-5133: only the claude telegram plugin has a lite profile; the
-        # codex/grok/pi/opencode bridges would take the line and ignore it, so
-        # refuse rather than accept-and-drop (the DIVE-4413 rule).
-        [[ "$type" == "claude" ]] \
-          || fail "$E_VALIDATION" "$k is claude-only (agent '$name' is type $type) — no other type's telegram bridge has a lite profile"
+        # DIVE-5133: only the claude telegram plugin had a lite profile; the
+        # grok/pi/opencode bridges would take the line and ignore it, so refuse
+        # rather than accept-and-drop (the DIVE-4413 rule). DIVE-9659: the codex
+        # bridge has one too (telegram-codex 0.5.61).
+        telegram_profile_type "$type" \
+          || fail "$E_VALIDATION" "$k is for claude and codex agents only (agent '$name' is type $type) — no other type's telegram bridge has a lite profile"
         if [[ "$k" == "telegram.profile" ]]; then
           case "$v" in lite|default) ;; *)
             fail "$E_VALIDATION" "invalid telegram.profile '$v' (allowed: lite, default)" ;;
@@ -707,11 +709,11 @@ cmd_config() {
     [[ "$new_tg_profile" == "lite" ]] && _tg_prof_val="lite"
     if (( tg_profile_set )); then
       step "Writing TELEGRAM_PROFILE=${_tg_prof_val:-<unset>} for agent '$name'"
-      set_claude_telegram_env_key "$name" TELEGRAM_PROFILE "$_tg_prof_val"
+      set_claude_telegram_env_key "$name" TELEGRAM_PROFILE "$_tg_prof_val" "$type"
     fi
     if (( tg_account_url_set )); then
       step "Writing TELEGRAM_ACCOUNT_URL=${new_tg_account_url:-<unset>} for agent '$name'"
-      set_claude_telegram_env_key "$name" TELEGRAM_ACCOUNT_URL "$new_tg_account_url"
+      set_claude_telegram_env_key "$name" TELEGRAM_ACCOUNT_URL "$new_tg_account_url" "$type"
     fi
   fi
   if [[ -n "$new_discord_token" ]] \

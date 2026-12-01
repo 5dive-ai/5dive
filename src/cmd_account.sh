@@ -374,6 +374,14 @@ account_signin_detail_v() {
       local mtime
       mtime=$(date -u -r "$auth_path" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || mtime=""
       [[ -n "$mtime" ]] && { _acct_json_str "$mtime"; signed_at=$ACCT_JSON_STR; }
+      # DIVE-9633: a Codex login that is an OpenAI API key (auth_mode "apikey",
+      # `account set --type=codex`) says so; a ChatGPT login stays provider-less.
+      # A read builtin, no spawn (`account list` is on a budget, DIVE-6985).
+      if [[ "$type" == codex && -r "$auth_path" ]]; then
+        local _cx=""
+        IFS= read -r -d '' _cx <"$auth_path" || true
+        [[ "$_cx" =~ \"auth_mode\"[[:space:]]*:[[:space:]]*\"apikey\" ]] && provider='"openai"'
+      fi
       ;;
   esac
   # hermes and openclaw carry values jq read out of the vendor's own files, so jq
@@ -837,7 +845,12 @@ usage_read_ratelimits() {
   # does not re-read it per seat.
   [[ -n "$type" ]] || type=$(usage_agent_type "$agent")
   if [[ "$type" == "codex" ]] && declare -f codex_quota_read >/dev/null 2>&1; then
-    codex_quota_ratelimits "$(codex_quota_read "$(usage_agent_home "$agent")")"
+    # DIVE-9650: the seat's measured early reset counts here too.
+    if declare -f codex_quota_read_seat >/dev/null 2>&1; then
+      codex_quota_ratelimits "$(codex_quota_read_seat "$agent" "$(usage_agent_home "$agent")")"
+    else
+      codex_quota_ratelimits "$(codex_quota_read "$(usage_agent_home "$agent")")"
+    fi
     return 0
   fi
   cache="$(usage_agent_home "$agent")/.claude/statusline-last.json"
@@ -2018,9 +2031,13 @@ cmd_account_login() {
 _account_set_usage() {
   cat <<'ACCTSET'
 usage: 5dive account set <name> --type=<type> --provider=<id> --api-key=- [--model=<slug>] [--base-url=<url>] [--replace]
+       5dive account set <name> --type=codex --api-key=- [--replace]
 
   Configure a BYO provider credential on a reusable account profile, without
   creating an agent. `account login` remains the interactive OAuth flow.
+
+  --type=codex with no --provider (or --provider=openai) stores an OpenAI API
+  key: every Codex agent on the account runs on it, instead of a ChatGPT login.
 
   --api-key=-   READ THE KEY FROM STDIN. This is the documented form:
                   printf '%s' "$KEY" | sudo 5dive account set <name> ...
@@ -2089,9 +2106,12 @@ cmd_account_set() {
   # Audited BEFORE the write, so an overwrite that dies half way still leaves the
   # record that it was attempted — the row exists to explain a profile that
   # changed, and a row written only on success cannot explain a partial one.
+  # DIVE-9633: a codex key with no --provider is an OpenAI key.
+  local audit_provider="${provider:-none}"
+  [[ "$type" == codex && "$audit_provider" == none ]] && audit_provider=openai
   if (( had )); then
     audit_log "account set" "replace" 0 -- \
-      "profile=$name" "type=$type" "provider=${provider:-none}"
+      "profile=$name" "type=$type" "provider=$audit_provider"
   fi
 
   local -a args=("$type" "--auth-profile=$name" "--api-key=$api_key")

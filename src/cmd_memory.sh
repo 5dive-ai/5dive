@@ -113,7 +113,8 @@ _memory_usage() {
       existing memory in the same store — silence it with --no-dedup.
 
   5dive memory consolidate [--max-sessions=N] [--idle-min=M] [--max-chars=C]
-                           [--distiller=<cmd>] [--dry-run] [--force]
+                           [--distiller=<cmd>] [--harness=claude|codex]
+                           [--dry-run] [--force]
       ASYNC transcript -> memory atoms (DIVE-726 phase 1). Distils your own
       FINISHED session transcripts into durable atoms (facts, preferences,
       constraints, events) written into your own store through the same
@@ -128,7 +129,14 @@ _memory_usage() {
                         --strict-mcp-config`, i.e. no MCP servers, plus
                         --no-session-persistence when the CLI knows it, so
                         the run leaves no transcript;
-                        env FIVEDIVE_MEMORY_DISTILLER also sets it)
+                        env FIVEDIVE_MEMORY_DISTILLER also sets it).
+                        On a Codex seat the default is `codex exec`
+                        (read-only sandbox, no MCP servers, --ephemeral when
+                        the CLI knows it)
+        --harness       which agent CLI this seat runs (default: the seat's
+                        type in the registry). codex also reads the Codex
+                        session logs (~/.codex/sessions) and makes the store
+                        on first use, since Codex never makes one (DIVE-9653)
         --dry-run       print the atoms, write nothing, leave the ledger alone
         --force         re-distil a transcript the ledger already records
       EXIT CODE IS THE ARTIFACT, NOT THE ATTEMPT (DIVE-3711): a pass whose every
@@ -305,6 +313,72 @@ _memory_own_roots() {
     [ -d "$d" ] && [ -r "$d" ] && roots+=("$d")
   done
   local IFS=,; echo "${roots[*]}"
+}
+
+# DIVE-9653 — which agent CLI this seat runs, so a Codex seat gets the same
+# store and the same consolidation a Claude seat does. Order: the caller's
+# explicit answer (`consolidate --harness=`, which the heartbeat passes from the
+# registry it already holds), then the registry entry for this unix user (group
+# claude can read it), then the shape of the home: a ~/.codex and no
+# ~/.claude/projects is a Codex seat that has never had a 5dive store.
+_MEM_HARNESS=""
+_memory_seat_harness() {
+  [ -n "${_MEM_HARNESS:-}" ] && { printf '%s\n' "$_MEM_HARNESS"; return 0; }
+  local me t=""
+  me=$(id -un 2>/dev/null) || me=""; me="${me#agent-}"
+  if [ -n "$me" ] && [ -r "${REGISTRY:-/var/lib/5dive/agents.json}" ] && command -v jq >/dev/null 2>&1; then
+    t=$(jq -r --arg n "$me" '.agents[$n].type // empty' "${REGISTRY:-/var/lib/5dive/agents.json}" 2>/dev/null) || t=""
+  fi
+  if [ -z "$t" ] && [ -d "$HOME/.codex" ] && [ ! -e "$HOME/.claude/projects" ]; then
+    t=codex
+  fi
+  printf '%s\n' "${t:-claude}"
+}
+
+# The seat's own store: the dir that has a MEMORY.md index, else the first one.
+# `add`, `consolidate` and `doctor` agree on it through this one function.
+# A Claude seat's own CLI makes the store, so finding none there is an answer
+# ("never booted"), not a gap to fill. A Codex seat has nothing that ever will
+# (DIVE-9653): every `memory add` refused and every heartbeat pass filed it as
+# "no store", while seeding and proactive already wrote into this same path for
+# every type (DIVE-990, DIVE-4923). So on Codex the store is made here.
+_memory_own_store() {
+  local d dir=""
+  for d in "$HOME"/.claude/projects/*/memory; do
+    [ -d "$d" ] || continue
+    [ -z "$dir" ] && dir="$d"
+    [ -f "$d/MEMORY.md" ] && { dir="$d"; break; }
+  done
+  if [ -z "$dir" ] && [ "$(_memory_seat_harness)" = codex ]; then
+    dir=$(_memory_make_codex_store) || dir=""
+  fi
+  [ -n "$dir" ] || return 1
+  printf '%s\n' "$dir"
+}
+
+# Make a Codex seat's store at ~/.claude/projects/<workdir slug>/memory — the
+# same slug `agent create --inherit-memory` seeds into, so a later seed merges
+# with it rather than starting a second store. Never as root (root has no seat
+# home to make it in), never through a link, private to the seat.
+_memory_make_codex_store() {
+  [ "$(id -u)" -ne 0 ] || return 1
+  local me w="" slug d p
+  me=$(id -un 2>/dev/null) || me=""; me="${me#agent-}"
+  if [ -n "$me" ] && [ -r "${REGISTRY:-/var/lib/5dive/agents.json}" ] && command -v jq >/dev/null 2>&1; then
+    w=$(jq -r --arg n "$me" '.agents[$n].workdir // empty' "${REGISTRY:-/var/lib/5dive/agents.json}" 2>/dev/null) || w=""
+  fi
+  if [ -z "$w" ] && declare -F box_projects_root >/dev/null 2>&1; then
+    w=$(box_projects_root 2>/dev/null) || w=""
+  fi
+  [ -n "$w" ] || w="${DEFAULT_WORKDIR:-/home/claude/projects}"
+  slug=$(printf '%s' "$w" | sed 's:/:-:g')
+  d="$HOME/.claude/projects/$slug/memory"
+  for p in "$HOME/.claude" "$HOME/.claude/projects" "$HOME/.claude/projects/$slug" "$d" "$d/MEMORY.md"; do
+    [ -L "$p" ] && return 1
+  done
+  ( umask 077; mkdir -p -- "$d" ) || return 1
+  [ -e "$d/MEMORY.md" ] || printf '# Memory index\n\n' > "$d/MEMORY.md" || return 1
+  printf '%s\n' "$d"
 }
 
 # DIVE-4128: the shared team wiki root. This used to test ONLY the two paths
@@ -906,12 +980,8 @@ _memory_add() {
     # Own store: prefer the dir that already has a MEMORY.md index, else the
     # first existing memory dir. No store yet = nothing bootstrapped this agent's
     # memory — that's the harness's job, don't invent a location.
-    local d
-    for d in "$HOME"/.claude/projects/*/memory; do
-      [ -d "$d" ] || continue
-      [ -z "$dir" ] && dir="$d"
-      [ -f "$d/MEMORY.md" ] && { dir="$d"; break; }
-    done
+    # DIVE-9653: a Codex seat gets its store made on first use.
+    dir=$(_memory_own_store) || dir=""
     [ -n "$dir" ] || fail "$E_NOT_FOUND" "no memory store found under ~/.claude/projects/*/memory"
     file="$dir/${type}_$(printf '%s' "$name" | tr '-' '_').md"
     index_file="$dir/MEMORY.md"
@@ -1632,6 +1702,8 @@ _memory_consolidate_excerpt() {
   python3 - "$1" "$2" "${3:-0}" <<'PYEOF'
 import json, sys
 path, cap, start = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+CODEX_INJECTED = ("<environment_context>", "<user_instructions>", "# AGENTS.md instructions",
+                  "<permissions instructions>", "<turn_aborted>", "<user_shell_command>")
 out = []
 try:
     fh = open(path, "rb")
@@ -1649,6 +1721,24 @@ with fh:
         try:
             rec = json.loads(line)
         except ValueError:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        # DIVE-9653: a Codex session log. Messages are response_item records;
+        # the user turns Codex injects itself (the AGENTS.md text, the
+        # environment block) are context, not the conversation, and are skipped.
+        if rec.get("type") == "response_item":
+            p = rec.get("payload") or {}
+            pt = p.get("type")
+            if pt == "message" and p.get("role") in ("user", "assistant"):
+                parts = [b.get("text", "") for b in (p.get("content") or [])
+                         if isinstance(b, dict) and b.get("type") in ("input_text", "output_text", "text")]
+                txt = "\n".join(x for x in parts if x and x.strip()).strip()
+                if not txt or (p.get("role") == "user" and txt.startswith(CODEX_INJECTED)):
+                    continue
+                out.append("%s: %s" % (p.get("role"), txt))
+            elif pt in ("function_call", "custom_tool_call", "local_shell_call"):
+                out.append("assistant: [tool: %s]" % (p.get("name") or "shell"))
             continue
         if rec.get("type") not in ("user", "assistant"):
             continue
@@ -1837,11 +1927,30 @@ if transcript and atoms:
     if fh is not None:
         with fh:
             for line in fh:
-                if '"tool_use"' not in line:
+                if '"tool_use"' not in line and '"function_call"' not in line:
                     continue
                 try:
                     rec = json.loads(line)
                 except ValueError:
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                # DIVE-9653: a Codex tool call carries its command in
+                # payload.arguments, a JSON string; scanned the same way.
+                if rec.get("type") == "response_item":
+                    p = rec.get("payload") or {}
+                    if p.get("type") == "function_call":
+                        a = p.get("arguments")
+                        if isinstance(a, str):
+                            try:
+                                a = json.loads(a)
+                            except ValueError:
+                                pass
+                        for s in strings(a):
+                            for m in file_re.finditer(s):
+                                touched.add(by_file[m.group(1)])
+                            if "memory add" in s:
+                                touched.update(n for n in name_re.findall(s) if n in names)
                     continue
                 content = (rec.get("message") or {}).get("content")
                 if not isinstance(content, list):
@@ -1860,6 +1969,39 @@ sys.stdout.write("\n".join(rows[:40]))
 PYEOF
 }
 
+# DIVE-9653 — the default distiller on a Codex seat. A Codex seat holds a Codex
+# sign-in, not a Claude one, so the Claude CLI would answer "Not logged in" on
+# every pass. `codex exec` reads the prompt on stdin and prints only its final
+# message on stdout. Read-only sandbox: it is asked for JSON and has nothing to
+# run. No MCP servers, for the same reason as DIVE-5013 (see the Claude default
+# in _memory_consolidate). --ephemeral keeps the run out of ~/.codex/sessions,
+# which the pass reads; probed, not assumed, because a CLI too old to know a
+# flag refuses the whole command line.
+_memory_codex_distiller() {
+  local cx="" d help
+  cx=$(command -v codex 2>/dev/null) || cx=""
+  if [ -z "$cx" ] && [ -x /home/claude/.local/bin/codex ]; then cx=/home/claude/.local/bin/codex; fi
+  [ -n "$cx" ] || return 1
+  d="$(printf '%q' "$cx") exec --skip-git-repo-check --sandbox read-only --color never -c 'mcp_servers={}'"
+  help="$("$cx" exec --help </dev/null 2>/dev/null)" || true
+  if grep -qF -- '--ephemeral' <<<"$help"; then d+=" --ephemeral"; fi
+  printf '%s\n' "$d"
+}
+
+# The seat's session logs, newest first. Claude's are ~/.claude/projects/<slug>/
+# <session>.jsonl; on a Codex seat also Codex's own, ~/.codex/sessions/YYYY/MM/DD/
+# rollout-*.jsonl (DIVE-9653). Only a Codex seat reads the second set: a Claude
+# seat that once ran Codex by hand is not asked to pay for distilling it. Both
+# sets are merged by mtime, so a seat switched between the two keeps one order.
+_memory_consolidate_transcripts() { # <harness>
+  {
+    find -L "$HOME/.claude/projects" -mindepth 2 -maxdepth 2 -type f -name '*.jsonl' -printf '%T@ %p\n' 2>/dev/null || :
+    if [ "${1:-claude}" = codex ]; then
+      find "$HOME/.codex/sessions" -type f -name 'rollout-*.jsonl' -printf '%T@ %p\n' 2>/dev/null || :
+    fi
+  } | sort -t' ' -k1,1nr -k2 | cut -d' ' -f2-
+}
+
 _memory_consolidate() {
   local max_sessions=3 idle_min=30 max_chars=20000 distiller="" dry=0 force=0
   while [ $# -gt 0 ]; do
@@ -1868,6 +2010,7 @@ _memory_consolidate() {
       --idle-min=*)     idle_min="${1#*=}" ;;
       --max-chars=*)    max_chars="${1#*=}" ;;
       --distiller=*)    distiller="${1#*=}" ;;
+      --harness=*)      _MEM_HARNESS="${1#*=}" ;;
       --dry-run)        dry=1 ;;
       --force)          force=1 ;;
       -h|--help)        _memory_usage; return 0 ;;
@@ -1879,15 +2022,14 @@ _memory_consolidate() {
   grep -qE '^[0-9]+$' <<<"$idle_min"     || fail "$E_VALIDATION" "--idle-min must be a number (minutes)"
   grep -qE '^[0-9]+$' <<<"$max_chars"    || fail "$E_VALIDATION" "--max-chars must be a number"
   [ "$max_chars" -ge 500 ] || fail "$E_VALIDATION" "--max-chars below 500 leaves nothing to distill"
+  case "${_MEM_HARNESS:-}" in ""|claude|codex) ;; *) _MEM_HARNESS="" ;; esac
+  local harness; harness=$(_memory_seat_harness)
 
   # Own store only. Same resolution rule as `memory add` so both verbs agree on
-  # which dir "mine" means; never invent a store the harness did not bootstrap.
-  local dir="" d
-  for d in "$HOME"/.claude/projects/*/memory; do
-    [ -d "$d" ] || continue
-    [ -z "$dir" ] && dir="$d"
-    [ -f "$d/MEMORY.md" ] && { dir="$d"; break; }
-  done
+  # which dir "mine" means. On Claude, never invent a store the harness did not
+  # bootstrap; on Codex there is no harness that will, so it is made (DIVE-9653).
+  local dir=""
+  dir=$(_memory_own_store) || dir=""
   [ -n "$dir" ] || fail "$E_NOT_FOUND" "no memory store found under ~/.claude/projects/*/memory"
 
   local ledger="$dir/.consolidated.tsv"
@@ -1908,6 +2050,10 @@ _memory_consolidate() {
 
   if [ -z "$distiller" ]; then
     distiller="${FIVEDIVE_MEMORY_DISTILLER:-}"
+  fi
+  if [ -z "$distiller" ] && [ "$harness" = codex ]; then
+    distiller=$(_memory_codex_distiller) \
+      || fail "$E_NOT_FOUND" "no distiller: pass --distiller=<cmd> or install the codex CLI"
   fi
   if [ -z "$distiller" ]; then
     command -v claude >/dev/null 2>&1 || [ -x /home/claude/.local/bin/claude ] \
@@ -1990,7 +2136,10 @@ _memory_consolidate() {
     # the prompt's first line, not the dir, so it holds from any cwd and covers
     # the transcripts already on disk. Process substitution, not a pipe: under
     # pipefail `head | grep -q` can lose to SIGPIPE and read as "no match".
-    if grep -qF -- "${_MEM_CONSOLIDATE_PROMPT%%$'\n'*}" < <(head -c 8192 -- "$t" 2>/dev/null); then
+    # A Codex session log opens with its session_meta line, which carries the
+    # seat's whole instructions, so its first prompt sits much further in.
+    local _hb=8192; case "$t" in */rollout-*.jsonl) _hb=262144 ;; esac
+    if grep -qF -- "${_MEM_CONSOLIDATE_PROMPT%%$'\n'*}" < <(head -c "$_hb" -- "$t" 2>/dev/null); then
       skipped_self=$((skipped_self+1)); continue
     fi
     # (3) continuation — the ledger is read per SESSION. A session with a row
@@ -2091,7 +2240,7 @@ _memory_consolidate() {
     if [ "$dry" -eq 0 ]; then
       printf '%s\t%s\t%s\t%s\t%s\n' "$sid" "$bytes" "$(date -u +%FT%TZ)" "$n_written" "$n_refused" >> "$ledger"
     fi
-  done < <(ls -1t "$HOME"/.claude/projects/*/*.jsonl 2>/dev/null)
+  done < <(_memory_consolidate_transcripts "$harness")
 
   # DIVE-4284 — THE REGROWTH CONTROL. `memory router` was a one-shot: a task
   # rediscovered the problem, compacted eight seats, and 4.5 hours later the

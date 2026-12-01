@@ -489,6 +489,10 @@ for name, meta in agents.items():
         continue
     models = {}
     turns = []
+    # DIVE-9652: a Codex seat's spend by calendar day, for `agent activity`.
+    # Kept apart from `turns`: those feed task attribution, which a Codex
+    # rollout's snapshots do not claim (see the end of the codex branch).
+    cx_days = {}
     pins = {}
     # DIVE-677: one entry per API RESPONSE, not per transcript line. Claude Code
     # writes one line per content block (thinking / text / tool_use) of a single
@@ -556,6 +560,9 @@ for name, meta in agents.items():
             last_rl_ts = None
             token_events = 0
             last_model = None
+            # DIVE-9652: the previous snapshot, so each in-window one can be
+            # charged to its own day as the step from the one before it.
+            prev_usage = None
             with f:
                 for line in f:
                     # DIVE-5504: the model the turns ran on, for the credit
@@ -589,7 +596,23 @@ for name, meta in agents.items():
                         # rate_limits are stale too, and its turn was not spent
                         # in this window — neither is taken.
                         pre_usage = usage
+                        prev_usage = usage
                         continue
+                    # DIVE-9652: this snapshot's step, on its own day. The steps
+                    # of one rollout telescope to last - pre, so the days sum
+                    # to the window figure below (a counter restart is decided
+                    # per step here, the same rule codex_window_deltas applies).
+                    s_in, s_cr, s_cc, s_out = codex_window_deltas(
+                        usage, prev_usage,
+                        ("input_tokens", "cached_input_tokens",
+                         "cache_write_input_tokens", "output_tokens"))
+                    s_i = max(0, s_in - s_cr - s_cc)
+                    _cd = cx_days.setdefault(time.strftime("%Y-%m-%d", time.localtime(ts)),
+                                             {"total": 0, "quota": 0, "turns": 0})
+                    _cd["total"] += s_i + s_out + s_cc
+                    _cd["quota"] += s_i + s_out + s_cc + s_cr
+                    _cd["turns"] += 1
+                    prev_usage = usage
                     last_usage = usage
                     last_ts = ts
                     # DIVE-3968: a REFUSED turn writes a `premium` record with
@@ -806,12 +829,17 @@ for name, meta in agents.items():
         _m.pop("_modelTs", None)
     # DIVE-9563: the same turns, by the box's own calendar day (the process TZ;
     # `agent activity` sets it to the box zone), for the app's "What {name} did".
-    # Per-turn seats only: a Codex seat's cumulative snapshots carry no turns.
+    # A Codex seat's days come from its snapshot steps (cx_days, DIVE-9652),
+    # one turn per token_count record, the same count models.codex.turns keeps.
     days = {}
     for _t in turns:
         _d = days.setdefault(time.strftime("%Y-%m-%d", time.localtime(_t[0])),
                              {"total": 0, "quota": 0, "turns": 0})
         _d["total"] += _t[2]; _d["quota"] += _t[3]; _d["turns"] += 1
+    for _k, _c in cx_days.items():
+        _d = days.setdefault(_k, {"total": 0, "quota": 0, "turns": 0})
+        for _f in ("total", "quota", "turns"):
+            _d[_f] += _c[_f]
     agent_rows.append({
         "days": days,
         "name": name, "account": meta.get("authProfile"),

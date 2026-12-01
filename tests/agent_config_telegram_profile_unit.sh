@@ -22,6 +22,9 @@
 # `sudo` is a runas-stripping shim, not a stub of the writer: the heredoc that
 # rewrites the .env IS the thing under test.
 #
+# DIVE-9659: a codex seat takes the profile too (telegram-codex 0.5.61 has a
+# lite mode); the X arms pin it, and grok stands in for a type that still refuses.
+#
 # Run: bash tests/agent_config_telegram_profile_unit.sh (no root, no network).
 # TIER: core — 2.7s measured on the dev2 seat (best of 3, loaded box), P* plus the folded-in DIVE-5306 create arms.
 set -uo pipefail
@@ -73,7 +76,7 @@ fetch_bot_username() { return 1; }
 systemd-run() { printf 'restart\n' >>"$TMP/restarts"; }
 systemctl() { :; }
 
-REG0='{"agents":{"swan":{"type":"claude","channels":"telegram"},"cdx":{"type":"codex","channels":"telegram"},"mute":{"type":"claude","channels":"none"}}}'
+REG0='{"agents":{"swan":{"type":"claude","channels":"telegram"},"cdx":{"type":"codex","channels":"telegram"},"grk":{"type":"grok","channels":"telegram"},"mute":{"type":"claude","channels":"none"}}}'
 printf '%s' "$REG0" >"$TMP/reg"
 TYPE_CHANNELS=([claude]=1 [codex]=1 [grok]=1 [hermes]=1 [openclaw]=1)
 
@@ -158,7 +161,7 @@ refuse "P12 an http:// account URL is refused" "https:// or tg://" swan set tele
 refuse "P13 a URL carrying a newline is refused (no second key smuggled into the .env)" "https:// or tg://" \
   swan set "telegram.account-url=https://x.example
 TELEGRAM_PROFILE=default"
-refuse "P14 a codex seat is refused, naming why (its bridge has no lite profile)" "claude-only" cdx set telegram.profile=lite
+refuse "P14 a grok seat is refused, naming why (its bridge has no lite profile)" "for claude and codex agents only" grk set telegram.profile=lite
 refuse "P15 an account URL on a claude seat with no telegram channel refuses before any write" \
   "requires channels=telegram" mute set "telegram.account-url=$URL"
 refuse "P15b profile + account URL together on that seat refuse as a whole (no half write)" \
@@ -222,6 +225,32 @@ rc=$(run_cfg mute set telegram.profile=default)
 envf() { printf '%s/home/agent-%s/.claude/channels/telegram/.env' "$TMP" "$1"; }
 plines() { local n; n=$(grep -c '^TELEGRAM_PROFILE=' "$(envf "$1")" 2>/dev/null); printf '%s' "${n:-0}"; }
 
+# ------------- X1-X4 (DIVE-9659): a codex seat takes the lite profile
+CDX_ENV="$TMP/home/agent-cdx/.codex/channels/telegram/.env"
+mkdir -p "$(dirname "$CDX_ENV")"; printf 'TELEGRAM_BOT_TOKEN=%s\n' "$TOKEN1" >"$CDX_ENV"; chmod 600 "$CDX_ENV"
+printf '%s' "$REG0" >"$TMP/reg"
+rc=$(run_cfg cdx set telegram.profile=lite "telegram.account-url=$URL")
+[[ "$rc" == "0" && "$(grep -c '^TELEGRAM_PROFILE=lite$' "$CDX_ENV")" == "1" \
+   && "$(grep -c "^TELEGRAM_ACCOUNT_URL=$URL\$" "$CDX_ENV")" == "1" && "$(grep -c "^TELEGRAM_BOT_TOKEN=$TOKEN1\$" "$CDX_ENV")" == "1" ]] \
+  && ok_t "X1 telegram.profile=lite + account-url on a codex seat land in ~/.codex/channels/telegram/.env beside the token (RED before: claude-only)" \
+  || bad_t "X1 codex lite not written" "rc=$rc err=$(<"$TMP/err") env=$(cat "$CDX_ENV")"
+[[ ! -e "$TMP/home/agent-cdx/.claude" ]] \
+  && ok_t "X2 nothing is written on the codex seat's unused Claude side" || bad_t "X2 claude side touched" "$(find "$TMP/home/agent-cdx/.claude")"
+rc=$(run_cfg cdx set telegram.profile=default telegram.account-url=)
+[[ "$rc" == "0" && "$(grep -c '^TELEGRAM_' "$CDX_ENV")" == "1" ]] \
+  && ok_t "X3 default and an empty URL take both lines back out on codex, token kept" \
+  || bad_t "X3 codex default" "rc=$rc $(cat "$CDX_ENV")"
+run_cfg cdx set telegram.profile=lite >/dev/null
+sed -n "/<<'CODEX_ENV'/,/^CODEX_ENV\$/p" "$SRC/lib/agent_setup.sh" | sed '1d;$d' >"$TMP/codex-token-writer.sh"
+if [[ -s "$TMP/codex-token-writer.sh" ]] && HOME="$TMP/home/agent-cdx" TOKEN="$TOKEN2" bash "$TMP/codex-token-writer.sh"; then
+  [[ "$(grep -c '^TELEGRAM_PROFILE=lite$' "$CDX_ENV")" == "1" && "$(grep -c "^TELEGRAM_BOT_TOKEN=$TOKEN2\$" "$CDX_ENV")" == "1" ]] \
+    && ok_t "X4 a token rotation through the real codex .env writer keeps the lite line" \
+    || bad_t "X4 codex rotation dropped the profile" "$(cat "$CDX_ENV")"
+else
+  bad_t "X4 could not extract/run the codex token writer from agent_setup.sh" ""
+fi
+printf '%s' "$REG0" >"$TMP/reg"
+
 # ------------------------------------------------------------ R: the resolver
 r() { create_telegram_profile_default "$@"; }
 check_r() { # <label> <want> <args...>
@@ -236,7 +265,9 @@ check_r "R4 claude beyond-admin -> nothing"             ""   claude beyond-admin
 check_r "R5 claude empty/unknown label -> nothing"      ""   claude "" ""
 check_r "R6 explicit default on sandboxed -> nothing"   ""   claude sandboxed default
 check_r "R7 explicit lite on admin -> lite"             lite claude admin lite
-check_r "R8 codex sandboxed -> nothing (no lite bridge)" ""  codex sandboxed ""
+check_r "R8 codex sandboxed -> lite (DIVE-9659: the codex bridge has a lite profile)" lite codex sandboxed ""
+check_r "R8b codex standard -> nothing (stock bot)"     ""   codex standard ""
+check_r "R8c grok sandboxed -> nothing (no lite bridge)" ""  grok sandboxed ""
 check_r "R9 explicit lite on standard -> lite"         lite claude standard lite
 
 # ----------------------------------------- C: the real create call site
@@ -276,8 +307,13 @@ create_block opt claude sandboxed default
   || bad_t "C5 explicit default ignored" "$(cat "$(envf opt)")"
 
 create_block cdxnew codex sandboxed ""
-[[ ! -e "$TMP/home/agent-cdxnew" ]] \
-  && ok_t "C6 a sandboxed codex create writes nothing" || bad_t "C6 codex touched" ""
+[[ "$(grep -c '^TELEGRAM_PROFILE=lite$' "$TMP/home/agent-cdxnew/.codex/channels/telegram/.env" 2>/dev/null)" == "1" \
+   && ! -e "$TMP/home/agent-cdxnew/.claude" ]] \
+  && ok_t "C6 a sandboxed codex create stages lite in the CODEX bridge's .env, not Claude's (DIVE-9659)" \
+  || bad_t "C6 codex lite not staged" "err=$(<"$TMP/err") $(find "$TMP/home/agent-cdxnew" 2>&1)"
+create_block grknew grok sandboxed ""
+[[ ! -e "$TMP/home/agent-grknew" ]] \
+  && ok_t "C6b a sandboxed grok create writes nothing" || bad_t "C6b grok touched" ""
 
 # With telegram attached at create, the token is already in the .env.
 mkdir -p "$(dirname "$(envf tok)")"
@@ -316,8 +352,9 @@ run_cfg tok set telegram.allowed-users=12345 >/dev/null
 C="$SRC/cmd_agent_create.sh"
 grep -qF -- '--telegram-profile=*)' "$C" \
   && ok_t "S1 create parses --telegram-profile=" || bad_t "S1 flag not parsed" ""
-{ grep -qF -- "invalid --telegram-profile" "$C" && grep -qF -- "--telegram-profile is claude-only" "$C"; } \
-  && ok_t "S2 create refuses a bad value and a non-claude type" || bad_t "S2 validation missing" ""
+{ grep -qF -- "invalid --telegram-profile" "$C" && grep -qF -- "--telegram-profile is for claude and codex agents only" "$C" \
+    && grep -qF 'telegram_profile_type "$type"' "$C"; } \
+  && ok_t "S2 create refuses a bad value and a type with no lite bridge" || bad_t "S2 validation missing" ""
 grep -qF -- '[--telegram-profile=lite|default]' "$C" \
   && ok_t "S3 the usage string names the flag" || bad_t "S3 usage" ""
 loop_ln=$(grep -n 'install_channel_for_agent "$type" buzz "$name" ""' "$C" | head -1 | cut -d: -f1)

@@ -353,6 +353,15 @@ chk "a re-made trigger starts with no log" 0 "$(sq "SELECT COUNT(*) FROM event_d
 HELP="$("$FIVE" trigger add webhook --help 2>&1)"
 chk "webhook help lists --assignee" 1 "$([[ "$HELP" == *"--assignee=<agent>|--role=<role>"* ]] && echo 1 || echo 0)"
 chk "help lists rm" 1 "$([[ "$HELP" == *"trigger rm <name>"* ]] && echo 1 || echo 0)"
+# DIVE-9689: a bearer webhook's auth-mode file goes with it, so nothing of the
+# deleted link is left on disk.
+printf '%s\n' "$SECRET" | "$FIVE" trigger add webhook --name=bearerhook --event='*' \
+  --assignee=alpha --auth=bearer --secret-from-stdin --json > "$TMP/bearer-add.json" 2>/dev/null
+chk "bearer webhook is made" true "$(jq -r '.ok' "$TMP/bearer-add.json")"
+chk "bearer webhook has an .auth file" 1 "$([[ -e "$STATE_DIR/triggers/secrets/bearerhook.auth" ]] && echo 1 || echo 0)"
+"$FIVE" trigger rm bearerhook --json > "$TMP/bearer-rm.json" 2>/dev/null
+chk "bearer webhook rm reports removed" true "$(jq -r '.data.removed' "$TMP/bearer-rm.json")"
+chk "rm deletes the .auth file" 0 "$([[ -e "$STATE_DIR/triggers/secrets/bearerhook.auth" ]] && echo 1 || echo 0)"
 
 # DIVE-4783 released the `ui` verb to the 5dive-ai/5dive-ui plugin: core owns the board
 # document (`5dive board --json`, the same JSON `ui --data` used to delegate to), the plugin owns
