@@ -2817,7 +2817,15 @@ _HB_DONE_SHELL_REAP_TICKS="${HEARTBEAT_DONE_SHELL_REAP_TICKS:-2}"
 # roster loop calls it for every seat on every tick.
 _HB_SWEEP_WHY=""
 _hb_bg_shell_sweep() {
-  local name="$1" pane n cnt reaped st
+  local name="$1" pane n cnt reaped st native
+  # DIVE-9660: a Codex seat has no Claude status line, so the done-line read
+  # below never fired on it. Its native reading (DIVE-9643) says whether a turn
+  # is open; that decides WHEN to ask, as the done line does for Claude.
+  if [[ -z "$(_hb_claude_pid "$name" 2>/dev/null)" ]] \
+     && native=$(_hb_codex_native_state "$name" 2>/dev/null); then
+    _hb_codex_bg_shell_sweep "$name" "$native"
+    return 0
+  fi
   _HB_SWEEP_WHY="pane: could not be captured"
   pane=$(_hb_pane_capture "$name") || return 0
   [[ -n "$pane" ]] || { _HB_SWEEP_WHY="pane: empty capture"; return 0; }
@@ -2844,6 +2852,41 @@ _hb_bg_shell_sweep() {
     reaped=$(_reap_stale_shells "$name" --reason="the turn ended but ${n} background shell(s) outlived it across ${cnt} heartbeat ticks (DIVE-4298)" || echo 0)
   fi
   _hb_log "[$name] turn ended with ${n} background shell(s) still running for ${cnt} ticks -- reaped ${reaped:-0} stale agent shell(s) by PID (DIVE-4298)"
+  with_registry_lock _hb_clear_done_shells "$name" >/dev/null 2>&1 || true
+}
+
+# DIVE-9660: the Codex half of the sweep. A Codex turn does not print a done
+# line, and its long-lived commands (a unified-exec background terminal, a
+# `cmd &` under `bash -lc`) do not hold the native reading busy -- the rollout
+# closes the turn while they run. So: native `busy` (an open turn) never reaps
+# and resets the count; native `idle` counts the agent shells the reaper would
+# take (its own dry run: same class, cgroup, grace age and keep-alive guards),
+# and reaps after _HB_DONE_SHELL_REAP_TICKS idle ticks with shells still there.
+# Only a definite reading reaches here; no reading keeps the pane path.
+_hb_codex_bg_shell_sweep() {
+  local name="$1" native="$2" n cnt reaped
+  if [[ "$native" != idle ]]; then
+    _HB_SWEEP_WHY="native: a codex turn is open"
+    with_registry_lock _hb_clear_done_shells "$name" >/dev/null 2>&1 || true
+    return 0
+  fi
+  n=0
+  if declare -F _reap_stale_shells >/dev/null 2>&1; then
+    n=$(_reap_stale_shells "$name" --dry-run 2>/dev/null) || n=0
+  fi
+  [[ "$n" =~ ^[0-9]+$ ]] || n=0
+  if (( n == 0 )); then
+    _HB_SWEEP_WHY="native: codex idle, no agent shell past the reaper's grace"
+    with_registry_lock _hb_clear_done_shells "$name" >/dev/null 2>&1 || true
+    return 0
+  fi
+  cnt=$(with_registry_lock _hb_mark_done_shells "$name")
+  [[ "${cnt:-0}" =~ ^[0-9]+$ ]] || { _HB_SWEEP_WHY="native: the done-shell tick counter could not be read"; return 0; }
+  _HB_SWEEP_WHY="counting:${n}:${cnt}"
+  (( cnt >= _HB_DONE_SHELL_REAP_TICKS )) || return 0
+  _HB_SWEEP_WHY="reaped"
+  reaped=$(_reap_stale_shells "$name" --reason="the codex turn ended (native idle) but ${n} agent shell(s) outlived it across ${cnt} heartbeat ticks (DIVE-9660)" || echo 0)
+  _hb_log "[$name] codex turn ended with ${n} agent shell(s) still running for ${cnt} ticks -- reaped ${reaped:-0} stale agent shell(s) by PID (DIVE-9660)"
   with_registry_lock _hb_clear_done_shells "$name" >/dev/null 2>&1 || true
 }
 
@@ -2938,6 +2981,11 @@ _hb_owed_seat_reap() {
   _hb_bg_shell_sweep "$name" || true
   case "$_HB_SWEEP_WHY" in
     reaped) return 0 ;;   # the sweep logged its own line
+    # DIVE-9660: a codex seat's open turn is positive evidence of work, as the
+    # spinner is on a Claude pane below; the pane cannot show it, so say it here.
+    "native: a codex turn is open")
+      _hb_log "[$name] restart owed, shells NOT reaped: a codex turn is open (native reading) (DIVE-9660)"
+      return 0 ;;
     counting:*)
       local c="${_HB_SWEEP_WHY#counting:}"
       _hb_log "[$name] restart owed: the done line names ${c%%:*} running shell(s), done-shell tick ${c#*:} of ${_HB_DONE_SHELL_REAP_TICKS} before they are reaped (DIVE-6050)"
