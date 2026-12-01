@@ -241,6 +241,21 @@ _memory_usage() {
       evidence back-refs (--evidence file: targets). Also runs inside the
       `memory` category of `5dive doctor` for the whole box.
 
+  5dive memory history [<slug>] [--store=mine|wiki] [--agent=<name>] [--limit=N]
+                       [--at=<rev>]
+      Every store keeps a LOCAL edit-by-edit history (DIVE-9741): a git repo
+      inside the store, never pushed, private exactly as the store is. With no
+      slug: the store's newest revisions. With a slug: that memory's revisions,
+      even if it has since been deleted. --at=<rev> prints its wording then.
+  5dive memory restore <slug> --at=<rev> [--store=mine|wiki]
+      Bring back an old wording. A NEW revision, never a rewrite: the current
+      wording is snapshotted first, so a restore can itself be undone.
+  5dive memory snapshot [--store=mine|wiki|all] [--message=<why>]
+      Commit whatever changed now. add/consolidate/router/restore commit on
+      their own and the heartbeat snapshots every store hourly; this is for a
+      hand edit you want recorded at once. Text files only, each under
+      MEMORY_HISTORY_MAX_KB (8192); MEMORY_HISTORY=off stops all commits.
+
 Searches the agent's own ~/.claude/projects/*/memory stores (+ the shared wiki
 when present) unless --roots/--store/--agent narrow it.
 EOF
@@ -991,6 +1006,10 @@ _memory_add() {
     fail "$E_CONFLICT" "$(basename "$file") already exists — update it with --force, or pick a new --name"
   fi
   local existed=0; [ -f "$file" ] && existed=1
+  # DIVE-9741: a store's FIRST revision is the store as found, before this
+  # write, so the fact being added is a revision of its own.
+  [ -n "${_MEM_HIST_DEFER:-}" ] || [ -d "$dir/$_MEM_HIST_GITDIR" ] \
+    || _memory_hist_commit "$dir" "" >/dev/null 2>&1 || true
   # Advisory dedup (never refuses) — before the write, so the warning is useful.
   if [ "$no_dedup" -ne 1 ]; then
     local _bf; _bf=$(mktemp "${TMPDIR:-/tmp}/5dive-mem-dedup.XXXXXX") || _bf=""
@@ -1045,9 +1064,20 @@ _memory_add() {
     [ -f "$index_file" ] && { chmod g+w "$index_file" 2>/dev/null || true; }
   fi
 
+  # DIVE-9741: every add is a revision, so an overwritten (--force) wording or
+  # the fact a --supersedes replaced can be seen and brought back.
+  local hmsg="add $name"
+  [ "$existed" -eq 1 ] && hmsg="update $name"
+  [ -n "$supersedes" ] && hmsg="$hmsg (supersedes $supersedes)"
+  # Inside a consolidate pass the pass makes ONE revision for all its atoms.
+  local hist_rev=""
+  [ -n "${_MEM_HIST_DEFER:-}" ] || hist_rev=$(_memory_hist_commit "$dir" "$hmsg" 2>/dev/null) || hist_rev=""
+
   if (( JSON_MODE )); then
     jq -nc --arg file "$file" --arg store "$store" --arg by "$who" --arg updated "$([ "$existed" -eq 1 ] && echo true || echo false)" \
-      '{ok:true, data:{file:$file, store:$store, compiled_by:$by, updated:($updated=="true")}}'
+       --arg hrev "$hist_rev" \
+      '{ok:true, data:{file:$file, store:$store, compiled_by:$by, updated:($updated=="true"),
+        history_rev:(if $hrev=="" then null else $hrev end)}}'
   else
     echo "✓ compiled → $file${existed:+}"
     [ "$store" = "wiki" ] && echo "  published to the shared wiki — fleet-searchable via: 5dive memory search --store=wiki"
@@ -2047,6 +2077,10 @@ _memory_consolidate() {
   if command -v flock >/dev/null 2>&1; then
     flock -n 201 || fail "$E_CONFLICT" "another consolidate pass holds $lockf — declining rather than racing it"
   fi
+  # DIVE-9741: snapshot BEFORE the pass, so whatever the agent edited by hand
+  # since the last snapshot is its own revision and the pass's edits are the
+  # next one — a bad pass can then be undone without losing the hand edits.
+  [ "$dry" -eq 1 ] || _memory_hist_commit "$dir" "before consolidate: edits since the last snapshot" >/dev/null 2>&1 || true
 
   if [ -z "$distiller" ]; then
     distiller="${FIVEDIVE_MEMORY_DISTILLER:-}"
@@ -2208,7 +2242,7 @@ _memory_consolidate() {
       fi
       # The ONE write path. No --store: consolidate cannot publish (DIVE-481).
       local addout addrc=0
-      addout=$(printf '%s\n' "$a_body" | ( _memory_add \
+      addout=$(printf '%s\n' "$a_body" | ( _MEM_HIST_DEFER=1 _memory_add \
           --name="$a_name" --type="$a_type" --description="$a_desc" \
           --confidence="$a_conf" \
           --provenance="distilled from session $sid ($(date -u +%F))" \
@@ -2305,6 +2339,10 @@ _memory_consolidate() {
   if [ "$distill_failed" -gt 0 ] && [ "$distill_failed" -ge "$processed" ]; then
     pass_rc=$E_AUTH_REQUIRED
   fi
+  local hist_rev=""
+  if [ "$dry" -eq 0 ]; then
+    hist_rev=$(_memory_hist_commit "$dir" "consolidate: $written atom(s) from $processed session(s)" 2>/dev/null) || hist_rev=""
+  fi
 
   if (( JSON_MODE )); then
     jq -nc --argjson considered "$considered" --argjson processed "$processed" \
@@ -2320,7 +2358,9 @@ _memory_consolidate() {
        --argjson iover "$idx_over" --argjson irouted "$idx_rerouted" \
        --argjson istill "$idx_still_over" \
        --arg store "$dir" --arg ledger "$ledger" --argjson dry "$([ "$dry" -eq 1 ] && echo true || echo false)" \
+       --arg hrev "$hist_rev" \
       '{ok:$ok, data:{store:$store, ledger:$ledger, dry_run:$dry, considered:$considered,
+        history_rev:(if $hrev=="" then null else $hrev end),
         processed:$processed, processed_continued:$continued,
         atoms_written:$written, atoms_refused:$refused,
         atoms_duplicate:$dupes, skipped_live:$live, skipped_consolidated:$done,
@@ -2710,8 +2750,14 @@ if (WRITE) {
 }
 MEMROUTERJS
   local truth=0; _memory_truth_on && truth=1
+  local rrc=0
   node "$js" --root="$root" --budget="$budget" --recent="$recent" --write="$write" \
-    --truth="$truth" --annotate-only="$annotate_only"
+    --truth="$truth" --annotate-only="$annotate_only" || rrc=$?
+  # DIVE-9741: a rewritten index is an edit like any other.
+  if [ "$rrc" -eq 0 ] && [ "$write" -eq 1 ]; then
+    _memory_hist_commit "$root" "router: MEMORY.md rebuilt" >/dev/null 2>&1 || true
+  fi
+  return "$rrc"
 }
 
 # memory size — DIVE-4284 item 3: the READ that makes the regrowth visible.
@@ -3048,6 +3094,373 @@ TRUTHPY
   return 0
 }
 
+# ---- memory history / restore / snapshot (DIVE-9741) -----------------------
+#
+# Every store keeps an edit-by-edit LOCAL history: a git repo whose git dir
+# lives INSIDE the store (`<store>/.5dive-history`) and whose work tree is the
+# store itself. Nothing is pushed, there is no remote, no model turn is spent.
+#
+# Why inside the store and not under ~/.local or /var/lib: the history then has
+# exactly the store's own readers. An agent's store sits under its 0700 home
+# (~/.claude), and its git dir is made 0700 on top; the shared wiki's git dir is
+# group-shared, because whoever can read the wiki can already read every page
+# in it. A history that lived anywhere else would need its own permission
+# story, and that is the story that goes wrong.
+#
+# Commits come from: `memory add`, `memory consolidate` (before AND after the
+# pass, so an agent's direct edits since the last snapshot are their own
+# commit), `memory router --write`, `memory restore`, and the heartbeat's
+# cheap periodic `memory snapshot` per seat (no model). The first commit is the
+# store as found — that is how an existing box gets history on update.
+#
+# Bounded: text files only (md/txt/tsv/json/yaml), and any file over
+# MEMORY_HISTORY_MAX_KB (default 8192) is left out. Not lower: our own fleet
+# wiki's index.md is 3.7 MB (2026-12-01) and is the page edited most — a cap
+# under it would silently keep no history of the one file that needs it most. MEMORY_HISTORY=off turns
+# every commit off; history/restore still read what exists.
+#
+# Restore is a NEW commit that writes the old wording back. Nothing is ever
+# rewritten, reset or force-anything: a restore is itself restorable.
+_MEM_HIST_GITDIR=".5dive-history"
+
+_memory_hist_on() { [ "${MEMORY_HISTORY:-on}" != "off" ]; }
+
+_memory_hist_cap_kb() {
+  local k="${MEMORY_HISTORY_MAX_KB:-8192}"
+  [[ "$k" =~ ^[0-9]+$ ]] && [ "$k" -gt 0 ] || k=8192
+  printf '%s\n' "$k"
+}
+
+# Whose name a commit carries: the pre-sudo invoker, like `memory add`'s
+# compiled_by, so a shared-wiki history says which seat wrote each edit.
+_memory_hist_who() { local w="${SUDO_USER:-$(id -un 2>/dev/null)}"; printf '%s\n' "${w#agent-}"; }
+
+# git, pinned to one store. Runs from INSIDE the store so a pathspec means a
+# path in the store. The caller's global and system git config are ignored
+# (a seat's core.hooksPath, signing or templates must not reach a memory
+# commit), and safe.directory is opened for this one call: the shared wiki's
+# git dir is owned by whichever seat made it, and root reading a seat's history
+# is the other owner mismatch. Both are reads/writes the file modes already
+# allow — safe.directory only stops git second-guessing them.
+_memory_hist_git() { # <store> <git args...>
+  local store="$1"; shift
+  local who; who=$(_memory_hist_who)
+  ( cd -- "$store" 2>/dev/null || exit 1
+    # Every file git writes takes the history's own privacy: a group-shared
+    # (wiki) history stays group-writable, any other stays the owner's alone.
+    # Not the caller's umask — a seat's 022 would leave COMMIT_EDITMSG and the
+    # index world-readable inside a 0700 dir it was never meant to widen.
+    local m; m=$(stat -c %a "$store/$_MEM_HIST_GITDIR" 2>/dev/null) || m=""
+    if [ -n "$m" ] && [ $(( 0$m & 020 )) -ne 0 ]; then umask 002; elif [ -n "$m" ]; then umask 077; fi
+    env -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+        GIT_DIR="$store/$_MEM_HIST_GITDIR" GIT_WORK_TREE="$store" \
+        GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+        git -c safe.directory='*' -c core.quotepath=off -c commit.gpgsign=false \
+            -c user.name="$who" -c user.email="$who@5dive.local" "$@" )
+}
+
+# Is <store> the shared wiki (group history) rather than a private store?
+_memory_hist_is_wiki() {
+  local w; w=$(_memory_wiki_root)
+  [ -n "$w" ] && [ "$(cd -- "$1" 2>/dev/null && pwd -P)" = "$(cd -- "$w" 2>/dev/null && pwd -P)" ]
+}
+
+# Make the store's history if it has none. Private stores: 0700, the store
+# owner only. The wiki: group-shared (setgid root keeps the group), so the next
+# seat that publishes can commit too.
+_memory_hist_init() { # <store>
+  local store="$1" gd="$1/$_MEM_HIST_GITDIR"
+  [ -L "$gd" ] && return 1                  # never through a link
+  [ -d "$gd" ] && return 0
+  [ -w "$store" ] || return 1
+  if _memory_hist_is_wiki "$store"; then
+    ( umask 002; _memory_hist_git "$store" init -q --template= --shared=group ) >/dev/null 2>&1 || return 1
+    ( umask 002; : >> "$gd/5dive-commit.lock" ) 2>/dev/null; chmod 664 "$gd/5dive-commit.lock" 2>/dev/null || true
+  else
+    ( umask 077; _memory_hist_git "$store" init -q --template= ) >/dev/null 2>&1 || return 1
+    chmod 700 "$gd" 2>/dev/null || true
+    ( umask 077; : >> "$gd/5dive-commit.lock" ) 2>/dev/null || true
+  fi
+  # Text only. Last match wins, so the git dir's own exclusion comes last.
+  # Written under the same umask as the git dir it lives in.
+  local um=077; _memory_hist_is_wiki "$store" && um=002
+  ( umask "$um"; mkdir -p "$gd/info" \
+    && printf '%s\n' '*' '!*/' '!*.md' '!*.txt' '!*.tsv' '!*.json' '!*.yaml' '!*.yml' \
+         '*.lock' '*.tmp' "/$_MEM_HIST_GITDIR/" > "$gd/info/exclude" ) 2>/dev/null || return 1
+  return 0
+}
+
+# Commit whatever changed in <store>. Prints the new short rev when it made a
+# commit, nothing when there was nothing to commit. Never fails its caller's
+# verb: every call site is best-effort (`|| true`) — a history that could not
+# be written is a missed snapshot, not a failed `memory add`.
+_memory_hist_commit() { # <store> <message>
+  local store="$1" msg="$2"
+  _memory_hist_on || return 0
+  [ -d "$store" ] || return 1
+  command -v git >/dev/null 2>&1 || return 1
+  local gd="$store/$_MEM_HIST_GITDIR" first=0
+  # A private store is committed by its own seat only. root (the heartbeat, a
+  # `router --agent`) writing objects into a seat's 0700 history would leave
+  # files that seat can no longer write, and its next commit would fail.
+  _memory_hist_is_wiki "$store" || [ -O "$store" ] || return 1
+  [ -d "$gd" ] || first=1
+  _memory_hist_init "$store" || return 1
+  local cap; cap=$(_memory_hist_cap_kb)
+  # One writer at a time per store (the wiki has many seats). Waits briefly,
+  # then gives up: the next snapshot picks the change up.
+  # The lock is a courtesy: a seat that cannot open it still commits, and git's
+  # own index lock keeps two writers from tearing the index.
+  if { exec 202>>"$gd/5dive-commit.lock"; } 2>/dev/null; then
+    command -v flock >/dev/null 2>&1 && { flock -w 10 202 || { exec 202>&-; return 1; }; }
+  fi
+  local big=() f rel
+  while IFS= read -r -d '' f; do
+    rel="${f#"$store"/}"; big+=("$rel")
+  done < <(find "$store" -path "$gd" -prune -o -type f -size +"${cap}"k -print0 2>/dev/null)
+  # Oversized files never enter the object store; one that GREW past the cap
+  # leaves the tree from here on (its earlier, smaller versions stay).
+  if [ "${#big[@]}" -gt 0 ]; then
+    printf '%s\0' "${big[@]}" | _memory_hist_git "$store" rm -q --cached --ignore-unmatch \
+      --pathspec-from-file=- --pathspec-file-nul >/dev/null 2>&1 || true
+  fi
+  { printf '.\0'; for rel in ${big[@]+"${big[@]}"}; do printf ':(exclude,literal)%s\0' "$rel"; done; } \
+    | _memory_hist_git "$store" add -A --pathspec-from-file=- --pathspec-file-nul >/dev/null 2>&1 \
+    || { exec 202>&-; return 1; }
+  local rc=0
+  if [ "$first" -eq 0 ] && _memory_hist_git "$store" rev-parse -q --verify HEAD >/dev/null 2>&1 \
+     && _memory_hist_git "$store" diff --cached --quiet >/dev/null 2>&1; then
+    exec 202>&-; return 0                    # nothing changed
+  fi
+  [ "$first" -eq 1 ] && msg="history begins: the store as found${msg:+ (then: $msg)}"
+  _memory_hist_git "$store" commit -q --allow-empty -m "$msg" >/dev/null 2>&1 || rc=1
+  [ "$rc" -eq 0 ] && _memory_hist_git "$store" rev-parse --short=12 HEAD 2>/dev/null
+  exec 202>&-
+  return "$rc"
+}
+
+# The stores `snapshot`/`history`/`restore` act on. mine → every own memory
+# dir (each has its own history); wiki → the shared wiki; --agent → that
+# seat's dirs, which only root can read (the same 0600 rule as `search`).
+_memory_hist_stores() { # <store> <agent>
+  local store="$1" agent="$2" r=""
+  case "$store" in
+    mine) r=$(_memory_own_roots "$agent") ;;
+    wiki) r=$(_memory_wiki_root) ;;
+    all)  r=$(_memory_own_roots "$agent"); local w; w=$(_memory_wiki_root)
+          [ -n "$w" ] && r="${r:+$r,}$w" ;;
+  esac
+  printf '%s\n' "$r" | tr ',' '\n' | sed '/^$/d'
+}
+
+# Paths in <store>'s history (now or ever) that a slug names. `-` and `_` are
+# interchangeable and the own-store type prefix is optional, as in `get`.
+_memory_hist_resolve() { # <store> <slug>
+  local store="$1" want; want=$(printf '%s' "${2%.md}" | tr '-' '_')
+  { _memory_hist_git "$store" log --all --format= --name-only 2>/dev/null
+    find "$store" -path "$store/$_MEM_HIST_GITDIR" -prune -o -type f -name '*.md' -printf '%P\n' 2>/dev/null
+  } | sed '/^$/d' | sort -u | while IFS= read -r p; do
+    local b; b=$(basename "$p" .md | tr '-' '_')
+    case "$b" in
+      "$want"|user_"$want"|feedback_"$want"|project_"$want"|reference_"$want") printf '%s\n' "$p" ;;
+    esac
+  done
+}
+
+_memory_hist_args() { # shared flag parsing → globals H_STORE H_AGENT H_ROOT H_LIMIT H_AT H_SLUG H_MSG
+  H_STORE=mine; H_AGENT=""; H_ROOT=""; H_LIMIT=20; H_AT=""; H_SLUG=""; H_MSG=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --store=*)   H_STORE="${1#*=}" ;;
+      --agent=*)   H_AGENT="${1#*=}" ;;
+      --root=*)    H_ROOT="${1#*=}" ;;
+      --limit=*)   H_LIMIT="${1#*=}" ;;
+      --at=*)      H_AT="${1#*=}" ;;
+      --message=*) H_MSG="${1#*=}" ;;
+      -h|--help)   _memory_usage; return 2 ;;
+      --*)         fail "$E_USAGE" "memory $H_VERB: unknown flag: $1" ;;
+      *)           [ -z "$H_SLUG" ] || fail "$E_USAGE" "memory $H_VERB: one slug at a time"; H_SLUG="$1" ;;
+    esac
+    shift
+  done
+  case "$H_STORE" in mine|wiki|all) : ;; *) fail "$E_VALIDATION" "bad --store '$H_STORE' (mine | wiki${H_ALL_OK:+ | all})" ;; esac
+  [ "$H_STORE" != all ] || [ -n "${H_ALL_OK:-}" ] || fail "$E_VALIDATION" "bad --store 'all' (mine | wiki)"
+  [[ "$H_LIMIT" =~ ^[0-9]+$ ]] && [ "$H_LIMIT" -gt 0 ] || fail "$E_VALIDATION" "--limit must be a positive number"
+  if [ -n "$H_AGENT" ]; then
+    [ "$H_STORE" = wiki ] && fail "$E_USAGE" "--agent names a private store; it can't combine with --store=wiki"
+    grep -qE '^[a-z0-9][a-z0-9_-]{0,63}$' <<<"$H_AGENT" || fail "$E_VALIDATION" "bad --agent '$H_AGENT'"
+  fi
+  if [ -n "$H_SLUG" ]; then
+    grep -qE '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$' <<<"$H_SLUG" || fail "$E_VALIDATION" "bad slug '$H_SLUG'"
+  fi
+  return 0
+}
+
+# Pick the ONE store a history/restore call is about. With a slug: the first
+# store whose history knows it. Without: --root, else the seat's main store
+# (the one with MEMORY.md), else the wiki. Sets H_S (store) and H_P (path in
+# it, empty without a slug) — globals, not stdout, so a refusal's JSON envelope
+# reaches the caller instead of a command substitution.
+_memory_hist_pick() {
+  H_S=""; H_P=""
+  local s p
+  if [ -n "$H_ROOT" ]; then
+    [ -d "$H_ROOT" ] || fail "$E_NOT_FOUND" "no such store: $H_ROOT"
+    s=$(cd -- "$H_ROOT" && pwd)
+    [ -d "$s/$_MEM_HIST_GITDIR" ] && [ -r "$s/$_MEM_HIST_GITDIR" ] \
+      || fail "$E_NOT_FOUND" "$s has no readable history yet (the first snapshot makes one: 5dive memory snapshot)"
+    if [ -n "$H_SLUG" ]; then
+      p=$(_memory_hist_resolve "$s" "$H_SLUG" | head -n1)
+      [ -n "$p" ] || fail "$E_NOT_FOUND" "'$H_SLUG' is not in $s or its history"
+    fi
+    H_S="$s"; H_P="${p:-}"; return 0
+  fi
+  local stores; stores=$(_memory_hist_stores "$H_STORE" "$H_AGENT")
+  if [ -n "$H_AGENT" ] && [ -z "$stores" ]; then
+    fail "$E_PERMISSION" "can't read agent '$H_AGENT''s memory history (private to that seat — run as root)"
+  fi
+  [ -n "$stores" ] || fail "$E_NOT_FOUND" "no memory store found (looked in ~/.claude/projects/*/memory${H_STORE:+ for --store=$H_STORE})"
+  local any=0
+  while IFS= read -r s; do
+    [ -d "$s/$_MEM_HIST_GITDIR" ] && [ -r "$s/$_MEM_HIST_GITDIR" ] || continue
+    any=1
+    if [ -n "$H_SLUG" ]; then
+      p=$(_memory_hist_resolve "$s" "$H_SLUG" | head -n1)
+      [ -n "$p" ] && { H_S="$s"; H_P="$p"; return 0; }
+    elif [ "$H_STORE" = wiki ] || [ -f "$s/MEMORY.md" ]; then
+      H_S="$s"; return 0
+    fi
+  done <<<"$stores"
+  [ "$any" -eq 1 ] || fail "$E_NOT_FOUND" "no history yet for this store — the first snapshot makes one (5dive memory snapshot${H_STORE:+ --store=$H_STORE})"
+  [ -n "$H_SLUG" ] && fail "$E_NOT_FOUND" "'$H_SLUG' is not in any history this seat can read (try --store=wiki, or the slug from \`memory search --index\`)"
+  H_S=$(head -n1 <<<"$stores")
+}
+
+# memory snapshot [--store=mine|wiki|all] [--message=<why>]
+_memory_snapshot() {
+  local H_VERB=snapshot H_ALL_OK=1
+  _memory_hist_args "$@" || return 0
+  [ -z "$H_AGENT" ] || fail "$E_USAGE" "memory snapshot commits as the store's own seat — run it as that seat, not with --agent"
+  local msg="${H_MSG:-snapshot}" s rev out=() failed=0
+  while IFS= read -r s; do
+    [ -n "$s" ] || continue
+    if rev=$(_memory_hist_commit "$s" "$msg"); then
+      out+=("$(jq -nc --arg s "$s" --arg r "$rev" '{store:$s, committed:($r!=""), rev:(if $r=="" then null else $r end)}')")
+    else
+      failed=$((failed+1))
+      out+=("$(jq -nc --arg s "$s" '{store:$s, committed:false, error:"could not write this store history"}')")
+    fi
+  done < <(_memory_hist_stores "$H_STORE" "")
+  if (( JSON_MODE )); then
+    printf '%s\n' ${out[@]+"${out[@]}"} | jq -sc --argjson on "$(_memory_hist_on && echo true || echo false)" \
+      '{ok:true, data:{history_on:$on, stores:.}}'
+  else
+    _memory_hist_on || echo "memory history is off on this box (MEMORY_HISTORY=off) — nothing committed"
+    printf '%s\n' ${out[@]+"${out[@]}"} | jq -r 'if .committed then "✓ \(.store) → \(.rev)" elif .error then "✗ \(.store): \(.error)" else "· \(.store): no change" end'
+  fi
+  return 0
+}
+
+# memory history [<slug>] [--store=mine|wiki] [--agent=<name>] [--limit=N] [--at=<rev>]
+_memory_history() {
+  local H_VERB=history
+  _memory_hist_args "$@" || return 0
+  command -v git >/dev/null 2>&1 || fail "$E_NOT_FOUND" "git is not installed on this box — memory history needs it"
+  local s p; _memory_hist_pick; s="$H_S"; p="$H_P"
+  if [ -n "$H_AT" ]; then
+    [ -n "$p" ] || fail "$E_USAGE" "--at shows one memory's past wording — name its slug"
+    local rev; _memory_hist_rev "$s" "$H_AT"; rev="$H_REV"
+    local body; body=$(_memory_hist_git "$s" show "$rev:$p" 2>/dev/null) \
+      || fail "$E_NOT_FOUND" "'$H_SLUG' did not exist at $H_AT"
+    if (( JSON_MODE )); then
+      jq -nc --arg s "$s" --arg p "$p" --arg r "$rev" --arg b "$body" \
+        '{ok:true, data:{store:$s, file:$p, rev:$r[0:12], body:$b}}'
+    else printf '%s\n' "$body"; fi
+    return 0
+  fi
+  local log
+  if [ -n "$p" ]; then
+    log=$(_memory_hist_git "$s" log -n "$H_LIMIT" --follow --format=$'\x1e%H\x1f%aI\x1f%an\x1f%s' --name-only -- "$p" 2>/dev/null) || log=""
+  else
+    log=$(_memory_hist_git "$s" log -n "$H_LIMIT" --format=$'\x1e%H\x1f%aI\x1f%an\x1f%s' --name-only 2>/dev/null) || log=""
+  fi
+  local revs
+  revs=$(printf '%s' "$log" | jq -Rsc '
+    split("\u001e") | map(select(length > 0)) | map(
+      split("\n") as $l | ($l[0] | split("\u001f")) as $h
+      | {rev: $h[0][0:12], at: $h[1], by: $h[2], message: $h[3],
+         files: ($l[1:] | map(select(length > 0)))})')
+  if (( JSON_MODE )); then
+    jq -nc --arg s "$s" --arg p "$p" --arg slug "$H_SLUG" --argjson r "$revs" \
+      '{ok:true, data:{store:$s, slug:(if $slug=="" then null else $slug end),
+        file:(if $p=="" then null else $p end), revisions:$r}}'
+  else
+    echo "history of ${p:-$s}${p:+ (in $s)} — newest first"
+    jq -r '.[] | "  \(.rev)  \(.at)  \(.by)  \(.message)\(if (.files|length) > 3 then "  [\(.files|length) files]" elif (.files|length) > 0 then "  [\(.files|join(", "))]" else "" end)"' <<<"$revs"
+    [ "$(jq length <<<"$revs")" -gt 0 ] || echo "  (no revisions)"
+    [ -n "$p" ] && echo "see one: 5dive memory history $H_SLUG --at=<rev> · bring it back: 5dive memory restore $H_SLUG --at=<rev>"
+  fi
+  return 0
+}
+
+# A rev the caller named, resolved to a full commit sha in <store>'s history
+# (into H_REV — a global for the same reason as _memory_hist_pick).
+_memory_hist_rev() { # <store> <rev>
+  local r="$2" full
+  [[ "$r" =~ ^[A-Za-z0-9][A-Za-z0-9~^._/-]{0,63}$ ]] || fail "$E_VALIDATION" "bad --at '$r' (a rev from \`memory history\`)"
+  full=$(_memory_hist_git "$1" rev-parse -q --verify "$r^{commit}" 2>/dev/null) \
+    || fail "$E_NOT_FOUND" "no revision '$r' in the history of $1"
+  H_REV="$full"
+}
+
+# memory restore <slug> --at=<rev> [--store=mine|wiki] — bring back an old
+# wording as a NEW commit. The current wording is snapshotted first, so the
+# restore can itself be undone.
+_memory_restore() {
+  local H_VERB=restore
+  _memory_hist_args "$@" || return 0
+  [ -n "$H_SLUG" ] || fail "$E_USAGE" "memory restore: name the slug (from \`memory history\`)"
+  [ -n "$H_AT" ]   || fail "$E_USAGE" "memory restore: --at=<rev> is required (from \`memory history $H_SLUG\`)"
+  [ -z "$H_AGENT" ] || fail "$E_USAGE" "memory restore writes the store — run it as that seat, not with --agent"
+  command -v git >/dev/null 2>&1 || fail "$E_NOT_FOUND" "git is not installed on this box — memory history needs it"
+  local s p; _memory_hist_pick; s="$H_S"; p="$H_P"
+  [ -w "$s" ] || fail "$E_PERMISSION" "$s is not writable by $(id -un)"
+  local rev; _memory_hist_rev "$s" "$H_AT"; rev="$H_REV"
+  local tmp; tmp=$(mktemp "$s/.restore.XXXXXX.tmp") || fail "$E_GENERIC" "mktemp in $s failed"
+  if ! _memory_hist_git "$s" show "$rev:$p" > "$tmp" 2>/dev/null; then
+    rm -f "$tmp"; fail "$E_NOT_FOUND" "'$H_SLUG' did not exist at $H_AT"
+  fi
+  local short="${rev:0:12}"
+  _memory_hist_commit "$s" "before restore of $p" >/dev/null 2>&1 || true
+  local dest="$s/$p"
+  [ -L "$dest" ] && { rm -f "$tmp"; fail "$E_PERMISSION" "$dest is a link — refusing to write through it"; }
+  mkdir -p "$(dirname "$dest")" 2>/dev/null || true
+  if [ -f "$dest" ] && cmp -s "$tmp" "$dest"; then
+    rm -f "$tmp"
+    if (( JSON_MODE )); then
+      jq -nc --arg s "$s" --arg p "$p" --arg r "$short" '{ok:true, data:{store:$s, file:$p, restored_from:$r, changed:false, rev:null}}'
+    else echo "· $p already reads as it did at $short — nothing to restore"; fi
+    return 0
+  fi
+  mv -f "$tmp" "$dest" || { rm -f "$tmp"; fail "$E_GENERIC" "could not write $dest"; }
+  if _memory_hist_is_wiki "$s"; then chmod 664 "$dest" 2>/dev/null || true
+  else chmod 600 "$dest" 2>/dev/null || true; fi
+  local new=""
+  if _memory_hist_on; then
+    new=$(_memory_hist_commit "$s" "restore $p to $short") \
+      || warn "restored $dest, but its history could not record the restore"
+  fi
+  if (( JSON_MODE )); then
+    jq -nc --arg s "$s" --arg p "$p" --arg r "$short" --arg n "$new" \
+      '{ok:true, data:{store:$s, file:$p, restored_from:$r, changed:true, rev:(if $n=="" then null else $n end)}}'
+  else
+    echo "✓ $p restored to its wording at $short${new:+ — recorded as $new}"
+    [ -f "$s/MEMORY.md" ] && ! grep -qF "]($(basename "$p"))" "$s/MEMORY.md" \
+      && echo "  note: it is not linked from MEMORY.md — recall still finds it with memory search" || :
+  fi
+  return 0
+}
+
 cmd_memory() {
   local sub="${1:-}"; shift 2>/dev/null || true
   case "$sub" in
@@ -3060,6 +3473,9 @@ cmd_memory() {
     consolidate|distill) _memory_consolidate "$@" ;;
     size|index-size) _memory_size "$@" ;;
     truth)       _memory_truth "$@" ;;
+    history|log) _memory_history "$@" ;;
+    restore)     _memory_restore "$@" ;;
+    snapshot)    _memory_snapshot "$@" ;;
     ""|-h|--help) _memory_usage ;;
     *)           _memory_usage; fail "$E_USAGE" "memory: unknown subcommand: $sub" ;;
   esac
