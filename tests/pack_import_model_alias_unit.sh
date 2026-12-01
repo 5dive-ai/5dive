@@ -66,7 +66,10 @@ echo "== 4. STRUCTURAL: the import path still resolves BEFORE it writes =="
 # arm 1 green, because arm 1 replays the logic rather than the file.
 src="$ROOT/src/cmd_pack.sh"
 rline=$(grep -n 'model=$(resolve_model_alias "$model")' "$src" | head -1 | cut -d: -f1)
-wline=$(grep -n 'if \$model  != "" then {model:\$model}' "$src" | head -1 | cut -d: -f1)
+# DIVE-9723: the merge program now lives in _pack_claude_settings_jq (so a test
+# runs the import's own text); the WRITE is where cmd_import runs it.
+wline=$(grep -n '"$(_pack_claude_settings_jq)"' "$src" | head -1 | cut -d: -f1)
+grep -q 'if \$model  != "" then {model:\$model}' "$src" || wline=""
 if [[ -z "$rline" ]]; then
   no "cmd_pack.sh no longer resolves the manifest model (DIVE-2303 regression)"
 elif [[ -z "$wline" ]]; then
