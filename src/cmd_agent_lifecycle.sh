@@ -191,21 +191,24 @@ cmd_self_restart() {
 }
 
 cmd_rm() {
-  local name="" purge_home=0
+  local name="" purge_home=0 keep_apps=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
+      # DIVE-9679: the owner keeps the agent's own app(s) (a pack app): they move
+      # to the claude seat and keep running, private, with the same link.
+      --keep-apps)  keep_apps=1 ;;
       # DIVE-2138: opt IN to deleting the home. The default quarantines it,
       # because deleting an agent's home is irreversible and teardown is not
       # where that call belongs; --purge-home is for the operator who has
       # already decided (reclaiming disk on a full box, throwaway test agents).
       --purge-home) purge_home=1 ;;
       --yes|-y)     ;;   # accepted + ignored: scripts and docs already pass it
-      -*)           fail "$E_USAGE" "unknown flag '$1' — usage: 5dive agent rm <name> [--purge-home]" ;;
-      *)            [[ -z "$name" ]] && name="$1" || fail "$E_USAGE" "usage: 5dive agent rm <name> [--purge-home]" ;;
+      -*)           fail "$E_USAGE" "unknown flag '$1' — usage: 5dive agent rm <name> [--purge-home] [--keep-apps]" ;;
+      *)            [[ -z "$name" ]] && name="$1" || fail "$E_USAGE" "usage: 5dive agent rm <name> [--purge-home] [--keep-apps]" ;;
     esac
     shift
   done
-  [[ -n "$name" ]] || fail "$E_USAGE" "usage: 5dive agent rm <name> [--purge-home]"
+  [[ -n "$name" ]] || fail "$E_USAGE" "usage: 5dive agent rm <name> [--purge-home] [--keep-apps]"
   ensure_state
   local reg
   reg=$(registry_read)
@@ -254,6 +257,12 @@ cmd_rm() {
   _RM_FILES_DISPOSITION="none"
   _RM_PROCS_DISPOSITION="none"
   _RM_ROUTES_DISPOSITION="none"
+  # DIVE-9679: before the seat's units and routes go, hand its kept apps to claude.
+  local _kept_apps='[]'
+  if (( keep_apps )) && declare -F _pack_apps_keep >/dev/null 2>&1; then
+    _kept_apps=$(_pack_apps_keep "$name") || _kept_apps='[]'
+    jq -e 'type == "array"' <<<"$_kept_apps" >/dev/null 2>&1 || _kept_apps='[]'
+  fi
   delete_agent_user "$name" "$purge_home"
   step "Updating registry"
   if [[ "${_RM_USER_DISPOSITION:-absent}" == "present" || "${_RM_GROUP_DISPOSITION:-absent}" == "present" ]]; then
@@ -330,11 +339,11 @@ cmd_rm() {
   # DIVE-5807: what the seat still ran when it was removed, and its routes.
   local _procs_state="${_RM_PROCS_DISPOSITION:-none}" _routes_state="${_RM_ROUTES_DISPOSITION:-none}"
   ok "agent '$name' removed." \
-     '{name:$n, removed:true, user:{disposition:$us}, group:{name:$gn, disposition:$gs}, home:({disposition:$hs} + (if $hp == "" then {} else {path:$hp} end)), files:{disposition:$fs}, processes:{disposition:$ps}, routes:{disposition:$rs}, tasks:{cancelled:($tc|tonumber)}}' \
+     '{name:$n, removed:true, user:{disposition:$us}, group:{name:$gn, disposition:$gs}, home:({disposition:$hs} + (if $hp == "" then {} else {path:$hp} end)), files:{disposition:$fs}, processes:{disposition:$ps}, routes:{disposition:$rs}, keptApps:$ka, tasks:{cancelled:($tc|tonumber)}}' \
      --arg n "$name" --arg us "$_user_state" --arg gs "$_group_state" \
      --arg gn "${AGENT_SHARED_GROUP:-claude}" --arg hs "$_home_state" --arg hp "$_home_path" \
      --arg fs "$_files_state" --arg ps "$_procs_state" --arg rs "$_routes_state" \
-     --arg tc "$_tasks_cancelled"
+     --arg tc "$_tasks_cancelled" --argjson ka "$_kept_apps"
 }
 
 # DIVE-345: move a path aside as <path>.disabled-<ts> (reversible) if present.

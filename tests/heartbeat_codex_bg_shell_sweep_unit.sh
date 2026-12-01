@@ -20,6 +20,8 @@ set -uo pipefail
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib/grading_tree.sh" \
   || printf 'grading tree: UNRESOLVED (tests/lib/grading_tree.sh not reachable; no tree named)\n' >&2
+. "$(dirname "${BASH_SOURCE[0]}")/lib/pinned_baseline.sh" \
+  || printf 'pinned baseline helper: UNRESOLVED (tests/lib/pinned_baseline.sh not reachable)\n' >&2
 trap 'rc=$?; rm -rf "${TMP:-}"; echo "HARNESS-RC=$rc"' EXIT
 cd "$(dirname "$0")/.."
 SRC=src
@@ -131,17 +133,20 @@ _hb_owed_seat_reap s5
   || bad_t "owed idle" "$LOGGED reaps=$(reaps)"
 
 # ---- 6. pre-fix tree -------------------------------------------------------------
-main_hb=$(git show origin/main:src/cmd_heartbeat.sh 2>/dev/null) || main_hb=""
-if [[ -n "$main_hb" ]] && ! grep -q '_hb_codex_bg_shell_sweep' <<<"$main_hb"; then
+# DIVE-9717: pinned to main immediately before DIVE-9660 (#1862). Reading origin/main here went red on
+# main the moment the fix merged (baseline_pin_unit.sh fences branch-named baselines), and on main the
+# arm only ever skipped, because origin/main already carried the fix.
+PRE_FIX_REF="9f7eed3df5f661edbd7eae7c757ae1e008e34722"   # main immediately before DIVE-9660
+if pinned_blob "$PRE_FIX_REF" src/cmd_heartbeat.sh "$TMP/pre_heartbeat.sh"; then
   pre=$(
-    eval "$(sed -n '/^_hb_bg_shell_sweep() {/,/^}/p' <<<"$main_hb")"
+    eval "$(sed -n '/^_hb_bg_shell_sweep() {/,/^}/p' "$TMP/pre_heartbeat.sh")"
     printf '0' > "$TICKF"; : > "$REAPF"; SHELLS=2; turn_closed s6
     _hb_bg_shell_sweep s6; _hb_bg_shell_sweep s6; _hb_bg_shell_sweep s6
     echo "$(grep -c . "$REAPF")"
   )
   eq "pre-fix: the same idle codex seat with 2 shells never reaped in 3 ticks" "$pre" 0
 else
-  echo "skip - pre-fix arm (origin/main not fetched or already carries the fix)"
+  bad_t "pre-fix arm NOT measured" "$(pinned_unavailable_msg "$PRE_FIX_REF")"
 fi
 
 printf '\nPASS=%d FAIL=%d\n' "$PASS" "$FAIL"

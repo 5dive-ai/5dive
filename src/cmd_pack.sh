@@ -222,6 +222,72 @@ _marketplace_tree() {
 PACK_SKILL_MAX_FILES=200
 PACK_SKILL_MAX_BYTES=$((5 * 1024 * 1024))
 
+# DIVE-9724 (kept in this file so every harness that sources cmd_pack.sh has its
+# call sites' helpers): a pack's demo page — demo/ holds demo.json plus the short video and the
+# pictures it names (schema: DEMO.md in 5dive-ai/5dive-marketplace). The 5dive app
+# shows it as «See it work» on the pack's listing.
+#
+# `agent import` keeps a pack's demo/ with the agent, at ~/.claude/demo/, and
+# `agent export` puts it back into the pack. So an author who packs their own agent
+# keeps its demo through export and import, and through every re-export after.
+# A team's demo belongs to the team (teams/demos/<slug>/ in the registry), never to
+# a member's pack, so nothing here touches teams.
+
+PACK_DEMO_MAX_FILES=12
+PACK_DEMO_MAX_BYTES=$((12 * 1024 * 1024))
+
+# _pack_demo_copy <src-dir> <dest-dir>
+# Copy a demo folder. demo.json must be a JSON object; only regular files with plain
+# names travel (never a link, a subfolder or a dot file), at most PACK_DEMO_MAX_FILES
+# files and PACK_DEMO_MAX_BYTES bytes in all. The pack is third-party input on
+# import, so a refusal removes whatever was copied.
+# Returns 0 copied, 1 nothing to copy (no demo/, or no demo.json), 2 refused.
+_pack_demo_copy() {
+  local src="$1" dest="$2" f name n=0 bytes=0 sz
+  [[ -d "$src" && ! -L "$src" ]] || return 1
+  [[ -f "$src/demo.json" && ! -L "$src/demo.json" ]] || return 1
+  jq -e 'type == "object"' "$src/demo.json" >/dev/null 2>&1 || return 2
+  rm -rf "$dest"
+  mkdir -p "$dest" || return 2
+  for f in "$src"/*; do
+    name="${f##*/}"
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    [[ "$name" =~ ^[a-z0-9][a-z0-9._-]{0,63}$ ]] || continue
+    sz=$(stat -c%s "$f" 2>/dev/null) || sz=0
+    n=$((n + 1)); bytes=$((bytes + sz))
+    if (( n > PACK_DEMO_MAX_FILES || bytes > PACK_DEMO_MAX_BYTES )); then
+      rm -rf "$dest"
+      return 2
+    fi
+    cp "$f" "$dest/$name" || { rm -rf "$dest"; return 2; }
+  done
+  return 0
+}
+
+# _pack_demo_export <cdir> <stage> — export side: ~/.claude/demo → <pack>/demo.
+_pack_demo_export() {
+  local rc=0
+  _pack_demo_copy "$1/demo" "$2/demo" || rc=$?
+  (( rc == 2 )) && warn "left the demo page out of the pack: $1/demo has a demo.json that is not JSON, or is over ${PACK_DEMO_MAX_FILES} files / $((PACK_DEMO_MAX_BYTES / 1024 / 1024)) MB"
+  return 0
+}
+
+# _pack_demo_import <stage> <cdir> <seat-user> — import side: <pack>/demo → ~/.claude/demo,
+# owned by the seat. A pack with no demo leaves an existing one alone.
+_pack_demo_import() {
+  local stage="$1" cdir="$2" user="$3" rc=0
+  [[ -d "$stage/demo" ]] || return 0
+  _pack_demo_copy "$stage/demo" "$cdir/demo" || rc=$?
+  case "$rc" in
+    0)
+      chown -R "$user:$user" "$cdir/demo" 2>/dev/null || true
+      chmod -R u=rwX,go=rX "$cdir/demo" 2>/dev/null || true
+      ;;
+    2) warn "the pack's demo page was not kept: its demo.json is not JSON, or it is over ${PACK_DEMO_MAX_FILES} files / $((PACK_DEMO_MAX_BYTES / 1024 / 1024)) MB" ;;
+  esac
+  return 0
+}
+
 # A path INSIDE a skill dir, from a third-party listing: relative, every segment
 # a plain name (the valid_skill_id class), no dot-only segment, at most 8 deep.
 _pack_skill_relpath_ok() {
@@ -1333,6 +1399,71 @@ _pack_harness_targets() {   # _pack_harness_targets [<manifest.json>]
 _pack_targets_declared() {   # _pack_targets_declared <manifest.json>
   [[ -f "${1:-}" ]] || return 1
   jq -e '((.config.targets // []) | length) > 0' "$1" >/dev/null 2>&1
+}
+
+# DIVE-9723 — A PACK'S HOOKS AND PLUGINS ARE ADDED TO THE SEAT'S, NEVER SWAPPED IN.
+#
+# By the time import layers a pack onto settings.json, cmd_create has already
+# written 5dive's own entries there: the SessionStart resume hook (DIVE-726), the
+# headless-question PreToolUse guard on a seat with no channel (DIVE-4293), and
+# the channel plugin in enabledPlugins. The import used to set the pack's hooks
+# and plugins as top-level keys, which REPLACES each whole object, so an
+# --allow-hooks import silently cost the agent its resume context and its guard
+# (bug 1798: a pack carrying a Stop hook).
+#
+# Hooks merge per event: each of the pack's matcher groups is appended to the
+# seat's array for that event, and a group already there (exact JSON match) is
+# skipped. The skip matters twice: a re-import does not double anything, and an
+# exported pack carries its source seat's 5dive hooks verbatim (export copies
+# .hooks whole), so a round trip would otherwise fire SessionStart twice. An
+# event whose value is not an array is not a valid hooks entry and is left out
+# rather than written into a file Claude Code validates at boot.
+#
+# Plugins: a manifest carries either an enabledPlugins object or a name array
+# (see the disclosure renderer); both become {"name": true}. The channel plugins
+# are the seat's — chosen at create from its channels — so the pack's opinion of
+# them is dropped and the seat's own entries win on any other overlap.
+#
+# This only MERGES. The deny-by-default strip (DIVE-995 / DIVE-1009) stays in
+# cmd_import and runs first: without --allow-hooks, $hooks arrives here as {}.
+_pack_settings_merge_jq() {
+  cat <<'JQ'
+def pack_merge_hooks($new):
+  if ($new | type) != "object" then . else
+  reduce ($new | to_entries[] | select(.value | type == "array")) as $e (.;
+    .hooks = ((if (.hooks | type) == "object" then .hooks else {} end)
+      | .[$e.key] = reduce $e.value[] as $g
+          ((if (.[$e.key] | type) == "array" then .[$e.key] else [] end);
+           if any(.[]; . == $g) then . else . + [$g] end)))
+  end;
+def pack_merge_plugins($new):
+  ( if   ($new | type) == "object" then $new
+    elif ($new | type) == "array"  then
+      [ $new[] | (if type == "object" then .name else . end)
+        | select(type == "string" and . != "") | {key: ., value: true} ] | from_entries
+    else {} end
+    | with_entries(select(.key as $k
+        | ["telegram@5dive-plugins", "discord@claude-plugins-official", "dashboard@5dive-plugins"]
+        | index([$k]) | not)) ) as $p
+  | if ($p | length) == 0 then .
+    else .enabledPlugins = ($p + (if (.enabledPlugins | type) == "object" then .enabledPlugins else {} end))
+    end;
+JQ
+}
+
+# The whole program cmd_import runs over a claude seat's settings.json, so a test
+# runs the same text the import does instead of a copy of it. Args it reads:
+# $cur $model $effort $effort_ids $hooks $plugins.
+_pack_claude_settings_jq() {
+  printf '%s\n' "$MODEL_EFFORT_JQ"
+  _pack_settings_merge_jq
+  cat <<'JQ'
+$cur
+       + (if $model  != "" then {model:$model}        else {} end)
+       | (if $effort != "" then apply_effort($effort; $effort_ids) else . end)
+       | pack_merge_hooks($hooks)
+       | pack_merge_plugins($plugins)
+JQ
 }
 
 # DIVE-2568 — WHAT A NON-CLAUDE SEAT CANNOT CARRY, named by value.
@@ -3153,6 +3284,8 @@ cmd_export() {
   if [[ -f "$cdir/avatar.png" ]]; then
     cp "$cdir/avatar.png" "$stage/avatar.png" 2>/dev/null && has_avatar=1
   fi
+  # DIVE-9724: the agent's demo page (~/.claude/demo) travels with it.
+  _pack_demo_export "$cdir" "$stage"
   # Skills as source refs (reuse the skills spec; import re-adds them).
   #
   # DIVE-2678: this used to emit the skills DIRECTORY NAMES and nothing else, which
@@ -3270,8 +3403,10 @@ cmd_export() {
     fi
     chmod 644 "$out"
     local n_hooks; n_hooks=$(jq -r '(.hooks // {}) | length' "$stage/manifest.json" 2>/dev/null || echo 0)
+    local has_demo=0; [[ -d "$stage/demo" ]] && has_demo=1
     rm -rf "$stage"; [[ -n "$mem_tmp" ]] && rm -rf "$mem_tmp"
     (( has_avatar )) && warn "dropped the avatar (binary): a single-file export carries no image — use --format=pack to keep avatar.png"
+    (( has_demo )) && warn "dropped the demo page (a video and pictures): a single-file export carries no media — use --format=pack to keep demo/"
     (( n_hooks > 0 )) && warn "dropped $n_hooks hook block(s): a single-file export never carries arbitrary shell (export --format=pack if you need them)"
     # DIVE-2749: hooks and avatar get a `dropped` declaration because they
     # VISIBLY cannot travel. Tool references inside the persona body get none,
@@ -4166,6 +4301,8 @@ cmd_import() {
     install -o "agent-${as}" -g "agent-${as}" -m 644 "$stage/avatar.png" "$cdir/avatar.png" 2>/dev/null \
       && avatar_note="$cdir/avatar.png"
   fi
+  # DIVE-9724: keep the pack's demo page with the agent, so its next export carries it.
+  _pack_demo_import "$stage" "$cdir" "agent-${as}"
 
   # Layer model/effort/hooks/plugins into settings.json (claude-only keys; others
   # ignore them). settings.json may not exist until first boot.
@@ -4236,11 +4373,7 @@ cmd_import() {
     if jq -n --argjson cur "$cur" \
           --arg model "$model" --arg effort "$effort" --argjson effort_ids "$effort_ids" \
           --argjson hooks "$hooks" --argjson plugins "$plugins" \
-      "$MODEL_EFFORT_JQ"'$cur
-       + (if $model  != "" then {model:$model}        else {} end)
-       | (if $effort != "" then apply_effort($effort; $effort_ids) else . end)
-       | . + (if ($hooks   | length) > 0 then {hooks:$hooks}            else {} end)
-           + (if ($plugins | length) > 0 then {enabledPlugins:$plugins} else {} end)' \
+      "$(_pack_claude_settings_jq)" \
       > "$sfile.imp.$$" 2>/dev/null; then
       install -o "agent-${as}" -g "agent-${as}" -m 600 "$sfile.imp.$$" "$sfile" 2>/dev/null || true
     fi

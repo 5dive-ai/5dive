@@ -113,6 +113,16 @@ codex_model_default() { printf '%s' "gpt-6.2-sol"; }
 # refuses it drops back to the seat's own model on the same message.
 codex_model_light() { printf '%s' "gpt-6-luna"; }
 
+# codex_included_model -> the model a Codex seat runs on the box's included AI
+# (DIVE-9656): the seeded OpenRouter account, written as a codex account with
+# `account set --type=codex --provider=openrouter`. OpenAI's cheapest Codex
+# model by its OpenRouter id. The billing tripwire (lodar, approved 2026-11-30):
+# it costs about twice the included default per input token, under the same
+# per-box cap, and every other Codex model costs 20x or more. Raise it only
+# through that gate: a literal, so a bump of the light tier above never moves
+# the bill.
+codex_included_model() { printf '%s' "openai/gpt-6-luna"; }
+
 # codex_seat_on_chatgpt_login <name> -> rc 0 when the Codex seat signs in with a
 # ChatGPT login (auth.json holds a refresh token and an account id) and talks to
 # OpenAI (no other model_provider in config.toml). An API-key login or another
