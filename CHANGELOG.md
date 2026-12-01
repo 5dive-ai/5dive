@@ -1,6 +1,118 @@
 # Changelog
 
-## Unreleased — feat(self-update): the update path checks the box it just updated still runs an agent (DIVE-4068)
+## v0.149.0 — test(trigger): the webhook test's time note now matches how long it really takes
+
+The webhook test said it takes about 12 seconds. Since webhooks gained event text on 2026-11-29 it takes up to 22.5 seconds, so the nightly check flagged it on 14 runs. The note now says 22.5 seconds. Only the test's header comment changed.
+
+## v0.149.0 — fix(route): a private app on a partner's server opens with ?app_key= and its locked page names no one
+
+On a partner's server (one with the sysadmin seat), a private app's open link carries `?app_key=` instead of `?5dive_key=`, and a browser without the key sees "This app is private. Only its owner can open it, from their list of apps." with no 5dive name or link. Links already handed out keep working: each app keeps its parameter until it is changed again (`route set`). 5dive's own servers are unchanged.
+
+## v0.149.0 — feat(tool,trigger): phone platforms as tools, and webhooks a phone assistant can call (DIVE-9570)
+
+`5dive tool set vapi` and `5dive tool set retell` save the owner's own Vapi or Retell key (`VAPI_API_KEY`, `RETELL_API_KEY`). ElevenLabs was already there. Every agent can then use that platform's API to set up its own phone assistant. Calls and numbers bill on the owner's account with that platform, never through 5dive.
+
+`5dive trigger add webhook ... --auth=bearer` makes a webhook that also takes its secret as `Authorization: Bearer <secret>`. A phone assistant's tool or post-call webhook can set that header, but it cannot sign a body. A wrong or missing token makes no task and gets the same answer as an unknown name. The token is never stored. A trigger made without `--auth=bearer` still takes only the signature. The text of a Vapi, ElevenLabs or Retell tool call or call summary, plus the caller's number, goes into the task as untrusted event text.
+
+## v0.149.0 — fix(tool): connecting Vapi or Retell gives every employee the phone skill
+
+Saving a Vapi or Retell key with `5dive tool set` (Settings › Tools in the app) now installs the phone-assistant skill on every employee of the box at once, and an employee hired later gets it too. Before, the key was saved but no employee knew how to answer or place a call with it. Boxes that already have one of these keys get the skill at their next nightly update. An employee created with `--no-skills` is left alone.
+
+## v0.149.0 — feat(pack): an agent's demo page travels with its pack
+
+A pack can carry `demo/`: a short video of real runs and a few real example asks, which the 5dive app shows as «See it work» on the pack's listing. `agent import` now keeps it with the agent (`~/.claude/demo/`) and `agent export` puts it back into the pack, so an author who packs their own agent keeps its demo through export and import. Only plain files travel (no links, no subfolders), at most 12 files and 12 MB. A single-file export says it left the demo out.
+
+## v0.149.0 — feat(memory): every store keeps an edit-by-edit local history, and any past wording can be seen and brought back
+
+Each agent's memory store and the shared team wiki now keep a local history on the box. Every `memory add`, `memory consolidate` pass, index rebuild and restore is recorded as it happens, and the heartbeat records hand edits once an hour. No model call, nothing leaves the box.
+
+`5dive memory history [<slug>]` lists the revisions (`--at=<rev>` shows a memory's wording then), and `5dive memory restore <slug> --at=<rev>` brings an old wording back as a new revision, so a restore can itself be undone. `5dive memory snapshot` records now.
+
+An agent's history is readable only by that agent, like its store. The wiki's history is readable by whoever can read the wiki. Text files only, each under 8 MB (`MEMORY_HISTORY_MAX_KB`); `MEMORY_HISTORY=off` turns recording off. Existing boxes start their history with the store as it is on the first snapshot after updating.
+
+## v0.149.0 — fix(import): `--allow-hooks` adds the pack's hooks next to 5dive's own instead of replacing them
+
+Importing an agent pack with `--allow-hooks` used to replace the whole hooks block in the new agent's settings, so the agent lost 5dive's own hooks: the one that brings its task and notes back after a restart, and, on an agent with no chat channel, the guard that stops it waiting at a question nobody can see. The pack's hooks are now added beside them, and importing the same pack twice does not add anything twice.
+
+A pack's plugin list is merged the same way, so it can no longer turn off the agent's own chat plugin. Without `--allow-hooks` the pack's hooks are still left out, with a warning.
+
+## v0.149.0 — feat(agents): Discord on Codex agents
+
+A Codex agent can now be created with `--channels=discord` (or switched to it with `agent config <name> set channels=discord discord.token=<token>`). Before, the CLI refused with "no discord build".
+
+The bot token and the access list live in the agent's `~/.codex/channels/discord/`, in the same shape the Claude Discord plugin uses, so `5dive agent pair <name> --code=<code>` approves a stranger's pairing code the same way. The Codex dispatcher serves the channel through telegram-codex's bundled Discord adapter (5dive-plugins, telegram-codex 0.5.61).
+
+`5dive agent types --json` now says per type whether this box can wire Discord on it (`discord: true|false`), so the app offers Discord on a Codex agent only once the box can.
+
+## v0.149.0 — feat(agents): a Codex agent's Telegram bot can be the partner-client bot
+
+`5dive agent config <name> set telegram.profile=lite` (and `telegram.account-url=`) now works on a Codex agent too, and `agent create --telegram-profile=` accepts it. The lines go into the Codex bridge's own Telegram settings, and a sandboxed Codex agent starts with the client bot, the same as a sandboxed Claude agent. Switching an agent between Claude and Codex keeps its bot in the same mode. `agent list --json` says which agents can take it (`liteProfile`), so the dashboard only sends it where the box accepts it. The Codex bridge needs telegram-codex 0.5.61 or newer to act on it; an older one runs the usual bot until it updates. Other agent types still refuse it.
+
+## v0.149.0 — feat(memory): Codex agents get the same 5dive memory as Claude agents
+
+A Codex agent could not save to its 5dive memory: `5dive memory add` answered "no memory store found", and the nightly pass that turns finished sessions into memories skipped Codex agents as having nothing to read.
+
+Now a Codex agent's store is made the first time it is needed, in the same place Claude agents and team seeding already use, so search, seeding and sharing all see it. The nightly pass reads Codex's own session logs and runs on the agent's Codex sign-in. Codex agents are also told in their standing instructions how to search and save memories.
+
+## v0.149.0 — fix(heartbeat): a Codex agent goes back to work when its usage limit lifts early
+
+When a Codex agent hit its usage limit, it waited for the reset time the limit message printed, even when OpenAI lifted the limit sooner. Claude agents already had an hourly check for this; Codex agents did not.
+
+Now the same hourly check covers Codex: one short test message per sign-in, sent as the agent itself and saved nowhere. If it goes through, every agent on that sign-in is put back to work on its task right away, and it stays un-paused instead of being paused again on the old reset time.
+
+## v0.149.0 — fix(usage): Codex agents show what each day used in "What {name} did"
+
+A Codex agent's day-by-day page showed its work but no cost line on any day: `5dive usage` kept per-day figures only for Claude agents. It now splits a Codex agent's usage by day too, so `5dive agent activity <name>` shows tokens, turns and (when OpenAI reports it) the share of the weekly limit for each day. The days add up to the agent's total for the same window.
+
+## v0.149.0 — feat(bug): when 5dive fixes a bug your agent reported, that agent hears about it too
+
+Until now only you, the owner, heard back. The agent that filed the report never learned the bug was fixed, so it kept its workaround forever, or reported the same bug again.
+
+Now 5dive's answer also reaches the agent that filed it, on its next daily check. It says what was fixed and in which version, tells the agent to retest and remove any workaround it added, and to wait for the box's nightly update when the fix is not on the box yet. You still get the same message and email as before; the agent does not message you about it again. If that agent has since been removed, the box's lead agent gets the answer instead. Self-installed boxes work as before.
+
+## v0.149.0 — fix(auth): a sandboxed seat can reach its account's vendor login (DIVE-9747)
+
+A sandboxed agent bound to a second AI account (for example a ChatGPT login for a Codex agent) booted signed out: it could not reach the folders that hold that account's sign-in, so `agent restart` never helped. It now gets pass-through access to just those folders, with no right to list or read anything else in them, and the access is taken back when the agent is moved to another account or removed. Agents that are not sandboxed are unchanged.
+
+## v0.149.0 — feat(pack): `agent export` packs the agent's own apps
+
+`5dive agent export <name>` now carries the apps My apps shows for that agent, up to 3, so importing the pack brings them back up, private and owned by the new agent. A pack app takes its folder and start command with it. A static site the agent serves with `python3 -m http.server` from a folder in its home takes that folder.
+
+An app the agent started some other way has no start command to carry. The export names it and leaves it out. App folders skip `node_modules`, `.git` and virtualenvs. A `.env` or key in an app folder refuses the export like any other secret. The export prints the size the apps added. `--no-apps` leaves them out.
+
+## v0.149.0 — feat(trigger): delete a webhook with `5dive trigger rm`
+
+A trigger could be switched off but never deleted, so an owner's webhook list only grew. `sudo 5dive trigger rm <name>` (also `remove`, `delete`) now removes the trigger, its signing secret (and the auth-mode file of a `--auth=bearer` webhook), its delivery log and its saved payloads; a later call to its link is refused as unknown. Tasks it already made stay. Running it again, or on a name that is not there, does nothing and succeeds.
+
+`trigger --help` now lists `--assignee=<agent>` for webhook triggers too; it already worked and is what the app sends.
+
+## v0.149.0 — feat(route): invite one person to a private app, and keep a pack's app when its agent goes
+
+`5dive route invite <name> --to=<who>` makes a personal link to a private app for one person. It is a second key on the same gate, so the app stays private to everyone else, and the owner's own link never changes. `route ls --json` lists who has a link under `.guests` (number, name, link). `route invite <name> --rm=<n>` takes one link back: that browser gets the "This app is private" page again. Renaming the app keeps the links; making it public drops them all.
+
+`5dive agent rm <name> --keep-apps` keeps the agent's own apps (a pack's app) running after the agent is removed. Each app moves to the claude seat: its files, its service and its route. The address, the owner's link and every invite keep working. Links and special files the agent left in the app's folder are not carried over.
+
+## v0.149.0 — fix(heartbeat): the background-shell reaper reads a Codex seat's native state (DIVE-9660)
+
+On a Codex seat the background-shell reaper now asks Codex whether a turn is open. While a turn is
+open it never reaps; on an idle seat it reaps the shells its dry run names, after the usual idle
+ticks, as on a Claude seat. The 24-hour owed-restart pass no longer reaps over an open Codex turn.
+
+## v0.149.0 — feat(accounts): Codex agents run on the box's included AI (DIVE-9656)
+
+`5dive account set <name> --type=codex --provider=openrouter --api-key=-` now gives every Codex agent on that account the OpenRouter route, so they answer from their first turn with no sign-in. 5dive's own servers use it on the included-AI account they already seed. The key stays out of the config file and off the command line. The model defaults to OpenAI's lightest Codex model on OpenRouter (`openai/gpt-6-luna`); `--model` picks another. The route is written into each Codex agent's own config at every start: an agent moved onto the account starts using it, and one moved off it goes back to its ChatGPT or OpenAI login. «Your own AI» on the same account still wins. Saving an OpenAI key on the account later removes the route.
+
+The account is not listed as a Codex login. It never becomes the default for new hires, and it never shows in a hire picker as a ChatGPT login.
+
+`5dive account set-model` moves the Codex route too, to `--codex-model` or to `--model` when that is an OpenAI model. It also re-pins the Codex agents that follow the account. Agents pinned to another model are left alone.
+
+## v0.149.0 — fix(accounts): Codex agents run on an OpenAI API key saved with `account set` (DIVE-9633)
+
+`5dive account set <name> --type=codex --api-key=-` now signs every Codex agent on that account in with the owner's OpenAI API key. Before, the key was saved where Codex never looks for a sign-in, so those agents started on Codex's login screen. The key is now the account's Codex login (what `codex login --with-api-key` writes, read from stdin and never put on the command line), the Codex agents on the account restart onto it, and an agent moved onto the account from a ChatGPT sign-in switches to the key at its next start. `--provider=openai` means the same thing. `5dive account list --json` reports such an account with provider `openai` for Codex.
+
+When the model of an account on your own AI server changes (`account add --provider=custom --harness=codex --replace`), stopped Codex agents on it now show the new model too; running ones already moved on their restart.
+
+## v0.149.0 — feat(self-update): the update path checks the box it just updated still runs an agent (DIVE-4068)
 
 0.26.1 shipped a launcher that could not start any agent (DIVE-4067). The nightly installs the
 release and then restarts every agent, so every box that took it **emptied itself, unattended**,
@@ -38,7 +150,7 @@ first agent it restarts:
 
 `self-update`'s JSON gains a `health_gate` object; every existing field keeps its meaning.
 
-## Unreleased — feat(team): `loops:` — a company import brings recurring work, not just a roster (DIVE-4022)
+## v0.149.0 — feat(team): `loops:` — a company import brings recurring work, not just a roster (DIVE-4022)
 
 `5dive team import <slug>` provisioned a **roster**, not a working company. Agents, roles and
 reporting lines came up with nothing recurring on the board, so an imported team sat idle
@@ -95,7 +207,7 @@ functional against a real sqlite task store with a stub CLI, not source greps; e
 (kill the reconcile, drop the title arm, fold loop errors into `errors`, move the pass above
 the creates, strip the template's loops, …) were each run alone and each went red.
 
-## Unreleased — feat(team): `--type=<harness>` — a company import is no longer Claude-Code-only (DIVE-3998)
+## v0.149.0 — feat(team): `--type=<harness>` — a company import is no longer Claude-Code-only (DIVE-3998)
 
 All four bundled team templates hard-set `defaults.type: claude`, so `5dive team import
 content-studio` could only ever produce Claude Code seats — even though `agent create` has
@@ -134,7 +246,7 @@ long accepted every harness in `TYPE_BIN` and per-agent `type:` was already read
 and `cmd_team` themselves, each with a no-flag negative control. The wiring arms are not decoration: a
 mutation that parses `--type` and never applies it survived every transform-level arm.
 
-## Unreleased — fix(memory): the exit code cannot tell a broken checker from a false fact (DIVE-3909)
+## v0.149.0 — fix(memory): the exit code cannot tell a broken checker from a false fact (DIVE-3909)
 
 DIVE-3885 shipped the right rule — *a checker that could not RUN is `unknown`, never `stale`,
 because a broken instrument must not accuse a true fact* — and encoded it as a list of EXIT CODES
@@ -165,7 +277,7 @@ cases that must be classified oppositely share an exit code. **Parseability is t
 - 3 new harness sections (74/74 green), including the **negative control that decides the design**:
   an rc=2 check that PARSES must stay `stale`.
 
-## Unreleased — feat(memory): `check:` — a checkable fact says how to re-check itself, and `add` will not let it skip (DIVE-3885)
+## v0.149.0 — feat(memory): `check:` — a checkable fact says how to re-check itself, and `add` will not let it skip (DIVE-3885)
 
 Item 3 of the memory-janitor plan is a `check:` whose exit code re-derives a fact, plus a pass that
 flips it stale. It looked buildable on the existing `--evidence=<kind>:<ref>`: `cmd:` *is* a check,
@@ -203,7 +315,7 @@ arm through the built binary — that arm is what caught the stale exit code bei
 "this is a bug in the CLI" by the `lib/output.sh` backstop, which would have buried the digest a
 nightly pass exists to produce.
 
-## Unreleased — fix(supervisor): a lapsed refusal is scrollback, not a wall — `agent info` reads the expiry it was already quoting (DIVE-3880)
+## v0.149.0 — fix(supervisor): a lapsed refusal is scrollback, not a wall — `agent info` reads the expiry it was already quoting (DIVE-3880)
 
 `agent info` printed **⚠ NOT TRANSACTING (quota-exhausted)** about a seat that was executing the very
 command that read the flag. Measured 2026-09-01 14:17Z on `ops`: the pane refusal it quoted said
@@ -232,7 +344,7 @@ Undated pane lines resolve to the NEAREST of yesterday/today/tomorrow at that ti
 at 23:55 is tomorrow and `11pm` read at 00:05 is yesterday. Residual, stated rather than hidden: a refusal
 still on screen more than ~12h later reads as the same time-of-day today.
 
-## Unreleased — fix(task): a merged row that NO seat could close — the merge gate now reads the proof it already asks for (DIVE-3823)
+## v0.149.0 — fix(task): a merged row that NO seat could close — the merge gate now reads the proof it already asks for (DIVE-3823)
 
 Two rails, each correct, that intersect on a seat which can satisfy neither:
 
@@ -266,7 +378,7 @@ STATUS proves the merge". Nothing read it.
 
 Not touched: only-the-verifier-closes stays exactly as it is.
 
-## Unreleased — feat(task): gate state on the surfaces people READ — `ls` column, `show` header, `--gated` (DIVE-3785)
+## v0.149.0 — feat(task): gate state on the surfaces people READ — `ls` column, `show` header, `--gated` (DIVE-3785)
 
 `task show` printed a row's gate at the TAIL of the record, below the body; `task ls` printed nothing at
 all. So the board could not answer the one question a fleet with a paired human is most often asked —
@@ -304,7 +416,7 @@ all. So the board could not answer the one question a fleet with a paired human 
   fleet-wide by DEFAULT since DIVE-3224, so the flag OSS-36 specified was never built and anyone reaching
   for it got `unknown flag: --fleet` — a hard error where the view they wanted was already on screen.
 
-## Unreleased — feat(task): `5dive task doctor` — every open row nothing will dispatch, and why (DIVE-3784)
+## v0.149.0 — feat(task): `5dive task doctor` — every open row nothing will dispatch, and why (DIVE-3784)
 
 On 2026-08-28 05:00Z the board read **31 open rows** and `5dive-ai/5dive` main had not moved in **~42h**
 (`5816e7a` / `v0.23.0`, since 2026-08-26 10:23Z). Of the 31: 30 `blocked`, exactly **1 `todo`**. A reader
@@ -345,7 +457,7 @@ Complements the heartbeat's `_hb_blocked_sweep` (DIVE-1355) rather than replacin
 a2a at most once per 24h and covers two of these four classes. A throttled push to one seat's inbox is a
 different job from an operator looking at a stalled board now.
 
-## Unreleased — feat(liveness): `5dive liveness` — a seat is alive only against an artifact it WROTE (DIVE-3778)
+## v0.149.0 — feat(liveness): `5dive liveness` — a seat is alive only against an artifact it WROTE (DIVE-3778)
 
 The **v0.23 headline capability**. The theme was ratified 2026-08-26 as "Liveness you cannot fake"
 (DIVE-3738); v0.23.0 shipped its substrate — courier-routed alarms (DIVE-3727) and the rung-4
@@ -390,7 +502,7 @@ both directions — the third state folded UP into `alive`, folded DOWN into `no
 freshness window removed — each asserted to have applied and to turn a *named* arm red while leaving
 the others green, so no arm's green is the fixture's doing.
 
-## Unreleased — feat(supervisor): rung 4 — a poller-dead seat is restarted, once per 6h (DIVE-3753)
+## v0.149.0 — feat(supervisor): rung 4 — a poller-dead seat is restarted, once per 6h (DIVE-3753)
 
 On 2026-08-26 the supervisor printed `ESCALATE <seat> (poller-dead: rung-4-needed)` for `marketing`,
 `main`, `dev` and `olivia`. The detection was correct, it fired on time — and **nothing served rung 4**,
@@ -446,7 +558,7 @@ out of sqlite), `poller_liveness_unit` (41), `supervisor_classify_unit` (37),
 case, the tick dispatch entry, the counter exclusion, the limiter and the retired remedy text each red
 exactly the arms that claim them.
 
-## Unreleased — feat(durable): an irreversible action fires ONCE, even when the agent crashes mid-flight (INST-8)
+## v0.149.0 — feat(durable): an irreversible action fires ONCE, even when the agent crashes mid-flight (INST-8)
 
 INST-4 made the *record* of an action idempotent (`lifecycle_events` has a UNIQUE index on
 `idem_key`). INST-5 bounded *who* may act and *what* they may act on. Neither could answer the
@@ -493,7 +605,7 @@ next (email / pay / publish) would have been double-send, double-pay, double-pub
   the double-claim refusal must go red), the inversion arm with its live control, and a realistic
   pre-INST-8 store fixture for the migration.
 
-## Unreleased — fix(memory): consolidate reports what it PRODUCED, and the sweep can now authenticate (DIVE-3711)
+## v0.149.0 — fix(memory): consolidate reports what it PRODUCED, and the sweep can now authenticate (DIVE-3711)
 
 `5dive memory consolidate` had produced atoms **once across the entire fleet** while
 `/var/log/5dive-heartbeat.log` reported `13 seat(s) distilled, 4 failed, 0 not due` every six hours
@@ -533,7 +645,7 @@ it is a liveness check wearing a productivity label; and **hand-written artifact
 are not evidence the pipeline ran** — a populated output directory reads exactly like a working
 extractor, and only the ledger tells them apart.
 
-## Unreleased — feat(memory): `5dive memory consolidate` — async transcript → memory atoms (DIVE-3628, DIVE-726 phase 1)
+## v0.149.0 — feat(memory): `5dive memory consolidate` — async transcript → memory atoms (DIVE-3628, DIVE-726 phase 1)
 
 A session window dies and everything it learned dies with it, because "compile before you close" is
 a HABIT and a habit is not a mechanism. The motivating case is on the record: the very
@@ -601,7 +713,7 @@ Tests: `tests/memory_consolidate_unit.sh`, 53 assertions, offline by constructio
 an injected seam). Four mutants — the live-session skip, the dry-run ledger guard, the ledger skip,
 and the errexit fix — each red exactly the arm meant to catch it.
 
-## Unreleased — fix(self-update): skip an agent holding an in_progress row and bounce it at its next task boundary (DIVE-3173)
+## v0.149.0 — fix(self-update): skip an agent holding an in_progress row and bounce it at its next task boundary (DIVE-3173)
 
 DIVE-3172 made the nightly restart conditional on the agent payload actually moving, which takes a
 CLI-only night to zero restarts. This is the belt for the nights the payload genuinely moves: those
@@ -640,7 +752,7 @@ concern - our nightly updates kills some active agents mid tasks"*).
   three sweeps of one marker — parked mid-task is NOT restarted and keeps its marker; the row closes
   and the SAME marker fires the bounce; the next sweep does not bounce it again.
 
-## Unreleased — feat(task): `merge-unverified` reads back the closes the merge gate could not check (DIVE-3526)
+## v0.149.0 — feat(task): `merge-unverified` reads back the closes the merge gate could not check (DIVE-3526)
 
 Since DIVE-1935 the mandatory auto-detect merge gate has said so when its repo scan cannot
 complete: it warns, writes a `task.merge-gate-unverified` row to the audit log, and lets the close
@@ -672,7 +784,7 @@ never read is a receipt, not a control.
 - **Exit status is the consumable signal** (1 when any stamped close still has an open PR), because
   a stamp with no consumer is the whole defect.
 
-## Unreleased — fix(branch-hygiene): the weekly digest classifies branches by EVIDENCE, not age (DIVE-2394)
+## v0.149.0 — fix(branch-hygiene): the weekly digest classifies branches by EVIDENCE, not age (DIVE-2394)
 
 `--apply` was already safe: it deletes only on a closed PR whose head SHA equals the branch's
 current SHA, and age never entered that path. **The digest above it was the problem.** Its
@@ -736,7 +848,7 @@ from the merged-and-tidy ones. A reader handed "dead branch, 40d" reaches for de
   the invariant `branch-hygiene-report.sh` greps for when it runs this same script against
   `lodar/5dive-api` and `lodar/5dive-frontend`.
 
-## Unreleased — fix(council): `authority.gate_clear_leads` can actually be set (DIVE-3493)
+## v0.149.0 — fix(council): `authority.gate_clear_leads` can actually be set (DIVE-3493)
 
 The constitution validator and the authority reader accepted **disjoint** subsets of YAML, so the
 key was unsettable through any path: `council amend` threw `use inline arrays in constitution v0`
@@ -762,7 +874,7 @@ worked example — so the template failed the validator shipping beside it.
   *"no motion could have succeeded"*, not *"nobody convened one"* — an instrument that measured its
   own writer.
 
-## Unreleased — feat(task): an inert push-for-review clears at filing, pinging nobody (DIVE-3481)
+## v0.149.0 — feat(task): an inert push-for-review clears at filing, pinging nobody (DIVE-3481)
 
 lodar, 2026-08-16, on a routine branch-push approval waking the org lead: *"why dev2 cannot do
 delegated push himself and burns your token for approval?"* An approval gate whose ask is an
@@ -796,7 +908,7 @@ permanent gate record and digest line intact, and **no ping to anyone**.
 - **`5dive task pfr-autoclear [on|off|status]`**, default **on**, restores the lead ping with no
   release.
 
-## Unreleased — fix(usage): the middle wildcard is a read too (DIVE-3419)
+## v0.149.0 — fix(usage): the middle wildcard is a read too (DIVE-3419)
 
 Both transcript readers in `cmd_usage.sh` used `projects/*/*.jsonl`. `usage_collect` was guarded at the
 **top** (`probe_readable` on `projects/`) and the **bottom** (per-file `except OSError`) of a *three*-level
@@ -826,7 +938,7 @@ true** — and every "⚠ N NOT checked — burn is unknown (not 0)" banner buil
   ANY-UID arm (`ELOOP`, which root cannot resolve either) so a uid-0 CI run cannot be a vacuous green, and
   over-fire controls. **9/14 pre-fix, 23/0 after.**
 
-## Unreleased — fix(task): `assignee` / `verifier` / `created_by` must name a real agent (DIVE-3344)
+## v0.149.0 — fix(task): `assignee` / `verifier` / `created_by` must name a real agent (DIVE-3344)
 
 Nothing validated these columns. The work-picker dispatches on `assignee`, so a row on a name that is
 not a registered agent was **structurally undispatchable** — not blocked, not parked, not flagged, and
@@ -850,7 +962,7 @@ never once a dispatch target) and corroborated here (5 open rows).
 - **`wip-cap-install`** read the same unvalidated column (it had minted `wip_cap:cli`, a lane ceiling
   for an agent that does not exist). It now skips unregistered lanes and **names the skip**.
 
-## Unreleased — fix(agent config): buzz had a staging GATE and no install DISPATCH (DIVE-3333)
+## v0.149.0 — fix(agent config): buzz had a staging GATE and no install DISPATCH (DIVE-3333)
 
 `5dive agent config <name> set channels=<current>,buzz` could not succeed on any seat that was not
 **created** with buzz. `cmd_config` dispatches `install_channel_for_agent` for telegram, discord and
@@ -883,7 +995,7 @@ arms grade the satisfier next to the gate, and drive `cmd_config` for real — w
 that the same call reaches the restart once the cache is staged, so the rollback arms cannot pass
 against a `cmd_config` that simply refuses everything.
 
-## Unreleased — test(task): the open-row announcement's STREAM is graded, not documented (DIVE-2748)
+## v0.149.0 — test(task): the open-row announcement's STREAM is graded, not documented (DIVE-2748)
 
 DIVE-2483's gate answer said the preservation notice lands on **stdout**. It lands on **stderr**,
 via the fleet's `warn()`. Six arms were written for that condition and all six were green, because
@@ -917,7 +1029,7 @@ Still open and scoped out on purpose: `task reject` remains an unguarded writer 
 column (`src/cmd_task.sh:4235`). That is a design question about accumulating verifier feedback, not
 this gap.
 
-## Unreleased — fix(agent): `agent info` reports whether a seat is TRANSACTING, not only whether it is up (DIVE-3274)
+## v0.149.0 — fix(agent): `agent info` reports whether a seat is TRANSACTING, not only whether it is up (DIVE-3274)
 
 DIVE-3272 taught the supervisor BOARD to see a seat that is alive and closing nothing. The
 drill-down people actually type kept printing only liveness: `state: active / enabled` was
@@ -959,7 +1071,7 @@ supervisor:  quota-exhausted / quota-exhausted — pane shows a model-capacity r
 - `agent list` is unchanged — it is the survey surface, and this is a per-agent drill-down
   (three sqlite reads), deliberately not an N-way fan-out.
 
-## Unreleased — fix(gate): route a ship gate on the ROW'S BRANCH BINDING, not on the ask's prose, and say out loud when a gate did not route at all (DIVE-3266)
+## v0.149.0 — fix(gate): route a ship gate on the ROW'S BRANCH BINDING, not on the ask's prose, and say out loud when a gate did not route at all (DIVE-3266)
 
 A gate reaches the filer's lead only if `_GATE_ENG_SHIP_RX` matches the ask or the row
 title. `gate_builder_routing` is OFF by default, so for an ordinary builder ship gate that
@@ -1023,7 +1135,7 @@ prose for identifiers.
   `gate_access_lead_clear`, `gate_internal_ops_floor`, `task_needs_human_parity`,
   `task_inbox_json_tier`, `push_unit`, `broker_surface`, + 15 more).
 
-## Unreleased — fix(task): the merge-gate asserts its OWN instrument, and names the seat where it is inert (DIVE-1935)
+## v0.149.0 — fix(task): the merge-gate asserts its OWN instrument, and names the seat where it is inert (DIVE-1935)
 
 DIVE-1935's first iteration was rejected, and for the right reason. It added a
 `sudo -n -u claude gh auth token` arm to `_gate_gh_token` justified by *"agents hold
