@@ -218,6 +218,49 @@ TB=$(sed -n '/# 5dive-route:begin \/tool /,/# 5dive-route:end \/tool/p' "$CF")
 rr 1042 json rm /tool; rr 1042 json rm files; rc=$?
 cmp -s "$CF" "$TMP/Caddyfile.orig" && ok 'rm after set restores the original byte for byte' || bad "rm after set ($(diff "$TMP/Caddyfile.orig" "$CF"))"
 
+# ── DIVE-9714: a partner's box hands its client links and a page with no brand ──
+cmp -s "$CF" "$TMP/Caddyfile.orig" || bad 'DIVE-9714 arms start from the original file'
+REG_SAVE="${REGISTRY}.9714"; [[ -e "$REGISTRY" ]] && cp "$REGISTRY" "$REG_SAVE"
+mkdir -p "$(dirname "$REGISTRY")"
+printf '{"agents":{"olivia":{"type":"claude"}}}\n' >"$REGISTRY"
+rr 1042 json add old 3200; OK5=$(_route_key old)
+OB=$(sed -n '/# 5dive-route:begin old /,/# 5dive-route:end old/p' "$CF")
+[[ "$OB" == *"query 5dive_key=${OK5}"* && "$OB" == *'my.5dive.ai'* ]] \
+  && ok "5dive's own box keeps 5dive_key and its page" || bad "5dive box block ($OB)"
+printf '{"agents":{"olivia":{"type":"claude"},"sysadmin":{"type":"claude"}}}\n' >"$REGISTRY"
+rr 1042 json add fam 3300; rc=$?
+FB=$(sed -n '/# 5dive-route:begin fam /,/# 5dive-route:end fam/p' "$CF"); FK=$(_route_key fam)
+[[ $rc == 0 && "$FK" =~ ^[0-9a-f]{32}$ && "$FB" == *"@5dive_open_fam query app_key=${FK}"* && "$FB" != *5dive_key* ]] \
+  && ok 'a private app on a partner box opens with app_key' || bad "partner open matcher (rc=$rc $FB)"
+[[ "$FB" == *'This app is private'*'" 403'* && "$FB" != *'my.5dive.ai'* && "$FB" != *'5dive app'* && "$FB" != *'Open 5dive'* ]] \
+  && ok "a partner box's private page names no one" || bad "partner page ($FB)"
+( ok(){ cli_ok "$@"; }; cmd_route ls --json ) >"$TMP/ls" 2>&1
+jq -e --arg k "$FK" --arg o "$OK5" '([.. | objects | select(.name? == "fam")][0].open_url == ("https://fam.box.example.com/?app_key=" + $k))
+    and ([.. | objects | select(.name? == "old")][0].open_url == ("https://old.box.example.com/?5dive_key=" + $o))' "$TMP/ls" >/dev/null \
+  && ok 'ls hands each app the parameter its own block checks (old links keep working)' || bad "partner ls ($(cat "$TMP/ls"))"
+rr 1042 json set old 'title=Old'; rc=$?
+OB=$(sed -n '/# 5dive-route:begin old /,/# 5dive-route:end old/p' "$CF")
+[[ $rc == 0 && "$(_route_key old)" == "$OK5" && "$OB" == *"query app_key=${OK5}"* && "$OB" != *'my.5dive.ai'* ]] \
+  && ok 'set on a partner box rewrites an old block unbranded, same key' || bad "partner set ($OB)"
+# A guest's link on a partner box (DIVE-9679 invites): unbranded too, and it survives a re-render.
+rr 1042 json invite fam to=Mom; rc=$?
+GO=$(grep -o '"open_url":"[^"]*"' "$TMP/out" | tail -1); GK="${GO##*=}"; GK="${GK%\"}"
+[[ $rc == 0 && "$GK" =~ ^[0-9a-f]{32}$ && "$GK" != "$FK" && "$GO" == "\"open_url\":\"https://fam.box.example.com/?app_key=$GK\"" ]] \
+  && ok "invite on a partner box answers an app_key link" || bad "partner invite reply (rc=$rc $(cat "$TMP/out"))"
+FB=$(sed -n '/# 5dive-route:begin fam /,/# 5dive-route:end fam/p' "$CF")
+[[ "$FB" == *"@5dive_open_fam_1 query app_key=${GK}"* && "$FB" != *5dive_key* ]] \
+  && ok "the guest's open matcher on a partner box checks app_key" || bad "partner guest matcher ($FB)"
+( ok(){ cli_ok "$@"; }; cmd_route ls --json ) >"$TMP/ls" 2>&1
+jq -e --arg k "$GK" '[.. | objects | select(.name? == "fam")][0].guests == [{n:1, label:"Mom", open_url:("https://fam.box.example.com/?app_key=" + $k)}]' "$TMP/ls" >/dev/null \
+  && ok "ls hands a partner guest's link with app_key" || bad "partner ls guests ($(cat "$TMP/ls"))"
+rr 1042 json set fam 'title=Fam'; rc=$?
+FB=$(sed -n '/# 5dive-route:begin fam /,/# 5dive-route:end fam/p' "$CF")
+[[ $rc == 0 && "$(_route_guests fam | cut -d' ' -f1,2)" == "1 $GK" && "$FB" == *"@5dive_open_fam_1 query app_key=${GK}"* && "$(_route_key fam)" == "$FK" ]] \
+  && ok "set on a partner box keeps the guest's link (its key and app_key matcher)" || bad "partner set drops guest ($FB)"
+rr 1042 json rm fam; rr 1042 json rm old
+cmp -s "$CF" "$TMP/Caddyfile.orig" && ok 'partner arms leave the original file' || bad "partner rm ($(diff "$TMP/Caddyfile.orig" "$CF"))"
+if [[ -e "$REG_SAVE" ]]; then mv "$REG_SAVE" "$REGISTRY"; else rm -f "$REGISTRY"; fi
+
 # the REAL listener check, against a fake ss naming this shell's own pid
 ss(){ printf 'LISTEN 0 511 127.0.0.1:3200 0.0.0.0:* users:(("node",pid=%s,fd=19))\n' "$$"; }
 unset -f _route_port_owner_ok; source <(sed -n '/^_route_port_owner_ok() {/,/^}/p' "$SRC/cmd_route.sh")
