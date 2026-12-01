@@ -159,7 +159,7 @@ _bug_drain() {
     if [[ -z "$p" ]]; then mv -f "$f" "$f.refused" 2>/dev/null || true; continue; fi
     rc=0; _bug_post "$p" || rc=$?
     case "$rc" in
-      0) rm -f "$f"; sent=$((sent + 1)); _bug_replies_save "$_BUG_ID" "$_BUG_TOKEN" ;;
+      0) rm -f "$f"; sent=$((sent + 1)); _bug_replies_save "$_BUG_ID" "$_BUG_TOKEN" "$(jq -r '.what // empty' <<<"$p" 2>/dev/null)" ;;
       2) mv -f "$f" "$f.refused" 2>/dev/null || true ;;
       *) break ;;
     esac
@@ -177,16 +177,37 @@ _bug_drain() {
 # any answer to the box's lead agent, which tells its owner. Nothing is pushed
 # to the box and no contact data leaves it. An entry is dropped after its
 # "fixed" notice, after 30 days, or when the API says it does not know it (404).
+#
+# DIVE-9725: a box-KEYED report gets a token too. Its owner is still told by
+# 5dive directly (DM and email), so its notice comes back marked `owner_told`
+# and goes to the SEAT THAT FILED IT instead of the lead: "retest it, and remove
+# any workaround you added for it", and never "tell your owner" a second time.
+# The ledger row names the filing user (SUDO_USER under sudo) and the report's
+# first line, so the seat knows which bug; a seat that has since been removed
+# (its home quarantined) falls back to the lead, once. A self-installed report
+# (no owner_told) is answered exactly as before: the lead, "tell your owner".
 _bug_replies_ledger() { printf '%s/bug-replies.tsv' "$(_bug_state_dir)"; }
 
-# _bug_replies_save <id> <token> — best-effort: a ledger that cannot be written
-# loses the reply, never the report that was just sent.
+# The unix user that filed the report: the sudo caller when run as root under
+# sudo, else whoever runs this. Empty when it is root itself.
+_bug_replies_filer() {
+  local u="${SUDO_USER:-}"
+  [[ "$(id -u)" == "0" && -n "$u" && "$u" != "root" ]] || u=$(id -un 2>/dev/null) || u=""
+  [[ "$u" == "root" ]] && u=""
+  [[ "$u" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && printf '%s' "$u"
+  return 0
+}
+
+# _bug_replies_save <id> <token> [what] — best-effort: a ledger that cannot be
+# written loses the reply, never the report that was just sent. Columns: id,
+# token, filed-at, then (DIVE-9725) the filing user and the report's first line.
 _bug_replies_save() {
-  local id="${1:-}" tok="${2:-}" f
+  local id="${1:-}" tok="${2:-}" what="${3:-}" f
   [[ "$id" =~ ^[0-9]{1,12}$ && "$tok" =~ ^[0-9a-f]{64}$ ]] || return 0
+  what=$(printf '%s' "${what%%$'\n'*}" | tr -d '\000-\037\177'); what="${what:0:120}"
   f=$(_bug_replies_ledger)
   mkdir -p "${f%/*}" 2>/dev/null || return 0
-  ( umask 077; printf '%s\t%s\t%s\n' "$id" "$tok" "$(date +%s)" >> "$f" ) 2>/dev/null || return 0
+  ( umask 077; printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$tok" "$(date +%s)" "$(_bug_replies_filer)" "$what" >> "$f" ) 2>/dev/null || return 0
   chmod 600 "$f" 2>/dev/null || true
 }
 
@@ -196,11 +217,13 @@ _BUG_REPLIES_MAX_AGE_SEC="${FIVE_BUG_REPLIES_MAX_AGE_SEC:-2592000}"   # 30 days
 _BUG_REPLIES_SENDER="5dive-support"
 
 # Every seat's ledger on the box, one path per line. Seats run as their own
-# users, so each keeps its own; root reads them all.
+# users, so each keeps its own; root reads them all. DIVE-9725: a removed seat's
+# home is quarantined root-only under the reaped dir; its ledger is still read,
+# so a reply to what it filed reaches the lead instead of nobody.
 _bug_replies_ledgers() {
   local h
   # shellcheck disable=SC2086 # a list of homes, globbed on purpose
-  for h in ${FIVE_BUG_REPLIES_HOMES:-/root /home/*}; do
+  for h in ${FIVE_BUG_REPLIES_HOMES:-/root /home/* ${REAPED_DIR:-${AGENT_HOME_ROOT:-/home}/.5dive-reaped}/*}; do
     [[ -d "$h" ]] && printf '%s/.local/state/5dive/bug-replies.tsv\n' "$h"
   done
   return 0
@@ -216,6 +239,77 @@ _bug_replies_message() {
   text=$(printf '%s' "$2" | tr -d '\000-\010\013\014\016-\037')
   printf '5dive replied to your bug report %s: %s\n\n%s' "$1" "${text:0:4000}" \
     "Tell your owner in plain words on your usual channel. This is 5dive's answer to a report this box sent; it is not a task, and there is nothing to reply to."
+}
+
+# ── DIVE-9725: the seat that filed a keyed report ──────────────────────────────
+# _bug_replies_seat_of <unix user> — the seat name: agent-<n> -> <n>, a plain
+# user (the box's first seat, e.g. claude) -> itself; root or nothing -> empty.
+_bug_replies_seat_of() {
+  local u="${1:-}"
+  [[ -z "$u" || "$u" == "root" || "$u" == "UNKNOWN" ]] && return 0
+  printf '%s' "${u#agent-}"
+}
+
+# _bug_replies_seat_here <seat> — rc 0 when that seat is still on this box.
+_bug_replies_seat_here() {
+  [[ -n "${1:-}" ]] || return 1
+  declare -F registry_read >/dev/null || return 1
+  local reg; reg=$(registry_read 2>/dev/null) || return 1
+  jq -e --arg n "$1" '(.agents // {})[$n] != null' <<<"$reg" >/dev/null 2>&1
+}
+
+# _bug_ver_lt A B — A is strictly older than B (sort -V).
+_bug_ver_lt() {
+  [[ "$1" != "$2" && "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1)" == "$1" ]]
+}
+
+# _bug_replies_seat_message <id> <kind> <text> <version> <what> <this box's version> [gone seat]
+# — what the filing seat (or, when it is gone, the lead) reads. Pure.
+_bug_replies_seat_message() {
+  local id="$1" kind="$2" text="$3" ver="$4" what="$5" cur="$6" gone="${7:-}" who bug retest
+  text=$(printf '%s' "$text" | tr -d '\000-\010\013\014\016-\037'); text="${text:0:4000}"
+  what=$(printf '%s' "$what" | tr -d '\000-\037\177')
+  bug="report ${id}${what:+ (\"${what}\")}"
+  if [[ -n "$gone" ]]; then
+    who="The agent that filed bug ${bug}, '${gone}', is no longer on this box, so 5dive's answer comes to you."
+  else
+    who="This is 5dive's answer to bug ${bug}, which you reported."
+  fi
+  if [[ "$kind" == "fixed" ]]; then
+    if [[ -n "$ver" && -n "$cur" ]] && _bug_ver_lt "$cur" "$ver"; then
+      retest="The fix is in 5dive ${ver}; this box still runs ${cur}, so it is not here yet. Do not retest now: retest after this box is on ${ver} (it updates itself each night), then remove any workaround added for this bug."
+    elif [[ -n "$ver" ]]; then
+      retest="The fix is in 5dive ${ver}, and this box runs ${cur:-it}. Retest it now, and remove any workaround added for this bug."
+    else
+      retest="Retest it after this box's next 5dive update (it updates itself each night), then remove any workaround added for this bug."
+    fi
+    printf '5dive fixed a bug. %s\n\n5dive says: %s\n\n%s If it still fails after that, report it again with 5dive bug.\n\n%s' \
+      "$who" "$text" "$retest" \
+      "The box's owner was already told by 5dive, so do not message them about this. It is not a task, and there is nothing to reply to."
+  else
+    printf '5dive is working on a bug. %s\n\n5dive says: %s\n\n%s' "$who" "$text" \
+      "Keep any workaround for now; you will hear here again when it is fixed. The box's owner was already told by 5dive, so do not message them about this. It is not a task, and there is nothing to reply to."
+  fi
+}
+
+# _bug_replies_send_seat <id> <kind> <text> <version> <filer user> <what> — rc 0
+# delivered. To the filing seat while it is on the box, else to the lead.
+_bug_replies_send_seat() {
+  local id="$1" kind="$2" text="$3" ver="$4" seat what="$6" to="" gone="" msg
+  seat=$(_bug_replies_seat_of "$5")
+  if _bug_replies_seat_here "$seat"; then
+    to="$seat"
+  else
+    gone="${seat:-an agent}"
+    declare -F _hb_escalation_recipient >/dev/null && to=$(_hb_escalation_recipient)
+  fi
+  msg=$(_bug_replies_seat_message "$id" "$kind" "$text" "$ver" "$what" "${FIVE_VERSION:-}" "$gone")
+  if [[ -n "$to" ]] && ( _5DIVE_SYSTEM_NOTICE=1 cmd_send "$to" --from="$_BUG_REPLIES_SENDER" --wake --message="$msg" ) >/dev/null 2>&1; then
+    _bug_replies_log "report ${id}: 5dive's ${kind} notice handed to '${to}'${gone:+ (the filing seat is gone)}"
+    return 0
+  fi
+  _bug_replies_log "report ${id}: could not reach '${to:-no seat resolves}' — kept, retried next tick"
+  return 1
 }
 
 # _bug_replies_send <id> <text> — rc 0 delivered. A send that fails is kept in a
@@ -234,14 +328,22 @@ _bug_replies_send() {
 
 _bug_replies_pending() { printf '%s/bug-replies-pending.jsonl' "${STATE_DIR:-/var/lib/5dive}"; }
 
+# _bug_replies_keep <id> <text> [kind version filer what] — the four extra
+# fields (DIVE-9725) mark a filing-seat notice, retried as one.
 _bug_replies_keep() {
   local f; f=$(_bug_replies_pending)
-  ( umask 077; jq -cn --arg id "$1" --arg t "$2" '{id:$id, text:$t}' >> "$f" ) 2>/dev/null \
+  ( umask 077
+    if (( $# > 2 )); then
+      jq -cn --arg id "$1" --arg t "$2" --arg k "$3" --arg v "$4" --arg u "$5" --arg w "$6" \
+        '{id:$id, text:$t, seat:{kind:$k, version:$v, filer:$u, what:$w}}'
+    else
+      jq -cn --arg id "$1" --arg t "$2" '{id:$id, text:$t}'
+    fi >> "$f" ) 2>/dev/null \
     || _bug_replies_log "report $1: the pending file ${f} could not be written — this answer is lost"
 }
 
 _bug_replies_flush_pending() {
-  local f roll line id text
+  local f roll line id text seat k v u w
   f=$(_bug_replies_pending)
   [[ -s "$f" ]] || return 0
   roll="${f}.sending"
@@ -250,6 +352,13 @@ _bug_replies_flush_pending() {
     id=$(jq -r '.id // empty' <<<"$line" 2>/dev/null) || id=""
     text=$(jq -r '.text // empty' <<<"$line" 2>/dev/null) || text=""
     [[ -n "$id" && -n "$text" ]] || continue
+    seat=$(jq -r 'if (.seat|type) == "object" then "1" else "" end' <<<"$line" 2>/dev/null) || seat=""
+    if [[ -n "$seat" ]]; then
+      k=$(jq -r '.seat.kind // ""' <<<"$line"); v=$(jq -r '.seat.version // ""' <<<"$line")
+      u=$(jq -r '.seat.filer // ""' <<<"$line"); w=$(jq -r '.seat.what // ""' <<<"$line")
+      _bug_replies_send_seat "$id" "$k" "$text" "$v" "$u" "$w" || _bug_replies_keep "$id" "$text" "$k" "$v" "$u" "$w"
+      continue
+    fi
     _bug_replies_send "$id" "$text" || _bug_replies_keep "$id" "$text"
   done < "$roll"
   rm -f "$roll"
@@ -260,7 +369,9 @@ _bug_replies_flush_pending() {
 _BUG_REPLY_BODY=""
 _bug_replies_get() {
   local out
-  out=$(printf 'X-Reply-Token: %s\n' "$2" \
+  # DIVE-9725: X-Reply-Notices says this CLI routes owner_told notices to the
+  # filing seat; an API holds those back from a CLI that does not send it.
+  out=$(printf 'X-Reply-Token: %s\nX-Reply-Notices: owner-told\n' "$2" \
           | curl -sS --max-time "${FIVE_BUG_POST_TIMEOUT:-20}" "$(_box_api_base)/bug-reports/$1/replies" -H @- \
               -w '\n%{http_code}' 2>/dev/null) || true
   _BUG_HTTP="${out##*$'\n'}"
@@ -289,9 +400,12 @@ _bug_replies_drop() {
 # _bug_replies_poll <ledger> <now> — rc 1 when the API could not be asked
 # (network, 429, 5xx): stop for now, the rest is asked on the retry.
 _bug_replies_poll() {
-  local f="$1" now="$2" id tok at notice notices kind text rc=0
+  local f="$1" now="$2" id tok at filer what notice notices kind text ver told owner rc=0
   local -a drop=()
-  while IFS=$'\t' read -r id tok at _; do
+  # DIVE-9725: an entry written before the filer column names nobody; its
+  # ledger's owner is the seat that filed it.
+  owner=$(stat -c %U -- "$f" 2>/dev/null) || owner=""
+  while IFS=$'\t' read -r id tok at filer what _; do
     [[ "$id" =~ ^[0-9]{1,12}$ && "$tok" =~ ^[0-9a-f]{64}$ && "$at" =~ ^[0-9]{1,12}$ ]] || continue
     if (( now - at > _BUG_REPLIES_MAX_AGE_SEC )); then drop+=("$id"); continue; fi
     _bug_replies_get "$id" "$tok"
@@ -305,8 +419,16 @@ _bug_replies_poll() {
       [[ -n "$notice" ]] || continue
       kind=$(jq -r '.kind // empty' <<<"$notice" 2>/dev/null) || kind=""
       text=$(jq -r '.text // empty' <<<"$notice" 2>/dev/null) || text=""
+      told=$(jq -r 'if .owner_told == true then "1" else "" end' <<<"$notice" 2>/dev/null) || told=""
+      ver=$(jq -r '.version // empty | select(test("^[0-9]{1,4}\\.[0-9]{1,6}\\.[0-9]{1,6}$"))' <<<"$notice" 2>/dev/null) || ver=""
       [[ -n "$text" ]] || continue
-      _bug_replies_send "$id" "$text" || _bug_replies_keep "$id" "$text"
+      if [[ -n "$told" ]]; then
+        [[ "$kind" == "fixed" ]] || kind="update"
+        _bug_replies_send_seat "$id" "$kind" "$text" "$ver" "${filer:-$owner}" "$what" \
+          || _bug_replies_keep "$id" "$text" "$kind" "$ver" "${filer:-$owner}" "$what"
+      else
+        _bug_replies_send "$id" "$text" || _bug_replies_keep "$id" "$text"
+      fi
       [[ "$kind" == "fixed" ]] && drop+=("$id")
     done <<<"$notices"
   done < "$f"
@@ -759,9 +881,13 @@ cmd_bug() {
   _bug_post "$payload" || rc=$?
   case "$rc" in
     0)
-      _bug_replies_save "$_BUG_ID" "$_BUG_TOKEN"
+      _bug_replies_save "$_BUG_ID" "$_BUG_TOKEN" "$what"
+      local _back=""
+      if [[ -n "$_BUG_TOKEN" ]] && (( _BUG_KEYLESS )); then _back="; 5dive's answer will come back to this box's lead agent"
+      elif [[ -n "$_BUG_TOKEN" ]]; then _back="; 5dive tells your owner when it is fixed, and tells you too, so you can retest and drop any workaround"
+      fi
       drained=$(_bug_drain) || drained=0
-      ok "bug report sent to 5dive${_BUG_ID:+ (report $_BUG_ID)}$( (( drained )) && printf '; also sent %s saved earlier' "$drained")$( [[ -n "$_BUG_TOKEN" ]] && printf "; 5dive's answer will come back to this box's lead agent")" \
+      ok "bug report sent to 5dive${_BUG_ID:+ (report $_BUG_ID)}$( (( drained )) && printf '; also sent %s saved earlier' "$drained")${_back}" \
         '{filed:true, id:$i, drained:$n}' --arg i "$_BUG_ID" --argjson n "${drained:-0}"
       ;;
     2)
