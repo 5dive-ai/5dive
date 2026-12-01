@@ -9,7 +9,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 SRC=src; TMP=$(mktemp -d /tmp/pack-demo.XXXXXX)
 trap 'rc=$?; rm -rf "$TMP"; echo "HARNESS-RC=$rc"' EXIT
-for f in header.sh lib/error_codes.sh lib/output.sh cmd_pack_demo.sh; do
+for f in header.sh lib/error_codes.sh lib/output.sh cmd_pack.sh; do
   # shellcheck disable=SC1090
   source "$SRC/$f"
 done
@@ -78,13 +78,13 @@ w=$(_pack_demo_import "$TMP/st14" "$seat14" "$(id -un)" 2>&1)
 [[ "$w" == *"demo page was not kept"* && ! -e "$seat14/demo" ]] && ok "T14 a refused demo is named on import and not kept" || bad "T14 w=$w"
 
 # T15-T18: the wiring. cmd_export stages it before the tarball, cmd_import keeps it,
-# the single-file export says it dropped it, and the build bundles the module.
+# the single-file export says it dropped it, and the helpers sit beside their call sites.
 exp=$(sed -n '/^cmd_export()/,/^}/p' "$SRC/cmd_pack.sh")
 imp=$(sed -n '/^cmd_import()/,/^}/p' "$SRC/cmd_pack.sh")
 grep -q '_pack_demo_export "\$cdir" "\$stage"' <<<"$exp" && ok "T15 cmd_export stages ~/.claude/demo" || bad "T15 export wiring"
 grep -q '_pack_demo_import "\$stage" "\$cdir" "agent-\${as}"' <<<"$imp" && ok "T16 cmd_import keeps demo/ for the seat" || bad "T16 import wiring"
 grep -q 'dropped the demo page' <<<"$exp" && ok "T17 the single-file export names the dropped demo" || bad "T17 agents-md warn"
-grep -qx '  src/cmd_pack_demo.sh' build.sh && ok "T18 build.sh bundles cmd_pack_demo.sh" || bad "T18 build list"
+grep -q '^_pack_demo_copy() {' "$SRC/cmd_pack.sh" && grep -q '^_pack_demo_import() {' "$SRC/cmd_pack.sh" && ok "T18 the helpers live in cmd_pack.sh, beside their call sites" || bad "T18 helpers outside cmd_pack.sh"
 
 echo "pack_demo_unit: $P passed, $F failed"
 (( F == 0 ))

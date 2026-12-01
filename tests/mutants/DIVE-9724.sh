@@ -9,8 +9,8 @@ m1() { sed -i '/_pack_demo_export "\$cdir" "\$stage"$/d' src/cmd_pack.sh; }
 # m2: import forgets the demo -> the next export has none.
 m2() { sed -i '/_pack_demo_import "\$stage" "\$cdir" "agent-\${as}"$/d' src/cmd_pack.sh; }
 # m3: a link in a third-party pack is followed -> a root copy reads any file on the box.
-m3() { sed -i 's/\[\[ -f "\$f" && ! -L "\$f" \]\] || continue/[[ -f "$f" ]] || continue/' src/cmd_pack_demo.sh; }
+m3() { sed -i 's/\[\[ -f "\$f" && ! -L "\$f" \]\] || continue/[[ -f "$f" ]] || continue/' src/cmd_pack.sh; }
 # m4: no size cap -> a pack can fill the seat's disk.
-m4() { sed -i 's/if (( n > PACK_DEMO_MAX_FILES || bytes > PACK_DEMO_MAX_BYTES )); then/if false; then/' src/cmd_pack_demo.sh; }
+m4() { sed -i 's/if (( n > PACK_DEMO_MAX_FILES || bytes > PACK_DEMO_MAX_BYTES )); then/if false; then/' src/cmd_pack.sh; }
 # m5: a refused copy leaves its half-copied folder behind.
-m5() { sed -i '0,/      rm -rf "\$dest"$/{/      rm -rf "\$dest"$/d}' src/cmd_pack_demo.sh; }
+m5() { sed -i '0,/      rm -rf "\$dest"$/{/      rm -rf "\$dest"$/d}' src/cmd_pack.sh; }
