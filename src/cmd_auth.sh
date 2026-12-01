@@ -101,9 +101,15 @@ auth_creds_present() {
 # LAST so it overrides (the precedence systemd uses). Two copies of that is two
 # things that can drift into probing the wrong account, which for this caller
 # would mean un-parking a fleet on another account's headroom.
+#
+# DIVE-9650: [run-as] (default `claude`) runs it as another user. A Codex probe
+# runs as the SEAT, so a token refresh lands in the seat's own login copy, which
+# the login sync then hands to every other seat on the account; a refresh in a
+# throwaway copy would spend the single-use refresh token for all of them.
 auth_probe_output() {
-  local type="$1" profile="${2:-}" secs="${3:-5}" probe="${4:-${TYPE_PROBE[$1]:-}}"
+  local type="$1" profile="${2:-}" secs="${3:-5}" probe="${4:-${TYPE_PROBE[$1]:-}}" run_as="${5:-claude}"
   [[ -n "$probe" ]] || return 2
+  [[ "$run_as" =~ ^[a-z_][a-z0-9_-]*$ ]] || return 2
   [[ "$secs" =~ ^[0-9]+$ ]] && (( secs > 0 )) || secs=5
   local env_src='' f
   for f in /etc/5dive/connectors/anthropic.env /etc/5dive/connectors/openai.env; do
@@ -121,7 +127,7 @@ auth_probe_output() {
   # </dev/null (DIVE-5098): with a stdin attached, `claude --print` spent ~3 of
   # the 5s waiting on it, and a probe that times out prints nothing — which the
   # matcher below reads as ok.
-  sudo -u claude -i timeout "${secs}s" bash -lc "${env_src}${probe}" </dev/null 2>&1 || true
+  sudo -u "$run_as" -i timeout "${secs}s" bash -lc "${env_src}${probe}" </dev/null 2>&1 || true
   return 0
 }
 

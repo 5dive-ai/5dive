@@ -239,6 +239,71 @@ print(json.dumps({"source": "codex-rollout", "file": path, "snapshot": snap, "la
 PY
 }
 
+# -------- DIVE-9650: an EARLY reset, measured by the heartbeat's probe --------
+#
+# The rollout cannot show an early reset. A walled seat runs no turns, so its
+# newest record stays the refusal and keeps naming the PRINTED reset; nothing
+# changes on disk until the seat takes a turn. The heartbeat's hourly probe
+# (`_hb_quota_probe_sweep`, cmd_heartbeat.sh) answers it with one served
+# `codex exec --ephemeral` turn on the seat's own login. That turn writes no
+# rollout (it must not: it would become the seat's newest session), so the
+# answer is recorded HERE, one file per seat, and folded into the measurement
+# every reader already takes. Without it the next supervisor tick re-reads the
+# refusal, re-parks the seat on the printed time, and the probe bought nothing.
+#
+# The record only ever counts against the refusal it answered: it is folded in
+# when the newest turn is still that `usage_limit_exceeded` refusal and the
+# probe came AFTER it. A later refusal (a new wall) or a served turn makes it
+# inert, so a stale file can never hide a wall. Written by root, under the
+# state dir, never in the seat's own home (a seat could plant a symlink there).
+codex_quota_early_reset_dir() {
+  printf '%s' "${CODEX_EARLY_RESET_DIR:-${STATE_DIR:-/var/lib/5dive}/codex-early-reset}"
+}
+
+# codex_quota_early_reset_mark <seat> <epoch> — record that the provider served
+# a turn on this seat's login at <epoch>. rc 1 when nothing was written.
+codex_quota_early_reset_mark() {
+  local seat="${1:-}" ep="${2:-}" dir tmp
+  [[ "$seat" =~ ^[A-Za-z0-9._-]+$ && "$ep" =~ ^[0-9]+$ ]] || return 1
+  dir=$(codex_quota_early_reset_dir)
+  mkdir -p "$dir" 2>/dev/null || return 1
+  tmp="${dir}/.${seat}.$$"
+  printf '%s\n' "$ep" >"$tmp" 2>/dev/null && mv -f "$tmp" "${dir}/${seat}" 2>/dev/null \
+    || { rm -f "$tmp" 2>/dev/null; return 1; }
+}
+
+# codex_quota_early_reset_get <seat> — the recorded epoch, or nothing.
+codex_quota_early_reset_get() {
+  local seat="${1:-}" ep
+  [[ "$seat" =~ ^[A-Za-z0-9._-]+$ ]] || return 0
+  ep=$(head -c 32 "$(codex_quota_early_reset_dir)/${seat}" 2>/dev/null) || return 0
+  ep="${ep//[[:space:]]/}"
+  [[ "$ep" =~ ^[0-9]+$ ]] && printf '%s' "$ep"
+  return 0
+}
+
+# codex_quota_with_early <measurement-json> <epoch> — the measurement, plus
+# `earlyResetAt` when <epoch> answers its newest turn's refusal (see above).
+# Anything else passes through byte-for-byte.
+codex_quota_with_early() {
+  local m="${1:-}" ep="${2:-}" out
+  if [[ -n "$m" && "$ep" =~ ^[0-9]+$ ]]; then
+    out=$(jq -c --argjson e "$ep" '
+      if (.lastTurn.error // "") == "usage_limit_exceeded"
+         and ((.lastTurn.at // null) | type) == "number" and $e > .lastTurn.at
+      then . + {earlyResetAt: $e} else . end' <<<"$m" 2>/dev/null) && [[ -n "$out" ]] \
+      && { printf '%s\n' "$out"; return 0; }
+  fi
+  [[ -n "$m" ]] && printf '%s\n' "$m"
+  return 0
+}
+
+# codex_quota_read_seat <seat> <home> — codex_quota_read with the seat's early
+# reset folded in. Every reader that knows the seat name uses this one.
+codex_quota_read_seat() {
+  codex_quota_with_early "$(codex_quota_read "${2:-}")" "$(codex_quota_early_reset_get "${1:-}")"
+}
+
 # _cq_line <field>... — one unit-separated record (quota_wall_line's shape).
 _cq_line() { local IFS=$'\037'; printf '%s\n' "$*"; }
 
@@ -253,6 +318,9 @@ _cq_line() { local IFS=$'\037'; printf '%s\n' "$*"; }
 #                end is unknown); OR a reading at 100% whose window is still open.
 #   recovered  — the newest turn was refused and that window has SINCE reset:
 #                capacity is back and the seat has not run a turn to show it.
+#                Also when the measurement carries `earlyResetAt` (DIVE-9650):
+#                a probe turn was served after the refusal, before the printed
+#                reset, and resetsAt is then that measured instant.
 #   near-limit — no wall; the fuller open window is at/above CODEX_QUOTA_NEAR_PCT.
 #   healthy    — no wall; below that.
 # A window whose resetsAt has passed counts as 0% — that is the vendor's own
@@ -270,7 +338,7 @@ codex_quota_state() {
                elif . == null then "quota" else "\(.)m" end;
     def out(s; w; p; r; a; n):
       [s, w, p, r, a, n] | map(if . == null then "" else tostring end) | join($us);
-    .snapshot as $s | .lastTurn as $t
+    . as $m0 | .snapshot as $s | .lastTurn as $t
     | [($s.primary // empty), ($s.secondary // empty)]
       | map(select(.usedPct != null)
             | . + {name: (.windowMin | wname),
@@ -288,7 +356,13 @@ codex_quota_state() {
                                or ((($hd - $ra) | fabs) <= 120))
            then $hd else $ra end) as $d
         | ($hit.name // "usage") as $hn
-        | if $d != null and $d <= $now then
+        # DIVE-9650: a probe turn served after this refusal is the reset,
+        # measured. It wins over a later printed time, never an earlier one.
+        | ($m0.earlyResetAt // null) as $er
+        | if $er != null and $er <= $now and ($d == null or $er < $d) then
+            out("recovered"; ($hit.name // null); (($hit.usedPct // 100) | floor); $er; ([$asof, $er] | max);
+                "the \($hn) wall that refused the last turn lifted EARLY: a probe turn was served at \($er), before its printed reset")
+          elif $d != null and $d <= $now then
             out("recovered"; ($hit.name // null); (($hit.usedPct // 100) | floor); $d; $asof;
                 "the \($hn) window that refused the last turn reset at \($d) — capacity is back, no turn run since")
           elif $d != null then
@@ -335,7 +409,8 @@ codex_quota_ratelimits() {
   [[ "$state" == "missing" ]] && return 0
   st="$state"
   jq -c --arg st "$st" --arg win "$win" '
-    .snapshot as $s
+    (.earlyResetAt // null) as $early
+    | .snapshot as $s
     | ([$s.at, .lastTurn.at] | map(select(. != null)) | max) as $asof
     | def wname: if . == 300 then "5h" elif . == 10080 then "7d"
                  elif . == null then "quota" else "\(.)m" end;
@@ -355,6 +430,10 @@ codex_quota_ratelimits() {
     | (first($ws[] | select(.slot == "7d")) // null) as $seven
     | def pct(w): if w == null or w.usedPct == null then null
                   elif $st == "exhausted" and $win == (w.windowMin | wname) then ([w.usedPct, 100] | max)
+                  # DIVE-9650: the walled window reset EARLY (a probe was served
+                  # after the refusal). Its last reading predates the reset, so
+                  # report it rolled, as a window past its resetsAt reads (0).
+                  elif $st == "recovered" and $early != null and $win == (w.windowMin | wname) then 0
                   else w.usedPct end;
       {asOf: $asof, source: "codex-rollout",
        fiveHourPct:   pct($five),  fiveResetsAt:  ($five.resetsAt // null),

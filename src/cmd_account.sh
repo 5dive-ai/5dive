@@ -845,7 +845,12 @@ usage_read_ratelimits() {
   # does not re-read it per seat.
   [[ -n "$type" ]] || type=$(usage_agent_type "$agent")
   if [[ "$type" == "codex" ]] && declare -f codex_quota_read >/dev/null 2>&1; then
-    codex_quota_ratelimits "$(codex_quota_read "$(usage_agent_home "$agent")")"
+    # DIVE-9650: the seat's measured early reset counts here too.
+    if declare -f codex_quota_read_seat >/dev/null 2>&1; then
+      codex_quota_ratelimits "$(codex_quota_read_seat "$agent" "$(usage_agent_home "$agent")")"
+    else
+      codex_quota_ratelimits "$(codex_quota_read "$(usage_agent_home "$agent")")"
+    fi
     return 0
   fi
   cache="$(usage_agent_home "$agent")/.claude/statusline-last.json"
