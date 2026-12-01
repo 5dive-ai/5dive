@@ -242,6 +242,21 @@ rr 1042 json set old 'title=Old'; rc=$?
 OB=$(sed -n '/# 5dive-route:begin old /,/# 5dive-route:end old/p' "$CF")
 [[ $rc == 0 && "$(_route_key old)" == "$OK5" && "$OB" == *"query app_key=${OK5}"* && "$OB" != *'my.5dive.ai'* ]] \
   && ok 'set on a partner box rewrites an old block unbranded, same key' || bad "partner set ($OB)"
+# A guest's link on a partner box (DIVE-9679 invites): unbranded too, and it survives a re-render.
+rr 1042 json invite fam to=Mom; rc=$?
+GO=$(grep -o '"open_url":"[^"]*"' "$TMP/out" | tail -1); GK="${GO##*=}"; GK="${GK%\"}"
+[[ $rc == 0 && "$GK" =~ ^[0-9a-f]{32}$ && "$GK" != "$FK" && "$GO" == "\"open_url\":\"https://fam.box.example.com/?app_key=$GK\"" ]] \
+  && ok "invite on a partner box answers an app_key link" || bad "partner invite reply (rc=$rc $(cat "$TMP/out"))"
+FB=$(sed -n '/# 5dive-route:begin fam /,/# 5dive-route:end fam/p' "$CF")
+[[ "$FB" == *"@5dive_open_fam_1 query app_key=${GK}"* && "$FB" != *5dive_key* ]] \
+  && ok "the guest's open matcher on a partner box checks app_key" || bad "partner guest matcher ($FB)"
+( ok(){ cli_ok "$@"; }; cmd_route ls --json ) >"$TMP/ls" 2>&1
+jq -e --arg k "$GK" '[.. | objects | select(.name? == "fam")][0].guests == [{n:1, label:"Mom", open_url:("https://fam.box.example.com/?app_key=" + $k)}]' "$TMP/ls" >/dev/null \
+  && ok "ls hands a partner guest's link with app_key" || bad "partner ls guests ($(cat "$TMP/ls"))"
+rr 1042 json set fam 'title=Fam'; rc=$?
+FB=$(sed -n '/# 5dive-route:begin fam /,/# 5dive-route:end fam/p' "$CF")
+[[ $rc == 0 && "$(_route_guests fam | cut -d' ' -f1,2)" == "1 $GK" && "$FB" == *"@5dive_open_fam_1 query app_key=${GK}"* && "$(_route_key fam)" == "$FK" ]] \
+  && ok "set on a partner box keeps the guest's link (its key and app_key matcher)" || bad "partner set drops guest ($FB)"
 rr 1042 json rm fam; rr 1042 json rm old
 cmp -s "$CF" "$TMP/Caddyfile.orig" && ok 'partner arms leave the original file' || bad "partner rm ($(diff "$TMP/Caddyfile.orig" "$CF"))"
 if [[ -e "$REG_SAVE" ]]; then mv "$REG_SAVE" "$REGISTRY"; else rm -f "$REGISTRY"; fi
