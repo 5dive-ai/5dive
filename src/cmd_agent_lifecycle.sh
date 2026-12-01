@@ -231,7 +231,16 @@ cmd_rm() {
   # state so the removed agent leaves no ghost unit behind (idempotent).
   systemctl reset-failed "5dive-agent@${name}.service" 2>/dev/null || true
   step "Removing systemd env + channel secrets"
+  local _rm_acct=""
+  [[ -L "${ENV_DIR}/${name}-auth.env" ]] && _rm_acct=$(basename "$(dirname "$(readlink "${ENV_DIR}/${name}-auth.env")")")
   rm -f "${ENV_DIR}/${name}.env" "${ENV_DIR}/${name}-auth.env"
+  # DIVE-9747: the seat's read on its account's logins, and a sandboxed seat's
+  # traverse to them, go now, while agent-<name> still resolves: after deluser
+  # they would linger as a bare uid until the next root tick.
+  if declare -F profile_creds_secure >/dev/null; then
+    [[ -z "$_rm_acct" || "$_rm_acct" == codex ]] || profile_creds_secure "$_rm_acct"
+    profile_creds_secure codex
+  fi
   # DIVE-4562: and the memory-consolidation scheduler's per-seat files. The
   # not-transacting counter is only ever deleted by a pass that GETS THROUGH, so
   # a seat removed while its distiller was being refused left behind a counter
