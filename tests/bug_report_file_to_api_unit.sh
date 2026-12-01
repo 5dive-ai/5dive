@@ -85,7 +85,7 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         i = len(os.listdir(os.path.join(d, "gets")))
         with open(os.path.join(d, "gets", "%03d.json" % i), "w") as f:
-            json.dump({"path": self.path, "token": self.headers.get("X-Reply-Token")}, f)
+            json.dump({"path": self.path, "token": self.headers.get("X-Reply-Token"), "notices": self.headers.get("X-Reply-Notices")}, f)
         try:
             status = int(open(os.path.join(d, "getstatus")).read().strip())
         except Exception:
@@ -314,6 +314,7 @@ printf '{"notices":[{"kind":"update","text":"We found it: the spool path was wro
 _bug_replies_sweep "$NOW" 2>/dev/null
 chk "9b one GET to the report's replies" "/bug-reports/42/replies" "$(jq -r .path "$TMP/gets/000.json")"
 chk "9b the token rides in X-Reply-Token, not the URL" "$TOK" "$(jq -r .token "$TMP/gets/000.json")"
+chk "9b DIVE-9725: the pull says it reads owner_told notices" "owner-told" "$(jq -r .notices "$TMP/gets/000.json")"
 chk "9b the lead got it once, in plain words, from 5dive-support" \
   "lead|--from=5dive-support|5dive replied to your bug report 42: We found it: the spool path was wrong." "$(cat "$SENDS")"
 chk "9b an update keeps the entry open" 1 "$(wc -l < "$L1")"

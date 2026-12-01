@@ -369,7 +369,9 @@ _bug_replies_flush_pending() {
 _BUG_REPLY_BODY=""
 _bug_replies_get() {
   local out
-  out=$(printf 'X-Reply-Token: %s\n' "$2" \
+  # DIVE-9725: X-Reply-Notices says this CLI routes owner_told notices to the
+  # filing seat; an API holds those back from a CLI that does not send it.
+  out=$(printf 'X-Reply-Token: %s\nX-Reply-Notices: owner-told\n' "$2" \
           | curl -sS --max-time "${FIVE_BUG_POST_TIMEOUT:-20}" "$(_box_api_base)/bug-reports/$1/replies" -H @- \
               -w '\n%{http_code}' 2>/dev/null) || true
   _BUG_HTTP="${out##*$'\n'}"
