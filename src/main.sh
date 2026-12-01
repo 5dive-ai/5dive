@@ -195,7 +195,7 @@ Agents:
                                                      # access.json/openclaw.allowFrom/hermes env so the bot
                                                      # forwards DMs from these users without a pair-code gate.
   5dive agent config <name> set telegram.profile=lite|default [telegram.account-url=<https://…|tg://…>]
-                                                     # claude only. lite = a partner client's bot: six commands,
+                                                     # claude and codex. lite = a partner client's bot: its own commands,
                                                      # no org machinery; account-url is its /account button.
                                                      # Written into the channel .env; default / an empty url
                                                      # removes the line. profile alone works before a bot is

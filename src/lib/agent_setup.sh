@@ -1619,10 +1619,12 @@ CLAUDE_TELEGRAM_STATE
 # claude agent's ~/.claude/channels/telegram/.env, keeping every other line —
 # the token above uses the same strip-then-append, so neither write drops the
 # other. Runs as the agent user so the file keeps its owner and 0600.
+# DIVE-9659: the optional 4th argument is the agent type whose bridge reads the
+# .env (claude by default; codex has the lite profile too).
 set_claude_telegram_env_key() {
-  local name="$1" key="$2" val="$3"
+  local name="$1" key="$2" val="$3" type="${4:-claude}"
   local user="agent-${name}" state
-  state=$(_tg_access_state_dir "$user" claude) \
+  state=$(_tg_access_state_dir "$user" "$type") \
     || fail "$E_GENERIC" "no telegram state dir for agent '$name'"
   # DIVE-5805: the values ride STDIN ahead of the script, never argv —
   # sudo logs argv (COMMAND=) into the system journal.
@@ -1642,8 +1644,14 @@ CLAUDE_TELEGRAM_ENV_KEY
   fi
 }
 
+# DIVE-9659: the agent types whose Telegram bridge has the lite profile
+# (the partner-client bot): claude, and codex since telegram-codex 0.5.61.
+telegram_profile_type() {
+  [[ "$1" == "claude" || "$1" == "codex" ]]
+}
+
 # DIVE-5306: the Telegram bot profile a NEW seat starts with. Prints "lite" or
-# nothing. Only claude has a lite profile. An explicit --telegram-profile wins
+# nothing. Only claude and codex (DIVE-9659) have a lite profile. An explicit --telegram-profile wins
 # either way. Otherwise only a sandboxed seat gets lite. Standard (the default
 # tier for every seat after a box's first), admin, beyond-admin or any other
 # label gets nothing, so its .env is the same as before DIVE-5306: lodar asked
@@ -1652,7 +1660,7 @@ CLAUDE_TELEGRAM_ENV_KEY
 # overwritten by this default.
 create_telegram_profile_default() {
   local type="$1" isolation="$2" explicit="${3:-}"
-  [[ "$type" == "claude" ]] || return 0
+  telegram_profile_type "$type" || return 0
   if [[ -n "$explicit" ]]; then
     [[ "$explicit" == "lite" ]] && printf 'lite'
     return 0

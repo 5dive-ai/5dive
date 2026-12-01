@@ -137,5 +137,12 @@ for n in stalekey stalekeyoff stalepro stalemaxoff staleincl staleincloff; do
 done
 [[ "$(flag teamenv)" == "[$DB]" ]] && okk 'a team profile with an empty API key line is still a team login: its allowlist still applies' || bad "teamenv: $(flag teamenv)"
 
+# DIVE-9659: liteProfile = the seat's Telegram bridge has the partner-client
+# bot profile (claude and codex); 5dive-api pushes telegram.profile only there.
+lite() { jq -c --arg n "$1" '.[] | select(.name==$n) | .liteProfile' <<<"$OUT"; }
+[[ "$(lite personal)" == true && "$(lite codex)" == true ]] && okk 'liteProfile: a claude and a codex seat both report it (DIVE-9659)' || bad "liteProfile: claude=$(lite personal) codex=$(lite codex)"
+[[ "$(jq -c '[.[] | select(.type != "claude" and .type != "codex") | .liteProfile] | unique' <<<"$OUT")" =~ ^(\[\]|\[false\])$ ]] \
+  && okk 'liteProfile: no other type reports it' || bad "liteProfile others: $(jq -c '[.[] | {name,type,liteProfile}]' <<<"$OUT")"
+
 echo "pass=$pass fail=$fail"
 (( fail == 0 ))

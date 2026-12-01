@@ -483,6 +483,10 @@ _cmd_list_legacy() {
     # DIVE-9565: Auto model per agent. "auto" | "manual"; an old CLI emits no
     # key, which is how the app knows to hide the Auto row.
     modelMode: (.value.modelMode // "manual"),
+    # DIVE-9659: the Telegram bridge of this agent has the lite (partner-client) bot
+    # profile. An old CLI emits no key, which is how 5dive-api knows a Codex
+    # agent there would refuse telegram.profile.
+    liteProfile: ((.value.type // "") == "claude" or (.value.type // "") == "codex"),
     approvalPolicy: ($live[.key].approvalPolicy // null),
     sandboxMode: ($live[.key].sandboxMode // null),
     configSource: ($live[.key].configSource // null),
@@ -1532,6 +1536,9 @@ for name, value in agents.items():
         # as the legacy jq path; this shaper is the one production runs, so a
         # field added only there never reaches the app or a partner.
         "modelMode": value.get("modelMode") or "manual",
+        # DIVE-9659: same key as the jq path; claude and codex bridges have the
+        # lite (partner-client) bot profile.
+        "liteProfile": value.get("type") in ("claude", "codex"),
         "liveModel": live_model,
         "liveEffort": live_effort,
         "sudo": sudo,

@@ -128,9 +128,10 @@ install_channel_for_agent() {
   [[ "$2" == telegram ]] && { mkdir -p "$d"; printf 'TELEGRAM_BOT_TOKEN=%s\n' "$4" >"$d/.env"; }
   return 0
 }
-set_claude_telegram_env_key() {
-  local f="$SWITCH_HOME_ROOT/agent-$1/.claude/channels/telegram/.env"
-  grep -v "^$2=" "$f" >"$f.t" 2>/dev/null; printf '%s=%s\n' "$2" "$3" >>"$f.t"; mv "$f.t" "$f"
+set_claude_telegram_env_key() { # DIVE-9659: <name> <key> <val> [type], as the real one (empty val removes)
+  local f="$SWITCH_HOME_ROOT/agent-$1/.${4:-claude}/channels/telegram/.env"
+  mkdir -p "${f%/.env}"
+  grep -v "^$2=" "$f" >"$f.t" 2>/dev/null; [[ -z "$3" ]] || printf '%s=%s\n' "$2" "$3" >>"$f.t"; mv "$f.t" "$f"
 }
 TYPE_BIN[claude]=/bin/true; TYPE_BIN[codex]=/bin/true
 FIVEDIVE_SELF=/bin/false   # handoff "send" fails -> state unreachable, no wait
@@ -206,10 +207,14 @@ grep -q 'owner-likes-mornings' "$AG" && grep -q '5dive memory search' "$AG" \
 grep -qF "$L" "$H/.claude/CLAUDE.md" && [[ -f "$H/.claude/settings.json" ]] \
   && ok_t "W8 the Claude side's files are kept (switching back is instant)" \
   || bad_t "W8 claude side changed" ""
-jq -e '.data.dropped == ["5dive-cli","notify-user","telegram lite profile (Codex'"'"'s bridge has no lite mode)"]' "$TMP/out" >/dev/null 2>&1 \
+jq -e '.data.dropped == ["5dive-cli","notify-user"]' "$TMP/out" >/dev/null 2>&1 \
   && jq -e '.data.telegram.tokenKept == true and .data.from == "claude" and .data.to == "codex"' "$TMP/out" >/dev/null \
-  && ok_t "W9 the result lists what did not carry (the per-harness 5dive skills, the lite bot profile) and no longer the owner's skill" \
+  && ok_t "W9 the result lists what did not carry (the per-harness 5dive skills) and no longer the owner's skill or the lite bot profile" \
   || bad_t "W9 dropped list" "$(<"$TMP/out")"
+grep -q '^TELEGRAM_PROFILE=lite$' "$H/.codex/channels/telegram/.env" && grep -q "^TELEGRAM_BOT_TOKEN=$TOKEN_B$" "$H/.codex/channels/telegram/.env" \
+  && ! grep -q '^TELEGRAM_ACCOUNT_URL=' "$H/.codex/channels/telegram/.env" \
+  && ok_t "W14 the lite bot profile carries to the codex bridge, beside the token (DIVE-9659; RED before: dropped)" \
+  || bad_t "W14 lite profile not carried" "$(cat "$H/.codex/channels/telegram/.env" 2>&1)"
 CS="$H/.agents/skills"
 [[ -f "$CS/clicker/SKILL.md" && "$(cat "$CS/clicker/refs/one.md" 2>/dev/null)" == ref ]] \
   && cmp -s "$CS/clicker/SKILL.md" "$H/.claude/skills/clicker/SKILL.md" && [[ -f "$H/.claude/skills/clicker/SKILL.md" ]] \
