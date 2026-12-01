@@ -75,7 +75,7 @@ _sp_chgrp()        {
   printf '%s\t%s\n' "$2" "$1" >> "$OS/fgroup"; }
 _sp_setfacl()      { printf '%s\t%s\n' "$2" "$1" >> "$OS/acl"; }
 _sp_unsetfacl()    { awk -F'\t' -v f="$2" -v e="$1:" '!($1==f && index($2, e)==1)' "$OS/acl" > "$OS/acl.tmp"; mv "$OS/acl.tmp" "$OS/acl"; }
-_sp_acl_users()    { awk -F'\t' -v f="$1" '$1==f {sub(/^u:/,"",$2); sub(/:r$/,"",$2); print $2}' "$OS/acl" | sort -u; }
+_sp_acl_users()    { awk -F'\t' -v f="$1" '$1==f {sub(/^u:/,"",$2); sub(/:[rwx-]+$/,"",$2); print $2}' "$OS/acl" | sort -u; }
 acl_of() { awk -F'\t' -v f="$1" '$1==f {print $2}' "$OS/acl" | sort -u | tr '\n' ' '; }
 
 C="$TMP/connectors"; mkdir -p "$C"
@@ -486,6 +486,66 @@ np=$(awk '/^normalize_profile_seed_perms\(\)/,/^}/' src/cmd_auth.sh)
 [[ "$np" == *'if [[ -z "$profile" ]]; then'*default_creds_secure* ]] \
   && ok_t "T15 a sign-in with no account (normalize_profile_seed_perms \"\") secures the default logins" || bad_t "T15 no-account normalize missing"
 rm -f "$ENV_DIR"/cx_fresh.env "$ENV_DIR"/gk_fresh.env "$ENV_DIR"/gk_acme.env
+
+# --- T16: a seat outside group claude can reach its login (DIVE-9747) --------
+# The store and each account are 2750 root:claude, and <p>/<type> g+rx: only
+# group claude passes. A sandboxed seat is outside it on purpose (DIVE-1033), so
+# the per-seat read on the FILE was unreachable and it booted signed out. It
+# gets traverse only (--x) on each dir down to its login; a seat in the group
+# gets no entry; the entries follow the binding and a deleted seat's uid goes.
+printf 'agent-sb\nagent-sb_std\nagent-sb_free\nagent-sb_oc\n' >> "$OS/users"
+aset() { acl_of "$1" | tr ' ' '\n' | sed '/^$/d' | LC_ALL=C sort | tr '\n' ' '; }   # locale-free order
+printf 'agent-sb_std\n' > "$OS/groups/claude"
+seat_env sb codex acme; seat_env sb_std codex acme; seat_env sb_free codex; seat_env sb_oc openclaw acme
+chmod 750 "$TMP"   # stands in for $STATE_DIR (2750 root:claude on a box)
+for dd in "$P" "$P/acme" "$P/acme/codex" "$P/codex" "$P/codex/codex" "$P/acme/openclaw" \
+          "$P/acme/openclaw/.openclaw" "$P/acme/openclaw/.openclaw/agents" "$P/acme/openclaw/.openclaw/agents/main" \
+          "$P/acme/openclaw/$OC" "$P/p2" "$P/p2/codex"; do
+  chmod 2750 "$dd"
+done
+chmod 755 "$P/acme/openclaw/.openclaw/agents"   # a dir open to others needs no entry
+printf '%s\tu:4242:--x\n' "$P/acme" >> "$OS/acl"   # a deleted seat's bare uid
+out=$(secrets_posture_reconcile --quiet "$REG" 2>&1); rc=$?
+[[ "$(acl_of "$P/acme/codex/auth.json")" == *u:agent-sb:r* && "$(acl_of "$P/acme/codex/auth.json")" == *u:agent-sb_std:r* ]] \
+  && ok_t "T16 the file read itself is unchanged: both codex seats on acme read it" || bad_t "T16 file read" "$(acl_of "$P/acme/codex/auth.json")"
+[[ "$(acl_of "$P/acme/codex")" == "u:agent-sb:--x " ]] \
+  && ok_t "T16 acme/codex: traverse for the sandboxed seat only (the group member needs none)" || bad_t "T16 type dir" "$(acl_of "$P/acme/codex")"
+[[ "$(aset "$P/acme")" == "u:agent-sb:--x u:agent-sb_oc:--x " ]] \
+  && ok_t "T16 acme: traverse for each sandboxed seat on it; the bare uid is gone" || bad_t "T16 account dir" "$(acl_of "$P/acme")"
+[[ "$(aset "$P")" == "u:agent-sb:--x u:agent-sb_free:--x u:agent-sb_oc:--x " ]] \
+  && ok_t "T16 the store: traverse for every sandboxed seat that seeds from some account" || bad_t "T16 store dir" "$(acl_of "$P")"
+[[ "$(acl_of "$P/codex")" == "u:agent-sb_free:--x " && "$(acl_of "$P/codex/codex")" == "u:agent-sb_free:--x " ]] \
+  && ok_t "T16 an UNBOUND sandboxed codex seat reaches the canonical codex login" || bad_t "T16 canonical" "$(acl_of "$P/codex") / $(acl_of "$P/codex/codex")"
+[[ "$(acl_of "$P/acme/openclaw/$OC")" == "u:agent-sb_oc:--x " && "$(acl_of "$P/acme/openclaw/.openclaw")" == "u:agent-sb_oc:--x " \
+   && -z "$(acl_of "$P/acme/openclaw/.openclaw/agents")" && -z "$(acl_of "$P/acme/codex" | grep sb_oc)" ]] \
+  && ok_t "T16 openclaw: every closed dir down to its seeds; an o+x dir and another type's dir get nothing" \
+  || bad_t "T16 openclaw walk" "agent=$(acl_of "$P/acme/openclaw/$OC") dot=$(acl_of "$P/acme/openclaw/.openclaw") agents=$(acl_of "$P/acme/openclaw/.openclaw/agents")"
+[[ -z "$(acl_of "$P/p2")" && -z "$(acl_of "$P/p2/codex")" ]] \
+  && ok_t "T16 an account no sandboxed seat uses gets no entry" || bad_t "T16 p2" "$(acl_of "$P/p2")"
+[[ "$(aset "$TMP")" == "u:agent-sb:--x u:agent-sb_free:--x u:agent-sb_oc:--x " ]] \
+  && ok_t "T16 the closed dir above the store (\$STATE_DIR) is granted traverse too" || bad_t "T16 above store" "$(acl_of "$TMP")"
+[[ -z "$(grep -E $'\t''u:agent-[^:]*:(r|rw|r-x|rwx)$' "$OS/acl" | awk -F'\t' '{print $1}' | while read -r q; do [[ -d "$q" ]] && echo "$q"; done)" ]] \
+  && ok_t "T16 no seat gains a read (listing) on any dir" || bad_t "T16 dir read granted"
+before=$(md5sum < "$OS/acl")
+out=$(secrets_posture_reconcile --quiet "$REG" 2>&1)
+[[ -z "$out" && "$(md5sum < "$OS/acl")" == "$before" ]] && ok_t "T16 second pass: no change, nothing said" || bad_t "T16 idempotent" "$out"
+# Unbind: the seat moves to no account -> off acme's dirs, onto the canonical one's.
+seat_env sb codex
+profile_creds_secure acme
+[[ "$(acl_of "$P/acme/codex")" == "" && "$(acl_of "$P/acme")" == "u:agent-sb_oc:--x " \
+   && "$(acl_of "$P/acme/codex/auth.json")" != *u:agent-sb:r* ]] \
+  && ok_t "T16 unbind: the seat loses its read AND its traverse on the account it left" || bad_t "T16 unbind" "$(acl_of "$P/acme") / $(acl_of "$P/acme/codex")"
+# Delete: agent remove takes the env file away and re-runs the pass by name.
+rm -f "$ENV_DIR/sb_oc.env"; profile_creds_secure acme; profile_creds_secure codex
+[[ -z "$(acl_of "$P/acme")" && "$(acl_of "$P")" != *sb_oc* ]] \
+  && ok_t "T16 delete: no traverse is left behind on the account or the store" || bad_t "T16 delete" "$(acl_of "$P/acme") / $(acl_of "$P")"
+rm_fn=$(awk '/^cmd_rm\(\)/,/^}/' src/cmd_agent_lifecycle.sh)
+rm_env=$(grep -n 'rm -f "${ENV_DIR}/${name}.env"' <<<"$rm_fn" | head -1 | cut -d: -f1)
+rm_pcs=$(grep -n 'profile_creds_secure "$_rm_acct"' <<<"$rm_fn" | head -1 | cut -d: -f1)
+[[ -n "$rm_env" && -n "$rm_pcs" ]] && (( rm_pcs > rm_env )) \
+  && ok_t "T16 agent remove re-runs the pass after it drops the env files" || bad_t "T16 remove path missing"
+chmod 755 "$TMP"
+rm -f "$ENV_DIR"/sb*.env; : > "$OS/groups/claude"
 
 # --- T9: AS ROOT, real files, a real group, a real non-member uid -------------
 if (( EUID == 0 )) && command -v groupadd >/dev/null && command -v setpriv >/dev/null; then

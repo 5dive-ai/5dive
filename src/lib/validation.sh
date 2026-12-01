@@ -742,17 +742,19 @@ _sp_profile_readers_sync() {
   _sp_seat_readers_sync "$1" "$(_sp_profile_seats "$1")"
 }
 
-# _sp_seat_readers_sync <file> <seat names, one per line> — make the agent-*
-# readers of <file> exactly those seats: add the missing, drop any agent-* (or
-# bare uid) not listed. Other named users are left alone. Counts changes in SP_ACL.
+# _sp_seat_readers_sync <file> <seat names, one per line> [perm] — make the
+# agent-* readers of <file> exactly those seats: add the missing, drop any
+# agent-* (or bare uid) not listed. Other named users are left alone. Counts
+# changes in SP_ACL. <perm> is the entry granted (default r; a directory on the
+# way to a login takes --x, DIVE-9747).
 _sp_seat_readers_sync() {
-  local f="$1" want have u
-  want=$(sed '/^$/d; s/^/agent-/' <<<"$2")
+  local f="$1" want have u perm="${3:-r}"
+  want=$(sed '/^$/d; s/^/agent-/' <<<"$2" | sort -u)
   have=$(_sp_acl_users "$f")
   while IFS= read -r u; do
     [[ -n "$u" ]] && _sp_user_exists "$u" || continue
     grep -qxF "$u" <<<"$have" && continue
-    _sp_setfacl "u:${u}:r" "$f" && SP_ACL=$(( ${SP_ACL:-0} + 1 ))
+    _sp_setfacl "u:${u}:${perm}" "$f" && SP_ACL=$(( ${SP_ACL:-0} + 1 ))
   done <<<"$want"
   while IFS= read -r u; do
     # A bare uid is a deleted seat's entry: a new account given that uid
@@ -847,26 +849,123 @@ _sp_cred_secure() {
   _sp_seat_readers_sync "$f" "$seats"
 }
 
-# profile_creds_secure <profile> — every vendor login inside one account.
-# Idempotent; called by normalize_profile_seed_perms, link_agent_profile and
-# the reconcile. Always returns 0.
+# -------- the way in, for a seat outside the group (DIVE-9747) --------
+#
+# The per-seat read above is on the FILE. The dirs above it (auth-profiles and
+# auth-profiles/<p> are 2750 root:claude, <p>/<type> is g+rx) open only to group
+# claude, and a sandboxed seat is outside it on purpose (DIVE-1033). So its file
+# read was unreachable and the seat booted signed out. Such a seat gets
+# traverse only (u:agent-<x>:--x: no read, no listing) on each dir from the
+# store down to its login's dir, the posture /home/claude and the plugin record
+# already have (DIVE-1033, DIVE-4730). Never group membership, never a read.
+# A seat in the group gets no entry: the group already lets it through. The
+# entries follow the readers: a seat that leaves (unbind, rebind, delete) loses
+# them, and a deleted seat's bare uid goes, as on the file.
+
+# _sp_outside_group <seats> — of <seats> (names, one per line), those whose
+# agent-<x> exists and is not in the shared group.
+_sp_outside_group() {
+  local mem x
+  mem=$(_sp_members "$(_sp_shared_group)")
+  while IFS= read -r x; do
+    [[ -n "$x" ]] && _sp_user_exists "agent-$x" || continue
+    grep -qxF "agent-$x" <<<"$mem" || printf '%s\n' "$x"
+  done <<<"$1"
+}
+
+# _sp_dir_open_to_others <dir> — the mode's other-x bit is set, so nobody needs
+# a named entry to pass. `stat -c %a` is 4 digits on a setgid dir: read the last.
+_sp_dir_open_to_others() {
+  local m; m=$(_sp_mode "$1") || return 1
+  [[ "$m" =~ ^[0-7]+$ ]] && (( ${m: -1} & 1 ))
+}
+
+# _sp_dir_traversers_sync <dir> <seats> — the traverse entries on one dir under
+# the store are exactly <seats>. A dir open to others wants none.
+_sp_dir_traversers_sync() {
+  [[ -d "$1" && ! -L "$1" ]] || return 0
+  if _sp_dir_open_to_others "$1"; then
+    _sp_seat_readers_sync "$1" "" --x
+  else
+    _sp_seat_readers_sync "$1" "$2" --x
+  fi
+}
+
+# _sp_cred_store_traversers — every seat outside the group that seeds a vendor
+# login from some account: what the store dir itself must let through.
+_sp_cred_store_traversers() {
+  local e x t sp root; root=$(_sp_profiles_dir)
+  for e in "$(_sp_env_dir)"/*.env; do
+    [[ -f "$e" && ! -L "$e" ]] || continue
+    x="${e##*/}"; x="${x%.env}"
+    t=$(_sp_env_var "$e" AGENT_TYPE)
+    [[ " $SP_CRED_TYPES " == *" $t "* ]] || continue
+    sp=$(_sp_env_var "$e" AGENT_AUTH_PROFILE)
+    [[ -n "$sp" || "$t" != codex ]] || sp=$SP_CANONICAL_CODEX_PROFILE
+    [[ -n "$sp" && "$sp" != */* && -d "$root/$sp/$t" ]] || continue
+    printf '%s\n' "$x"
+  done | { _sp_outside_group "$(cat)"; }
+}
+
+# _sp_cred_store_traverse_sync — the store dir, and grant-only on the dirs above
+# it that others cannot pass ($STATE_DIR is 2750). Those are not the store's
+# to strip: other grants live there (DIVE-4730's on $STATE_DIR).
+_sp_cred_store_traverse_sync() {
+  local root want u p have
+  root=$(_sp_profiles_dir)
+  [[ -d "$root" ]] || return 0
+  want=$(_sp_cred_store_traversers)
+  _sp_dir_traversers_sync "$root" "$want"
+  [[ -n "$want" ]] || return 0
+  p=$(dirname "$root")
+  while [[ "$p" == /?* ]]; do
+    if [[ -d "$p" ]] && ! _sp_dir_open_to_others "$p"; then
+      have=$(_sp_acl_users "$p")
+      while IFS= read -r u; do
+        [[ -n "$u" ]] && ! grep -qxF "agent-$u" <<<"$have" || continue
+        _sp_setfacl "u:agent-${u}:--x" "$p" && SP_ACL=$(( ${SP_ACL:-0} + 1 ))
+      done <<<"$want"
+    fi
+    p=$(dirname "$p")
+  done
+  return 0
+}
+
+# profile_creds_secure <profile> — every vendor login inside one account, and
+# the way in to it for a seat outside the group (DIVE-9747).
+# Idempotent; called by normalize_profile_seed_perms, link_agent_profile, agent
+# remove and the reconcile. Always returns 0.
 profile_creds_secure() {
-  local p="$1" d t seats seeds f c
+  local p="$1" d t seats seeds f c out dir
+  local -A trav=()
   [[ -n "$p" && "$p" != */* ]] || return 0
   d="$(_sp_profiles_dir)/$p"
   [[ -d "$d" ]] || return 0
+  trav["$d"]=""
   for t in $SP_CRED_TYPES; do
     [[ -d "$d/$t" ]] || continue
     seats=$(_sp_cred_seats "$p" "$t")
+    out=$(_sp_outside_group "$seats")
     seeds=$(_sp_cred_seeds "$t" | sed "s#^#$d/$t/#")
+    trav["$d"]+="$out"$'\n'
     while IFS= read -r f; do
       _sp_cred_secure "$f" "$seats"
       for c in "$f".* "$f"-*; do
         # openclaw's -wal/-shm are seeds in their own right.
         grep -qxF "$c" <<<"$seeds" || _sp_cred_secure "$c" ""
       done
+      # Every dir from <p>/<type> down to this seed's own.
+      dir=$(dirname "$f")
+      while [[ "$dir" == "$d/$t" || "$dir" == "$d/$t"/* ]]; do
+        [[ -d "$dir" ]] && trav["$dir"]+="$out"$'\n'
+        dir=$(dirname "$dir")
+      done
     done <<<"$seeds"
   done
+  for dir in "${!trav[@]}"; do
+    _sp_dir_traversers_sync "$dir" "${trav[$dir]}"
+  done
+  _sp_cred_store_traverse_sync
   return 0
 }
 
