@@ -65,6 +65,7 @@ _pack_install_apps felix "$ST" >/dev/null 2>&1
 # the agent kept working on its installed app: dependencies, a link out, a big file
 mkdir -p "$H/apps/family/node_modules/more"; echo x >"$H/apps/family/node_modules/more/a.js"
 ln -s /etc/hostname "$H/apps/family/leak"
+truncate -s 11M "$H/apps/family/video.mp4"
 # 3: a static server the agent started by hand on a folder in its home
 mkdir -p "$H/site/blog"; printf '<h1>blog</h1>\n' >"$H/site/blog/index.html"
 LISTENER[20100]=$'1042\n'"$H/site"$'\n/usr/bin/python3\n-m\nhttp.server\n20100\n--directory\nblog'
@@ -107,6 +108,8 @@ grep -q "app 'away' not packed: its folder .* is not inside $H" "$TMP/err" && [[
 ! grep -q olive <<<"$A$(ls "$OUT/apps")" && ok "another seat's app is never in this seat's pack" || bad 'olivia leaked'
 [[ ! -e "$OUT/apps/family/node_modules" && ! -e "$OUT/apps/family/.git" ]] \
   && ok 'node_modules and .git are skipped' || bad "skips ($(find "$OUT/apps/family"))"
+[[ ! -e "$OUT/apps/family/video.mp4" ]] && grep -q 'left out 1 file(s) over 10 MB' "$TMP/err" \
+  && ok 'a file over 10 MB is named and never copied' || bad "big file ($(ls -la "$OUT/apps/family"))"
 [[ ! -e "$OUT/apps/family/leak" && -z "$(find "$OUT" ! -type f ! -type d)" ]] \
   && ok 'a link the agent planted is dropped (a pack never carries one)' || bad 'link kept'
 grep -qx 'AS agent-felix' "$TMP/as" && ! grep -qv '^AS agent-felix$' "$TMP/as" \

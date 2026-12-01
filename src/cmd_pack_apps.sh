@@ -305,7 +305,10 @@ _pack_app_listener() {
   local port="$1" pid
   pid=$(ss -Hltnp "( sport = :$port )" 2>/dev/null | grep -o 'pid=[0-9]*' | head -1) || return 1
   pid="${pid#pid=}"; [[ -n "$pid" && -d "/proc/$pid" ]] || return 1
-  stat -c %u "/proc/$pid" && readlink "/proc/$pid/cwd" && tr '\0' '\n' <"/proc/$pid/cmdline"
+  stat -c %u "/proc/$pid" || return 1
+  readlink "/proc/$pid/cwd" || return 1
+  tr '\0' '\n' <"/proc/$pid/cmdline" || return 1
+  return 0
 }
 
 # _pack_app_static_dir <seat-uid> <port> — the folder a seat's own python
@@ -335,18 +338,21 @@ _pack_app_static_dir() {
 # _pack_app_stage_files <user> <src> <dst> — copy an app folder into the stage,
 # read as <user>. Prints "<files> <bytes>"; 1 when nothing could be read.
 _pack_app_stage_files() {
-  local user="$1" src="$2" dst="$3" x f sz big=0
-  local -a ex=()
-  for x in "${PACK_APP_EXPORT_SKIP[@]}"; do ex+=("--exclude=$x"); done
+  local user="$1" src="$2" dst="$3" x big
+  local -a prune=()
+  for x in "${PACK_APP_EXPORT_SKIP[@]}"; do prune+=(-o -name "$x"); done
+  prune=(\( "${prune[@]:1}" \) -prune -o)
   mkdir -p "$dst" || return 1
-  _pack_app_as "$user" tar -C "$src" "${ex[@]}" -cf - . 2>/dev/null \
+  # Pick the files first, as the seat: only regular files (a pack never carries
+  # a link; import refuses one) at or under the per-file cap, so a multi-GB
+  # video never reaches the stage disk.
+  big=$(_pack_app_as "$user" find "$src" -mindepth 1 "${prune[@]}" \
+          -type f -size "+${PACK_APP_EXPORT_FILE_MAX}c" -printf x 2>/dev/null | wc -c)
+  _pack_app_as "$user" find "$src" -mindepth 1 "${prune[@]}" \
+      -type f -size "-$((PACK_APP_EXPORT_FILE_MAX + 1))c" -printf '%P\0' 2>/dev/null \
+    | _pack_app_as "$user" tar -C "$src" --null --no-recursion -T - -cf - 2>/dev/null \
     | tar -x -C "$dst" --no-same-owner 2>/dev/null
-  # A pack never carries a link (import refuses one), nor anything but files.
   find "$dst" -mindepth 1 ! -type f ! -type d -delete 2>/dev/null
-  while IFS= read -r -d '' f; do
-    sz=$(stat -c %s "$f" 2>/dev/null) || continue
-    if (( sz > PACK_APP_EXPORT_FILE_MAX )); then rm -f "$f"; big=$((big + 1)); fi
-  done < <(find "$dst" -type f -print0 2>/dev/null)
   (( big )) && warn "app folder $src: left out $big file(s) over $((PACK_APP_EXPORT_FILE_MAX / 1024 / 1024)) MB"
   chmod -R u+rwX,go+rX "$dst" 2>/dev/null
   local n b
