@@ -1829,6 +1829,46 @@ codex_apply_provider_key() {
   fi
 }
 
+# DIVE-9633: codex_apply_openai_key <api_key> <profile> — the owner's OpenAI API
+# key as the account's Codex login. Codex reads a key from $CODEX_HOME/auth.json
+# (auth_mode "apikey", what `codex login --with-api-key` writes), not from
+# OPENAI_API_KEY in its environment: a seat with only the variable sat on Codex's
+# sign-in menu. Every seat on the account seeds its ~/.codex/auth.json from this
+# file at start. Codex's own writer first, as the claude user like every login,
+# the key on stdin; when Codex is missing or wrote something else, the same
+# two-field JSON directly. Never on argv.
+_codex_auth_is_key() { # <auth.json> <key> — rc 0 when the file is exactly that key login
+  local got
+  got=$(jq -r 'select(.auth_mode == "apikey" and ((.tokens.refresh_token // "") == "")) | .OPENAI_API_KEY // empty' "$1" 2>/dev/null) || return 1
+  [[ -n "$got" && "$got" == "$2" ]]
+}
+codex_apply_openai_key() {
+  local api_key="$1" profile="$2" dir f tmp bin="${TYPE_BIN[codex]:-}"
+  require_root
+  valid_profile_name "$profile" \
+    || fail "$E_VALIDATION" "invalid --auth-profile (lowercase letters/digits/_-, start letter, <=32 chars)"
+  ensure_profile_dir "$profile" >/dev/null
+  dir=$(profile_type_dir "$profile" codex)
+  # profile_type_dir's chowned install is best-effort (no claude user, it does
+  # nothing); the key still needs its directory before Codex or mktemp write.
+  [[ -d "$dir" ]] || mkdir -p -m 2750 "$dir" || fail "$E_GENERIC" "could not create ${dir}"
+  f="${dir}/auth.json"
+  step "Saving the OpenAI key as the Codex login of account '${profile}'"
+  if [[ -n "$bin" && -x "$bin" ]]; then
+    printf '%s' "$api_key" | sudo -u claude -i env CODEX_HOME="$dir" "$bin" login --with-api-key >/dev/null 2>&1 || true
+  fi
+  if ! _codex_auth_is_key "$f" "$api_key"; then
+    tmp=$(mktemp "${dir}/.auth.XXXXXX") || fail "$E_GENERIC" "could not write ${f}"
+    if ! printf '%s' "$api_key" | jq -Rs '{auth_mode: "apikey", OPENAI_API_KEY: .}' > "$tmp"; then
+      rm -f "$tmp"; fail "$E_GENERIC" "could not write ${f}"
+    fi
+    chown claude:claude "$tmp" 2>/dev/null || true
+    chmod 600 "$tmp"
+    mv -f "$tmp" "$f"
+  fi
+  _codex_auth_is_key "$f" "$api_key" || fail "$E_GENERIC" "the OpenAI key did not land in ${f}"
+}
+
 # OpenCode persists its default as provider_id/model_id. Keep the small merge
 # primitive separate so the preservation contract can be unit-tested without a
 # real agent user or /home write.
@@ -2079,6 +2119,32 @@ cmd_auth_set() {
     ok "api key stored for pi/${pi_provider}${profile:+ (profile=$profile)}" \
        '{type:$t, provider:$pr, profile:$p}' \
        --arg t "pi" --arg pr "$pi_provider" --arg p "${profile:-}"
+    return
+  fi
+
+  # DIVE-9633: an OpenAI key for Codex on an account is the account's Codex
+  # login (auth.json), not OPENAI_API_KEY in combined.env, which Codex never
+  # reads for sign-in. `--provider=openai` names the same thing. The shared
+  # login (no account) keeps its connector write.
+  [[ "$type" == codex && "$byo_provider" == openai ]] && byo_provider=""
+  if [[ "$type" == codex && -n "$profile" && -z "$byo_provider" ]]; then
+    codex_apply_openai_key "$api_key" "$profile"
+    normalize_profile_seed_perms "$profile"
+    # Reload it into the codex seats on the account (a parked one keeps its
+    # park: `systemctl restart` would start it, DIVE-4399).
+    local _cx _parked
+    while IFS=$'\t' read -r _cx _parked; do
+      [[ -n "$_cx" ]] || continue
+      [[ "$_parked" == stopped ]] && continue
+      step "Restarting 5dive-agent@${_cx}.service"
+      systemctl restart "5dive-agent@${_cx}.service" >&2 2>&1 \
+        || warn "restart of agent '$_cx' failed — check journalctl -u 5dive-agent@${_cx}"
+    done < <(registry_read | jq -r --arg p "$profile" \
+      '.agents // {} | to_entries[] | select(.value.authProfile == $p and .value.type == "codex")
+       | [.key, ((.value.desiredState // "") | tostring)] | @tsv')
+    ok "OpenAI key stored for codex (profile=$profile)" \
+       '{type:$t, provider:$pr, profile:$p}' \
+       --arg t "codex" --arg pr "openai" --arg p "$profile"
     return
   fi
 
