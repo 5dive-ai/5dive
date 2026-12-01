@@ -17,7 +17,7 @@ _trigger_usage() {
     --secret-from-stdin [--task-title=<title>] [--max-pending=50]
 
   sudo 5dive trigger add webhook --name=<slug> --event=<event.type>|'*' \
-    --role=<role> --secret-from-stdin [--where='actor == "service"'] \
+    --assignee=<agent>|--role=<role> --secret-from-stdin [--where='actor == "service"'] \
     [--auth=bearer]
 
   5dive trigger ls
@@ -25,6 +25,7 @@ _trigger_usage() {
   5dive trigger deliveries <name> [--limit=50]
   sudo 5dive trigger rotate <name> --secret-from-stdin
   sudo 5dive trigger enable|disable <name>
+  sudo 5dive trigger rm <name>          (also: remove, delete)
   sudo 5dive trigger receive <name> --payload-file=<path> \
     --signature=sha256=<hex> --event=<type> [--delivery-id=<id>] \
     [--bearer-from-stdin]
@@ -46,6 +47,10 @@ A webhook trigger made with --event='*' takes any event; the event header is
 then optional and defaults to "webhook". A webhook body may be JSON or plain
 text: the task carries its text (JSON keys text, message, body, content,
 description, title or subject, else the whole object), marked untrusted.
+
+`trigger rm` deletes the trigger, its signing secret, its delivery log and its
+saved payloads, so a later call to /hooks/<name> is refused as unknown. Tasks it
+already made stay. Removing a trigger that is not there is a no-op.
 
 Filters are deliberately small: label.name, branch, or actor equality. Payload
 text is always marked untrusted and is never interpolated into a shell command.
@@ -145,12 +150,13 @@ cmd_trigger() {
     rotate)       cmd_trigger_rotate "$@" ;;
     enable)       cmd_trigger_toggle 1 "$@" ;;
     disable)      cmd_trigger_toggle 0 "$@" ;;
+    rm|remove|delete) cmd_trigger_rm "$@" ;;
     receive)      cmd_trigger_receive "$@" ;;
     replay)       cmd_trigger_replay "$@" ;;
     test)         cmd_trigger_test "$@" ;;
     serve)        cmd_trigger_serve "$@" ;;
     -h|--help|help) _trigger_usage ;;
-    *) fail "$E_USAGE" "unknown trigger command: $sub (add|ls|show|deliveries|rotate|enable|disable|receive|replay|test|serve)" ;;
+    *) fail "$E_USAGE" "unknown trigger command: $sub (add|ls|show|deliveries|rotate|enable|disable|rm|receive|replay|test|serve)" ;;
   esac
 }
 
@@ -352,6 +358,60 @@ cmd_trigger_toggle() {
   db "UPDATE event_triggers SET enabled=$enabled,updated_at=datetime('now') WHERE name=$(sqlq "$name");"
   ok "$([[ "$enabled" == 1 ]] && echo enabled || echo disabled) trigger '$name'" \
     '{name:$n,enabled:$e}' --arg n "$name" --argjson e "$([[ "$enabled" == 1 ]] && echo true || echo false)"
+}
+
+# DIVE-9689: an owner can delete a trigger, not only switch it off. The row,
+# its delivery log and attempts go in one transaction under the ingress lock,
+# so a call racing the delete either lands before it (and is deleted with it)
+# or finds no trigger. Tasks the trigger already made are ordinary tasks and
+# stay. The secret and payload paths are derived from the validated slug and
+# the integer delivery ids, never read from the group-writable database (same
+# rule as rotate/receive). A missing trigger is a no-op, so a retry after a
+# dropped reply is safe, and it still sweeps a leftover secret file.
+cmd_trigger_rm() {
+  _trigger_require_root rm
+  _trigger_init
+  local name="${1:-}"
+  _trigger_valid_name "$name" || fail "$E_USAGE" "usage: 5dive trigger rm <name>"
+  shift || true
+  (( $# == 0 )) || fail "$E_USAGE" "unknown flag: $1"
+  local secret_path="${TRIGGER_SECRET_DIR}/${name}.secret" auth_path
+  auth_path=$(_trigger_auth_path "$name")
+  mkdir -p "$TRIGGER_STATE_DIR"
+  chmod 700 "$TRIGGER_STATE_DIR" 2>/dev/null || true
+  local lock_fd
+  exec {lock_fd}>"${TRIGGER_STATE_DIR}/ingress.lock"
+  flock -x "$lock_fd" || fail "$E_GENERIC" "could not lock trigger ingress"
+  local trigger_id
+  trigger_id=$(db "SELECT id FROM event_triggers WHERE name=$(sqlq "$name");")
+  if [[ -z "$trigger_id" ]]; then
+    rm -f -- "$secret_path" "$auth_path"
+    flock -u "$lock_fd"
+    ok "no trigger '$name'; nothing to remove" '{name:$n,removed:false,deliveries:0}' --arg n "$name"
+    return 0
+  fi
+  [[ "$trigger_id" =~ ^[1-9][0-9]*$ ]] \
+    || { flock -u "$lock_fd"; fail "$E_VALIDATION" "trigger '$name' has invalid stored id"; }
+  local -a delivery_ids=()
+  mapfile -t delivery_ids < <(db "SELECT id FROM event_deliveries WHERE trigger_id=$trigger_id;")
+  if ! db "BEGIN IMMEDIATE;
+      DELETE FROM event_delivery_attempts WHERE delivery_id IN (SELECT id FROM event_deliveries WHERE trigger_id=$trigger_id);
+      DELETE FROM event_deliveries WHERE trigger_id=$trigger_id;
+      DELETE FROM event_triggers WHERE id=$trigger_id;
+      COMMIT;"; then
+    flock -u "$lock_fd"
+    fail "$E_GENERIC" "could not remove trigger '$name'"
+  fi
+  # DIVE-9689: the auth-mode file goes with the secret, or a later `add` of the
+  # same name would inherit bearer mode it never asked for.
+  rm -f -- "$secret_path" "$auth_path"
+  local id
+  for id in "${delivery_ids[@]}"; do
+    [[ "$id" =~ ^[1-9][0-9]*$ ]] && rm -f -- "${TRIGGER_PAYLOAD_DIR}/${id}.json"
+  done
+  flock -u "$lock_fd"
+  ok "removed trigger '$name' (its secret and ${#delivery_ids[@]} saved call(s)); tasks it made stay" \
+    '{name:$n,removed:true,deliveries:$d}' --arg n "$name" --argjson d "${#delivery_ids[@]}"
 }
 
 # Authenticate the exact bytes before json.loads. The result contains only a
