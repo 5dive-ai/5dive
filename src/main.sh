@@ -337,6 +337,7 @@ Agents:
                                                      # (1 a day) / more (3 a day); claim|reaction are its run's verbs (DIVE-8718)
                                                      # only the owner raises it; offer yes|not-now answers a level-up (DIVE-8838)
   5dive agent history <name> [--to=<n>] [--json]  # every change to its setup, newest first; --to puts it back (memory and work untouched)
+  5dive agent memory <name> [--forget=<id>] [--json]  # what it stored about you, one line per fact, newest first; --forget deletes one
   5dive agent switch <name> --to=claude|codex|grok [--account=<account|default>] [--no-handoff] [--handoff-wait=<s>]
                                                      # move an agent between Claude Code, Codex and Grok IN PLACE: same name,
                                                      # unix user, bot, tasks and grants; memory + instructions converted,
@@ -368,6 +369,7 @@ Accounts (a named auth profile — group sign-ins so multiple agents share one l
   5dive account set <name> --type=<type> --provider=<id> --api-key=-
                                                        # BYO provider key on an account, no agent needed;
                                                        # key on stdin, --replace to overwrite existing creds
+  5dive account set <name> --type=codex --api-key=-    # an OpenAI API key: Codex agents on it run on the key
   5dive account set-model <name> --model=<slug>        # move an alias-mapping account (e.g. the seeded
                                                        # OpenRouter one) to another model, keeping its key;
                                                        # re-pins its agents, restarts them when idle
@@ -459,7 +461,7 @@ Hire, publish, install (any agent, no sudo — DIVE-5396):
   5dive agent share <name> [--with-memory] | --list  # root: a public link to <name> anyone can add to their own 5dive (DIVE-7782); --with-memory brings what it learned (DIVE-7806)
   5dive agent unshare <name|link>                    # root: that link stops working
   5dive config public-address=<https://name>|clear   # root, self-hosted: the address share links use (checked on set)
-  5dive route add <name>|/<name> --port=<port>       # publish an app you run on 127.0.0.1:<port>; route rm|ls
+  5dive route add <name>|/<name> --port=<port>       # publish an app you run on 127.0.0.1:<port> (private; --public); route set|rm|ls
   5dive pkg install <package>...                     # a system package from the box's apt repositories (install only)
 
 Telegram app (open 5dive inside Telegram from your agent's bot):
@@ -1022,6 +1024,11 @@ _agent_verb_dispatch() {
           # keep one new version first); a rollback is audited.
           [[ " $* " == *" --to="* ]] && { AUDIT_CMD="agent history"; AUDIT_ARGS=("$@"); }
           cmd_agent_history "$@" ;;
+        memory)
+          # DIVE-9578: the app's «What {name} remembers». The list is a read; a
+          # --forget deletes one fact and is audited.
+          [[ " $* " == *" --forget="* ]] && { AUDIT_CMD="agent memory"; AUDIT_ARGS=("$@"); }
+          cmd_agent_memory "$@" ;;
         install)
           AUDIT_CMD="agent install"; AUDIT_ARGS=("$@")
           cmd_install "$@" ;;   # no registry mutation; auditable install recipe

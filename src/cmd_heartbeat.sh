@@ -3372,11 +3372,29 @@ _hb_send_keys_step() {
 # Same file and grown only: a NEW newest file is a new session, which is not
 # evidence that this payload landed, so that reads as not-landed and says so.
 _HB_TRANSCRIPT_ROOT=""      # test seam; empty = the seat's real ~/.claude/projects
+_HB_CODEX_SESSIONS_ROOT=""  # test seam; empty = the seat's real ~/.codex/sessions
 _HB_LANDED_FILE=""; _HB_LANDED_SIZE=""; _HB_LANDED_EVIDENCE=""
+# DIVE-9651: a Codex seat's transcript is its rollout files
+# (~/.codex/sessions/<y>/<m>/<d>/rollout-*.jsonl, src/lib/codex_rollout.sh), and
+# every receipt below read ~/.claude/projects only, so a send to a Codex seat had
+# no mark and every receipt said "could not tell". The newest file across BOTH
+# stores is the seat's live transcript, whatever its harness — no type lookup on
+# a path that runs before every injected line, and a seat switched between
+# Claude and Codex reads whichever it is writing now.
+_hb_transcript_globs() { # <agent> — the two globs, for a `ls -1t` in the seat's shell
+  local name="$1"
+  printf '%s/*/*.jsonl %s/*/*/*/rollout-*.jsonl' \
+    "${_HB_TRANSCRIPT_ROOT:-/home/agent-${name}/.claude/projects}" \
+    "${_HB_CODEX_SESSIONS_ROOT:-/home/agent-${name}/.codex/sessions}"
+}
+# A user record in either shape: Claude's `"type":"user"`, a Codex rollout's
+# `response_item` message with `"role":"user"`. A Codex tool output is a
+# `custom_tool_call_output`/`function_call_output` record with no role, so it can
+# never read as the seat receiving text it merely quoted back.
+_HB_USER_RECORD_RE='"type"[[:space:]]*:[[:space:]]*"user"|"role"[[:space:]]*:[[:space:]]*"user"'
 _hb_transcript_newest() {
   local name="$1"
-  local root="${_HB_TRANSCRIPT_ROOT:-/home/agent-${name}/.claude/projects}"
-  sudo -n -u "agent-${name}" bash -c "ls -1t ${root}/*/*.jsonl 2>/dev/null | head -1" 2>/dev/null
+  sudo -n -u "agent-${name}" bash -c "ls -1t $(_hb_transcript_globs "$name") 2>/dev/null | head -1" 2>/dev/null
 }
 # ONE fork on the healthy path: newest transcript + its byte size in a single
 # shell. This runs before every injected line, so it must stay cheap and must
@@ -3384,9 +3402,8 @@ _hb_transcript_newest() {
 # landed check then reports "could not tell" instead of guessing.
 _hb_landed_mark() {
   local name="$1" out
-  local root="${_HB_TRANSCRIPT_ROOT:-/home/agent-${name}/.claude/projects}"
   _HB_LANDED_FILE=""; _HB_LANDED_SIZE=""; _HB_LANDED_EVIDENCE=""
-  out=$(sudo -n -u "agent-${name}" bash -c "f=\$(ls -1t ${root}/*/*.jsonl 2>/dev/null | head -1); [ -n \"\$f\" ] && stat -c '%s %n' \"\$f\"" 2>/dev/null) || return 0
+  out=$(sudo -n -u "agent-${name}" bash -c "f=\$(ls -1t $(_hb_transcript_globs "$name") 2>/dev/null | head -1); [ -n \"\$f\" ] && stat -c '%s %n' \"\$f\"" 2>/dev/null) || return 0
   [[ "$out" == *" "* ]] || return 0
   _HB_LANDED_SIZE="${out%% *}"; _HB_LANDED_FILE="${out#* }"
   [[ "$_HB_LANDED_SIZE" =~ ^[0-9]+$ ]] || { _HB_LANDED_SIZE=""; _HB_LANDED_FILE=""; }
@@ -3471,7 +3488,7 @@ _hb_landed_check() {
       # seat receiving it.
       tail_rc=0
       sudo -n -u "agent-${name}" tail -c "+$(( _HB_LANDED_SIZE + 1 ))" "$_HB_LANDED_FILE" 2>/dev/null \
-        | grep -a '"type"[[:space:]]*:[[:space:]]*"user"' \
+        | grep -aE "$_HB_USER_RECORD_RE" \
         | grep -av -e '"type"[[:space:]]*:[[:space:]]*"tool_result"' -e '"tool_use_id"' \
         | grep -aqF -- "$needle" || tail_rc=1
       if (( tail_rc == 0 )); then
@@ -3492,6 +3509,28 @@ _hb_landed_check() {
 # a function for the same lazy-bundle reason as the two accessors above).
 _HB_LANDED_MISS=""
 _hb_landed_miss() { printf '%s' "$_HB_LANDED_MISS"; }
+
+# DIVE-9651 — the Codex reading of "submitted, model refused". A Codex seat's
+# pane does not carry Claude's "API Error" line; its rollout does: the turn the
+# payload opened closes as `task_complete` with an `error` (measured on leo
+# 2026-11-30: a usage-limit wall closed in 1.9 s with codex_error_info
+# usage_limit_exceeded and no reply). Reads only the bytes appended since the
+# mark, so an error from an EARLIER turn can never be pinned on this payload.
+# Prints the error's message, rc 0; rc 1 for no error, a non-Codex transcript or
+# no mark.
+_hb_landed_turn_error() { # <agent>
+  local name="$1"
+  [[ -n "$_HB_LANDED_FILE" && "$_HB_LANDED_SIZE" =~ ^[0-9]+$ ]] || return 1
+  [[ "$_HB_LANDED_FILE" == */rollout-*.jsonl ]] || return 1
+  local msg
+  msg=$(sudo -n -u "agent-${name}" tail -c "+$(( _HB_LANDED_SIZE + 1 ))" "$_HB_LANDED_FILE" 2>/dev/null \
+        | grep -a '"task_complete"' \
+        | jq -R -r 'fromjson? | select(.type == "event_msg" and .payload.type == "task_complete" and .payload.error != null)
+                    | (.payload.error.message // (.payload.error | tostring)) | gsub("\\s+"; " ")' 2>/dev/null \
+        | tail -n 1) || msg=""
+  [[ -n "$msg" ]] || return 1
+  printf '%s' "${msg:0:240}"
+}
 
 # DIVE-8269 — a /clear that ROTATED THE SESSION was submitted, whatever the pane
 # still showed. Measured 2026-11-11: vesper 09:00:19Z and quinn 02:40:08Z were
@@ -3817,7 +3856,7 @@ _hb_send_line() {
     if [[ "${text//[[:space:]]/}" != "/clear" ]] && _hb_landed_check "$name" "$_hb_body"; then
       local _hb_rpane _hb_rline
       _hb_rpane=$(_hb_pane_capture "$name" 2>/dev/null) || _hb_rpane=""
-      if _hb_rline=$(_hb_pane_model_error "$_hb_rpane" claude); then
+      if _hb_rline=$(_hb_landed_turn_error "$name") || _hb_rline=$(_hb_pane_model_error "$_hb_rpane" claude); then
         _HB_SEND_REFUSED_LINE="$_hb_rline"
         _HB_SEND_REFUSED_PANE=$(grep -v '^[[:space:]]*$' <<<"$_hb_rpane" | tail -n 15) || _HB_SEND_REFUSED_PANE=""
         _hb_composer_clear "$name" >/dev/null 2>&1 || true
@@ -9851,16 +9890,56 @@ _HB_STUCK_Q_SENDER=stuck-question   # relayed agent words: never the droppable t
 # nothing, and a gate withdrawn before the tick still owned the ask.
 _HB_STUCK_Q_GATE_MARK=$'\002gate\n'
 _HB_STUCK_Q_GATE_RE='(^|[;&|(`\n])[ \t]*(sudo[ \t]+)?([A-Za-z_][A-Za-z0-9_]*=[^ \t]*[ \t]+)*([^ \t;&|]*/)?5dive[ \t]+task[ \t]+need([ \t]|$)'
+#
+# DIVE-9651: a Codex seat's transcript is its rollouts (src/lib/codex_rollout.sh),
+# listed with the Claude ones by _hb_seat_transcripts and read by
+# _hb_codex_ended_turn_text. Ended = the last turn marker is a task_complete with
+# no error; its last_agent_message is the text. A `codex exec` run (memory
+# consolidation, the quota probe) and a sub-agent's rollout have nobody waiting
+# on them and are walked past like a headless Claude run.
+_hb_seat_transcripts() { # <agent> — "<mtime> <size> <path>" per transcript, newest first
+  local home="${_HB_SEAT_HOME_ROOT}/agent-${1}"
+  { find "$home/.claude/projects" -mindepth 2 -maxdepth 2 -type f -name '*.jsonl' -printf '%T@ %s %p\n' 2>/dev/null
+    find "$home/.codex/sessions" -mindepth 4 -maxdepth 4 -type f -name 'rollout-*.jsonl' -printf '%T@ %s %p\n' 2>/dev/null
+  } | sort -rn
+}
+_hb_codex_ended_turn_text() { # <rollout> — text, or \001headless / \001busy / \001none
+  local tx="$1" src
+  src=$(head -n 1 "$tx" 2>/dev/null | jq -r 'select(.type == "session_meta") | .payload
+          | if ((.source | type) == "object") or .source == "exec" or .originator == "codex_exec" then "headless" else "seat" end' 2>/dev/null) || src=""
+  [[ "$src" == headless ]] && { printf '\001headless'; return 0; }
+  tail -n "$_HB_CARRYOVER_TAIL_LINES" "$tx" 2>/dev/null | jq -rRn --arg re "$_HB_STUCK_Q_GATE_RE" --arg mark "$_HB_STUCK_Q_GATE_MARK" '
+    [ inputs | fromjson? | select(type == "object" and .type == "event_msg") | .payload | select(type == "object") ] as $e
+    | ([ $e | to_entries[] | select(.value.type == "task_started" or .value.type == "task_complete" or .value.type == "turn_aborted") ] | last) as $m
+    | if $m == null then "\u0001none"
+      elif $m.value.type != "task_complete" or $m.value.error != null then "\u0001busy"
+      else ([ $e[:$m.key] | to_entries[] | select(.value.type == "task_started") | .key ] | max // -1) as $s
+        | ([ $e[($s + 1):$m.key][] | select(.type == "item_completed" and (.item.type? // "") == "CommandExecution" and (.item.exit_code? // 1) == 0)
+             | (.item.command | if type == "array" then (.[-1] // "") else . end)
+             | select(type == "string" and test($re)) ] | length > 0) as $gated
+        | (if $gated then $mark else "" end) + ($m.value.last_agent_message // "")
+      end' 2>/dev/null
+}
 _hb_seat_ended_turn_text() { # <agent>
-  local name="$1" home tx out now mt n=0
-  home="${_HB_SEAT_HOME_ROOT}/agent-${name}"
-  [[ -d "$home/.claude/projects" ]] || return 1
+  local name="$1" tx out now mt n=0 _sz list
   now=$(date +%s)
-  while IFS= read -r tx; do
+  # Capture the list first: the loop returns early, and a process
+  # substitution on a corpus function would be cut mid-write (EPIPE guard).
+  list=$(_hb_seat_transcripts "$name")
+  while IFS=' ' read -r mt _sz tx; do
+    [[ -n "$tx" ]] || continue
     n=$((n + 1)); (( n <= 5 )) || return 1
     [[ -r "$tx" ]] || continue
-    mt=$(stat -c %Y "$tx" 2>/dev/null) || continue
+    mt=${mt%%.*}; [[ "$mt" =~ ^[0-9]+$ ]] || continue
     (( now - mt <= _HB_STUCK_Q_MAX_AGE_MIN * 60 )) || return 1
+    if [[ "$tx" == */.codex/sessions/*/rollout-*.jsonl ]]; then
+      out=$(_hb_codex_ended_turn_text "$tx") || continue
+      case "$out" in
+        $'\001headless') continue ;;
+        $'\001'*|'') return 1 ;;
+      esac
+      printf '%s' "$out"; return 0
+    fi
     out=$(tail -n "$_HB_CARRYOVER_TAIL_LINES" "$tx" 2>/dev/null | jq -rRn --arg re "$_HB_STUCK_Q_GATE_RE" --arg mark "$_HB_STUCK_Q_GATE_MARK" '
       def blocks: (.message.content // []) | if type == "array" then .[] | select(type == "object") else empty end;
       [ inputs | fromjson? | select(type == "object" and (.type == "user" or .type == "assistant")) ] as $r
@@ -9881,8 +9960,7 @@ _hb_seat_ended_turn_text() { # <agent>
       $'\001'*|'') return 1 ;;
     esac
     printf '%s' "$out"; return 0
-  done < <(find "$home/.claude/projects" -mindepth 2 -maxdepth 2 -type f -name '*.jsonl' -printf '%T@ %p\n' 2>/dev/null \
-             | sort -rn | cut -d' ' -f2-)
+  done <<<"$list"
   return 1
 }
 
@@ -10113,8 +10191,7 @@ _hb_stuck_question_sweep() {
     _task_agent_channel "$name" && continue          # a person already sees this seat
     # One stat per seat per tick; the transcript is parsed only when it moved, or
     # when an undelivered question is due for another try.
-    key=$(find "${_HB_SEAT_HOME_ROOT}/agent-${name}/.claude/projects" -mindepth 2 -maxdepth 2 -type f -name '*.jsonl' \
-            -printf '%T@ %s %p\n' 2>/dev/null | sort -rn | head -1)
+    key=$(_hb_seat_transcripts "$name" | head -1)     # DIVE-9651: Codex rollouts too
     [[ -n "$key" ]] || continue
     r_hash="" r_n=0 r_due=0
     [[ -f "$dir/${name}.retry" ]] && read -r r_hash r_n r_due < "$dir/${name}.retry" 2>/dev/null || true
@@ -10400,8 +10477,9 @@ _hb_memory_consolidate_sweep() {
   # tick (a token rotating, a limit resetting at the top of the hour) and the
   # second is the standing condition that went unseen for sixteen days.
   _HB_CONS_UNAUTH=0; _HB_CONS_NOTX=0
-  # DIVE-6287 — NOSTORE is a seat that answered "no memory store" (a codex or
-  # opencode seat, or a Claude seat that has never booted). It has nothing to
+  # DIVE-6287 — NOSTORE is a seat that answered "no memory store" (an opencode
+  # seat, or a Claude seat that has never booted; a Codex seat makes its store
+  # on first use since DIVE-9653). It has nothing to
   # distil, so it is NOT a could-not-run: counting it there pinned that number
   # at 1 on a box for 24 days, and a real lapse on a Claude seat read as 1→2.
   _HB_CONS_NOSTORE=0
@@ -10505,6 +10583,12 @@ _hb_memory_consolidate_sweep() {
     local sharedenv="${CONNECTORS_DIR:-/etc/5dive/connectors}/anthropic.env"
     local authenv="${ENV_DIR:-${STATE_DIR:-/var/lib/5dive}/agents.d}/${name}-auth.env"
     local out="" rc=0
+    # DIVE-9653 — a Codex seat is distilled from its own session logs with its
+    # own CLI. Told here from the registry the heartbeat already holds, because
+    # a sandboxed seat cannot read the registry to find out for itself.
+    local -a harg=()
+    [[ "$(jq -r --arg n "$name" '.agents[$n].type // empty' <<<"$reg" 2>/dev/null)" == codex ]] \
+      && harg=(--harness=codex)
     # One line, deliberately: a multi-line -c payload carries newlines into every
     # log, `ps` line and test recorder that echoes the argv back.
     #
@@ -10515,8 +10599,8 @@ _hb_memory_consolidate_sweep() {
     out=$( _hb_distiller_seed_env "$sharedenv" "$authenv"
            _hb_distiller_env_feed \
            | timeout "${_HB_CONSOLIDATE_TIMEOUT_S}" sudo -n -u "$user" -H bash -c \
-             'eval "$(cat)"; set -a; [ -r "$1" ] && . "$1"; [ -r "$2" ] && . "$2"; set +a; exec "$3" memory consolidate --max-sessions=1 --json </dev/null' \
-             _ "$sharedenv" "$authenv" "${SELF_BIN:-/usr/local/bin/5dive}" 2>/dev/null ) || rc=$?
+             'eval "$(cat)"; set -a; [ -r "$1" ] && . "$1"; [ -r "$2" ] && . "$2"; set +a; exec "$3" memory consolidate --max-sessions=1 --json "${@:4}" </dev/null' \
+             _ "$sharedenv" "$authenv" "${SELF_BIN:-/usr/local/bin/5dive}" ${harg[@]+"${harg[@]}"} 2>/dev/null ) || rc=$?
     local n_atoms n_proc n_dfail
     # `--slurp` and take the FIRST object that carries the field, because the
     # stream can hold TWO envelopes: on a non-zero exit the CLI's EXIT-trap
@@ -10985,6 +11069,180 @@ _hb_quota_probe_accounts() {
                             | .authProfile // ""] | unique | .[]' <<<"$reg" 2>/dev/null)
 }
 
+# ---------------------------------------------------------------------------
+# DIVE-9650 — THE SAME EARLY-RESET QUESTION, FOR CODEX SEATS.
+#
+# Everything above is Claude-shaped: the reading is the account snapshot, the
+# turn is `claude --print` as the `claude` user, the release restarts the seat.
+# A Codex seat differs in three places, and each one is why this is a second
+# pass and not a branch inside the first:
+#
+#   1. THE READING IS THE SEAT'S OWN ROLLOUT (`codex_quota_read_seat`,
+#      src/lib/codex_quota.sh), classified against the clock: `exhausted` is a
+#      refusal whose printed reset is still ahead, `recovered` is one whose reset
+#      has passed (the heartbeat's un-park owns that, DIVE-7626), anything else
+#      has headroom or no reading. One walled seat per login is probed, because
+#      the wall is the login's: the other seats on it are released with it.
+#   2. THE TURN RUNS AS THE SEAT, in its own CODEX_HOME. ChatGPT refresh tokens
+#      are single-use (DIVE-7724): a refresh in any other copy of the login would
+#      spend the token every seat holds. `--ephemeral` writes no rollout, so the
+#      probe never becomes the seat's newest session (the dispatcher resumes that
+#      thread, and run-state reads it); `--ignore-user-config` starts none of
+#      the seat's MCP servers or hooks (a second Telegram poller would steal the
+#      seat's updates). The reply is read from `-o` (the last message only),
+#      and the sentinel is redacted from the transcript, which echoes the
+#      prompt: an auth error beside an echoed prompt must never read `live`.
+#   3. THE RELEASE DOES NOT RESTART. A Codex seat does not wait on its own clock:
+#      the refused turn already ended, and its dispatcher serves the next one.
+#      What WOULD keep it parked is the rollout, which still says "refused,
+#      resets at <printed>" until the seat takes a turn. So the measured instant
+#      is recorded per seat (`codex_quota_early_reset_mark`), every reader of
+#      the rollout folds it in, and the stored deadline is corrected so the
+#      un-park, the one owner of that transition, wakes the seat onto its row.
+# _hb_quota_probe_seat_user <seat> — the unix user a seat runs as.
+_hb_quota_probe_seat_user() {
+  local seat="$1"
+  if getent passwd "agent-${seat}" >/dev/null 2>&1; then printf 'agent-%s' "$seat"
+  elif getent passwd "$seat" >/dev/null 2>&1; then printf '%s' "$seat"
+  fi
+}
+
+# _hb_quota_probe_seat_home <seat> — its home. _HB_QUOTA_PROBE_HOME_ROOT is a
+# harness seam (homes at <root>/agent-<seat>), never set in production.
+_hb_quota_probe_seat_home() {
+  local seat="$1" user
+  if [[ -n "${_HB_QUOTA_PROBE_HOME_ROOT:-}" ]]; then
+    printf '%s/agent-%s' "$_HB_QUOTA_PROBE_HOME_ROOT" "$seat"; return 0
+  fi
+  user=$(_hb_quota_probe_seat_user "$seat")
+  [[ -n "$user" ]] && getent passwd "$user" 2>/dev/null | cut -d: -f6
+}
+
+# _hb_quota_probe_codex_walled <registry-json> — "<login>\t<seat>" for every
+# codex seat whose NEWEST supervisor observation is quota-exhausted (the same
+# authority as `_hb_quota_probe_walled_seats`). <login> is the seat's auth
+# profile, empty for the shared default login: seats on one login share a wall.
+_hb_quota_probe_codex_walled() {
+  local reg="$1" walled
+  walled=$(db "SELECT agent FROM supervisor_events
+                WHERE id IN (SELECT MAX(id) FROM supervisor_events GROUP BY agent)
+                  AND classification='quota-exhausted';" 2>/dev/null) || return 0
+  [[ -n "$walled" ]] || return 0
+  jq -r --arg w "$walled" '
+    ($w | split("\n") | map(select(. != ""))) as $ws
+    | .agents | to_entries[]
+    | select((.value.type // "claude") == "codex" and (.key as $k | $ws | index($k)) != null)
+    | "\(.value.authProfile // "")\t\(.key)"' <<<"$reg" 2>/dev/null | sort
+}
+
+# _hb_quota_probe_run_codex <seat> <login> — ONE `codex exec` turn as that seat;
+# echoes the transcript (sentinel redacted) then the reply. The seam
+# `_HB_QUOTA_PROBE_CODEX_CMD` lets a harness drive the pass with no provider.
+_hb_quota_probe_run_codex() {
+  local seat="$1" profile="${2:-}" user bin cmd sent q
+  if [[ -n "${_HB_QUOTA_PROBE_CODEX_CMD:-}" ]]; then
+    "${_HB_QUOTA_PROBE_CODEX_CMD}" "$seat" "$profile" 2>&1 || true
+    return 0
+  fi
+  declare -F auth_probe_output >/dev/null 2>&1 || return 0
+  user=$(_hb_quota_probe_seat_user "$seat")
+  [[ -n "$user" ]] || return 0
+  bin="${TYPE_BIN[codex]:-/home/claude/.local/bin/codex}"
+  sent="$_HB_QUOTA_PROBE_SENTINEL"
+  [[ "$sent" =~ ^[A-Za-z0-9]+$ ]] || return 0
+  q=$(printf '%q' "Reply with exactly this word and nothing else: ${sent}")
+  cmd="f=\$(mktemp) || exit 0; $(printf '%q' "$bin") exec --ephemeral --skip-git-repo-check --ignore-user-config"
+  cmd+=" --color never -s read-only -C /tmp -o \"\$f\" ${q} 2>&1 | sed 's/${sent}/[probe-word]/g';"
+  cmd+=" printf '\\n'; cat \"\$f\" 2>/dev/null; rm -f \"\$f\""
+  auth_probe_output codex "$profile" "$_HB_QUOTA_PROBE_TIMEOUT_SEC" "$cmd" "$user" || true
+  return 0
+}
+
+# _hb_quota_probe_release_codex <login> <now> <seat>... — the login served a
+# turn early. Echoes "<released> <corrected>". Per seat: (1) record the measured
+# instant, so no rollout reader re-parks it on the printed time; (2) correct the
+# stored deadline; (3) unless an operator parked it, hand it to the un-park with
+# zero grace, which re-stamps its held rows and wakes it onto one.
+_hb_quota_probe_release_codex() {
+  local profile="$1" now="$2" seat released=0 corrected=0 moved
+  shift 2
+  for seat in "$@"; do
+    [[ -n "$seat" ]] || continue
+    declare -F codex_quota_early_reset_mark >/dev/null 2>&1 && codex_quota_early_reset_mark "$seat" "$now"
+    moved=$(_hb_quota_probe_correct_deadline "$seat" "$now")
+    (( moved > 0 )) && corrected=$((corrected + 1))
+    if declare -F _hb_agent_is_parked >/dev/null 2>&1 && _hb_agent_is_parked "$seat"; then
+      _hb_log "[$seat] codex login '${profile:-default}' reset early, but this seat is parked by operator intent — deadline corrected, NOT woken (DIVE-9650)"
+      continue
+    fi
+    released=$((released + 1))
+    _hb_quota_unpark "$seat" 0 || true
+  done
+  printf '%s %s' "$released" "$corrected"
+}
+
+# _hb_quota_probe_codex_pass <now> <registry-json> <started> <budget> — the
+# codex half of the hourly pass. Shares the sweep's counters and its budget.
+_hb_quota_probe_codex_pass() {
+  local now="$1" reg="$2" started="$3" budget="$4"
+  declare -F codex_quota_read_seat >/dev/null 2>&1 || {
+    _hb_log "[quota-probe] PACKAGING DEFECT: codex_quota_read_seat is not defined in this process — src/lib/codex_quota.sh is missing from the bundle manifest (build.sh). An early reset cannot be noticed for Codex seats on this box (DIVE-9650)."
+    return 0
+  }
+  local pairs acct rep home m state window pct reset verdict out cls rel when
+  local -a seats=()
+  pairs=$(_hb_quota_probe_codex_walled "$reg")
+  [[ -n "$pairs" ]] || return 0
+  while IFS= read -r acct; do
+    seats=()
+    mapfile -t seats < <(awk -F'\t' -v a="$acct" '$1 == a { print $2 }' <<<"$pairs")
+    (( ${#seats[@]} > 0 )) || continue
+    rep="${seats[0]}"
+    home=$(_hb_quota_probe_seat_home "$rep")
+    m=""; [[ -n "$home" ]] && m=$(codex_quota_read_seat "$rep" "$home")
+    state=""; window=""; pct=""; reset=""
+    IFS=$'\037' read -r state window pct reset _ _ <<<"$(codex_quota_state "$m" "$now")"
+    case "$state" in
+      exhausted)          verdict=$(_hb_quota_probe_decide exhausted "$reset" "$now") ;;
+      recovered)          verdict=$(_hb_quota_probe_decide exhausted "${reset:-$now}" "$now") ;;
+      healthy|near-limit) verdict="skip:headroom" ;;
+      *)                  verdict="skip:unmeasured" ;;
+    esac
+    if [[ "$verdict" != "probe" ]]; then
+      _HB_QPROBE_SKIPPED=$((_HB_QPROBE_SKIPPED + 1))
+      [[ "$verdict" == "skip:deadline-passed" ]] && \
+        _hb_log "[quota-probe] codex login '${acct:-default}' (seat ${rep}) is walled but its printed reset has passed — NOT probed; the heartbeat's own un-park owns that transition (DIVE-9650)"
+      continue
+    fi
+    if (( _HB_QPROBE_FIRED > 0 )) && (( $(date +%s) - started >= budget )); then
+      _HB_QPROBE_SKIPPED=$((_HB_QPROBE_SKIPPED + 1))
+      _hb_log "[quota-probe] codex login '${acct:-default}' is due a probe but this pass has spent its ${budget}s wall-clock budget — deferred to the next cadence (DIVE-9650)"
+      continue
+    fi
+    when="unknown"; [[ -n "$reset" ]] && when="still ahead"
+    _hb_log "[quota-probe] codex login '${acct:-default}' (seat ${rep}) reads ${pct:-?}% of its ${window:-?} limit and its printed reset is ${when} — SPENDING ONE SHORT TURN (codex exec, ephemeral, as the seat) to ask whether the window moved early. Cost: one short turn on this login (~2.2k tokens, measured 2026-11-30, mostly the system prompt); a still-walled login REFUSES it and spends nothing (DIVE-9650)"
+    _HB_QPROBE_FIRED=$((_HB_QPROBE_FIRED + 1))
+    out=$(_hb_quota_probe_run_codex "$rep" "$acct")
+    cls=$(printf '%s' "$out" | _hb_quota_probe_classify)
+    case "$cls" in
+      live)
+        _HB_QPROBE_RESET=$((_HB_QPROBE_RESET + 1))
+        rel=$(_hb_quota_probe_release_codex "$acct" "$now" "${seats[@]}")
+        _hb_log "[quota-probe] codex login '${acct:-default}' EARLY RESET: the provider served a turn before the reset its own wall printed — ${rel% *} seat(s) released, ${rel#* } stored deadline(s) corrected to the measured instant so nothing re-parks them (DIVE-9650)"
+        ;;
+      walled)
+        _HB_QPROBE_WALLED=$((_HB_QPROBE_WALLED + 1))
+        _hb_log "[quota-probe] codex login '${acct:-default}' still walled — the turn was refused, nothing released (DIVE-9650)"
+        ;;
+      *)
+        _HB_QPROBE_UNKNOWN=$((_HB_QPROBE_UNKNOWN + 1))
+        _hb_log "[quota-probe] codex login '${acct:-default}' probe returned NEITHER the sentinel nor a wall (empty, timeout, network or auth) — COULD-NOT-DETERMINE, so nothing changes (DIVE-9650)"
+        ;;
+    esac
+  done < <(cut -f1 <<<"$pairs" | sort -u)
+  return 0
+}
+
 # _hb_quota_probe_sweep <now> <registry-json> — the hourly pass. Same isolation
 # contract as every other sweep: it must never abort the wake loop, and it must
 # never report a probe it did not fire.
@@ -11064,6 +11322,8 @@ _hb_quota_probe_sweep() {
         ;;
     esac
   done < <(_hb_quota_probe_accounts "$reg")
+  # DIVE-9650: the Codex seats, same cadence, same budget, same counters.
+  _hb_quota_probe_codex_pass "$now" "$reg" "$started" "$budget"
   return 0
 }
 

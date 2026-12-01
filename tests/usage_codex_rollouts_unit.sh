@@ -148,6 +148,51 @@ T7D="$(jq -r '.agents[] | select(.name=="delta") | .total' <<<"$OUT7D")"
   && ok_t "widening the window raises the spanning rollout's contribution instead of repeating it" \
   || bad_t "24h and 7d still answer the same number" "24h=$T24 7d=$T7D"
 
+# DIVE-9652 — a Codex seat's spend BY DAY, which `agent activity` turns into
+# each day's cost line. Before this the seat had no `days` at all, so the app
+# showed no cost on any day. Each snapshot is charged on its own day as the step
+# from the one before it; the steps must sum to the window figure.
+ROOT3="$TMP/homes3"
+mkdir -p "$ROOT3/agent-zeta/.codex/sessions/2026/11/29"
+printf '%s\n' '{"agents":{"zeta":{"type":"codex"}}}' > "$TMP/reg3.json"
+{ snap "$(date -u -d "@$((NOW-259200))" +%Y-%m-%dT%H:%M:%SZ)" 1000  600   0 100
+  snap "$(date -u -d "@$((NOW-86400))"  +%Y-%m-%dT%H:%M:%SZ)" 3000 1600 100 300
+  snap "$TS"                                                  3500 1900 100 350
+} > "$ROOT3/agent-zeta/.codex/sessions/2026/11/29/rollout-days.jsonl"
+D1="$(date -u -d "@$((NOW-86400))" +%F)"; D0="$(date -u -d "@$NOW" +%F)"
+collect3_with() {
+  TZ=UTC REGISTRY="$TMP/reg3.json" TASK_DB="$TMP/none.db" USAGE_SINCE="$((NOW-172800))" \
+    USAGE_HOME_ROOT="$ROOT3" python3 "$1" 2>"$TMP/collect3.err"
+}
+ROWZ="$(collect3_with "$TMP/collect.py" | jq -c '.agents[] | select(.name=="zeta")')"
+[[ "$(jq -c --arg a "$D1" --arg b "$D0" '[.days[$a], .days[$b]]' <<<"$ROWZ")" \
+   == '[{"total":1200,"quota":2200,"turns":1},{"total":250,"quota":550,"turns":1}]' ]] \
+  && ok_t "a Codex seat's days carry each snapshot's step on its own day" \
+  || bad_t "Codex per-day steps" "$ROWZ"
+[[ "$(jq '[.days[].quota] | add' <<<"$ROWZ")" == "$(jq '.quota' <<<"$ROWZ")" \
+   && "$(jq '[.days[].total] | add' <<<"$ROWZ")" == "$(jq '.total' <<<"$ROWZ")" \
+   && "$(jq '[.days[].turns] | add' <<<"$ROWZ")" == "$(jq '.models.codex.turns' <<<"$ROWZ")" ]] \
+  && ok_t "a Codex seat's days sum to its window quota, total and turns" \
+  || bad_t "Codex days do not sum to the window" "$ROWZ"
+# Mutation control: charge every snapshot from the pre-window baseline instead of
+# the previous snapshot, and the days double-count the earlier step.
+cp "$TMP/collect.py" "$TMP/mut4.py"
+( python3 - "$TMP/mut4.py" <<'PYMUT4'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+anchor = '_cd["turns"] += 1\n                    prev_usage = usage\n'
+assert s.count(anchor) == 1, "per-day mutation anchor drifted"
+open(p, "w").write(s.replace(anchor, '_cd["turns"] += 1\n'))
+PYMUT4
+) || { bad_t "per-day mutation could not be applied" "anchor drifted — the per-day arms are ungraded"; }
+MUT4="$(collect3_with "$TMP/mut4.py" | jq -c '.agents[] | select(.name=="zeta")')"
+if [[ "$(jq '[.days[].quota] | add' <<<"$MUT4")" != "$(jq '.quota' <<<"$MUT4")" ]]; then
+  ok_t "mutation control: stepping from the baseline makes the days overcount the window"
+else
+  bad_t "per-day mutation control stayed green" "$MUT4"
+fi
+
 # Mutation control for the windowing itself: drop the pre-window baseline (the
 # pre-fix behaviour exactly) and the spanning arm must go red at the lifetime total.
 cp "$TMP/collect.py" "$TMP/mut2.py"

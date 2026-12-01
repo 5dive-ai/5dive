@@ -337,6 +337,74 @@ codex_adapter_add() {      # codex_adapter_add <channel> <plugin dir>
   return 0
 }
 
+# DIVE-9646: a box plugin's own Codex hooks. Claude seats get a plugin's hooks
+# from its hooks/hooks.json through the plugin system; Codex has no plugin hook
+# loader (plugin_hooks = removed on 0.153.3), so a plugin that wants a hook on a
+# Codex seat names it in its manifest:
+#   "fivedive": {"codex_hooks": [{"event": "PostToolUse", "command": "hooks/x", "timeout": 5}]}
+# `command` is a path inside the plugin's enabled dir (a .ts file runs under
+# bun, anything else must be executable); no matcher is written, so the script
+# filters its own input. Every ENABLED plugin's hooks are wired on every boot of
+# every Codex seat, in marker-fenced blocks: the old blocks are dropped first,
+# so a removed or disabled plugin leaves no hook behind and a moved dir is
+# re-pointed. Codex's hook wire is Claude-compatible (measured on 0.153.3: the
+# same stdin fields and decision outputs), so a plugin's Claude hook script can
+# usually serve both harnesses.
+CODEX_PLUGIN_HOOK_MARK="# 5dive-codex-plugin-hook"
+CODEX_PLUGIN_HOOK_CMDS=()
+codex_plugin_hooks_sync() {   # codex_plugin_hooks_sync <config.toml> [<plugin>=<dir>...]
+  local cfg="$1" store="${FIVEDIVE_PLUGIN_STORE:-/var/lib/5dive/plugins}"
+  local tmp keys key plugin dir mf e hooks h ev rel to cmd extra=""
+  shift
+  # Extra dirs: a channel plugin the seat runs that is not in the box store
+  # (the web chat lives in /usr/local/lib/5dive/dashboard), as <plugin>=<dir>.
+  for e in "$@"; do [[ "$e" == ?*=/?* ]] && extra+="${e%%=*}"$'\t'"${e#*=}"$'\n'; done
+  CODEX_PLUGIN_HOOK_CMDS=()
+  [[ -f "$cfg" ]] || return 0
+  tmp="$cfg.plughooks.$$"
+  awk -v b="$CODEX_PLUGIN_HOOK_MARK: " -v e="$CODEX_PLUGIN_HOOK_MARK-end" '
+    index($0, b) == 1 { skip = 1; next }
+    skip { if ($0 == e) skip = 0; next }
+    { print }' "$cfg" >"$tmp" || { rm -f "$tmp"; return 1; }
+  [[ ! -s "$tmp" || -z "$(tail -c1 "$tmp")" ]] || printf '\n' >>"$tmp"
+  keys=""
+  [[ -r "$store/installed.json" ]] \
+    && keys=$(jq -r 'to_entries[] | select(.value.enabled == true) | "\(.value.plugin // .key)\t\(.key)"' "$store/installed.json" 2>/dev/null)
+  keys+=$'\n'"$extra"
+  while IFS=$'\t' read -r plugin key; do
+    [[ -n "$key" ]] || continue
+    if [[ "$key" == /* ]]; then dir="$key"; else dir="$store/enabled/$key"; fi
+    [[ -d "$dir" && "$dir" != *[\"\\]* ]] || continue
+    mf=""
+    for e in .claude-plugin .5dive-plugin .codex-plugin; do
+      [[ -r "$dir/$e/plugin.json" ]] && { mf="$dir/$e/plugin.json"; break; }
+    done
+    [[ -n "$mf" ]] || continue
+    hooks=$(jq -c '(.fivedive.codex_hooks // []) | if type == "array" then .[] else empty end | select(type == "object")' "$mf" 2>/dev/null)
+    while IFS= read -r h; do
+      [[ -n "$h" ]] || continue
+      ev=$(jq -r '.event // "" | strings' <<<"$h"); rel=$(jq -r '.command // "" | strings' <<<"$h")
+      to=$(jq -r '.timeout // 30 | numbers | floor' <<<"$h" 2>/dev/null)
+      [[ "$to" =~ ^[0-9]+$ ]] && (( to >= 1 && to <= 600 )) || to=30
+      case "$ev" in PreToolUse|PostToolUse|Stop|SessionStart|UserPromptSubmit) ;; *)
+        echo "[5dive] agent=$NAME plugin=$plugin: Codex hook event '$ev' is not one 5dive wires — skipped" >&2; continue ;;
+      esac
+      if [[ ! "$rel" =~ ^[A-Za-z0-9._/-]+$ || "$rel" == /* || "$rel" == *..* || ! -f "$dir/$rel" ]]; then
+        echo "[5dive] agent=$NAME plugin=$plugin: Codex hook '$rel' is not a file inside the plugin — skipped" >&2; continue
+      fi
+      if [[ "$rel" == *.ts ]]; then cmd="bun $dir/$rel"
+      elif [[ -x "$dir/$rel" ]]; then cmd="$dir/$rel"
+      else echo "[5dive] agent=$NAME plugin=$plugin: Codex hook '$rel' is not executable — skipped" >&2; continue
+      fi
+      printf '%s: %s %s %s\n[[hooks.%s]]\n\n[[hooks.%s.hooks]]\ntype = "command"\ncommand = "%s"\ntimeout = %s\nasync = false\n%s\n' \
+        "$CODEX_PLUGIN_HOOK_MARK" "$plugin" "$ev" "$rel" "$ev" "$ev" "$cmd" "$to" "$CODEX_PLUGIN_HOOK_MARK-end" >>"$tmp"
+      CODEX_PLUGIN_HOOK_CMDS+=("$cmd")
+    done <<<"$hooks"
+  done <<<"$keys"
+  if cmp -s "$tmp" "$cfg"; then rm -f "$tmp"; return 0; fi
+  chmod 600 "$tmp" && mv -f "$tmp" "$cfg" || { rm -f "$tmp"; echo "warn: could not write the plugin Codex hooks to config.toml" >&2; return 1; }
+}
+
 # DIVE-9623: the agent-browser teardown (DIVE-4306) as a Codex Stop hook. Claude
 # seats get it in settings.json further down; a Codex seat leaked the same
 # headless Chrome tree. Channel-independent, keyed by a marker comment so a
@@ -651,6 +719,17 @@ if [[ "$TYPE" == "codex" ]]; then
           || sudo -n grep -q '"auth_mode"[[:space:]]*:[[:space:]]*"chatgpt"' "$SHARED_AUTH" 2>/dev/null; }; then
     RESEED_BAD_LOCAL=1
   fi
+  # DIVE-9633: an OpenAI API key on the account (auth_mode "apikey") is never
+  # refreshed by Codex, so the seat's copy must be the account's, byte for byte.
+  # The mtime test below misses a seat moved onto the key's account whose ChatGPT
+  # copy a refresh stamped later than the key: it stayed on the old login.
+  if [[ -f "$LOCAL_AUTH" ]] && (( ! RESEED_BAD_LOCAL )) \
+     && { grep -q '"auth_mode"[[:space:]]*:[[:space:]]*"apikey"' "$SHARED_AUTH" 2>/dev/null \
+          || sudo -n grep -q '"auth_mode"[[:space:]]*:[[:space:]]*"apikey"' "$SHARED_AUTH" 2>/dev/null; } \
+     && ! { cmp -s "$SHARED_AUTH" "$LOCAL_AUTH" 2>/dev/null \
+            || sudo -n cmp -s "$SHARED_AUTH" "$LOCAL_AUTH" 2>/dev/null; }; then
+    RESEED_BAD_LOCAL=1
+  fi
   if [[ -e "$SHARED_AUTH" ]] && { [[ ! -f "$LOCAL_AUTH" ]] || [[ "$SHARED_AUTH" -nt "$LOCAL_AUTH" ]] || (( RESEED_BAD_LOCAL )); }; then
     TMP="$(mktemp -p "$AGENT_CODEX_HOME" .auth.XXXXXX)"
     # DIVE-1188: standard-isolation agents have NO passwordless sudo, so the old
@@ -859,6 +938,22 @@ TOML
   # an imported codex seat, 2026-09-24. Ensured on every boot; an explicit
   # `memories = false` stays the user's.
   codex_ensure_feature "$AGENT_CODEX_HOME/config.toml" memories
+  # DIVE-9646: every enabled box plugin's own Codex hooks (browser, mod, dashboard…).
+  _cph_extra=()
+  if [[ ",$CHANNELS," == *",dashboard,"* ]]; then
+    for _c in "${DASHBOARD_PLUGIN_DIR:-}" /usr/local/lib/5dive/dashboard; do
+      [[ -n "$_c" && -f "$_c/server.ts" ]] && { _cph_extra+=("dashboard=$_c"); break; }
+    done
+  fi
+  # The mod tool guard is seated per box (box.json "mod_seat": "on", devteam's
+  # mod_seat.sh) from the store's marketplace clone, not installed as a store
+  # plugin; a Codex seat takes its codex_hooks from that same clone.
+  _mod_dir="${FIVEDIVE_PLUGIN_STORE:-/var/lib/5dive/plugins}/marketplaces/5dive-plugins/plugins/mod"
+  if [[ "$(jq -r '.mod_seat // empty' "${BOX_CONFIG:-/var/lib/5dive/box.json}" 2>/dev/null)" == on && -f "$_mod_dir/hooks/codex-guard.ts" ]]; then
+    _cph_extra+=("mod=$_mod_dir")
+  fi
+  codex_plugin_hooks_sync "$AGENT_CODEX_HOME/config.toml" "${_cph_extra[@]}"
+  (( ${#CODEX_PLUGIN_HOOK_CMDS[@]} )) && codex_ensure_feature "$AGENT_CODEX_HOME/config.toml" hooks
   CODEX_OVERRIDE="export CODEX_HOME=$(printf %q "$AGENT_CODEX_HOME"); "
   if codex_dispatcher_enabled "$CHANNELS"; then
     CODEX_OVERRIDE+="export CODEX_BIN=$(printf %q "$CODEX_REAL_BIN") CODEX_DISPATCHER_CHANNELS=$(printf %q "$CHANNELS") CODEX_DISPATCHER_WORKDIR=$(printf %q "$WORKDIR"); "
@@ -870,6 +965,8 @@ TOML
     _trust='[]'
     for _h in "${CODEX_ADAPTER_HOOKS[@]}"; do _trust=$(jq -c --arg c "bun ${_h#*=}" '. + [$c]' <<<"$_trust"); done
     [[ -z "$CODEX_TEARDOWN_CMD" ]] || _trust=$(jq -c --arg c "$CODEX_TEARDOWN_CMD" '. + [$c]' <<<"$_trust")
+    # DIVE-9646: and the plugin hooks codex_plugin_hooks_sync wired, exactly as written.
+    for _h in "${CODEX_PLUGIN_HOOK_CMDS[@]}"; do _trust=$(jq -c --arg c "$_h" '. + [$c]' <<<"$_trust"); done
     [[ "$_trust" == '[]' ]] \
       || CODEX_OVERRIDE+="export CODEX_DISPATCHER_TRUST_HOOKS=$(printf %q "$_trust"); "
   fi

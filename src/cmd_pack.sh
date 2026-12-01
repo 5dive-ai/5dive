@@ -172,6 +172,18 @@ _marketplace_fetch_pack() {
     fi
   done < <(jq -r '.skills[]? // empty' "$dl/manifest.json" 2>/dev/null)
   rm -f "$dl/.probe"
+  # DIVE-9644: an app's folder (apps[].dir, default apps/<name>) rides the same tree listing.
+  local app_dir app_dirs
+  app_dirs=$(jq -r '(.apps // []) | if type == "array" then .[:3][] else empty end | objects
+                  | (.dir // ("apps/" + (.name // "" | tostring))) | tostring | sub("/+$"; "")' "$dl/manifest.json" 2>/dev/null) || app_dirs=""
+  while IFS= read -r app_dir; do
+    [[ -n "$app_dir" ]] || continue
+    _pack_app_relpath_ok "$app_dir" || continue
+    [[ -n "$tree" ]] || tree=$(_marketplace_tree) || tree="-"
+    [[ "$tree" == "-" ]] && break
+    mkdir -p "$dl/$app_dir"
+    _marketplace_fetch_dir_files "$base" "$path/$app_dir/" "$dl/$app_dir" "" <<<"$tree"
+  done <<<"$app_dirs"
   # DIVE-472 distilled memory: curl can't list a dir, so the manifest names its
   # memory files (memoryFiles[]). Fetch them + the MEMORY.md index when the pack
   # declares distilled memory, so cmd_import seeds them into the new agent.
@@ -227,12 +239,17 @@ _pack_skill_relpath_ok() {
 # Fetch every file of skills/<id>/ but SKILL.md into <dest-dir>, mode 755 for an
 # executable blob. A file that fails a guard or a fetch is skipped, never fatal.
 _marketplace_fetch_skill_files() {
-  local base="$1" path="$2" id="$3" dest="$4" mode p rel n=0
-  local pre="$path/skills/$id/"
+  _marketplace_fetch_dir_files "$1" "$2/skills/$3/" "$4" SKILL.md
+}
+
+# _marketplace_fetch_dir_files <base> <prefix/> <dest-dir> <skip-name|"">  (tree
+# on stdin) — the same guards for any pack folder (DIVE-9644: an app's files).
+_marketplace_fetch_dir_files() {
+  local base="$1" pre="$2" dest="$3" skip="$4" mode p rel n=0
   while read -r mode p; do
     [[ "$p" == "$pre"* ]] || continue
     rel="${p#"$pre"}"
-    [[ "$rel" == SKILL.md ]] && continue
+    [[ -n "$skip" && "$rel" == "$skip" ]] && continue
     _pack_skill_relpath_ok "$rel" || continue
     [[ "$mode" == 100644 || "$mode" == 100755 ]] || continue   # never a link
     (( ++n > PACK_SKILL_MAX_FILES )) && break
@@ -1442,7 +1459,10 @@ _pack_disclosure_json() {
         narrowed:     ((($m.config.targets // []) | length) > 0),
         rendersSystemPrompt: $r,
         seedsMemory: (($m.includes.memory // false) != false),
-        adoptsSigningKey: $a
+        adoptsSigningKey: $a,
+        # DIVE-9644: an app the pack starts on the box, as the agent, private.
+        apps: [($m.apps // []) | if type == "array" then .[] else empty end | objects
+               | {name: (.name // "" | tostring), start: (.start // "static files" | tostring)}]
       }'
 }
 
@@ -1483,6 +1503,7 @@ _pack_disclosure_print() {
       | (if ($l|length)>0 then ($l|join(", ")) else "(no harness on this box can host it)" end)
       + (if .narrowed then "   [narrowed by the pack]" else "" end)
       + (if (.declaredType // "") != "" then "   (packed as \(.declaredType))" else "" end)' <<<"$d")"
+  echo "     apps:    $(jq -r '(.apps // []) | if length > 0 then (map(.name + " (" + .start + ")") | join(", ")) + "  [runs as the agent; private, in My apps]" else "none" end' <<<"$d")"
   echo "     system prompt re-rendered from persona: $(jq -r '.rendersSystemPrompt' <<<"$d")"
   echo "     seeds recall memory: $(jq -r '.seedsMemory' <<<"$d")"
   echo "     adopts a bundled signing key (owns identity): $(jq -r '.adoptsSigningKey' <<<"$d")"
@@ -4411,6 +4432,13 @@ cmd_import() {
     call_seeded=$(_tg_call_names_seed "$as" "$type" 2>/dev/null) || call_seeded=""
   fi
 
+  # DIVE-9644: the pack's own app(s): started as the seat and put in My apps, private.
+  local apps_j='[]'
+  if jq -e '(.apps // []) | length > 0' "$stage/manifest.json" >/dev/null 2>&1; then
+    apps_j=$(_pack_install_apps "$as" "$stage") || apps_j='[]'
+    jq -e 'type == "array"' <<<"$apps_j" >/dev/null 2>&1 || apps_j='[]'
+  fi
+
   rm -rf "$stage"
 
   # DIVE-644: fire opt-in import telemetry AFTER a fully successful import. Only
@@ -4449,11 +4477,11 @@ cmd_import() {
   # agent that answers is not a green import, and the summary line says so.
   local think_note=""
   [[ "$can_think" == "no" ]] && think_note=" INERT: no credential and no model on this '$type' seat — see the warning above."
-  ok "imported '$as' from pack onto a '$type' seat ($mem_note). Skills added: ${#added[@]}, skipped: ${#skipped[@]}; template: $templated; avatar: $avatar_note; hooks: $hooks_note.${call_seeded:+ In groups it also answers to $call_seeded.}${think_note}" \
-     '{name:$n, type:$t, callNameSeeded:$cs, persona:$pa, landsOn:$lands, notApplied:$nap, canThink:$ct, thinkFix:$tf, memory:$mem, memorySeeded:$ms, memoryInEffect:$me, skillsAdded:$a, skillsSkipped:$s, template:$tpl, avatar:$av, reported:$ri, hooks:$hk, disclosure:$disc}' \
+  ok "imported '$as' from pack onto a '$type' seat ($mem_note). Skills added: ${#added[@]}, skipped: ${#skipped[@]}; template: $templated; avatar: $avatar_note; hooks: $hooks_note.$(jq -r 'map(select(.routed)) | if length > 0 then " In My apps: " + (map(.name) | join(", ")) + "." else "" end' <<<"$apps_j")${call_seeded:+ In groups it also answers to $call_seeded.}${think_note}" \
+     '{name:$n, type:$t, callNameSeeded:$cs, persona:$pa, landsOn:$lands, notApplied:$nap, canThink:$ct, thinkFix:$tf, memory:$mem, memorySeeded:$ms, memoryInEffect:$me, skillsAdded:$a, skillsSkipped:$s, template:$tpl, avatar:$av, reported:$ri, hooks:$hk, apps:$apps, disclosure:$disc}' \
      --arg ct "$can_think" --arg tf "$think_fix" --arg cs "$call_seeded" \
      --arg n "$as" --arg t "$type" --arg pa "$persona_at" --argjson lands "$lands_j" --argjson nap "$cross_dropped" \
-     --arg mem "$mem_inc" --arg ms "$mem_seeded" --arg me "$mem_effect" --argjson a "$added_j" --argjson s "$skipped_j" --arg tpl "$templated" --arg av "$avatar_note" --arg ri "$reported" --arg hk "$hooks_note" --argjson disc "$disclosure"
+     --arg mem "$mem_inc" --arg ms "$mem_seeded" --arg me "$mem_effect" --argjson a "$added_j" --argjson s "$skipped_j" --arg tpl "$templated" --arg av "$avatar_note" --arg ri "$reported" --arg hk "$hooks_note" --argjson apps "$apps_j" --argjson disc "$disclosure"
 }
 
 

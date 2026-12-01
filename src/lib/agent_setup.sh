@@ -711,6 +711,16 @@ This block is maintained by 5dive. Put personal instructions outside its markers
 - Use the \`5dive-cli\` skill for task-board and inter-agent coordination.
 - Use the \`compile-knowledge\` skill when work produces a durable decision,
   cause, or gap analysis; routine task facts are consolidated automatically.
+
+## Memory
+
+Your long-term memory is the 5dive store, shared with how every other 5dive
+agent remembers. Before you conclude you do not know something about your
+owner, their business or past work, search it:
+\`5dive memory search --index "<topic>"\`, then
+\`5dive memory get <slug>\` for the bodies you need. Save a durable fact as
+\`echo "<fact>" | 5dive memory add --name=<slug> --type=user|feedback|project|reference --description="<one line>"\`.
+Your finished sessions are also distilled into it automatically.
 ${team}
 ## When 5dive itself fails
 
