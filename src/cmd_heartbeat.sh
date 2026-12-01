@@ -405,6 +405,9 @@ _HB_CONSOLIDATE_EVERY_MIN="${MEMORY_CONSOLIDATE_EVERY_MIN:-360}"
 # A distiller call measured ~35s; 300s is generous headroom without letting a
 # wedged model call sit on the tick.
 _HB_CONSOLIDATE_TIMEOUT_S="${MEMORY_CONSOLIDATE_TIMEOUT_S:-300}"
+# DIVE-9741 memory-history snapshot cadence. No model call: one `git add -A` +
+# commit per store, a no-op when nothing changed.
+_HB_MEMHIST_EVERY_MIN="${MEMORY_HISTORY_EVERY_MIN:-60}"
 # DIVE-4562 — how many CONSECUTIVE API-error refusals before the seat is called
 # not-transacting out loud (and by `5dive doctor`). 4 at the 6h cadence is one
 # full day: long enough that a single expired token refreshed by the next sweep
@@ -10404,6 +10407,65 @@ _hb_capability_reverify_sweep() {
   return 0
 }
 
+# DIVE-9741 — the periodic half of memory history. `memory add`, `consolidate`,
+# `router --write` and `restore` commit as they write; an agent that edits its
+# store with its own file tools (the common path) commits nothing, so this tick
+# snapshots every seat's store and the shared wiki once per cadence. It costs
+# no model turn: a snapshot is `git add -A` + one commit, and nothing at all
+# when nothing changed. The first snapshot on a box that just updated IS the
+# "history begins" commit — that is how existing boxes get history.
+#
+# AS THE STORE'S OWNER, never as root: root's objects in a seat's 0700 history
+# would be files the seat cannot write, and its next commit would fail. The
+# wiki is committed as whoever owns the wiki dir (root on a customer box, where
+# install.sh provisions it root:claude 2775; a seat on our own fleet).
+# Same isolation contract as every other sweep.
+# The wiki dir's owning user: the seat its snapshot runs as. A seam of its own
+# so a harness stubs this, not the stat binary every other caller shares.
+_hb_wiki_owner() { stat -c %U "$1" 2>/dev/null; }
+
+_hb_memory_history_sweep() {
+  local now="$1"
+  _HB_MEMHIST_COMMITS=0; _HB_MEMHIST_FAILED=0; _HB_MEMHIST_RAN=0
+  [[ "${MEMORY_HISTORY:-on}" == "off" ]] && return 0
+  local every="$_HB_MEMHIST_EVERY_MIN"
+  [[ "$every" =~ ^[0-9]+$ ]] && (( every > 0 )) || every=60
+  local stampdir="${STATE_DIR:-/var/lib/5dive}/memory-history" last
+  mkdir -p "$stampdir" 2>/dev/null || return 0
+  last=$(cat "$stampdir/last" 2>/dev/null) || last=0
+  [[ "$last" =~ ^[0-9]+$ ]] || last=0
+  (( now - last >= every * 60 )) || return 0
+  printf '%s\n' "$now" > "$stampdir/last" 2>/dev/null || true
+  local reg name user out bin="${SELF_BIN:-/usr/local/bin/5dive}"
+  reg=$(registry_read) || return 0
+  # Each child's JSON says how many stores it committed; a child with no JSON
+  # (no sudo, a timeout, an old binary) is a failure, counted, never silent.
+  _hb_memhist_count() {
+    local n
+    n=$(jq -r 'select(.ok == true) | [.data.stores[]? | select(.committed)] | length' <<<"$1" 2>/dev/null | head -n1)
+    if [[ "$n" =~ ^[0-9]+$ ]]; then _HB_MEMHIST_COMMITS=$((_HB_MEMHIST_COMMITS + n)); _HB_MEMHIST_RAN=$((_HB_MEMHIST_RAN + 1))
+    else _HB_MEMHIST_FAILED=$((_HB_MEMHIST_FAILED + 1)); fi
+  }
+  for name in $(jq -r '.agents | keys[]' <<<"$reg" 2>/dev/null); do
+    user=$(_hb_consolidate_seat_user "$name") || continue
+    out=$(timeout 60 sudo -n -u "$user" -H "$bin" memory snapshot --store=mine --message="periodic snapshot" --json </dev/null 2>/dev/null) || true
+    _hb_memhist_count "$out"
+  done
+  local wiki="" owner=""
+  declare -F _memory_wiki_root >/dev/null 2>&1 && wiki=$(_memory_wiki_root 2>/dev/null)
+  if [[ -n "$wiki" ]]; then
+    owner=$(_hb_wiki_owner "$wiki") || owner=""
+    if [[ "$owner" == "$(id -un)" ]]; then
+      out=$(timeout 120 "$bin" memory snapshot --store=wiki --message="periodic snapshot" --json </dev/null 2>/dev/null) || true
+      _hb_memhist_count "$out"
+    elif [[ -n "$owner" && "$owner" != "UNKNOWN" ]]; then
+      out=$(timeout 120 sudo -n -u "$owner" -H "$bin" memory snapshot --store=wiki --message="periodic snapshot" --json </dev/null 2>/dev/null) || true
+      _hb_memhist_count "$out"
+    fi
+  fi
+  return 0
+}
+
 # DIVE-4562 iteration 2 — resolve a seat's unix user, or fail if it has none.
 # Its OWN function because two places need the same answer: the sweep's loop
 # (which seats does it visit?) and the reap below (which counters can never be
@@ -11704,6 +11766,11 @@ cmd_heartbeat_tick() {
   # a seat with nothing to distil can still be the seat whose index is truncated.
   (( ${_HB_CONS_RAN:-0} || ${_HB_CONS_FAILED:-0} || ${_HB_CONS_NOSTORE:-0} || ${_HB_CONS_DFAIL:-0} || ${_HB_CONS_IDLE:-0} || ${_HB_CONS_ROUTED:-0} || ${_HB_CONS_OVER:-0} )) \
     && _hb_log "[memory-consolidate] ${_HB_CONS_ATOMS:-0} atom(s) from ${_HB_CONS_RAN:-0} seat(s), ${_HB_CONS_DFAIL:-0} distiller-failed (${_HB_CONS_UNAUTH:-0} API-refused, ${_HB_CONS_NOTX:-0} NOT TRANSACTING), ${_HB_CONS_FAILED:-0} could not run, ${_HB_CONS_NOSTORE:-0} no store, ${_HB_CONS_IDLE:-0} nothing to distil, ${_HB_CONS_SKIPPED:-0} not due; index: ${_HB_CONS_ROUTED:-0} re-routed under limit, ${_HB_CONS_OVER:-0} STILL OVER" || true
+  # DIVE-9741: snapshot every store's local history (no model). Same isolation
+  # contract as every other sweep.
+  _hb_memory_history_sweep "$now" || _hb_log "[memory-history] pass errored (non-fatal)"
+  (( ${_HB_MEMHIST_COMMITS:-0} || ${_HB_MEMHIST_FAILED:-0} )) \
+    && _hb_log "[memory-history] ${_HB_MEMHIST_COMMITS:-0} store(s) snapshotted across ${_HB_MEMHIST_RAN:-0} run(s), ${_HB_MEMHIST_FAILED:-0} could not run" || true
   # DIVE-3343: there is NO per-TASK budget sweep here any more, and its absence
   # is deliberate — see the block above _hb_loop_ceiling_sweep's neighbours in
   # this file for why the figure it enforced could not be attributed to a row.
