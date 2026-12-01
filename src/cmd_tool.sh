@@ -153,6 +153,9 @@ cmd_tool() {
     set) _tool_set "${rest[@]}" ;;
     rm|remove) _tool_rm "${rest[@]}" ;;
     google) _tool_google "${rest[@]}" ;;
+    # DIVE-9740: hidden, root. Installs the skills a just-saved tool drives
+    # (TOOL_AGENT_SKILLS) on every existing employee; `tool set` starts it detached.
+    _install_skills) _tool_install_skills "${rest[@]}" ;;
     -h|--help|help) _tool_usage ;;
     *) fail "$E_USAGE" "unknown tool command: $sub (ls|set|rm|google)" ;;
   esac
@@ -309,8 +312,59 @@ _tool_set() {
     add+="export ${vars[$i]}='${vals[$i]}'"$'\n'
   done
   _tool_rewrite "$env" "$add"
+  _tool_skills_detach $env
   ok "$id key saved; agents see $env from their next command" \
      '{tool: $t, env: ($e | split(" ")), connected: true}' --arg t "$id" --arg e "$env"
+}
+
+# DIVE-9740: a tool some skill drives (TOOL_AGENT_SKILLS in lib/agent_setup.sh,
+# today vapi/retell -> phone-assistant) is useless to an employee without that
+# skill. The provisioner and the nightly refresh read the same list, so a new
+# hire and the next night are covered; this installs it on today's employees
+# now. Detached in a transient unit, like `agent install --detach`: the Mini
+# App's exec returns at once and a shelld restart cannot kill it halfway. Never
+# fails the save: the nightly refresh is the backstop.
+_tool_skills_detach() {
+  declare -F tool_agent_skill_specs >/dev/null || return 0  # a harness without lib/agent_setup.sh
+  [[ -n "$(tool_agent_skill_specs "$@")" ]] || return 0
+  local self log="${STATE_DIR}/tool-skills.log"
+  self="${FIVE_TOOL_SKILLS_SELF:-${__FIVE_BUNDLE:-$(realpath "${BASH_SOURCE[0]}")}}"
+  if [[ -n "${FIVE_TOOL_SKILLS_INLINE:-}" ]]; then   # harness seam
+    "$self" tool _install_skills "$@" >>"$log" 2>&1 || true
+    return 0
+  fi
+  if command -v systemd-run >/dev/null 2>&1; then
+    systemd-run --quiet --collect --unit="5dive-tool-skills-$(date +%s)-$$" \
+      -p RuntimeMaxSec=900 /bin/bash -c '"$0" tool _install_skills "$@" >>"$1" 2>&1' \
+      "$self" "$log" "$@" >/dev/null 2>&1 && return 0
+  fi
+  setsid "$self" tool _install_skills "$@" >>"$log" 2>&1 </dev/null &
+  return 0
+}
+
+# _tool_install_skills <VAR>... — every registered employee not created with
+# --no-skills gets each skill those VARs drive, through the same `agent skill
+# add --force` the nightly refresh runs. A seat that cannot take it now (never
+# booted, offline) is the nightly's to retry.
+_tool_install_skills() {
+  require_root tool _install_skills
+  local self spec ag ok_n=0 fail_n=0
+  self="${FIVE_TOOL_SKILLS_SELF:-${__FIVE_BUNDLE:-$(realpath "${BASH_SOURCE[0]}")}}"
+  local specs=() agents=()
+  mapfile -t specs < <(tool_agent_skill_specs "$@")
+  (( ${#specs[@]} )) || return 0
+  [[ -r "$REGISTRY" ]] && mapfile -t agents < <(jq -r '.agents // {} | to_entries[] | select(.value.noSkills != true) | .key' "$REGISTRY" 2>/dev/null)
+  for ag in "${agents[@]}"; do
+    [[ -n "$ag" ]] || continue
+    for spec in "${specs[@]}"; do
+      if "$self" agent skill "$ag" add --source="${spec%%:*}" --skill="${spec#*:}" --force >/dev/null 2>&1; then
+        echo "$(date -Iseconds) $ag: ${spec#*:} installed"; ok_n=$((ok_n+1))
+      else
+        echo "$(date -Iseconds) $ag: ${spec#*:} not installed now (nightly refresh retries)"; fail_n=$((fail_n+1))
+      fi
+    done
+  done
+  echo "$(date -Iseconds) tool skills: $ok_n installed, $fail_n left for the nightly refresh"
 }
 
 _tool_rm() {
