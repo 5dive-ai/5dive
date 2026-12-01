@@ -70,7 +70,7 @@ id()      { case "${1:-}" in -un) echo root ;; -u) case "${2:-}" in agent-alice|
 WIKI="$TMP/wiki"; mkdir -p "$WIKI"
 WIKI_OWNER=agent-community
 _memory_wiki_root() { printf '%s\n' "$WIKI"; }
-stat()    { [ "$1" = -c ] && [ "$2" = %U ] && { echo "$WIKI_OWNER"; return 0; }; command stat "$@"; }
+_hb_wiki_owner() { echo "$WIKI_OWNER"; }
 reset()   { rm -rf "$STATE_DIR"; : > "$CALLS"; unset MEMORY_HISTORY STUB_DEAD_BOB; }
 NOW=1000000000
 

@@ -123,7 +123,8 @@ echo "== one memory's history, and its past wording =="
 check "slug history lists only its own revisions" "$(revs_of invoice-route | tr '\n' '|')" "add invoice-route|"
 FIRST_REV=$(jhist invoice-route | jq -r '.data.revisions[0].rev')
 check "- and _ are interchangeable" "$(jhist invoice_route | jq -r '.data.file')" "project_invoice_route.md"
-( JSON_MODE=1; _memory_history invoice-route --at="$FIRST_REV" ) 2>/dev/null | jq -r .data.body | grep -q 'finance@ by email' \
+at_body=$( ( JSON_MODE=1; _memory_history invoice-route --at="$FIRST_REV" ) 2>/dev/null | jq -r .data.body)
+grep -q 'finance@ by email' <<<"$at_body" \
   && ok "--at prints the wording at that revision" || bad "--at did not print the first wording"
 
 echo "== restore brings back the first wording, as a NEW revision =="
@@ -174,10 +175,10 @@ grep -qx 'avatar.png' <<<"$tracked" && bad "a binary entered history" || ok "non
 grep -qx 'small.txt' <<<"$tracked" && ok "small text files are kept" || bad "small.txt not tracked"
 grep -q '\.lock$' <<<"$tracked" && bad "lock files tracked" || ok "lock files stay out"
 MEMORY_HISTORY_MAX_KB=1024 _memory_snapshot >/dev/null 2>&1
-_memory_hist_git "$STORE" ls-files | grep -qx 'huge-note.md' && ok "the cap is a knob (MEMORY_HISTORY_MAX_KB)" || bad "raising the cap did not admit the file"
+tracked=$(_memory_hist_git "$STORE" ls-files); grep -qx 'huge-note.md' <<<"$tracked" && ok "the cap is a knob (MEMORY_HISTORY_MAX_KB)" || bad "raising the cap did not admit the file"
 head -c 2000000 /dev/zero | tr '\0' 'b' > "$STORE/huge-note.md"
 _memory_snapshot >/dev/null 2>&1
-_memory_hist_git "$STORE" ls-files | grep -qx 'huge-note.md' && bad "a file that GREW past the cap is still tracked" || ok "a file that grew past the cap leaves the tree"
+tracked=$(_memory_hist_git "$STORE" ls-files); grep -qx 'huge-note.md' <<<"$tracked" && bad "a file that GREW past the cap is still tracked" || ok "a file that grew past the cap leaves the tree"
 rm -f "$STORE/huge-note.md"; _memory_snapshot >/dev/null 2>&1
 unset MEMORY_HISTORY_MAX_KB
 

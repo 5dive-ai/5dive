@@ -3341,7 +3341,8 @@ _memory_snapshot() {
   local H_VERB=snapshot H_ALL_OK=1
   _memory_hist_args "$@" || return 0
   [ -z "$H_AGENT" ] || fail "$E_USAGE" "memory snapshot commits as the store's own seat — run it as that seat, not with --agent"
-  local msg="${H_MSG:-snapshot}" s rev out=() failed=0
+  local msg="${H_MSG:-snapshot}" s rev out=() failed=0 stores
+  stores=$(_memory_hist_stores "$H_STORE" "")
   while IFS= read -r s; do
     [ -n "$s" ] || continue
     if rev=$(_memory_hist_commit "$s" "$msg"); then
@@ -3350,7 +3351,7 @@ _memory_snapshot() {
       failed=$((failed+1))
       out+=("$(jq -nc --arg s "$s" '{store:$s, committed:false, error:"could not write this store history"}')")
     fi
-  done < <(_memory_hist_stores "$H_STORE" "")
+  done <<<"$stores"
   if (( JSON_MODE )); then
     printf '%s\n' ${out[@]+"${out[@]}"} | jq -sc --argjson on "$(_memory_hist_on && echo true || echo false)" \
       '{ok:true, data:{history_on:$on, stores:.}}'

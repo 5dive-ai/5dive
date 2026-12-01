@@ -10420,6 +10420,10 @@ _hb_capability_reverify_sweep() {
 # wiki is committed as whoever owns the wiki dir (root on a customer box, where
 # install.sh provisions it root:claude 2775; a seat on our own fleet).
 # Same isolation contract as every other sweep.
+# The wiki dir's owning user: the seat its snapshot runs as. A seam of its own
+# so a harness stubs this, not the stat binary every other caller shares.
+_hb_wiki_owner() { stat -c %U "$1" 2>/dev/null; }
+
 _hb_memory_history_sweep() {
   local now="$1"
   _HB_MEMHIST_COMMITS=0; _HB_MEMHIST_FAILED=0; _HB_MEMHIST_RAN=0
@@ -10450,7 +10454,7 @@ _hb_memory_history_sweep() {
   local wiki="" owner=""
   declare -F _memory_wiki_root >/dev/null 2>&1 && wiki=$(_memory_wiki_root 2>/dev/null)
   if [[ -n "$wiki" ]]; then
-    owner=$(stat -c %U "$wiki" 2>/dev/null) || owner=""
+    owner=$(_hb_wiki_owner "$wiki") || owner=""
     if [[ "$owner" == "$(id -un)" ]]; then
       out=$(timeout 120 "$bin" memory snapshot --store=wiki --message="periodic snapshot" --json </dev/null 2>/dev/null) || true
       _hb_memhist_count "$out"
