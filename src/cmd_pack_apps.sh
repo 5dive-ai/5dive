@@ -250,3 +250,167 @@ _pack_apps_remove_units() {
   (( any )) && _pack_app_systemctl daemon-reload
   return 0
 }
+
+# ── DIVE-9720: export packs the seat's own apps (the other half of DIVE-9644) ─
+#
+# `agent export <seat>` carries the apps My apps shows for the seat (the routes
+# whose builder is the seat) as apps[] + apps/<name>/, so importing the pack
+# brings them back up. Only two shapes are packed, because only for those is
+# the start known rather than guessed:
+#   - a pack app (a 5dive-app@agent-<seat>.<app> unit): its folder and its
+#     start command, read back from the unit;
+#   - a static server (python3 -m http.server) the seat runs on a folder in its
+#     own home: that folder, no start (import serves it static again).
+# Anything else is named and left out: no unit, no folder, no start to give.
+# The files are read AS the seat (a link it planted reaches only what it could
+# read anyway), links are dropped, build/dependency folders are skipped, and the
+# whole stage then goes through the export's secret tripwire like every file.
+
+PACK_APP_EXPORT_SKIP=(.git node_modules .venv venv __pycache__ .cache .npm .pnpm-store)
+PACK_APP_EXPORT_FILE_MAX=$((10 * 1024 * 1024))
+PACK_APP_EXPORT_MAX_BYTES=$((50 * 1024 * 1024))
+
+# _pack_app_exec_unquote <quoted> — the inverse of _pack_app_exec_quote.
+_pack_app_exec_unquote() {
+  local s="$1" out="" c n i
+  [[ "$s" == \"*\" && ${#s} -ge 2 ]] || return 1
+  s="${s:1:${#s}-2}"
+  for (( i = 0; i < ${#s}; i++ )); do
+    c="${s:i:1}"; n="${s:i+1:1}"
+    if [[ "$c" == \\ && ( "$n" == \\ || "$n" == \" ) ]]; then out+="$n"; i=$((i + 1))
+    elif [[ "$c" == '$' && "$n" == '$' ]] || [[ "$c" == % && "$n" == % ]]; then out+="$c"; i=$((i + 1))
+    else out+="$c"; fi
+  done
+  printf '%s' "$out"
+}
+
+# _pack_app_unit_read <unit-file> — "<dir>\t<start>" of a pack-app unit; the
+# start is empty for a static one. 1 when the file is not one we wrote.
+_pack_app_unit_read() {
+  local f="$1" dir exec start=""
+  [[ -f "$f" && ! -L "$f" ]] || return 1
+  dir=$(sed -n 's/^WorkingDirectory=//p' "$f" | head -1)
+  exec=$(sed -n 's/^ExecStart=//p' "$f" | head -1)
+  [[ -n "$dir" && -n "$exec" ]] || return 1
+  case "$exec" in
+    '/bin/sh -c "'*) start=$(_pack_app_exec_unquote "${exec#/bin/sh -c }") || return 1 ;;
+    '/usr/bin/env python3 -m http.server '*) start="" ;;
+    *) return 1 ;;
+  esac
+  printf '%s\t%s\n' "$dir" "$start"
+}
+
+# Test seam: what listens on <port>: its uid, its cwd, then one argv word a line.
+_pack_app_listener() {
+  local port="$1" pid
+  pid=$(ss -Hltnp "( sport = :$port )" 2>/dev/null | grep -o 'pid=[0-9]*' | head -1) || return 1
+  pid="${pid#pid=}"; [[ -n "$pid" && -d "/proc/$pid" ]] || return 1
+  stat -c %u "/proc/$pid" && readlink "/proc/$pid/cwd" && tr '\0' '\n' <"/proc/$pid/cmdline"
+}
+
+# _pack_app_static_dir <seat-uid> <port> — the folder a seat's own python
+# http.server on <port> serves. 1 for any other listener.
+_pack_app_static_dir() {
+  local uid="$1" port="$2" luid cwd dir="" i
+  local -a argv=()
+  mapfile -t argv < <(_pack_app_listener "$port" 2>/dev/null)
+  (( ${#argv[@]} >= 3 )) || return 1
+  luid="${argv[0]}"; cwd="${argv[1]}"; argv=("${argv[@]:2}")
+  [[ "$luid" == "$uid" ]] || return 1
+  [[ "${argv[0]##*/}" =~ ^python3?(\.[0-9]+)?$ ]] || return 1
+  local mod=0
+  for (( i = 1; i < ${#argv[@]}; i++ )); do
+    case "${argv[i]}" in
+      -m) [[ "${argv[i+1]:-}" == http.server ]] && mod=1 ;;
+      -d|--directory) dir="${argv[i+1]:-}" ;;
+      --directory=*) dir="${argv[i]#--directory=}" ;;
+    esac
+  done
+  (( mod )) || return 1
+  [[ -n "$dir" ]] || dir="$cwd"
+  [[ "$dir" == /* ]] || dir="$cwd/$dir"
+  printf '%s' "$dir"
+}
+
+# _pack_app_stage_files <user> <src> <dst> — copy an app folder into the stage,
+# read as <user>. Prints "<files> <bytes>"; 1 when nothing could be read.
+_pack_app_stage_files() {
+  local user="$1" src="$2" dst="$3" x f sz big=0
+  local -a ex=()
+  for x in "${PACK_APP_EXPORT_SKIP[@]}"; do ex+=("--exclude=$x"); done
+  mkdir -p "$dst" || return 1
+  _pack_app_as "$user" tar -C "$src" "${ex[@]}" -cf - . 2>/dev/null \
+    | tar -x -C "$dst" --no-same-owner 2>/dev/null
+  # A pack never carries a link (import refuses one), nor anything but files.
+  find "$dst" -mindepth 1 ! -type f ! -type d -delete 2>/dev/null
+  while IFS= read -r -d '' f; do
+    sz=$(stat -c %s "$f" 2>/dev/null) || continue
+    if (( sz > PACK_APP_EXPORT_FILE_MAX )); then rm -f "$f"; big=$((big + 1)); fi
+  done < <(find "$dst" -type f -print0 2>/dev/null)
+  (( big )) && warn "app folder $src: left out $big file(s) over $((PACK_APP_EXPORT_FILE_MAX / 1024 / 1024)) MB"
+  chmod -R u+rwX,go+rX "$dst" 2>/dev/null
+  local n b
+  n=$(find "$dst" -type f 2>/dev/null | wc -l)
+  b=$(find "$dst" -type f -printf '%s\n' 2>/dev/null | awk '{s+=$1} END {print s+0}')
+  (( n > 0 )) || return 1
+  printf '%s %s\n' "$n" "$b"
+}
+
+_pack_app_human_size() {
+  local b="$1"
+  if (( b >= 1048576 )); then awk -v b="$b" 'BEGIN { printf "%.1f MB", b / 1048576 }'
+  elif (( b >= 1024 )); then printf '%d KB' $(( (b + 1023) / 1024 ))
+  else printf '%d B' "$b"; fi
+}
+
+# _pack_export_apps <seat> <stage> — stage the seat's own apps under
+# <stage>/apps/<name>/ and print the manifest's apps[] (a JSON array). Every app
+# left out is named on stderr with why. Never fails the export by itself.
+_pack_export_apps() {
+  local seat="$1" stage="$2" user="agent-$1" home uid
+  home="$PACK_APP_HOME_ROOT/$user"
+  local out='[]' n port by name dir start kind e why files bytes total=0 count=0
+  uid=$(id -u "$user" 2>/dev/null) || { echo '[]'; return 0; }
+  _pack_app_note() { warn "app '$1' not packed: $2"; }
+  while read -r n port by; do
+    [[ -n "$n" && "$by" == "$seat" ]] || continue
+    name="${n#/}"
+    dir="" start="" kind=""
+    local uline
+    if uline=$(_pack_app_unit_read "$PACK_APP_UNIT_DIR/$(_pack_app_unit_name "$seat" "$name")"); then
+      dir="${uline%%$'\t'*}"; start="${uline#*$'\t'}"; kind=unit
+    elif dir=$(_pack_app_static_dir "$uid" "$port"); then
+      kind=static
+    else
+      _pack_app_note "$name" "no start command; run it as a pack app first"; continue
+    fi
+    # Only a folder inside the seat's own home travels.
+    local real; real=$(realpath -e -- "$dir" 2>/dev/null) || real=""
+    if [[ -z "$real" || ! -d "$real" || "$real" != "$home"/* ]]; then
+      _pack_app_note "$name" "its folder ${dir:-?} is not inside $home"; continue
+    fi
+    e=$(jq -cn --arg n "$name" --arg t "$(_route_meta "$n" title)" --arg i "$(_route_meta "$n" icon)" \
+              --arg s "$start" --arg p "$port" \
+      '{name:$n} + (if $t == "" then {} else {title:$t} end) + (if $i == "" then {} else {icon:$i} end)
+       + (if $s == "" then {} else {start:$s} end) + (if ($p | test("^[0-9]+$")) then {port:($p | tonumber)} else {} end)')
+    why=$(_pack_app_spec_why "$e")
+    if [[ -n "$why" ]]; then _pack_app_note "$name" "$why"; continue; fi
+    if (( count >= PACK_APP_MAX )); then _pack_app_note "$name" "a pack carries at most $PACK_APP_MAX apps"; continue; fi
+    rm -rf "${stage:?}/apps/$name"
+    local fb
+    if ! fb=$(_pack_app_stage_files "$user" "$real" "$stage/apps/$name"); then
+      rm -rf "${stage:?}/apps/$name"; _pack_app_note "$name" "nothing readable in $real"; continue
+    fi
+    files="${fb% *}"; bytes="${fb#* }"
+    if (( total + bytes > PACK_APP_EXPORT_MAX_BYTES )); then
+      rm -rf "${stage:?}/apps/$name"
+      _pack_app_note "$name" "$(_pack_app_human_size "$bytes") would take the pack's apps over $((PACK_APP_EXPORT_MAX_BYTES / 1024 / 1024)) MB"; continue
+    fi
+    total=$((total + bytes)); count=$((count + 1))
+    out=$(jq -c --argjson e "$e" '. + [$e]' <<<"$out")
+    step "app '$name' packed ($kind$([[ -n "$start" ]] && printf ', start: %s' "$start")): $files file(s), $(_pack_app_human_size "$bytes")"
+  done < <(_route_list_lines)
+  (( count )) || rm -rf "${stage:?}/apps"
+  (( count )) && step "apps added $(_pack_app_human_size "$total") to the pack"
+  printf '%s\n' "$out"
+}

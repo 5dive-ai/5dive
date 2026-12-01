@@ -1593,8 +1593,17 @@ _pack_usage() {
 5dive agent export / import — portable agent packs
 
   5dive agent export <name> [--format=pack|agents-md] [--with-memory]
-                            [--approve-memory=<dir>] [--audience=publish|self] [-o <path>|--out=<path>]
+                            [--approve-memory=<dir>] [--audience=publish|self] [--no-apps] [-o <path>|--out=<path>]
                                   # write a shareable pack. Default = config only.
+                                  # A pack also carries the agent's own apps (the ones
+                                  # My apps shows for it, at most 3) as apps[] + apps/<name>/,
+                                  # and import starts them again (DIVE-9720). Packed: a
+                                  # pack app (its folder + start command) or a static
+                                  # 'python3 -m http.server' on a folder in the agent's home.
+                                  # Any other app (a process started by hand) is named and
+                                  # left out: there is no start command to carry.
+                                  # node_modules/.git/venv are skipped; a .env in an app
+                                  # folder refuses the export. --no-apps leaves them out.
                                   # --format=agents-md writes ONE markdown
                                   # file that IS an AGENTS.md: YAML frontmatter = the
                                   # agent spec, body = the persona doc, memory as fenced
@@ -2946,6 +2955,8 @@ _agents_md_to_pack() {
 cmd_export() {
   require_root
   local name="" with_memory=0 out="" approve_memory="" format="pack" audience="publish"
+  # DIVE-9720: the seat's own apps ride a pack unless --no-apps.
+  local with_apps=1
   # DIVE-3872: distilled (deny-by-default knowledge) or raw (verbatim backup).
   local memory_mode="distilled"
   while [[ $# -gt 0 ]]; do
@@ -2954,6 +2965,7 @@ cmd_export() {
       --memory=*)         memory_mode="${1#--memory=}"; with_memory=1 ;;
       --approve-memory=*) approve_memory="${1#--approve-memory=}"; with_memory=1 ;;
       --audience=*)       audience="${1#--audience=}" ;;
+      --no-apps)          with_apps=0 ;;
       --out=*)            out="${1#--out=}" ;;
       # DIVE-2565: -o is the spelling the single-file flow is documented with.
       -o)                 shift; [[ $# -gt 0 ]] || fail "$E_USAGE" "-o needs a path"; out="$1" ;;
@@ -2963,7 +2975,7 @@ cmd_export() {
     esac
     shift
   done
-  [[ -n "$name" ]] || fail "$E_USAGE" "usage: 5dive agent export <name> [--format=pack|agents-md] [--with-memory] [--memory=distilled|raw] [--approve-memory=<dir>] [--audience=publish|self] [-o <path>]"
+  [[ -n "$name" ]] || fail "$E_USAGE" "usage: 5dive agent export <name> [--format=pack|agents-md] [--with-memory] [--memory=distilled|raw] [--approve-memory=<dir>] [--audience=publish|self] [--no-apps] [-o <path>]"
   case "$memory_mode" in
     distilled|raw) ;;
     *) fail "$E_USAGE" "--memory must be 'distilled' (default, {reference,project} knowledge only) or 'raw' (verbatim backup, --audience=self only)" ;;
@@ -3240,13 +3252,26 @@ cmd_export() {
       skills: $skills,
       hooks: $hooks
     } + (if $packslug == "" then {} else {pack: {slug: $packslug}} end)' > "$stage/manifest.json"
+  # DIVE-9720: the apps My apps shows for this seat, as apps[] + apps/<name>/
+  # (the shape `agent import` installs, DIVE-9644). Staged BEFORE the bundle
+  # manifest so each app file gets its sha256, and before the tripwire below so
+  # an app folder's .env refuses the export like any other staged secret.
+  local apps_j='[]'
+  if [[ "$format" == "pack" ]] && (( with_apps )); then
+    apps_j=$(_pack_export_apps "$name" "$stage") || apps_j='[]'
+    jq -e 'type == "array"' <<<"$apps_j" >/dev/null 2>&1 || apps_j='[]'
+    if [[ "$apps_j" != '[]' ]]; then
+      jq --argjson a "$apps_j" '. + {apps: $a}' "$stage/manifest.json" > "$stage/manifest.json.$$" \
+        && mv "$stage/manifest.json.$$" "$stage/manifest.json"
+    fi
+  fi
   [[ "$format" == "pack" ]] && _pack_bundle_manifest "$stage" "$has_persona"
 
   # A pack NEVER contains a token/key/credential — assert over the WHOLE stage
   # (incl. any memory/) before we tar so a future change can't silently leak.
   if ! _pack_secret_tripwire "$stage"; then
     rm -rf "$stage" "$mem_tmp"
-    fail "$E_GENERIC" "refusing to export: a staged file looks like it contains a secret (safety tripwire). Nothing written."
+    fail "$E_GENERIC" "refusing to export: a staged file looks like it contains a secret (safety tripwire). Nothing written.$([[ "$apps_j" != '[]' ]] && printf ' If it is under apps/, move the secret out of that app folder, or export with --no-apps.')"
   fi
 
   # DIVE-2567: memory CONTENT gate — ONE enforcement point, over the same staged
@@ -3324,20 +3349,20 @@ cmd_export() {
 
   if [[ "$mem_inc" == "raw" ]]; then
     ok "exported '$name' (with RAW persona memory — self-only backup, do not publish) -> $out" \
-       '{name:$n, pack:$o, withMemory:true, memory:$m, skills:$s}' \
-       --arg n "$name" --arg o "$out" --arg m "$mem_inc" --argjson s "$skills"
+       '{name:$n, pack:$o, withMemory:true, memory:$m, skills:$s, apps:($apps | map(.name))}' \
+       --arg n "$name" --arg o "$out" --arg m "$mem_inc" --argjson s "$skills" --argjson apps "$apps_j"
   elif [[ "$mem_inc" == "distilled" ]]; then
     ok "exported '$name' (with distilled persona memory) -> $out" \
-       '{name:$n, pack:$o, withMemory:true, memory:$m, skills:$s}' \
-       --arg n "$name" --arg o "$out" --arg m "$mem_inc" --argjson s "$skills"
+       '{name:$n, pack:$o, withMemory:true, memory:$m, skills:$s, apps:($apps | map(.name))}' \
+       --arg n "$name" --arg o "$out" --arg m "$mem_inc" --argjson s "$skills" --argjson apps "$apps_j"
   elif (( mem_zero )); then
     ok "exported '$name' (0 memory facts carried — none shareable yet) -> $out" \
-       '{name:$n, pack:$o, withMemory:false, memoryFacts:0, skills:$s}' \
-       --arg n "$name" --arg o "$out" --argjson s "$skills"
+       '{name:$n, pack:$o, withMemory:false, memoryFacts:0, skills:$s, apps:($apps | map(.name))}' \
+       --arg n "$name" --arg o "$out" --argjson s "$skills" --argjson apps "$apps_j"
   else
     ok "exported '$name' (config pack, no memory) -> $out" \
-       '{name:$n, pack:$o, withMemory:false, skills:$s}' \
-       --arg n "$name" --arg o "$out" --argjson s "$skills"
+       '{name:$n, pack:$o, withMemory:false, skills:$s, apps:($apps | map(.name))}' \
+       --arg n "$name" --arg o "$out" --argjson s "$skills" --argjson apps "$apps_j"
   fi
 }
 
