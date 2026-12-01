@@ -250,3 +250,84 @@ _pack_apps_remove_units() {
   (( any )) && _pack_app_systemctl daemon-reload
   return 0
 }
+
+# ── DIVE-9679: removing a pack's agent can KEEP its app ───────────────────────
+# `agent rm <seat> --keep-apps` runs this BEFORE the seat is torn down. Each of
+# the seat's app units is moved to the claude seat: its files are copied to
+# ~claude/apps/<name> (the copy is made AS the seat, so it reads only what the
+# agent could read, and links and special files are dropped before claude takes
+# it), the unit becomes 5dive-app@claude.<name>.service with User=claude and the
+# same port and start command, and the route's by= becomes claude. The key, the
+# guests and the title stay, so the owner's link and every invite keep working.
+# The old unit is left in place for agent rm to disable and delete as usual.
+# Prints a JSON array, one {name, kept, url, why} per app. Never exits.
+PACK_APP_KEEP_USER="${PACK_APP_KEEP_USER:-claude}"
+
+_pack_app_kept_unit_name() { printf '5dive-app@%s.%s.service' "$PACK_APP_KEEP_USER" "$1"; }
+
+_pack_apps_keep() {
+  local seat="$1" f app out="[]" r
+  for f in "$PACK_APP_UNIT_DIR"/5dive-app@agent-"$seat".*.service; do
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    app="${f##*/}"; app="${app#5dive-app@agent-"${seat}".}"; app="${app%.service}"
+    _route_name_ok "$app" || continue
+    r=$(_pack_app_keep_one "$seat" "$app" "$f")
+    out=$(jq -c --argjson r "$r" '. + [$r]' <<<"$out")
+  done
+  printf '%s\n' "$out"
+}
+
+# _pack_app_keep_one <seat> <app> <unit-file> — one app; prints its result object.
+_pack_app_keep_one() {
+  local seat="$1" app="$2" f="$3" user="agent-$1" to="$PACK_APP_KEEP_USER"
+  _pack_app_kept() { jq -cn --arg n "$app" --argjson k "$1" --arg u "$2" --arg w "$3" \
+    '{name:$n, kept:$k, url:(if $u == "" then null else $u end), why:(if $w == "" then null else $w end)}'; }
+  local port src dest home nunit nfile
+  port=$(_pack_app_unit_port "$f") || { _pack_app_kept false "" "its unit names no port"; return 0; }
+  home="$PACK_APP_HOME_ROOT/$user"
+  src="$home/apps/$app"
+  [[ "$(sed -n 's/^WorkingDirectory=//p' "$f" | head -1)" == "$src" && -d "$src" && ! -L "$src" && ! -L "$home/apps" ]] \
+    || { _pack_app_kept false "" "its folder is not $src"; return 0; }
+  dest="$PACK_APP_HOME_ROOT/$to/apps/$app"
+  [[ ! -e "$dest" ]] || { _pack_app_kept false "" "$dest already exists"; return 0; }
+  nunit=$(_pack_app_kept_unit_name "$app"); nfile="$PACK_APP_UNIT_DIR/$nunit"
+  [[ ! -e "$nfile" ]] || { _pack_app_kept false "" "$nunit already exists"; return 0; }
+
+  # Files: read AS the seat into a staging copy, drop anything not a plain file
+  # or folder, then claude copies it into its own home.
+  local tmpd cprc=1
+  if tmpd=$(mktemp -d 2>/dev/null); then
+    { chown "$user" "$tmpd" && _pack_app_as "$user" cp -R "$src/." "$tmpd/" \
+      && chown -R root:root "$tmpd" && find "$tmpd" -mindepth 1 ! -type f ! -type d -delete \
+      && chmod -R a+rX,go-w "$tmpd" \
+      && _pack_app_as "$to" mkdir -p "$dest" && _pack_app_as "$to" cp -R "$tmpd/." "$dest/"; } 2>/dev/null && cprc=0
+    rm -rf "$tmpd"
+  fi
+  (( cprc == 0 )) || { _pack_app_kept false "" "could not copy its files"; return 0; }
+
+  # Unit: the same file with the new user and folder; ExecStart is kept byte for byte
+  # (a static app's --directory moves with the folder).
+  local tmpu; tmpu=$(mktemp "${nfile}.XXXXXX" 2>/dev/null) || { _pack_app_kept false "" "could not write its unit"; return 0; }
+  awk -v u="$user" -v t="$to" -v s="$src" -v d="$dest" -v a="$app" '
+    $0 == "User=" u { print "User=" t; next }
+    $0 == "WorkingDirectory=" s { print "WorkingDirectory=" d; next }
+    /^Description=/ { print "Description=5dive app " a " (kept from a removed agent)"; next }
+    /^ExecStart=\/usr\/bin\/env python3 -m http\.server / { n = index($0, " --directory " s); if (n && substr($0, n) == " --directory " s) { print substr($0, 1, n - 1) " --directory " d; next } }
+    { print }' "$f" > "$tmpu"
+  grep -qx "User=$to" "$tmpu" && ! grep -q "agent-$seat" "$tmpu" \
+    || { rm -f "$tmpu"; _pack_app_kept false "" "its unit could not be moved"; return 0; }
+  chmod 644 "$tmpu"; mv -f "$tmpu" "$nfile"
+  _pack_app_systemctl stop "${f##*/}"
+  _pack_app_systemctl daemon-reload
+  if ! { _pack_app_systemctl enable "$nunit" && _pack_app_systemctl restart "$nunit"; }; then
+    warn "kept app '$app': its service did not start as $to (journalctl -u $nunit)"
+  fi
+  _ROUTE_REHOMED=""
+  if route_rehome_port "$seat" "$port" "$to"; then
+    step "kept app '$app': it runs as $to now, same link: $(_route_url "$_ROUTE_REHOMED")"
+    _pack_app_kept true "$(_route_url "$_ROUTE_REHOMED")" ""
+  else
+    warn "kept app '$app' runs as $to on port $port, but its route did not move; publish it again: sudo 5dive route add $app --port=$port"
+    _pack_app_kept true "" "route not moved"
+  fi
+}
