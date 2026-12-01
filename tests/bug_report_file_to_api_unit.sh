@@ -21,6 +21,11 @@
 # ledger; the heartbeat's daily poll hands 5dive's answer to the lead agent once,
 # drops the entry after "fixed", after 30 days or on a 404, and keeps a send that
 # failed for the next tick.
+# DIVE-9725 (arm 10): a keyed report's token lands in the ledger with the filing
+# user and the report's first line; an owner_told notice goes to THAT seat, not
+# the lead, says retest + drop the workaround, never "tell your owner", and says
+# "not now" while the box is older than the fix; a removed seat -> the lead, once;
+# a self-installed notice still goes to the lead with "tell your owner".
 set -uo pipefail
 
 TMP=""; SRV_PID=""
@@ -71,6 +76,8 @@ class H(http.server.BaseHTTPRequestHandler):
             status = 201
         ok = {"ok": True, "id": "42"}
         if self.path == "/bug-reports": ok["reply_token"] = "ab" * 32
+        # DIVE-9725: an API with the change answers a keyed report with a token too.
+        if self.path == "/server/bug-reports" and os.path.exists(os.path.join(d, "keyedtoken")): ok["reply_token"] = "cd" * 32
         out = json.dumps(ok if status < 300 else {"error": "nope"}).encode()
         self.send_response(status); self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
@@ -298,6 +305,7 @@ export FIVE_BUG_REPLIES_HOMES="$TMP/home1" STATE_DIR="$TMP/sd"
 SENDS="$TMP/sends"; : > "$SENDS"; SEND_OK=1
 _hb_escalation_recipient() { printf 'lead'; }
 cmd_send() { (( SEND_OK )) || return 1; local m=""; for a in "$@"; do [[ "$a" == --message=* ]] && m="${a#--message=}"; done
+  printf '%s' "$m" > "$TMP/lastmsg"
   printf '%s|%s|%s\n' "$1" "$(printf '%s ' "$@" | grep -o -- '--from=[^ ]*')" "${m%%$'\n'*}" >> "$SENDS"; }
 ngets() { find "$TMP/gets" -type f | wc -l; }
 NOW=$(date +%s)
@@ -309,6 +317,7 @@ chk "9b the token rides in X-Reply-Token, not the URL" "$TOK" "$(jq -r .token "$
 chk "9b the lead got it once, in plain words, from 5dive-support" \
   "lead|--from=5dive-support|5dive replied to your bug report 42: We found it: the spool path was wrong." "$(cat "$SENDS")"
 chk "9b an update keeps the entry open" 1 "$(wc -l < "$L1")"
+[[ "$(cat "$TMP/lastmsg")" == *"Tell your owner"* ]] && ok_t "9b DIVE-9725 negative control: a self-installed notice still says tell your owner" || fail_t "9b msg: $(cat "$TMP/lastmsg")"
 
 _bug_replies_sweep "$((NOW + 600))" 2>/dev/null
 chk "9c the same day asks nothing more" 1 "$(ngets)"
@@ -341,6 +350,83 @@ rm -f "$TMP/getstatus"; n=$(ngets)
 _bug_replies_sweep "$((D + 86400 + 3600))" 2>/dev/null
 chk "9f ...and it is asked again an hour later, not a day" "$((n + 1))" "$(ngets)"
 unset FIVE_BUG_REPLIES_HOMES
+
+# ── 10. DIVE-9725: a keyed report's answer reaches the seat that filed it ─────
+touch "$TMP/keyedtoken"; rm -f "$LEDGER" "$TMP"/reqs/*
+out=$(cmd_bug --verb=pack --exit=1 --what=$'import swapped my hooks\nsecond line' --no-probes --file --owner-approved </dev/null 2>&1)
+chk "10a keyed filing exits 0" 0 "$?"
+chk "10a it went the keyed route" "/server/bug-reports" "$(req 0 .path)"
+TOKC=$(printf 'cd%.0s' $(seq 32))
+chk "10a the ledger holds id, token, the filing user and the first line" \
+  "42|$TOKC|$(id -un | sed 's/^root$//')|import swapped my hooks" "$(cut -f1,2,4,5 "$LEDGER" | tr '\t' '|')"
+[[ "$out" == *"tells you too, so you can retest and drop any workaround"* ]] && ok_t "10a the filer is told the answer comes back to it" || fail_t "10a text: $out"
+rm -f "$TMP/keyedtoken"
+
+# The poll: a seat 'filer' that is on the box, the lead elsewhere.
+mkdir -p "$TMP/home2/.local/state/5dive"; L2="$TMP/home2/.local/state/5dive/bug-replies.tsv"
+export FIVE_BUG_REPLIES_HOMES="$TMP/home2"; rm -f "$TMP"/gets/* "$TMP/sd/bug-replies.last"
+REG='{"agents":{"filer":{},"lead":{}}}'
+registry_read() { printf '%s' "$REG"; }
+CUR="$FIVE_VERSION"; NEXT=$(awk -F. '{printf "%d.%d.0", $1, $2 + 1}' <<<"$CUR"); OLD=$(awk -F. '{printf "%d.%d.0", $1, ($2 > 0 ? $2 - 1 : 0)}' <<<"$CUR")
+: > "$SENDS"; SEND_OK=1; T=$((NOW + 10*86400))
+printf '50\t%s\t%s\tagent-filer\timport swapped my hooks\n' "$TOKC" "$T" > "$L2"
+printf '{"notices":[{"kind":"update","text":"We found it.","at":"x","owner_told":true}]}' > "$TMP/replies/50"
+_bug_replies_sweep "$T" 2>/dev/null
+chk "10b an owner_told update goes to the filing seat, not the lead" "filer|--from=5dive-support|5dive is working on a bug. This is 5dive's answer to bug report 50 (\"import swapped my hooks\"), which you reported." "$(cat "$SENDS")"
+M=$(cat "$TMP/lastmsg")
+[[ "$M" == *"Keep any workaround for now"* && "$M" == *"do not message them"* && "$M" != *"Tell your owner"* ]] && ok_t "10b ...keep the workaround, never tell the owner again" || fail_t "10b msg: $M"
+chk "10b an update keeps the entry" 1 "$(grep -c . "$L2")"
+
+: > "$SENDS"
+printf '{"notices":[{"kind":"fixed","text":"Pack import now merges hooks.","at":"x","owner_told":true,"version":"'"$NEXT"'"}]}' > "$TMP/replies/50"
+_bug_replies_sweep "$((T + 86400))" 2>/dev/null
+chk "10c the fixed notice goes to the filing seat" "filer" "$(cut -d'|' -f1 "$SENDS")"
+M=$(cat "$TMP/lastmsg")
+[[ "$M" == *"Pack import now merges hooks."* && "$M" == *"The fix is in 5dive ${NEXT}; this box still runs ${CUR}"* && "$M" == *"Do not retest now: retest after this box is on ${NEXT}"* && "$M" == *"remove any workaround"* ]] \
+  && ok_t "10c a box older than the fix: what was fixed, which version, retest AFTER the update" || fail_t "10c msg: $M"
+[[ "$M" == *"do not message them"* && "$M" != *"Tell your owner"* ]] && ok_t "10c ...and never tells the owner a second time" || fail_t "10c owner: $M"
+chk "10c the entry is dropped after fixed" 0 "$(grep -c . "$L2")"
+
+# 10d. the box already runs the fix: retest now.
+M=$(_bug_replies_seat_message 51 fixed "Fixed." 0.150.0 "x" 0.150.0 "")
+[[ "$M" == *"Retest it now, and remove any workaround"* && "$M" != *"Do not retest now"* ]] && ok_t "10d on the fixed version: retest now" || fail_t "10d msg: $M"
+M=$(_bug_replies_seat_message 51 fixed "Fixed." 0.150.0 "x" 0.151.2 "")
+[[ "$M" == *"Retest it now"* ]] && ok_t "10d newer than the fix: retest now" || fail_t "10d newer: $M"
+M=$(_bug_replies_seat_message 51 fixed "Fixed." "" "x" 0.149.0 "")
+[[ "$M" == *"after this box's next 5dive update"* ]] && ok_t "10d no version named: retest after the next update" || fail_t "10d nover: $M"
+
+# 10e. the filing seat was removed: the lead gets it, once.
+: > "$SENDS"; REG='{"agents":{"lead":{}}}'
+printf '52\t%s\t%s\tagent-gone\tsomething broke\n' "$TOKC" "$T" > "$L2"
+printf '{"notices":[{"kind":"fixed","text":"Fixed.","at":"x","owner_told":true,"version":"'"$OLD"'"}]}' > "$TMP/replies/52"
+_bug_replies_sweep "$((T + 2*86400))" 2>/dev/null
+_bug_replies_sweep "$((T + 3*86400))" 2>/dev/null
+chk "10e a removed seat: the lead gets it, once" "lead" "$(cut -d'|' -f1 "$SENDS")"
+M=$(cat "$TMP/lastmsg")
+[[ "$M" == *"'gone', is no longer on this box"* && "$M" == *"Retest it now"* && "$M" == *"do not message them"* ]] && ok_t "10e ...saying whose it was, still no owner message" || fail_t "10e msg: $M"
+
+# 10f. an entry from before the filer column: its ledger's owner is the filer.
+: > "$SENDS"; ME=$(_bug_replies_seat_of "$(id -un)"); REG="{\"agents\":{\"lead\":{}${ME:+,\"$ME\":{\}}}}"
+printf '53\t%s\t%s\n' "$TOKC" "$T" > "$L2"
+printf '{"notices":[{"kind":"fixed","text":"Fixed.","at":"x","owner_told":true}]}' > "$TMP/replies/53"
+_bug_replies_sweep "$((T + 4*86400))" 2>/dev/null
+chk "10f an old-format entry goes to the ledger owner's seat" "${ME:-lead}" "$(cut -d'|' -f1 "$SENDS")"
+
+# 10g. a seat send that fails is kept AS a seat notice and retried to the seat.
+: > "$SENDS"; REG='{"agents":{"filer":{},"lead":{}}}'
+printf '54\t%s\t%s\tagent-filer\tw\n' "$TOKC" "$T" > "$L2"
+printf '{"notices":[{"kind":"fixed","text":"Fixed.","at":"x","owner_told":true,"version":"'"$NEXT"'"}]}' > "$TMP/replies/54"
+SEND_OK=0; _bug_replies_sweep "$((T + 5*86400))" 2>/dev/null
+chk "10g the failed seat send is kept" 1 "$(grep -c . "$TMP/sd/bug-replies-pending.jsonl")"
+SEND_OK=1; _bug_replies_sweep "$((T + 5*86400 + 300))" 2>/dev/null
+chk "10g the retry reaches the seat, not the lead" "filer" "$(cut -d'|' -f1 "$SENDS")"
+[[ "$(cat "$TMP/lastmsg")" == *"Do not retest now"* ]] && ok_t "10g ...with the same version wording" || fail_t "10g msg: $(cat "$TMP/lastmsg")"
+unset FIVE_BUG_REPLIES_HOMES
+
+# 10h. a removed seat's quarantined home is still read.
+mkdir -p "$TMP/reaped/gone-1"
+chk "10h the reaped dir's homes are in the sweep" 1 \
+  "$(REAPED_DIR="$TMP/reaped" _bug_replies_ledgers | grep -c "^$TMP/reaped/gone-1/.local/state/5dive/bug-replies.tsv$")"
 
 # ── 8. negative control: no GitHub route is left ──────────────────────────────
 chk "no 'gh issue create' left in cmd_bug.sh" 0 "$(grep -c 'gh issue create' src/cmd_bug.sh)"
