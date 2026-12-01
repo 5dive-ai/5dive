@@ -93,7 +93,27 @@ _route_key() {
     { line = $0; sub(/^[ \t]+/, "", line) }
     line ~ "^# 5dive-route:begin " && $3 == n { inb = 1; next }
     inb && line == "# 5dive-route:end " n { exit }
-    inb && line ~ /^@5dive_open_[a-z0-9-]+ query 5dive_key=[0-9a-f]+$/ { sub(/.*5dive_key=/, "", line); print line; exit }' "$cf"
+    inb && line ~ /^@5dive_open_[a-z0-9-]+ query (5dive_key|app_key)=[0-9a-f]+$/ { sub(/.*_key=/, "", line); print line; exit }' "$cf"
+}
+
+# DIVE-9714: the query parameter a private route's open link carries. A
+# partner's box (the one kind with the sysadmin seat) hands its client a link
+# with no brand in it: app_key. 5dive's own boxes keep 5dive_key, so every link
+# already handed out keeps working. A route keeps the parameter it was written
+# with until it is written again (route set).
+_route_partner_box() { [[ -r "${REGISTRY:-}" ]] && jq -e '.agents.sysadmin != null' "$REGISTRY" >/dev/null 2>&1; }
+_route_new_key_param() { if _route_partner_box; then printf 'app_key'; else printf '5dive_key'; fi; }
+
+# _route_key_param <name> [caddyfile] — the parameter a private route's block
+# checks (5dive_key when the block names none it knows).
+_route_key_param() {
+  local name="$1" cf="${2:-$ROUTE_CADDYFILE}" p=""
+  [[ -r "$cf" ]] && p=$(awk -v n="$name" '
+    { line = $0; sub(/^[ \t]+/, "", line) }
+    line ~ "^# 5dive-route:begin " && $3 == n { inb = 1; next }
+    inb && line == "# 5dive-route:end " n { exit }
+    inb && line ~ /^@5dive_open_[a-z0-9-]+ query app_key=[0-9a-f]+$/ { print "app_key"; exit }' "$cf")
+  printf '%s' "${p:-5dive_key}"
 }
 
 # DIVE-9579: a route's display title or icon path ("" when it has none), from
@@ -118,6 +138,8 @@ _route_new_key() { od -An -tx1 -N16 /dev/urandom | tr -d ' \n'; }
 
 # What a stranger sees at a private app's address.
 ROUTE_PRIVATE_PAGE='<!DOCTYPE html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Private app</title></head><body style=\"font-family:system-ui;max-width:28rem;margin:4rem auto;padding:0 1rem\"><h1>This app is private</h1><p>Its owner opens it from My apps in the 5dive app.</p><p><a href=\"https://my.5dive.ai\">Open 5dive</a></p></body></html>'
+# DIVE-9714: on a partner's box the page names no one (its client never meets 5dive).
+ROUTE_PRIVATE_PAGE_NEUTRAL='<!DOCTYPE html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Private app</title></head><body style=\"font-family:system-ui;max-width:28rem;margin:4rem auto;padding:0 1rem\"><h1>This app is private</h1><p>Only its owner can open it, from their list of apps.</p></body></html>'
 
 # _route_private_body <indent> <name> <port> <key> <home> <icon> — the handlers
 # of a private route: the open link sets the cookie and moves to <home> (the key
@@ -132,7 +154,7 @@ _route_private_body() {
   printf '%shandle @5dive_icon_%s {\n' "$i" "$id"
   printf '%s    reverse_proxy 127.0.0.1:%s\n' "$i" "$p"
   printf '%s}\n' "$i"
-  printf '%s@5dive_open_%s query 5dive_key=%s\n' "$i" "$id" "$k"
+  printf '%s@5dive_open_%s query %s=%s\n' "$i" "$id" "$(_route_new_key_param)" "$k"
   printf '%shandle @5dive_open_%s {\n' "$i" "$id"
   printf '%s    header Set-Cookie "5dive_app_%s=%s; Path=%s; Max-Age=31536000; HttpOnly; Secure; SameSite=Lax"\n' "$i" "$id" "$k" "$cpath"
   printf '%s    redir * %s 303\n' "$i" "$home"
@@ -143,7 +165,9 @@ _route_private_body() {
   printf '%s}\n' "$i"
   printf '%shandle {\n' "$i"
   printf '%s    header Content-Type "text/html; charset=utf-8"\n' "$i"
-  printf '%s    respond "%s" 403\n' "$i" "$ROUTE_PRIVATE_PAGE"
+  local page="$ROUTE_PRIVATE_PAGE"
+  _route_partner_box && page="$ROUTE_PRIVATE_PAGE_NEUTRAL"
+  printf '%s    respond "%s" 403\n' "$i" "$page"
   printf '%s}\n' "$i"
 }
 
@@ -312,17 +336,18 @@ cmd_route() {
   if [[ "$sub" == ls || "$sub" == list ]]; then
     local rows; rows=$(_route_list_lines)
     if (( ${JSON_MODE:-0} )); then
-      local out="[]" n p by u k ti ic
+      local out="[]" n p by u k kp ti ic
       while read -r n p by; do
         [[ -n "$n" ]] || continue
         u=$(_route_url "$n"); k=$(_route_key "$n"); ti=$(_route_meta "$n" title); ic=$(_route_meta "$n" icon)
+        kp=$(_route_key_param "$n")
         _route_icon_ok "$ic" || ic=/favicon.ico
         # DIVE-9579: open_url is the one-tap link the owner's app opens; for a
         # private route it carries the key (the Caddyfile beside it already does).
         # icon_url answers without the key (the block lets that one path through).
-        out=$(jq -c --arg n "$n" --argjson p "$p" --arg b "$by" --arg u "$u" --arg k "$k" --arg t "$ti" --arg i "${ic#/}" \
+        out=$(jq -c --arg n "$n" --argjson p "$p" --arg b "$by" --arg u "$u" --arg k "$k" --arg kp "$kp" --arg t "$ti" --arg i "${ic#/}" \
           '. + [{name:$n, port:$p, by:$b, url:$u, private:($k != ""),
-                 open_url:(if $k != "" then $u + "?5dive_key=" + $k else $u end),
+                 open_url:(if $k != "" then $u + "?" + $kp + "=" + $k else $u end),
                  title:(if $t != "" then $t else null end), icon_url:($u + $i)}]' <<<"$out")
       done <<<"$rows"
       ok "routes" '{routes:$r}' --argjson r "$out"

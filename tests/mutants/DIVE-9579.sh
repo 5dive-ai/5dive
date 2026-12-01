@@ -10,7 +10,7 @@ m1() { sed -i 's/^  (( public )) || key=\$(_route_new_key)$/  key=""/' src/cmd_r
 # matcher and redirects to "303" (measured on caddy 2.8.4).
 m2() { sed -i "s/redir \* %s 303/redir %s 303/" src/cmd_route.sh; }
 # m3: ls hands the plain address for a private route -> the owner's tap hits the 403 page.
-m3() { sed -i 's/open_url:(if \$k != "" then \$u + "?5dive_key=" + \$k else \$u end)/open_url:$u/' src/cmd_route.sh; }
+m3() { sed -i 's/open_url:(if \$k != "" then \$u + "?" + \$kp + "=" + \$k else \$u end)/open_url:$u/' src/cmd_route.sh; }
 # m4: the key cookie is scoped to the whole host on a path route.
 m4() { sed -i 's/^  \[\[ "\$n" == \/\* \]\] && cpath="\$n\/"$/  :/' src/cmd_route.sh; }
 # m5: a rename (route set --title) re-keys a private route -> the owner's cookie stops opening it.
