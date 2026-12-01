@@ -4684,10 +4684,14 @@ _pack_url_slug() {
 #   - notify-user on a seat whose telegram plugin carries it: the nightly RETIRES
 #     core's copy there (DIVE-4919), and re-adding it would be the same loop.
 _pack_sync_managed_elsewhere() {  # <agent-home> <id>
-  local home="$1" id="$2" spec
-  for spec in "${DEFAULT_AGENT_SKILLS[@]+"${DEFAULT_AGENT_SKILLS[@]}"}"; do
-    [[ "${spec#*:}" == "$id" ]] && return 0
-  done
+  local home="$1" id="$2" spec specs
+  # default_agent_skill_specs, not the bare array: a tool-driven default
+  # (TOOL_AGENT_SKILLS, DIVE-9740) is re-pulled by the same nightly.
+  # Captured first, not read through a process substitution (procsub census).
+  specs=$(default_agent_skill_specs)
+  while IFS= read -r spec; do
+    [[ -n "$spec" && "${spec#*:}" == "$id" ]] && return 0
+  done <<<"$specs"
   if [[ "$id" == notify-user ]] \
     && jq -e '.enabledPlugins["telegram@5dive-plugins"] == true' "$home/.claude/settings.json" >/dev/null 2>&1; then
     return 0

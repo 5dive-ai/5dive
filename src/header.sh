@@ -785,7 +785,7 @@ declare -A SKILLS_INSTALL_DIR=(
 skill_default_source() {
   case "$1" in
     find-skills) echo "vercel-labs/skills" ;;
-    5dive-cli|compile-knowledge|openagent) echo "$(gh_org)/skills" ;;
+    5dive-cli|compile-knowledge|openagent|phone-assistant) echo "$(gh_org)/skills" ;;
     *) return 1 ;;
   esac
 }

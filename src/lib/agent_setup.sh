@@ -206,13 +206,50 @@ DEFAULT_AGENT_SKILLS=(
   "@org/skills:compile-knowledge"  # karpathy-method compile into the shared wiki
 )
 
+# DIVE-9740: skills that are defaults only on a box where the owner connected
+# the tool they drive. `<VAR> [<VAR>...]|<spec>`: when any VAR has a value in the
+# box's tool-key file (`5dive tool set`, cmd_tool.sh), the spec joins the default
+# list above, so the SAME two consumers seed it: the provisioner (an employee
+# hired after the key was saved) and the nightly refresh (every existing seat,
+# backfill included). `tool set` also installs it at once (_tool_skills_detach),
+# so the owner who just connected the tool does not wait for the night.
+# Removing the key leaves the skill: it starts by checking `5dive tool ls`.
+TOOL_AGENT_SKILLS=(
+  "VAPI_API_KEY RETELL_API_KEY|@org/skills:phone-assistant"  # place and answer phone calls
+)
+
+# tool_agent_skill_specs [<VAR>...] -> the TOOL_AGENT_SKILLS specs whose tool is
+# connected, @org resolved. With VAR args, only the specs those VARs drive,
+# whether or not the file has them yet (the `tool set` path names what it saved).
+# Reads names only, never a value; an unreadable file means no tool connected.
+tool_agent_skill_specs() {
+  local entry vars spec v file="${CONNECTORS_DIR:-/etc/5dive/connectors}/tools.sh" have=" "
+  if (( $# )); then
+    have=" $* "
+  elif [[ -r "$file" ]]; then
+    have=" $({ grep -oE "^export [A-Z_][A-Z0-9_]*='[^']" "$file" 2>/dev/null || true; } \
+      | sed -E 's/^export ([A-Z0-9_]+)=.*/\1/' | tr '\n' ' ') "
+  fi
+  for entry in "${TOOL_AGENT_SKILLS[@]}"; do
+    vars="${entry%%|*}" spec="${entry#*|}"
+    for v in $vars; do
+      if [[ "$have" == *" $v "* ]]; then
+        printf '%s\n' "${spec/@org/$(gh_org)}"
+        break
+      fi
+    done
+  done
+}
+
 # Print the default skill specs with @org resolved, one `<owner>/<repo>:<skill>`
-# per line. The single reader-facing projection of DEFAULT_AGENT_SKILLS.
+# per line. The single reader-facing projection of DEFAULT_AGENT_SKILLS, plus
+# the TOOL_AGENT_SKILLS whose tool this box has connected (DIVE-9740).
 default_agent_skill_specs() {
   local spec
   for spec in "${DEFAULT_AGENT_SKILLS[@]}"; do
     printf '%s\n' "${spec/@org/$(gh_org)}"
   done
+  tool_agent_skill_specs
 }
 
 # DIVE-4919: the notify-user skill comes from the PLUGINS repo, never from core.

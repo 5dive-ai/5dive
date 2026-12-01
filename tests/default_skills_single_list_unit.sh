@@ -9,12 +9,15 @@
 # the next `5dive agent create` re-seeded it. Fixing the reconciler does not fix
 # the provisioner.
 #
-# Grades four things:
+# Grades five things:
 #   1. the list itself is DIVE-4130's keep-set, and openagent/find-skills are absent
 #   2. the PROVISIONER's seed plan == the list, on every harness type
 #   3. the REFRESH script's plan == the list (read via its PRINT_PLAN seam)
 #   4. the NEGATIVE arm — a skill added to the list appears in BOTH plans with
 #      no second edit, which is the property that makes 2 and 3 non-vacuous
+#   6. DIVE-9740: a tool-driven skill (TOOL_AGENT_SKILLS) joins the list only on
+#      a box whose tool key is saved, reaches both consumers, and `tool set`
+#      installs it on every existing employee except a --no-skills one
 #
 # No root, no adduser, no network, no npx: install_default_skill_for_agent is
 # stubbed to record its arguments, and gh_org() is pinned via GH_ORG.
@@ -33,6 +36,10 @@ TMP="$(mktemp -d /tmp/default-skills-single-list.XXXXXX)"
 # gh_org() otherwise probes the network to pick the mirror. Pin it so the whole
 # harness is hermetic and the specs are byte-comparable.
 export GH_ORG=5dive-ai
+# DIVE-9740: the list also reads the box's tool keys. Point it at an empty
+# connectors dir so a box with a phone key cannot change arms 1-5.
+mkdir -p "$TMP/connectors"
+export FIVEDIVE_CONNECTOR_DIR="$TMP/connectors"
 
 # shellcheck disable=SC1090
 for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh; do
@@ -155,6 +162,66 @@ else
   t_ok "every preseed branch routes through the one helper"
 fi
 
+echo "== 6. a connected phone tool adds phone-assistant (DIVE-9740) =="
+unset 'DEFAULT_AGENT_SKILLS[-1]'   # drop arm 4's fixture skill
+KEYS="$FIVEDIVE_CONNECTOR_DIR/tools.sh"
+phone="5dive-ai/skills:phone-assistant"
+printf "export GH_TOKEN='ghp_FAKE'\nexport RETELL_API_KEY=''\n" >"$KEYS"
+t_eq "an empty retell value is not connected" "$(default_agent_skill_specs)" "$list_now"
+for var in RETELL_API_KEY VAPI_API_KEY; do
+  printf "export GH_TOKEN='ghp_FAKE'\nexport %s='key_FAKE_1'\n" "$var" >"$KEYS"
+  t_eq "$var saved: the list gains phone-assistant" "$(default_agent_skill_specs)" \
+    "$(printf '%s\n%s' "$list_now" "$phone")"
+done
+: >"$TMP/seeded"
+preseed_default_skills_for_type unit-fixture claude
+t_eq "a hire after the key is saved is seeded phone-assistant" "$(cat "$TMP/seeded")" \
+  "$(printf '%s\n%s' "$list_now" "$phone")"
+refresh_phone=$(FIVE_BIN="$TMP/fake-5dive" REFRESH_SKILLS_PRINT_PLAN=1 bash ./bin/5dive-refresh-skills.sh 2>/dev/null)
+t_eq "the nightly refresh backfills it on existing seats" "$refresh_phone" \
+  "$(printf '%s\n%s' "$list_now" "$phone")"
+t_eq "a key the skill does not drive adds nothing" "$(tool_agent_skill_specs GH_TOKEN)" ""
+rm -f "$KEYS"
+
+# `tool set` -> every existing employee now. The CLI is a stub that records
+# argv, so the arm proves which seats and which skill, with no npx and no root.
+cat >"$TMP/self" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$TMP/self.calls"
+SH
+chmod +x "$TMP/self"
+mkdir -p "$TMP/state"
+printf '{"agents":{"ana":{"type":"claude"},"bo":{"type":"codex"},"cy":{"type":"claude","noSkills":true}}}' >"$TMP/state/agents.json"
+(
+  # shellcheck source=/dev/null
+  source src/cmd_tool.sh
+  require_root() { :; }
+  STATE_DIR="$TMP/state" REGISTRY="$TMP/state/agents.json"
+  export FIVE_TOOL_SKILLS_INLINE=1 FIVE_TOOL_SKILLS_SELF="$TMP/self"
+  : >"$TMP/self.calls"
+  TOOLS_WRITE_LOCK="$TMP/lock" JSON_MODE=1
+  printf 'ghp_FAKE_0123456789\n' | cmd_tool set github >/dev/null
+  [[ ! -s "$TMP/self.calls" ]] && echo "ok:a key no skill needs starts no install" \
+    || echo "bad:GH_TOKEN started an install: $(cat "$TMP/self.calls")"
+  printf 'key_retell_FAKE_42\n' | cmd_tool set retell >/dev/null
+  printf 'detach:%s\n' "$(tr '\n' '|' <"$TMP/self.calls")"
+  rm -f "$KEYS"; : >"$TMP/self.calls"
+  _tool_install_skills RETELL_API_KEY >"$TMP/install.out"
+  printf 'calls:%s\n' "$(tr '\n' '|' <"$TMP/self.calls")"
+) >"$TMP/arm6" 2>"$TMP/arm6.err"
+while IFS= read -r line; do
+  case "$line" in
+    ok:*) t_ok "${line#ok:}" ;;
+    bad:*) t_bad "${line#bad:}" ;;
+  esac
+done <"$TMP/arm6"
+t_eq "tool set retell starts the install" "$(sed -n 's/^detach://p' "$TMP/arm6")" \
+  "tool _install_skills RETELL_API_KEY|"
+t_eq "ana and bo get phone-assistant, the --no-skills seat does not" "$(sed -n 's/^calls://p' "$TMP/arm6")" \
+  "agent skill ana add --source=5dive-ai/skills --skill=phone-assistant --force|agent skill bo add --source=5dive-ai/skills --skill=phone-assistant --force|"
+grep -q 'tool skills: 2 installed, 0 left' "$TMP/install.out" 2>/dev/null \
+  && t_ok "the install reports its count" || t_bad "no count line: $(cat "$TMP/install.out" "$TMP/arm6.err")"
+
 echo
 echo "default_skills_single_list_unit: $t_pass passed, $t_fail failed"
-[[ $t_fail -eq 0 && $t_pass -ge 15 ]]   # count floor: a shadowed/skipped assertion must not read as green
+[[ $t_fail -eq 0 && $t_pass -ge 23 ]]   # count floor: a shadowed/skipped assertion must not read as green
