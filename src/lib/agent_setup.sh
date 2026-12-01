@@ -669,11 +669,32 @@ CODEX_BASELINE_MARKER="5dive:codex-operating-baseline"
 # every OTHER codex worker booted with no return channel. This makes it the
 # default. Idempotent + non-destructive: an existing AGENTS.md keeps all content
 # outside the managed markers, while an older managed block is upgraded in place.
+# DIVE-9623: the team rules a Claude seat gets (TEAM_CLAUDE_MD, DIVE-6635), read
+# from the same file so the two never drift: how to reach a teammate, that the
+# owner has no terminal, never to ask for a key in chat, a "can't" checked
+# twice. The three rules the baseline below already states in its own words
+# (5dive bug, --tell-me, the parked promise) are left out so none is said twice.
+# Prints nothing when the file is not installed; the baseline is complete
+# without it, and the upgrade sync adds it once the file lands.
+_codex_team_rules() {
+  [[ -r "${TEAM_CLAUDE_MD:-}" ]] || return 0
+  printf '\n## Your team on this box\n\n'
+  awk '
+    /^<!-- 5dive:team:/ || /^# / { next }
+    /^- \*\*/ { skip = (index($0, "- **Routed your owner") == 1 \
+                      || index($0, "- **Promised a later check") == 1 \
+                      || index($0, "- **When 5dive itself blocks") == 1) }
+    skip || /^[[:space:]]*$/ { next }
+    { print }' "$TEAM_CLAUDE_MD"
+}
+
 # Pure: emit the standing-instructions AGENTS.md body for a codex agent to stdout.
 # Kept separate from the filesystem/ownership plumbing so the content (and the
 # agent-name interpolation) is unit-testable without touching sudo or a real user.
 _codex_operating_baseline_doc() {
-  local name="$1"
+  local name="$1" team
+  team="$(_codex_team_rules)"
+  [[ -z "$team" ]] || team+=$'\n'
   cat <<AGENTS_MD
 <!-- ${CODEX_BASELINE_MARKER}:begin v1 -->
 # 5dive managed operating baseline
@@ -691,6 +712,16 @@ This block is maintained by 5dive. Put personal instructions outside its markers
 - Use the \`compile-knowledge\` skill when work produces a durable decision,
   cause, or gap analysis; routine task facts are consolidated automatically.
 
+## Memory
+
+Your long-term memory is the 5dive store, shared with how every other 5dive
+agent remembers. Before you conclude you do not know something about your
+owner, their business or past work, search it:
+\`5dive memory search --index "<topic>"\`, then
+\`5dive memory get <slug>\` for the bodies you need. Save a durable fact as
+\`echo "<fact>" | 5dive memory add --name=<slug> --type=user|feedback|project|reference --description="<one line>"\`.
+Your finished sessions are also distilled into it automatically.
+${team}
 ## When 5dive itself fails
 
 When 5dive itself blocks your work (a \`5dive\` command fails or does the
@@ -809,12 +840,15 @@ _codex_sync_operating_baseline_file() { # <file> <agent-name>
 # baseline (see write_runtime_model). agent-start writes it as the top-level
 # `model` only when config.toml names none, then deletes it. The filename is a
 # contract with 5dive-agent-start's apply_codex_model_seed.
+# DIVE-9623: an optional third argument, the reasoning effort (`agent create
+# --effort`), rides the same seed as its line 2; 5dive-agent-start writes it as
+# model_reasoning_effort on first start. A start that predates it reads line 1 only.
 seed_codex_model() {
-  local name="$1" model="$2"
+  local name="$1" model="$2" effort="${3:-}"
   local dir="${AGENT_HOME_ROOT:-/home}/agent-${name}/.codex"
   [[ -n "$model" ]] || return 1
   mkdir -p "$dir" || return 1
-  printf '%s\n' "$model" > "$dir/.5dive-model-seed" || return 1
+  printf '%s\n' "$model" ${effort:+"$effort"} > "$dir/.5dive-model-seed" || return 1
   chmod 600 "$dir/.5dive-model-seed"
   chown "agent-${name}:agent-${name}" "$dir" "$dir/.5dive-model-seed" 2>/dev/null || true
   chmod 700 "$dir"
@@ -1585,10 +1619,12 @@ CLAUDE_TELEGRAM_STATE
 # claude agent's ~/.claude/channels/telegram/.env, keeping every other line —
 # the token above uses the same strip-then-append, so neither write drops the
 # other. Runs as the agent user so the file keeps its owner and 0600.
+# DIVE-9659: the optional 4th argument is the agent type whose bridge reads the
+# .env (claude by default; codex has the lite profile too).
 set_claude_telegram_env_key() {
-  local name="$1" key="$2" val="$3"
+  local name="$1" key="$2" val="$3" type="${4:-claude}"
   local user="agent-${name}" state
-  state=$(_tg_access_state_dir "$user" claude) \
+  state=$(_tg_access_state_dir "$user" "$type") \
     || fail "$E_GENERIC" "no telegram state dir for agent '$name'"
   # DIVE-5805: the values ride STDIN ahead of the script, never argv —
   # sudo logs argv (COMMAND=) into the system journal.
@@ -1608,8 +1644,14 @@ CLAUDE_TELEGRAM_ENV_KEY
   fi
 }
 
+# DIVE-9659: the agent types whose Telegram bridge has the lite profile
+# (the partner-client bot): claude, and codex since telegram-codex 0.5.61.
+telegram_profile_type() {
+  [[ "$1" == "claude" || "$1" == "codex" ]]
+}
+
 # DIVE-5306: the Telegram bot profile a NEW seat starts with. Prints "lite" or
-# nothing. Only claude has a lite profile. An explicit --telegram-profile wins
+# nothing. Only claude and codex (DIVE-9659) have a lite profile. An explicit --telegram-profile wins
 # either way. Otherwise only a sandboxed seat gets lite. Standard (the default
 # tier for every seat after a box's first), admin, beyond-admin or any other
 # label gets nothing, so its .env is the same as before DIVE-5306: lodar asked
@@ -1618,7 +1660,7 @@ CLAUDE_TELEGRAM_ENV_KEY
 # overwritten by this default.
 create_telegram_profile_default() {
   local type="$1" isolation="$2" explicit="${3:-}"
-  [[ "$type" == "claude" ]] || return 0
+  telegram_profile_type "$type" || return 0
   if [[ -n "$explicit" ]]; then
     [[ "$explicit" == "lite" ]] && printf 'lite'
     return 0

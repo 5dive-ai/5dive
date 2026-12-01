@@ -865,7 +865,8 @@ _task_inbox_send() {
     # iteration 3): since the tap-primary re-scope the copy speaks about the
     # button and is withheld where there is none. Same reorder as the single-gate
     # site, and for the same reason — independent statements, one renderer.
-    if [[ "$TASK_CH_TYPE" == "claude" && -n "$_hs" ]]; then
+    # DIVE-9627: codex answers a typed reply too (telegram-codex 0.5.59+).
+    if [[ ( "$TASK_CH_TYPE" == "claude" || "$TASK_CH_TYPE" == "codex" ) && -n "$_hs" ]]; then
       local _batch_cta; _batch_cta=$(_task_gate_reply_cta "$ident" "$ntype" "$options" "$recommend" "$markup")
       [[ -n "$_batch_cta" ]] && { gate_text+=$'\n\n'"$_batch_cta"; gate_text_plain+=$'\n\n'"$_batch_cta"; }
     fi

@@ -90,10 +90,18 @@ _agent_home() {
 # be compared like any other. It means touching every boot path that writes those
 # files ad hoc — different change, different risk — so it is on DIVE-3172's body as
 # owed rather than bundled into a fix that is otherwise ready.
+#
+# DIVE-9623: `codex` is now, too. Its fingerprint (type passed as the third
+# argument) adds ~/.codex/config.toml AND everything else a codex seat holds
+# for its lifetime that an upgrade moves: the shared telegram-codex and
+# dashboard plugins install.sh re-stages under $LIB_DIR (sources, not
+# node_modules), and the plugin store's installed.json (a channel plugin's
+# adapter and guard). Hashing config.toml alone would have skipped the restart
+# that ships a telegram-codex update. Every codex seat restarted every night.
 _agent_config_hashable() {
   case "${1:-}" in
-    claude) return 0 ;;
-    *)      return 1 ;;
+    claude|codex) return 0 ;;
+    *)            return 1 ;;
   esac
 }
 
@@ -195,8 +203,8 @@ _agent_restart_needed() {
 # every night with "0 changed" skills and an unchanged build. The writers now keep
 # the stamp on an unchanged entry too; the exclusion is what makes the fingerprint
 # not depend on that.
-_agent_payload_fingerprint() {
-  local home="${1:-}" lib="${2:-${LIB_DIR:-/usr/local/lib/5dive}}"
+_agent_payload_fingerprint() {   # <home> [lib-dir] [type]
+  local home="${1:-}" lib="${2:-${LIB_DIR:-/usr/local/lib/5dive}}" type="${3:-}"
   [[ -n "$home" ]] || return 0
   command -v sha256sum >/dev/null 2>&1 || return 0
   local p out rel
@@ -219,11 +227,23 @@ _agent_payload_fingerprint() {
   done
   rels+=(".claude/skills" ".claude/CLAUDE.md" \
          ".claude/plugins/installed_plugins.json" ".claude/settings.json")
-  local -a paths=("$lib/skills")
+  # DIVE-9623: a codex seat's own config and the shared plugins it runs (see
+  # _agent_config_hashable).
+  [[ "$type" == codex ]] && rels+=(".codex/config.toml")
+  local -a paths=("$lib/skills") codex_dirs=()
   while IFS= read -r rel; do
     [[ -n "$rel" ]] && paths+=("$home/$rel")
   done < <(printf '%s\n' "${rels[@]}" | LC_ALL=C sort -u)
+  if [[ "$type" == codex ]]; then
+    codex_dirs=("$lib/telegram-codex" "$lib/dashboard")
+    paths+=("${FIVEDIVE_PLUGIN_STORE:-/var/lib/5dive/plugins}/installed.json")
+  fi
   out=$({
+    for p in "${codex_dirs[@]+"${codex_dirs[@]}"}"; do
+      [[ -d "$p" ]] || continue
+      find "$p" -name node_modules -prune -o -type f -print0 2>/dev/null | LC_ALL=C sort -z \
+        | xargs -0 -r sha256sum 2>/dev/null
+    done
     for p in "${paths[@]}"; do
       [[ -e "$p" ]] || continue
       if [[ -d "$p" ]]; then
@@ -1259,7 +1279,8 @@ cmd_self_update() {
       [[ -z "$unit" ]] && continue
       name="${unit#5dive-agent@}"; name="${name%.service}"
       units+=("$unit"); names+=("$name")
-      befores+=("$(_agent_payload_fingerprint "$(_agent_home "$name")")")
+      # DIVE-9623: the type picks the payload set (a codex seat's is wider).
+      befores+=("$(_agent_payload_fingerprint "$(_agent_home "$name")" "" "$(agent_type "$name" 2>/dev/null || true)")")
     done < <(systemctl list-units '5dive-agent@*' --state=running --no-legend --plain 2>/dev/null | awk '{print $1}')
   fi
 
@@ -1330,10 +1351,10 @@ cmd_self_update() {
     # contradiction rather than "skipped (payload unchanged)" — which happens to
     # be true on a CLI-only night and would not be on the next one, when the same
     # parked agent gets bounced back to life with no line saying why.
-    after="$(_agent_payload_fingerprint "$(_agent_home "$name")")"
     # An agent whose type we cannot read is unmeasurable, which restarts — same
     # branch as a type with non-derivable config, so a registry miss is safe.
     atype=$(agent_type "$name" 2>/dev/null) || atype=""
+    after="$(_agent_payload_fingerprint "$(_agent_home "$name")" "" "$atype")"
     if _agent_is_parked "$name"; then
       warn "$(_parked_override_note "$name")"
       parked+=("$name")

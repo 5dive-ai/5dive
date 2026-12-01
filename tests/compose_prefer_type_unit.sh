@@ -76,8 +76,8 @@ reset_accounts; account main claude; account chatgpt codex
 S1="$(_compose_apply_prefer_type "$BASE")"
 eq_t 'T1 pixel becomes codex on the account signed in to it' \
      'codex chatgpt true' "$(jq -r '.agents.pixel | "\(.type) \(.auth_profile) \(.prefer_applied)"' <<<"$S1")"
-eq_t 'T1b the Claude-only model and effort pins are dropped on codex' \
-     'null null' "$(jq -r '.agents.pixel | "\(.model) \(.effort)"' <<<"$S1")"
+eq_t 'T1b the Claude model pin is dropped on codex, the effort kept (DIVE-9623)' \
+     'null high' "$(jq -r '.agents.pixel | "\(.model) \(.effort)"' <<<"$S1")"
 eq_t 'T1c a seat with no prefer_type is untouched' \
      "$(jq -c '.agents.clip' <<<"$BASE")" "$(jq -c '.agents.clip' <<<"$S1")"
 eq_t 'T1d the pack import is told the harness and the account' \

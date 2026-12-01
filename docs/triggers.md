@@ -48,6 +48,28 @@ A webhook trigger made with `--event='*'` takes any event (GitHub triggers still
 
 Control characters other than newline and tab are removed and a very long text is cut short. Without `--task-title`, the task is titled `Webhook: <first line of the text>`, shortened if long. The signature is still checked on the exact bytes before anything is read.
 
+### A token instead of a signature (phone platforms)
+
+Some senders can add a header to their request but cannot sign its body: a phone assistant's tool on Vapi, ElevenLabs or Retell. Make the trigger with `--auth=bearer`, then set the header `Authorization: Bearer <secret>` in the platform's tool or server settings:
+
+```sh
+openssl rand -hex 32 | tee /dev/stderr | sudo 5dive trigger add webhook --name=phone-calls \
+  --event='*' --assignee=jane --auth=bearer --secret-from-stdin
+```
+
+- Only a trigger made with `--auth=bearer` takes a token. Any other trigger refuses one, even the right one.
+- The signed form (`X-5dive-Signature-256`) still works on a bearer trigger.
+- The mode is kept in a root-only file next to the secret. It is not in the task database, so editing that database cannot switch it on.
+- The token is never stored. A delivery keeps the HMAC of its bytes instead, so `trigger replay` checks it the signed way.
+- A wrong or missing token gets the same `404 not found` as an unknown name.
+- The secret is sent as a header, so it must be 16 to 256 printable characters with no spaces. `rotate` keeps the mode and applies the same rule.
+
+What a caller said is found inside each platform's wrapper, then filed under `Event text (untrusted):`. The caller's number, when the platform sends one, goes on a `Caller:` line:
+
+- Vapi: a tool call's arguments, or the end-of-call report's summary;
+- ElevenLabs: a server tool's parameters (the body itself), or the post-call summary;
+- Retell: a custom function's `args`, or the call summary.
+
 ## Serve behind HTTPS
 
 The built-in receiver is HTTP and defaults to loopback:
