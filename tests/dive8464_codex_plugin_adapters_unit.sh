@@ -6,7 +6,7 @@
 # plugin's manifest) and wires the plugin's own guard as a Codex PreToolUse hook.
 #
 #   P1-P3  the boot predicate (and its byte-identical delivery copy) selects the
-#          dispatcher for teams and a plugin channel; never for none/discord/buzz
+#          dispatcher for teams, a plugin channel and discord (DIVE-9658); never none/buzz
 #   D1-D2  plugin_store_dir_for finds an ENABLED plugin's dir, nothing else
 #   C1-C5  codex_adapter_add: the adapter path, the hook, a path that climbs out
 #          is refused, a missing adapter is refused, a missing GUARD drops the channel
@@ -33,10 +33,10 @@ fn_of() { sed -n "/^$1() {/,/^}/p" "$2"; }
 
 # --- P ------------------------------------------------------------------------
 eval "$(fn_of codex_dispatcher_enabled "$START")"
-for ch in teams email telegram dashboard telegram,teams dashboard,email; do
+for ch in teams email telegram dashboard telegram,teams dashboard,email discord discord,buzz; do
   codex_dispatcher_enabled "$ch" && ok_t "P1 channels='$ch' selects the dispatcher" || bad_t "P1 channels='$ch'"
 done
-for ch in "" none discord buzz discord,buzz; do
+for ch in "" none buzz; do
   codex_dispatcher_enabled "$ch" && bad_t "P2 channels='$ch' must stay on the pane" || ok_t "P2 channels='$ch' stays on the pane"
 done
 b1=$(fn_of codex_dispatcher_enabled "$START" | sed 1d); b2=$(fn_of _codex_dispatcher_enabled "$RT" | sed 1d)

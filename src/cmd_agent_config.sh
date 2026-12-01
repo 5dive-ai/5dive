@@ -1015,16 +1015,17 @@ cmd_types() {
     local bin="${TYPE_BIN[$type]}"
     local installed=false
     [[ -x "$bin" ]] && installed=true
-    local channels=false
+    local channels=false discord=false
     [[ "${TYPE_CHANNELS[$type]:-0}" == "1" ]] && channels=true
+    type_has_discord "$type" && discord=true
     arr=$(jq -c \
       --arg n "$type" --arg b "$bin" \
-      --argjson i "$installed" --argjson c "$channels" \
-      '. + [{name:$n, bin:$b, installed:$i, channels:$c}]' <<<"$arr")
+      --argjson i "$installed" --argjson c "$channels" --argjson d "$discord" \
+      '. + [{name:$n, bin:$b, installed:$i, channels:$c, discord:$d}]' <<<"$arr")
   done
   if (( JSON_MODE )); then
     jq -c '{ok:true, data: .}' <<<"$arr"
   else
-    jq -r '.[] | "\(.name) bin=\(.bin) installed=\(if .installed then "ok" else "missing" end) channels=\(if .channels then "yes" else "no" end)"' <<<"$arr" | sort
+    jq -r '.[] | "\(.name) bin=\(.bin) installed=\(if .installed then "ok" else "missing" end) channels=\(if .channels then "yes" else "no" end) discord=\(if .discord then "yes" else "no" end)"' <<<"$arr" | sort
   fi
 }

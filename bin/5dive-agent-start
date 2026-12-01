@@ -127,7 +127,7 @@ codex_dispatcher_enabled() {
   local c IFS=,
   for c in ${1:-}; do
     case "$c" in
-      none|discord|buzz|"") ;;
+      none|buzz|"") ;;
       *) return 0 ;;
     esac
   done
@@ -445,6 +445,9 @@ case "$CH" in
   discord)
     case "$TYPE" in
       claude) ARGS+=(--channels plugin:discord@claude-plugins-official) ;;
+      # DIVE-9658: the dispatcher runs telegram-codex's bundled discord adapter.
+      # It reads the token and access.json from ~/.codex/channels/discord.
+      codex) : ;;
     esac ;;
   # DIVE-841 dashboard chat — Claude uses the native-push channel plugin;
   # Codex uses the app-server dispatcher. Always our marketplace.
@@ -920,7 +923,7 @@ TOML
   done
   # DIVE-9623: close agent-browser's Chrome at turn end, as on a Claude seat.
   # Dispatcher seats only: there the dispatcher trusts exactly the hooks named
-  # in CODEX_DISPATCHER_TRUST_HOOKS (below). A pane seat (no channel, discord,
+  # in CODEX_DISPATCHER_TRUST_HOOKS (below). A pane seat (no channel, or
   # buzz) has no such path, and an untrusted hook makes the Codex TUI stop at
   # "Hooks need review" with nobody there to answer it.
   CODEX_TEARDOWN_CMD=""

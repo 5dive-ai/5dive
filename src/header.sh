@@ -213,7 +213,8 @@ declare -A TYPE_BIN=(
 #              ~/.codex/channels/telegram/; 5dive-agent-start wires the
 #              telegram-codex MCP server + lifecycle hooks into config.toml
 #              and launches codex with --dangerously-bypass-hook-trust.
-#              telegram only (no discord build for codex yet).
+#              Discord (DIVE-9658): token + access.json in ~/.codex/channels/
+#              discord/, served by telegram-codex's bundled discord adapter.
 #   grok     — same shape as codex: writes ~/.grok/channels/telegram/{.env,
 #              access.json}; 5dive-agent-start writes [mcp_servers.telegram]
 #              + [[hooks.*]] into ~/.grok/config.toml. grok runs with
