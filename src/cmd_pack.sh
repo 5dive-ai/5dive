@@ -1335,6 +1335,71 @@ _pack_targets_declared() {   # _pack_targets_declared <manifest.json>
   jq -e '((.config.targets // []) | length) > 0' "$1" >/dev/null 2>&1
 }
 
+# DIVE-9723 — A PACK'S HOOKS AND PLUGINS ARE ADDED TO THE SEAT'S, NEVER SWAPPED IN.
+#
+# By the time import layers a pack onto settings.json, cmd_create has already
+# written 5dive's own entries there: the SessionStart resume hook (DIVE-726), the
+# headless-question PreToolUse guard on a seat with no channel (DIVE-4293), and
+# the channel plugin in enabledPlugins. The import used to set the pack's hooks
+# and plugins as top-level keys, which REPLACES each whole object, so an
+# --allow-hooks import silently cost the agent its resume context and its guard
+# (bug 1798: a pack carrying a Stop hook).
+#
+# Hooks merge per event: each of the pack's matcher groups is appended to the
+# seat's array for that event, and a group already there (exact JSON match) is
+# skipped. The skip matters twice: a re-import does not double anything, and an
+# exported pack carries its source seat's 5dive hooks verbatim (export copies
+# .hooks whole), so a round trip would otherwise fire SessionStart twice. An
+# event whose value is not an array is not a valid hooks entry and is left out
+# rather than written into a file Claude Code validates at boot.
+#
+# Plugins: a manifest carries either an enabledPlugins object or a name array
+# (see the disclosure renderer); both become {"name": true}. The channel plugins
+# are the seat's — chosen at create from its channels — so the pack's opinion of
+# them is dropped and the seat's own entries win on any other overlap.
+#
+# This only MERGES. The deny-by-default strip (DIVE-995 / DIVE-1009) stays in
+# cmd_import and runs first: without --allow-hooks, $hooks arrives here as {}.
+_pack_settings_merge_jq() {
+  cat <<'JQ'
+def pack_merge_hooks($new):
+  if ($new | type) != "object" then . else
+  reduce ($new | to_entries[] | select(.value | type == "array")) as $e (.;
+    .hooks = ((if (.hooks | type) == "object" then .hooks else {} end)
+      | .[$e.key] = reduce $e.value[] as $g
+          ((if (.[$e.key] | type) == "array" then .[$e.key] else [] end);
+           if any(.[]; . == $g) then . else . + [$g] end)))
+  end;
+def pack_merge_plugins($new):
+  ( if   ($new | type) == "object" then $new
+    elif ($new | type) == "array"  then
+      [ $new[] | (if type == "object" then .name else . end)
+        | select(type == "string" and . != "") | {key: ., value: true} ] | from_entries
+    else {} end
+    | with_entries(select(.key as $k
+        | ["telegram@5dive-plugins", "discord@claude-plugins-official", "dashboard@5dive-plugins"]
+        | index([$k]) | not)) ) as $p
+  | if ($p | length) == 0 then .
+    else .enabledPlugins = ($p + (if (.enabledPlugins | type) == "object" then .enabledPlugins else {} end))
+    end;
+JQ
+}
+
+# The whole program cmd_import runs over a claude seat's settings.json, so a test
+# runs the same text the import does instead of a copy of it. Args it reads:
+# $cur $model $effort $effort_ids $hooks $plugins.
+_pack_claude_settings_jq() {
+  printf '%s\n' "$MODEL_EFFORT_JQ"
+  _pack_settings_merge_jq
+  cat <<'JQ'
+$cur
+       + (if $model  != "" then {model:$model}        else {} end)
+       | (if $effort != "" then apply_effort($effort; $effort_ids) else . end)
+       | pack_merge_hooks($hooks)
+       | pack_merge_plugins($plugins)
+JQ
+}
+
 # DIVE-2568 — WHAT A NON-CLAUDE SEAT CANNOT CARRY, named by value.
 #
 # settings.json is Claude Code's file and it is the ONLY sink 5dive has for a
@@ -4236,11 +4301,7 @@ cmd_import() {
     if jq -n --argjson cur "$cur" \
           --arg model "$model" --arg effort "$effort" --argjson effort_ids "$effort_ids" \
           --argjson hooks "$hooks" --argjson plugins "$plugins" \
-      "$MODEL_EFFORT_JQ"'$cur
-       + (if $model  != "" then {model:$model}        else {} end)
-       | (if $effort != "" then apply_effort($effort; $effort_ids) else . end)
-       | . + (if ($hooks   | length) > 0 then {hooks:$hooks}            else {} end)
-           + (if ($plugins | length) > 0 then {enabledPlugins:$plugins} else {} end)' \
+      "$(_pack_claude_settings_jq)" \
       > "$sfile.imp.$$" 2>/dev/null; then
       install -o "agent-${as}" -g "agent-${as}" -m 600 "$sfile.imp.$$" "$sfile" 2>/dev/null || true
     fi
