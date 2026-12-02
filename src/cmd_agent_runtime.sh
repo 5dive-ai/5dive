@@ -2190,7 +2190,7 @@ _agent_tui_composer_holds() { # <name> <payload>
 # read that no key preceded (quinn, DIVE-9767 it1: zero keys, cleared:true).
 _agent_tui_composer_clear() { # <name> <payload>
   local name="$1" payload="$2" i rc max lines
-  lines=$(grep -c '' <<<"$payload"); max=$(( lines + ${_AGENT_TUI_CLEAR_EXTRA:-4} ))
+  lines=$(grep -c '' <<<"$payload") || lines=0; max=$(( lines + ${_AGENT_TUI_CLEAR_EXTRA:-4} ))
   (( max > 200 )) && max=200
   sudo -u "agent-${name}" tmux send-keys -t "agent-${name}" C-u 2>/dev/null || true
   sleep "${_AGENT_TUI_CLEAR_SEC:-0.2}"
