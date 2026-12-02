@@ -264,6 +264,22 @@ rr 1042 json set fam 'title=Fam'; rc=$?
 FB=$(sed -n '/# 5dive-route:begin fam /,/# 5dive-route:end fam/p' "$CF")
 [[ $rc == 0 && "$(_route_guests fam | cut -d' ' -f1,2)" == "1 $GK" && "$FB" == *"@5dive_open_fam_1 query app_key=${GK}"* && "$(_route_key fam)" == "$FK" ]] \
   && ok "set on an unbranded box keeps the guest's link (its key and app_key matcher)" || bad "unbranded set drops guest ($FB)"
+# DIVE-9823: a block already written with app_key keeps it, and its plain page, on any rewrite while
+# the setting is unset or off, so the owner's and every guest's link already handed out keeps opening.
+rm -f "$BOX_CONFIG"
+rr 1042 json set fam 'title=Fam2'; rc=$?
+FB=$(sed -n '/# 5dive-route:begin fam /,/# 5dive-route:end fam/p' "$CF")
+[[ $rc == 0 && "$(_route_key fam)" == "$FK" && "$FB" == *"@5dive_open_fam query app_key=${FK}"* && "$FB" == *"@5dive_open_fam_1 query app_key=${GK}"* \
+   && "$FB" != *5dive_key* && "$FB" != *'my.5dive.ai'* ]] \
+  && ok 'unset: a rewrite keeps an app_key block (owner and guest links, same keys) and its plain page' || bad "sticky unbranded set ($FB)"
+printf '{"unbranded_links":"off"}\n' >"$BOX_CONFIG"
+rr 1042 json invite fam to=Dad; rc=$?
+GO2=$(grep -o '"open_url":"[^"]*"' "$TMP/out" | tail -1); GK2="${GO2##*=}"; GK2="${GK2%\"}"
+FB=$(sed -n '/# 5dive-route:begin fam /,/# 5dive-route:end fam/p' "$CF")
+[[ $rc == 0 && "$GO2" == "\"open_url\":\"https://fam.box.example.com/?app_key=$GK2\"" && "$FB" == *"@5dive_open_fam_2 query app_key=${GK2}"* \
+   && "$FB" == *"@5dive_open_fam_1 query app_key=${GK}"* && "$FB" != *5dive_key* ]] \
+  && ok 'off: an invite on an app_key block hands app_key and keeps the earlier guest' || bad "sticky unbranded invite (rc=$rc $FB)"
+printf '{"unbranded_links":"on"}\n' >"$BOX_CONFIG"
 rr 1042 json rm fam; rr 1042 json rm old
 # An app made before the setting, then the owner's private switch (route set
 # public, then private: the path the app's private toggle takes).

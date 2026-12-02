@@ -105,8 +105,11 @@ _route_key() {
 # to `config unbranded-links=on` (DIVE-9823) hands a link with no brand in it:
 # app_key, and a plain locked page. Every other box keeps 5dive_key, so every
 # link already handed out keeps working. A route keeps the parameter it was
-# written with until it is written again (route set).
-_route_unbranded() { box_unbranded_links; }
+# written with: a rewrite (route set, an invite) of a block that already checks
+# app_key keeps app_key and the plain page, whatever the setting says now, so
+# a link already handed out (the owner's or a guest's) never starts to hit the
+# locked page. _ROUTE_KEEP_UNBRANDED is set by the rewrite, from the old block.
+_route_unbranded() { [[ "${_ROUTE_KEEP_UNBRANDED:-}" == 1 ]] && return 0; box_unbranded_links; }
 _route_new_key_param() { if _route_unbranded; then printf 'app_key'; else printf '5dive_key'; fi; }
 
 # _route_key_param <name> [caddyfile] — the parameter a private route's block
@@ -637,6 +640,9 @@ _route_exec() {
     local key title icon base guests
     key=$(_route_key "$name" "$cf"); title=$(_route_meta "$name" title "$cf"); icon=$(_route_meta "$name" icon "$cf")
     guests=$(_route_guests "$name" "$cf")
+    # DIVE-9823: an unbranded block stays unbranded on a rewrite (see _route_unbranded).
+    local _ROUTE_KEEP_UNBRANDED=""
+    [[ -n "$key" && "$(_route_key_param "$name" "$cf")" == app_key ]] && _ROUTE_KEEP_UNBRANDED=1
     if [[ "$op" == invite ]]; then
       # DIVE-9679: a second key on the same gate, or one taken back. The owner's
       # key is never touched, so the owner's own link keeps working either way.
