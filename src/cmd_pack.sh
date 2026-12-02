@@ -1895,12 +1895,36 @@ _PACK_SECRET_ASSIGN_RULES=(
 # that decrypts the owner's saved logins off the box.
 _PACK_SECRET_FILE_RE='(^|/)(\.env(\.[A-Za-z0-9_-]+)?|credentials(\.(json|ya?ml))?|id_(rsa|ed25519|ecdsa)|.*\.(pem|p12|pfx|keystore)|vault\.key|saved\.(env|hosts|usage))$'
 
+# DIVE-9796: a `.pem` is a container, not a credential. A skill that pins a root
+# CA (scripts/ca/<root_ca>.pem) holds only CERTIFICATE blocks, which are public —
+# the content rule above says so. Refusing it by name drove a seat to hand-build
+# its pack with tar, which skips this whole tripwire. So a `.pem` NAME hit passes
+# only when EVERY armour label in it is CERTIFICATE and there is at least one.
+# Any other label (a key, an encrypted key, a CRL, anything unknown) or no PEM
+# block at all stays a credential-file. .p12/.pfx/.keystore stay name-refused:
+# they are binary and can hold keys. Reads the file, prints nothing.
+_pack_pem_is_cert_only() {
+  local f="$1" label n=0
+  [[ "$f" == *.pem ]] || return 1
+  while IFS= read -r label; do
+    [[ "$label" == '-----BEGIN CERTIFICATE-----' ]] || return 1
+    n=$((n+1))
+  # A bare '-----BEGIN' with no clean closing dashes comes out as itself and
+  # fails the equality, so a malformed or hyphenated label refuses too. The probe
+  # is case-insensitive and allows space after the dashes, so lowercase or spaced
+  # armour ('-----begin private key-----', '----- BEGIN ...') is seen and refuses.
+  done < <(grep -aoiE -e '-----[[:space:]]*BEGIN[^-]*-----' -e '-----[[:space:]]*BEGIN' "$f" 2>/dev/null)
+  [[ $n -gt 0 ]]
+}
+
 _pack_secret_tripwire() {
   local dir="$1" hit=0 rule class re f line rel
 
-  # 1. A staged file that IS a credential store, by name.
+  # 1. A staged file that IS a credential store, by name. A certificate-only
+  # .pem is not (DIVE-9796, _pack_pem_is_cert_only).
   while IFS= read -r f; do
     [[ -n "$f" ]] || continue
+    _pack_pem_is_cert_only "$f" && continue
     printf '%s: credential-file\n' "${f#"$dir"/}" >&2
     hit=1
   done < <(find "$dir" -type f 2>/dev/null | grep -E "$_PACK_SECRET_FILE_RE" || true)
