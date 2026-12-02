@@ -337,10 +337,14 @@ _pack_app_static_dir() {
 
 # _pack_app_stage_files <user> <src> <dst> — copy an app folder into the stage,
 # read as <user>. Prints "<files> <bytes>"; 1 when nothing could be read.
+# Any further arguments name top-level folders of <src> to leave out too
+# (DIVE-9814: a single-app export leaves the app's own data/ behind).
 _pack_app_stage_files() {
   local user="$1" src="$2" dst="$3" x big
+  shift 3
   local -a prune=()
   for x in "${PACK_APP_EXPORT_SKIP[@]}"; do prune+=(-o -name "$x"); done
+  for x in "$@"; do prune+=(-o -path "$src/$x"); done
   prune=(\( "${prune[@]:1}" \) -prune -o)
   mkdir -p "$dst" || return 1
   # Pick the files first, as the seat: only regular files (a pack never carries
@@ -369,11 +373,14 @@ _pack_app_human_size() {
   else printf '%d B' "$b"; fi
 }
 
-# _pack_export_apps <seat> <stage> — stage the seat's own apps under
-# <stage>/apps/<name>/ and print the manifest's apps[] (a JSON array). Every app
-# left out is named on stderr with why. Never fails the export by itself.
+# _pack_export_apps <seat> <stage> [<only> [<skip>...]] — stage the seat's own
+# apps under <stage>/apps/<name>/ and print the manifest's apps[] (a JSON array).
+# Every app left out is named on stderr with why. Never fails the export by
+# itself. DIVE-9814: <only> stages that one app alone; each <skip> is a
+# top-level folder of the app left out (route export: data).
 _pack_export_apps() {
-  local seat="$1" stage="$2" user="agent-$1" home uid
+  local seat="$1" stage="$2" only="${3:-}" user="agent-$1" home uid
+  local -a tskip=("${@:4}")
   home="$PACK_APP_HOME_ROOT/$user"
   local out='[]' n port by name dir start kind e why files bytes total=0 count=0
   uid=$(id -u "$user" 2>/dev/null) || { echo '[]'; return 0; }
@@ -381,6 +388,7 @@ _pack_export_apps() {
   while read -r n port by; do
     [[ -n "$n" && "$by" == "$seat" ]] || continue
     name="${n#/}"
+    [[ -z "$only" || "$n" == "$only" ]] || continue
     dir="" start="" kind=""
     local uline
     if uline=$(_pack_app_unit_read "$PACK_APP_UNIT_DIR/$(_pack_app_unit_name "$seat" "$name")"); then
@@ -404,7 +412,7 @@ _pack_export_apps() {
     if (( count >= PACK_APP_MAX )); then _pack_app_note "$name" "a pack carries at most $PACK_APP_MAX apps"; continue; fi
     rm -rf "${stage:?}/apps/$name"
     local fb
-    if ! fb=$(_pack_app_stage_files "$user" "$real" "$stage/apps/$name"); then
+    if ! fb=$(_pack_app_stage_files "$user" "$real" "$stage/apps/$name" "${tskip[@]+"${tskip[@]}"}"); then
       rm -rf "${stage:?}/apps/$name"; _pack_app_note "$name" "nothing readable in $real"; continue
     fi
     files="${fb% *}"; bytes="${fb#* }"

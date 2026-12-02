@@ -1675,7 +1675,8 @@ main() {
     route)
       # DIVE-5396: publish an agent's app on the box's domain (one managed
       # reverse-proxy block; a non-root seat crosses _route_do).
-      case "${1:-}" in add|rm|remove) AUDIT_CMD="route ${1}"; AUDIT_ARGS=("${@:2}") ;; esac
+      # DIVE-9814: an import's source can be a signed link, so its args are never audited.
+      case "${1:-}" in add|rm|remove|export) AUDIT_CMD="route ${1}"; AUDIT_ARGS=("${@:2}") ;; import) AUDIT_CMD="route import"; AUDIT_ARGS=() ;; esac
       cmd_route "$@" ;;
     pkg)
       # DIVE-5396: install a system package from the box's apt repositories
