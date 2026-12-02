@@ -1910,8 +1910,10 @@ _pack_pem_is_cert_only() {
     [[ "$label" == '-----BEGIN CERTIFICATE-----' ]] || return 1
     n=$((n+1))
   # A bare '-----BEGIN' with no clean closing dashes comes out as itself and
-  # fails the equality, so a malformed or hyphenated label refuses too.
-  done < <(grep -aoE -e '-----BEGIN[^-]*-----' -e '-----BEGIN' "$f" 2>/dev/null)
+  # fails the equality, so a malformed or hyphenated label refuses too. The probe
+  # is case-insensitive and allows space after the dashes, so lowercase or spaced
+  # armour ('-----begin private key-----', '----- BEGIN ...') is seen and refuses.
+  done < <(grep -aoiE -e '-----[[:space:]]*BEGIN[^-]*-----' -e '-----[[:space:]]*BEGIN' "$f" 2>/dev/null)
   [[ $n -gt 0 ]]
 }
 

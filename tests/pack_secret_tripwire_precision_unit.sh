@@ -133,6 +133,8 @@ pem "RSA PRIVATE KEY"             rsa.pem     $'-----BEGIN RSA PRIVATE KEY-----\
 pem "no PEM block at all"         empty.pem   "$KEYBODY"                                 refuse
 pem "cert + unknown label"        crl.pem     "$CERT"$'\n-----BEGIN X509 CRL-----\n'"$KEYBODY"$'\n-----END X509 CRL-----'  refuse
 pem "cert + hyphenated label"     hyph.pem    "$CERT"$'\n-----BEGIN EC-PRIVATE KEY-----'  refuse
+pem "cert + lowercase armour"     lower.pem   "$CERT"$'\n-----begin private key-----\n'"$KEYBODY"$'\n-----end private key-----'  refuse
+pem "cert + spaced armour"        spaced.pem  "$CERT"$'\n----- BEGIN PRIVATE KEY-----\n'"$KEYBODY"$'\n----- END PRIVATE KEY-----'  refuse
 # .p12 is binary and can hold keys: name-refused whatever it holds, even a cert.
 pem "x.p12 holding a cert"        x.p12       "$CERT"                                    refuse
 # Only the .pem NAME is relaxed: the same cert under a store's name still refuses.
