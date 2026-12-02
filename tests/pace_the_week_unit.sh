@@ -854,14 +854,14 @@ lcase(){ # <label> <want-rc> <7d> <7dr> <5h> <5hr>
   [[ "$got" == "$want" ]] && ok_ "$label" || bad_ "$label" "expected band ${want}, got ${got}"
 }
 
-# L1 — lodar's number. 85% of the session window holds a medium row and still
+# L1 — lodar's number (85, raised to 95 on 2026-12-02). 95% of the session window holds a medium row and still
 # admits an urgent one: `hard`, never `refuse`.
-lcase "L1: 5h=85% (the cutoff) with a healthy week -> hard" 3 20 "$FAR" 85 "$F5"
+lcase "L1: 5h=95% (the cutoff) with a healthy week -> hard" 3 20 "$FAR" 95 "$F5"
 [[ "$(adm 3 medium standard)" == "1" ]] && ok_ "L1: at the 5h cutoff a MEDIUM row is held" \
   || bad_ "L1: medium held" "expected a hold"
 [[ "$(adm 3 urgent standard)" == "0" ]] && ok_ "L1: at the 5h cutoff an URGENT row still dispatches (hard, never refuse)" \
   || bad_ "L1: urgent admitted" "expected a dispatch"
-lcase "L2: 5h=84% is under the cutoff -> no hold" 0 20 "$FAR" 84 "$F5"
+lcase "L2: 5h=94% is under the cutoff -> no hold" 0 20 "$FAR" 94 "$F5"
 lcase "L2: the filed case, 5h=101% / 7d=12% -> hard (this is the row)" 3 12 "$FAR" 101 "$F5"
 
 # L3 — THE DECISION THAT BREAKS THE BOX IF IT IS WRONG. A blind 5h reading
