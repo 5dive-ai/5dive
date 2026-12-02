@@ -95,7 +95,7 @@ cmd_box_config() {
         "             off            no weekly floor at all" \
         "             default        clear back to 95/95" \
         "  pace-5h    the same for the 5-hour session window: past <pct>% only urgent" \
-        "             rows run (default 85); off, or default." \
+        "             rows run (default 95); off, or default." \
         "           An explicit FIVE_PACE_7D_SOFT / FIVE_PACE_7D_HARD / FIVE_PACE_5H in the" \
         "           heartbeat's environment still wins over this setting. The source shown" \
         "           names the environment of THIS shell, not of the heartbeat's cron line." \

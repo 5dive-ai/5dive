@@ -204,8 +204,8 @@ arm_parity() {  # <cmd_digest file>
 r=$(arm_off) && ok_ "OFF: pace-week=off holds no row at any weekly reading (blind, unparseable, absent and refuse-policy included), every priority and kind admitted" \
   || bad_ "OFF" "$r"
 setcfg '{"pace_week":"off"}'
-[[ "$(band 20 90)" == 3 ]] && ok_ "OFF: pace-week=off leaves the 5h floor armed (5h=90% still urgent-only)" \
-  || bad_ "OFF: 5h independence" "5h=90% under pace-week=off -> $(band 20 90)"
+[[ "$(band 20 96)" == 3 ]] && ok_ "OFF: pace-week=off leaves the 5h floor armed (5h=96% still urgent-only)" \
+  || bad_ "OFF: 5h independence" "5h=96% under pace-week=off -> $(band 20 96)"
 setcfg '{"pace_5h":"off"}'
 [[ "$(band 20 101)" == 0 && "$(band 96 101)" == 3 ]] && ok_ "OFF: pace-5h=off drops the session floor (5h=101% no hold) and leaves the weekly one armed" \
   || bad_ "OFF: pace-5h=off" "20/101 -> $(band 20 101), 96/101 -> $(band 96 101)"
@@ -221,8 +221,8 @@ cmd_box_config pace-week=default pace-5h=default >/dev/null 2>&1
 [[ "$(jq -c '[has("pace_week"), has("pace_5h")]' "$BOX_CONFIG")" == "[false,false]" ]] \
   && ok_ "DEFAULT: pace-week=default / pace-5h=default CLEAR the keys rather than storing the word" \
   || bad_ "DEFAULT: cleared" "$(cat "$BOX_CONFIG")"
-[[ "$(band 60)" == 0 && "$(band 90)" == 0 && "$(band 94)" == 0 && "$(band 95)" == 3 && "$(band null)" == 0 && "$(_pace_week_effective)" == 95/95 && "$(_pace_5h_effective)" == 85 ]] \
-  && ok_ "DEFAULT: after default the floors are 95/95 and 85 again (60/90/94 open, 95 hard, blind open — DIVE-5364)" \
+[[ "$(band 60)" == 0 && "$(band 90)" == 0 && "$(band 94)" == 0 && "$(band 95)" == 3 && "$(band null)" == 0 && "$(_pace_week_effective)" == 95/95 && "$(_pace_5h_effective)" == 95 ]] \
+  && ok_ "DEFAULT: after default the floors are 95/95 and 95 again (60/90/94 open, 95 hard, blind open — DIVE-5364)" \
   || bad_ "DEFAULT: restored" "60=$(band 60) 90=$(band 90) 94=$(band 94) 95=$(band 95) null=$(band null) week=$(_pace_week_effective) 5h=$(_pace_5h_effective)"
 
 r=$(arm_env) && ok_ "ENV: FIVE_PACE_7D_SOFT / FIVE_PACE_7D_HARD / FIVE_PACE_5H each win over the box config (including over off)" \
@@ -237,7 +237,7 @@ s1=$(cmd_box_config 2>&1)
 s2=$(FIVE_PACE_7D_SOFT=70 cmd_box_config 2>&1)
 rm -f "$BOX_CONFIG"; s3=$(cmd_box_config 2>&1)
 setcfg '{"pace_week":"95/85","pace_5h":"off"}'; s4=$(cmd_box_config 2>&1)
-[[ "$s1" == *"pace-week = 85/95 (config)"* && "$s1" == *"pace-5h = 85 (default)"* \
+[[ "$s1" == *"pace-week = 85/95 (config)"* && "$s1" == *"pace-5h = 95 (default)"* \
    && "$s2" == *"pace-week = 70/95 (env FIVE_PACE_7D_SOFT/FIVE_PACE_7D_HARD)"* \
    && "$s3" == *"pace-week = 95/95 (default)"* \
    && "$s4" == *"pace-week = 95/95 (default — the stored pace_week '95/85' is not a valid value and is ignored)"* \
@@ -246,7 +246,7 @@ setcfg '{"pace_week":"95/85","pace_5h":"off"}'; s4=$(cmd_box_config 2>&1)
   || bad_ "SHOW" "s1=[$s1] s2=[$s2] s3=[$s3] s4=[$s4]"
 setcfg '{"pace_week":"off"}'
 sj=$(JSON_MODE=1 cmd_box_config 2>&1)
-[[ "$(jq -r '.data.pace_week + "|" + .data.pace_week_source + "|" + .data.pace_5h' <<<"$sj" 2>/dev/null)" == "off|config|85" ]] \
+[[ "$(jq -r '.data.pace_week + "|" + .data.pace_week_source + "|" + .data.pace_5h' <<<"$sj" 2>/dev/null)" == "off|config|95" ]] \
   && ok_ "SHOW: --json carries pace_week, pace_week_source and pace_5h" || bad_ "SHOW --json" "$sj"
 
 r=$(arm_parity src/cmd_digest.sh) && ok_ "PARITY: the digest's band equals the tick's at 17 readings under default, 85/95, off, 70/70, 0/100 and env-over-config — and the digest's bash hands its python the tick's resolved week" \
@@ -280,7 +280,7 @@ mut "M3: env loses to config for the week -> ENV reds" \
     's|^  if \[\[ -n "${FIVE_PACE_7D_SOFT:-}" \|\| -n "${FIVE_PACE_7D_HARD:-}" \]\]; then|  if false; then|' arm_env
 mut "M4: the validator stops checking soft <= hard -> BAD reds" \
     's|^  (( s <= h ))$|  true|' arm_bad
-mut "M7: the loader ignores a stored pace_5h number (falls back to 85) -> 5H-SET reds" \
+mut "M7: the loader ignores a stored pace_5h number (falls back to 95) -> 5H-SET reds" \
     's|^  elif \[\[ -n "$c5" \&\& "$c5" != default \]\] \&\& _pace_pct_valid "$c5"; then$|  elif false; then|' arm_5hset
 
 # M5 — THE ONE THE ROW NAMES: a digest that ignores the config. The python block

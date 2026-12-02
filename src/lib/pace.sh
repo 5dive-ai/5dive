@@ -440,7 +440,7 @@ _pace_blind_what() {
 # never `refuse`. Freezing is the failure mode this family keeps re-learning
 # (DIVE-4430, DIVE-4575, DIVE-4586): an incident is worth a turn that may be
 # truncated; a medium row is not.
-_PACE_DEFAULT_5H=85
+_PACE_DEFAULT_5H=95
 _PACE_FLOOR_5H="${FIVE_PACE_5H:-$_PACE_DEFAULT_5H}"
 
 # ── DIVE-4890: THE FLOORS ARE A BOX SETTING, NOT ONLY A CRON ENV VAR ─────────
