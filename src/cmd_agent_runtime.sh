@@ -2219,6 +2219,10 @@ _agent_send_next_step() { # <name>
   [[ -n "${_AGENT_SEND_TUI:-}" && -n "${_AGENT_SEND_CLEARED:-}" ]] || return 0
   if [[ "${_AGENT_SEND_LANDED_STATE:-}" == "false" && "$_AGENT_SEND_CLEARED" == "1" ]]; then
     printf '%s\n' "not delivered; the typed text was cleared; sending it again once is safe"
+  elif [[ -n "${_AGENT_SEND_SUBMIT:-}" ]]; then
+    # DIVE-9795: the seat accepted a submit after our keystrokes; the payload
+    # record had not reached its transcript yet. Re-sending runs the job twice.
+    printf '%s\n' "do not re-send; ${name} accepted a submit but its transcript had not shown this message yet, so it most likely arrived"
   else
     printf '%s\n' "do not re-send; the text may still be typed into ${name}'s screen; the owner can clear it by restarting ${name}"
   fi
@@ -2246,24 +2250,33 @@ _AGENT_SEND_LANDED_STATE=""
 _AGENT_SEND_CLEARED=""
 _AGENT_SEND_TUI=""
 _AGENT_SEND_ENTERS=0
+# DIVE-9795: the missed receipt arm (a slug for the audit row) and the submit
+# witness (non-empty = the seat accepted a submit, so a miss is "unknown").
+_AGENT_SEND_ARM=""
+_AGENT_SEND_SUBMIT=""
 _agent_send_landed() {
   local name="$1" text="$2" needle now_file mark_file first="" i tries="${_AGENT_SEND_LANDED_TRIES:-3}"
-  _AGENT_SEND_LANDED=""; _AGENT_SEND_MISS=""; _AGENT_SEND_LANDED_STATE="unknown"
-  declare -F _hb_landed_check >/dev/null 2>&1 || { _AGENT_SEND_MISS="the transcript receipt is not loaded"; return 1; }
+  _AGENT_SEND_LANDED=""; _AGENT_SEND_MISS=""; _AGENT_SEND_LANDED_STATE="unknown"; _AGENT_SEND_ARM=""; _AGENT_SEND_SUBMIT=""
+  declare -F _hb_landed_check >/dev/null 2>&1 || { _AGENT_SEND_MISS="the transcript receipt is not loaded"; _AGENT_SEND_ARM="not-loaded"; return 1; }
   # Read the mark through cmd_heartbeat's accessors, never its globals by name:
   # a cross-module variable read is a load-time dependency edge in the lazy
   # bundle, and this one pulled the heartbeat cluster into every verb (DIVE-9373).
   mark_file=$(_hb_landed_file)
-  [[ -n "$mark_file" ]] || { _AGENT_SEND_MISS="no readable transcript was marked before typing"; return 1; }
+  [[ -n "$mark_file" ]] || { _AGENT_SEND_MISS="no readable transcript was marked before typing"; _AGENT_SEND_ARM="no-mark"; return 1; }
   # _hb_landed_check logs in heartbeat words ("counting the wake…"); this verb
   # prints its own line, so its log is not part of this command's output.
   if _hb_landed_check "$name" "$text" 2>/dev/null; then
     _AGENT_SEND_LANDED=$(_hb_landed_evidence); _AGENT_SEND_LANDED_STATE="true"
     return 0
   fi
-  _AGENT_SEND_MISS=$(_hb_landed_miss)
+  _AGENT_SEND_MISS=$(_hb_landed_miss); _AGENT_SEND_ARM=$(_hb_landed_arm); _AGENT_SEND_SUBMIT=$(_hb_landed_submit)
   # A payload too short to key on (below the needle floor) was never looked for.
   needle=$(_hb_landed_needle "$text") || return 1
+  # DIVE-9795: a submit was seen after our keystrokes and only its record is
+  # missing — that is "cannot tell", never "did not land" (the box: the record
+  # reached disk ~2.8 s after the submit, after the exit). Stays unknown, so the
+  # receipt says do not re-send. The same file grew, so receipt 2 cannot apply.
+  [[ -n "$_AGENT_SEND_SUBMIT" ]] && return 1
   _AGENT_SEND_LANDED_STATE="false"
   # The new file's first record can trail its creation by a beat (as in
   # DIVE-8269's /clear receipt): retry while it is empty, never once it is not.
@@ -2286,12 +2299,21 @@ _agent_send_landed() {
     [[ -n "$first" ]] && break
   done
   if [[ -z "$first" || "$first" != *"$needle"* ]]; then
+    _AGENT_SEND_ARM="rotated-$([[ -n "$first" ]] && printf 'other' || printf 'empty')"
     _AGENT_SEND_MISS="the session rotated to $(basename "$now_file") and its first user record $([[ -n "$first" ]] && printf 'is not this payload' || printf 'had not been written after %d reads' "$tries")"
     return 1
   fi
   _AGENT_SEND_LANDED="the session rotated to $(basename "$now_file") (was $(basename "$mark_file")) and its first user record carries this payload ('${needle:0:40}')"
-  _AGENT_SEND_LANDED_STATE="true"
+  _AGENT_SEND_LANDED_STATE="true"; _AGENT_SEND_ARM=""
   return 0
+}
+
+# DIVE-9795 — the audit-row keys for an unconfirmed typed send: the verdict and
+# the receipt arm that missed, so the next report names it without a root read
+# of the recipient's transcript. Prints nothing when no typed verdict was reached.
+_agent_send_audit_keys() {
+  [[ -n "${_AGENT_SEND_TUI:-}" ]] || return 0
+  printf '%s\n' "landed=${_AGENT_SEND_LANDED_STATE:-unknown}" "miss=${_AGENT_SEND_ARM:-<none>}" "cleared=${_AGENT_SEND_CLEARED:-<none>}"
 }
 
 # rc=1 from inject_and_submit means the payload was typed, but the pane still
@@ -3328,6 +3350,7 @@ cmd_deliver() {
       # DIVE-9767: as in cmd_send — name whether one more send is safe.
       _next="$(_agent_send_next_step "$target")" || _next=""
       [[ -n "$_next" ]] && _summary="${_summary} Next step: ${_next}."
+      local _ak _aks; _aks=$(_agent_send_audit_keys); while IFS= read -r _ak; do [[ -n "$_ak" ]] && AUDIT_ARGS+=("$_ak"); done <<<"$_aks"
     fi
     ok "$_summary" \
        '({name:$n, delivered:false, from:$s}
@@ -4375,6 +4398,7 @@ cmd_send() {
       # DIVE-9767: say whether one more send is safe, in words and as keys.
       _next="$(_agent_send_next_step "$name")" || _next=""
       [[ -n "$_next" ]] && _summary="${_summary} Next step: ${_next}."
+      local _ak _aks; _aks=$(_agent_send_audit_keys); while IFS= read -r _ak; do [[ -n "$_ak" ]] && AUDIT_ARGS+=("$_ak"); done <<<"$_aks"
     fi
     ok "$_summary" \
        '({name:$n, sent:false, bytes:($p|length), woken:($w=="1")}

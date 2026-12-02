@@ -3500,14 +3500,16 @@ _hb_landed_needle() {
 # receipt for it and a match there could only be somebody else's record.
 _hb_landed_check() {
   local name="$1" text="$2" now_file now_size needle tail_rc i
-  local retries="${_HB_LANDED_RETRIES:-4}"
-  _HB_LANDED_EVIDENCE=""; _HB_LANDED_MISS=""
+  local retries="${_HB_LANDED_RETRIES:-4}" extended=0
+  _HB_LANDED_EVIDENCE=""; _HB_LANDED_MISS=""; _HB_LANDED_ARM=""; _HB_LANDED_SUBMIT=""
   if ! needle=$(_hb_landed_needle "$text"); then
+    _HB_LANDED_ARM="needle"
     _HB_LANDED_MISS="the payload has no ${_HB_LANDED_NEEDLE_MIN}-char run distinctive enough to match in the transcript"
     _hb_log "[$name] could not tell whether the line landed: ${_HB_LANDED_MISS}, so nothing is claimed either way (DIVE-4279/DIVE-2159)" 2>/dev/null || true
     return 1
   fi
   if [[ -z "$_HB_LANDED_FILE" || -z "$_HB_LANDED_SIZE" ]]; then
+    _HB_LANDED_ARM="no-mark"
     _HB_LANDED_MISS="no readable transcript to compare against"
     _hb_log "[$name] could not tell whether the line landed: ${_HB_LANDED_MISS} (DIVE-4279)" 2>/dev/null || true
     return 1
@@ -3521,16 +3523,28 @@ _hb_landed_check() {
   # (defaults: ~3 s in all). Only a miss pays it — this runs after the pane has
   # already failed to confirm, never on the healthy path. A NEW newest file ends
   # the wait at once: a rotation does not un-rotate, and it is not this receipt.
+  #
+  # DIVE-9795: that fixed deadline lost the same race again (box, 2026-12-01: the
+  # record reached disk ~2.8 s after the submit, after the exit). A longer timer
+  # only moves it, so the wait now extends on a POSITIVE witness instead: bytes
+  # past the mark that open a NEW prompt (`_hb_landed_submit_seen`) mean the seat
+  # accepted a submit and its payload record is on the way. Then, and only then,
+  # keep reading up to _HB_LANDED_SUBMIT_RETRIES more times (default 14, ~10 s in
+  # all). No growth, or only an assistant/tool record, keeps today's bound. A miss
+  # AFTER a witness leaves _HB_LANDED_SUBMIT set: the caller must read it as
+  # "cannot tell", never as "did not land".
   sleep "${_HB_LANDED_WAIT_SEC:-1}"
   for (( i = 0; ; i++ )); do
     (( i > 0 )) && sleep "${_HB_LANDED_POLL_SEC:-0.5}"
     now_file=$(_hb_transcript_newest "$name")
     if [[ "$now_file" != "$_HB_LANDED_FILE" ]]; then
+      _HB_LANDED_ARM="rotated"
       _HB_LANDED_MISS="the seat's newest transcript changed to '$(basename "${now_file:-<none>}")' (a new session), which is not evidence for this payload"
       break
     fi
     now_size=$(sudo -n -u "agent-${name}" stat -c %s "$_HB_LANDED_FILE" 2>/dev/null) || now_size=""
     if ! [[ "$now_size" =~ ^[0-9]+$ ]] || (( now_size <= _HB_LANDED_SIZE )); then
+      _HB_LANDED_ARM="no-bytes"
       _HB_LANDED_MISS="transcript $(basename "$_HB_LANDED_FILE") gained no bytes since byte ${_HB_LANDED_SIZE}"
     else
       # user record AND not tool_result-shaped AND carrying this payload's own
@@ -3543,23 +3557,68 @@ _hb_landed_check() {
         | grep -av -e '"type"[[:space:]]*:[[:space:]]*"tool_result"' -e '"tool_use_id"' \
         | grep -aqF -- "$needle" || tail_rc=1
       if (( tail_rc == 0 )); then
-        _HB_LANDED_MISS=""
+        _HB_LANDED_MISS=""; _HB_LANDED_ARM=""
         _HB_LANDED_EVIDENCE="$(basename "$_HB_LANDED_FILE") gained a user record carrying this payload ('${needle:0:40}') after byte ${_HB_LANDED_SIZE}$( (( i > 0 )) && printf ' (on re-read %d)' "$i")"
         _hb_log "[$name] the keystroke failed but the line DID land — ${_HB_LANDED_EVIDENCE}; counting the wake as delivered (DIVE-4279)" 2>/dev/null || true
         return 0
       fi
+      _HB_LANDED_ARM="no-match"
       _HB_LANDED_MISS="transcript $(basename "$_HB_LANDED_FILE") grew, but no non-tool_result user record since byte ${_HB_LANDED_SIZE} carries this payload ('${needle:0:40}')"
+      if [[ -z "$_HB_LANDED_SUBMIT" ]] && _HB_LANDED_SUBMIT=$(_hb_landed_submit_seen "$name"); then
+        if (( ! extended )); then
+          extended=1; retries=$(( retries + ${_HB_LANDED_SUBMIT_RETRIES:-14} ))
+        fi
+      fi
+      if [[ -n "$_HB_LANDED_SUBMIT" ]]; then
+        _HB_LANDED_ARM="submit-no-record"
+        _HB_LANDED_MISS="${_HB_LANDED_SUBMIT}, but no user record carrying this payload ('${needle:0:40}') followed it"
+      fi
     fi
     (( i >= retries )) && break
   done
   _HB_LANDED_MISS="${_HB_LANDED_MISS} ($(( i + 1 )) read(s))"
-  _hb_log "[$name] line did NOT land: ${_HB_LANDED_MISS} (DIVE-4279/DIVE-9484)" 2>/dev/null || true
+  if [[ -n "$_HB_LANDED_SUBMIT" ]]; then
+    _hb_log "[$name] could not confirm the line landed (a submit WAS seen, so it most likely did): ${_HB_LANDED_MISS} (DIVE-9795)" 2>/dev/null || true
+  else
+    _hb_log "[$name] line did NOT land: ${_HB_LANDED_MISS} (DIVE-4279/DIVE-9484)" 2>/dev/null || true
+  fi
   return 1
 }
 # DIVE-9484: which receipt arm missed, for callers in other modules (read through
 # a function for the same lazy-bundle reason as the two accessors above).
 _HB_LANDED_MISS=""
 _hb_landed_miss() { printf '%s' "$_HB_LANDED_MISS"; }
+# DIVE-9795: the missed arm as one short slug (needle | no-mark | rotated |
+# no-bytes | no-match | submit-no-record), for an audit row that must name it
+# without a transcript read; and the submit witness, empty when none was seen.
+_HB_LANDED_ARM=""
+_HB_LANDED_SUBMIT=""
+_hb_landed_arm() { printf '%s' "$_HB_LANDED_ARM"; }
+_hb_landed_submit() { printf '%s' "$_HB_LANDED_SUBMIT"; }
+
+# DIVE-9795 — did the seat ACCEPT A SUBMIT since the mark, whatever it carried?
+# The positive witness `_hb_landed_check` extends its wait on. Two shapes, both
+# read from the bytes appended since the mark only:
+#   1. a `file-history-snapshot` with "isSnapshotUpdate":false — Claude Code
+#      writes one per NEW prompt, BEFORE that prompt's user record (measured on
+#      the box: snapshot +1.9 s, payload record ~+2.8 s after the submit);
+#      an update to an earlier snapshot (isSnapshotUpdate:true) is not a prompt;
+#   2. a user-side record that is not a tool result and not meta (a Codex
+#      rollout has no snapshot; its user record IS the prompt).
+# An assistant or tool record alone is not a witness: a running turn writes
+# those with no submit at all. rc 0 prints what was seen; rc 1 = no witness.
+_hb_landed_submit_seen() { # <agent>
+  local name="$1" kind
+  [[ -n "$_HB_LANDED_FILE" && "$_HB_LANDED_SIZE" =~ ^[0-9]+$ ]] || return 1
+  kind=$(sudo -n -u "agent-${name}" tail -c "+$(( _HB_LANDED_SIZE + 1 ))" "$_HB_LANDED_FILE" 2>/dev/null     | awk '
+        /"type"[[:space:]]*:[[:space:]]*"file-history-snapshot"/ && /"isSnapshotUpdate"[[:space:]]*:[[:space:]]*false/ { print "a new-prompt file-history-snapshot"; exit }
+        /"type"[[:space:]]*:[[:space:]]*"user"|"role"[[:space:]]*:[[:space:]]*"user"/ {
+          if ($0 ~ /"type"[[:space:]]*:[[:space:]]*"tool_result"/ || $0 ~ /"tool_use_id"/ || $0 ~ /"isMeta"[[:space:]]*:[[:space:]]*true/) next
+          print "a new user record"; exit
+        }') || kind=""
+  [[ -n "$kind" ]] || return 1
+  printf '%s' "the seat accepted a submit: $(basename "$_HB_LANDED_FILE") gained ${kind} after byte ${_HB_LANDED_SIZE}"
+}
 
 # DIVE-9651 — the Codex reading of "submitted, model refused". A Codex seat's
 # pane does not carry Claude's "API Error" line; its rollout does: the turn the
