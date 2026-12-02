@@ -29,7 +29,7 @@ cat >"$CF" <<'EOF'
     admin off
 }
 
-box.example.oinoa.com {
+box.zone.example {
     handle /s/* {
         reverse_proxy 127.0.0.1:3106
     }
@@ -42,7 +42,7 @@ legacy.example.net {
     respond "hand-made" 200
 }
 EOF
-printf 'FIVE_DOMAIN=box.example.oinoa.com\nFIVE_SERVER_IP=203.0.113.7\n' >"$PROV"
+printf 'FIVE_DOMAIN=box.zone.example\nFIVE_SERVER_IP=203.0.113.7\n' >"$PROV"
 if [[ -n "${CADDY_BIN:-}" ]]; then REAL=1; CB="$CADDY_BIN"; else
   REAL=0; printf '#!/usr/bin/env bash\n[[ "$1" == validate ]]\n' >"$TMP/caddy"; chmod +x "$TMP/caddy"; CB="$TMP/caddy"; fi
 export ROUTE_CADDYFILE="$CF" ROUTE_PROVISIONING="$PROV" ROUTE_CADDY_BIN="$CB" ROUTE_LOCK="$TMP/route.lock" ROUTE_RELOAD_CMD=true
@@ -103,7 +103,7 @@ run 1042 domain-rm v6.example.org >/dev/null
 [[ "$(cat "$CF")" == "$BEFORE" ]] && pass 'every refusal left the Caddyfile untouched' || bad 'refusal wrote'
 
 # ── names that are never the client's ─────────────────────────────────────────
-for d in box.example.oinoa.com x.box.example.oinoa.com other-box.oinoa.com oinoa.com my.5dive.ai 5dive.app; do
+for d in box.zone.example x.box.zone.example other-box.zone.example zone.example my.5dive.ai 5dive.app; do
   dns "$d" 203.0.113.7
   R=$(run 1042 domain-add "$d" shop)
   [[ "$R" == *"one of this server's own names"* ]] && pass "refused: $d (the box's own or a platform name)" || bad "reserved $d ($R)"

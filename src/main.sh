@@ -1346,7 +1346,9 @@ main() {
   # Written as an if, not a `case "$top" in`: install-contract T4 reads the
   # SECOND 2-space `case "$top" in` of main() as the verb table.
   if [[ $top == host || $top == usage ]]; then _verb_path_help "$top" "$@" && exit 0
-  elif [[ $top == route || $top == pkg || $top == site ]] && _verb_help_wanted "$@"; then "cmd_$top" --help; exit $?; fi
+  elif [[ $top == route || $top == pkg ]] && _verb_help_wanted "$@"; then "cmd_$top" --help; exit $?; fi
+  # DIVE-9847: site's own line, so the DIVE-9374 mutant still matches the one above.
+  if [[ $top == site ]] && _verb_help_wanted "$@"; then cmd_site --help; exit $?; fi
   # DIVE-9485: every other verb, one generic arm (src/lib/output.sh). Its own
   # statement, so the DIVE-9374 mutant (both lines above deleted) still parses.
   _verb_leaf_help "$top" "$@" && exit 0

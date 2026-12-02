@@ -172,10 +172,13 @@ echo "-- capability_forget_agent must HAVE A CALLER (defined is not called)"
 # that it sits in teardown next to the sudoers removal that makes it true.
 want "forget is called from src/, not just defined" \
      '[[ "$(grep -rn "capability_forget_agent" "$ROOT/src" --include=*.sh | grep -vc "^.*capability.sh:")" -ge 1 ]]'
+# The function body is captured first: under pipefail, `awk | grep -q` reds
+# by SIGPIPE once the body passes awk's 4 KB write buffer (DIVE-9847).
+_body() { awk "/^$1\(\) \{/,/^\}/" "$ROOT/src/cmd_agent_create.sh"; }
 want "...and specifically in delete_agent_user" \
-     'awk "/^delete_agent_user\(\) \{/,/^\}/" "$ROOT/src/cmd_agent_create.sh" | grep -q capability_forget_agent'
+     '[[ "$(_body delete_agent_user)" == *capability_forget_agent* ]]'
 want "the mint is called from write_standard_sudoers" \
-     'awk "/^write_standard_sudoers\(\) \{/,/^\}/" "$ROOT/src/cmd_agent_create.sh" | grep -q capability_declare_standard'
+     '[[ "$(_body write_standard_sudoers)" == *capability_declare_standard* ]]'
 want "re-verify is called from the heartbeat tick" \
      'grep -q "_hb_capability_reverify_sweep" "$ROOT/src/cmd_heartbeat.sh" && [[ "$(grep -c "_hb_capability_reverify_sweep" "$ROOT/src/cmd_heartbeat.sh")" -ge 2 ]]'
 

@@ -14,7 +14,7 @@
 # Refused, root-side, before anything is written:
 #   - a domain whose A/AAAA records do not all point at this box (so nobody can
 #     claim a name they do not control; the refusal says what to set);
-#   - the box's own names and the platform's zones (*.oinoa.com, *.5dive.ai …);
+#   - the box's own names and the platform's zones (*.5dive.ai …, and the zone the box itself lives in);
 #   - a folder that is not a real folder owned by the caller under its own
 #     /srv/sites/<agent>/ (another seat's folder, a symlink, a path outside it);
 #   - a domain this Caddyfile already serves.
@@ -34,7 +34,7 @@
 
 SITE_DOMAIN_MAX=10
 # Zones the platform owns: a box's own name lives under one of them.
-SITE_DOMAIN_PLATFORM=" 5dive.ai 5dive.com 5dive.app oinoa.com "
+SITE_DOMAIN_PLATFORM=" 5dive.ai 5dive.com 5dive.app "
 SITE_DOMAIN_PORT=3106
 
 # Test seams, the _route_trust_env rule: under sudo (root, SUDO_UID set) the
@@ -100,7 +100,7 @@ _site_dns_check() {
   local d="$1" got box a v4="" v6="" bad=""
   _SITE_DNS_WHY=""
   box=$(_site_box_addrs)
-  v4=$(grep -v ':' <<<"$box" | head -1); v6=$(grep ':' <<<"$box" | head -1)
+  v4=$(grep -v ':' <<<"$box" | head -1) || v4=""; v6=$(grep ':' <<<"$box" | head -1) || v6=""
   [[ -n "$v4" ]] || v4="this server's IPv4 address"
   local want="an A record to $v4"
   [[ -n "$v6" ]] && want+=" (and an AAAA record to $v6, or no AAAA record)" || want+=" and no AAAA record"
@@ -131,7 +131,7 @@ _site_domain_lines() {
 # already answers this name (a line that opens a block and lists it).
 _site_domain_served() {
   local cf="$1" d="${2//./\\.}" body
-  body=$(grep -v '^[[:space:]]*#' "$cf")
+  body=$(grep -v '^[[:space:]]*#' "$cf") || body=""
   grep -qE "^[[:space:]]*([^{#]*[[:space:],])?(https?://)?${d}(:[0-9]+)?([[:space:]]*,[^{]*)?[[:space:]]*\\{[[:space:]]*\$" <<<"$body"
 }
 
@@ -192,8 +192,8 @@ _site_folder_check() {
 
 # Who is asking, outside the root half: this seat's name ("" for root/claude).
 _site_self() {
-  local u; u=$(id -un 2>/dev/null)
-  [[ "$u" == agent-* ]] && printf '%s' "${u#agent-}"
+  local u; u=$(id -un 2>/dev/null) || u=""
+  if [[ "$u" == agent-* ]]; then printf '%s' "${u#agent-}"; fi
 }
 
 _site_usage() {
@@ -256,7 +256,7 @@ cmd_site() {
   local domain="${pos[0]:-}"
   domain="${domain,,}"; domain="${domain%.}"
   [[ -n "$domain" ]] || fail "$E_USAGE" "site domain $op needs a domain: site domain $op <domain>$([[ $op == add ]] && echo ' <folder>')"
-  local -a wire
+  local -a wire=()
   if [[ "$op" == add ]]; then
     (( ${#pos[@]} == 2 )) || fail "$E_USAGE" "site domain add takes a domain and a folder: site domain add shop.example.com shop"
     wire=(domain-add "$domain" "${pos[1]}")
@@ -335,7 +335,7 @@ _site_domain_exec() {
   _site_domain_served "$cf" "$domain" \
     && fail "$E_CONFLICT" "$domain is already served on this server by something else"
   _site_folder_check "$seat" "$folder" || fail "$E_NOT_FOUND" "$_SITE_FOLDER_WHY"
-  local mine; mine=$(awk -v s="$seat" '$3 == s' <<<"$rows" | grep -c .)
+  local mine; mine=$(awk -v s="$seat" '$3 == s' <<<"$rows" | grep -c .) || mine=0
   (( mine < SITE_DOMAIN_MAX )) || fail "$E_CONFLICT" "$seat already has $SITE_DOMAIN_MAX domains; remove one first"
   _site_dns_check "$domain" || fail "$E_VALIDATION" "$_SITE_DNS_WHY"
 
