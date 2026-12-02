@@ -294,5 +294,112 @@ is "M2 base-tree landed check (one read at +1 s) on the F1 input: exits 12 (the 
 eval "$_REAL_LC"
 unset -f sleep
 
+# ── DIVE-9767: the receipt names a safe next step ───────────────────────────
+# C (Claude branch): a real miss whose draft was cleared says one more send is
+# safe, as keys and in words; a draft that would not clear, or a transcript that
+# could not be read, says do not re-send.
+SAFE='not delivered; the typed text was cleared; sending it again once is safe'
+UNSAFE="do not re-send; the text may still be typed into seatx's screen; the owner can clear it by restarting seatx"
+for site in send deliver; do
+  r=$(run "$site" nothing); rc="${r%%$'\t'*}"; out="${r#*$'\t'}"
+  is "C $site [miss, cleared]: exits 12" 12 "$rc"
+  is "C $site [miss, cleared]: landed:false" false "$(jq -r '.data.landed' <<<"$out")"
+  is "C $site [miss, cleared]: cleared:true" true "$(jq -r '.data.cleared' <<<"$out")"
+  is "C $site [miss, cleared]: next_step says a re-send is safe" "$SAFE" "$(jq -r '.data.next_step' <<<"$out")"
+  is "C $site [miss, cleared]: the reason stays the machine-stable DIVE-4246 line" "$REASON" "$(jq -r '.data.reason' <<<"$out")"
+  reset_store; rm -f "$NEW" "$ENTERS" "$CLEARED" "$TYPED"; _wedge_clear seatx
+  if [[ "$site" == send ]]; then txt=$(LAND=nothing JSON_MODE=0 cmd_send seatx "$PAYLOAD" --raw 2>/dev/null)
+  else txt=$(LAND=nothing JSON_MODE=0 cmd_deliver seatx "$PAYLOAD" 2>/dev/null); fi
+  [[ "$txt" == *"is unconfirmed — "*"Next step: $SAFE."* ]] \
+    && ok_t "C $site [miss, cleared]: the prose line says it too" \
+    || bad_t "C $site [miss, cleared]: the prose line says it too" "$txt"
+done
+_hb_composer_clear() { echo 1 >"$CLEARED"; return 1; }
+r=$(run send nothing); out="${r#*$'\t'}"
+is "C send [miss, draft would not clear]: cleared:false" false "$(jq -r '.data.cleared' <<<"$out")"
+is "C send [miss, draft would not clear]: next_step says do not re-send" "$UNSAFE" "$(jq -r '.data.next_step' <<<"$out")"
+_hb_composer_clear() { echo 1 >"$CLEARED"; return 0; }
+reset_store; rm -rf "$ROOT"; rm -f "$ENTERS"
+rc=0; out=$(LAND=nothing JSON_MODE=1 cmd_send seatx "$PAYLOAD" --raw 2>/dev/null) || rc=$?
+is "C send [no transcript store]: landed:unknown" unknown "$(jq -r '.data.landed' <<<"$out")"
+is "C send [no transcript store]: next_step says do not re-send" "$UNSAFE" "$(jq -r '.data.next_step' <<<"$out")"
+
+# X (non-Claude TUI branch, a Codex seat): five Enters that never start a turn.
+# Before DIVE-9767 this returned rc 1 at once: no transcript read, no clear.
+# The transcript here is a Codex ROLLOUT (DIVE-9651's second shape).
+CODEX="$TMP/codex"; _HB_CODEX_SESSIONS_ROOT="$CODEX"
+RDIR="$CODEX/2026/12/02"; ROLL="$RDIR/rollout-2026-12-02T01-00-00-old.jsonl"
+PANE="$TMP/pane"; CUS="$TMP/cus"
+rec_roll() { jq -cn --arg t "$1" '{type:"response_item",payload:{type:"message",role:"user",content:[{type:"input_text",text:$t}]}}'; }
+reset_codex() {
+  rm -rf "$ROOT" "$CODEX"; mkdir -p "$ROOT" "$RDIR"
+  rec_roll 'an earlier, unrelated turn' >"$ROLL"; touch -d '-1 hour' "$ROLL"
+  printf 'some earlier output\n\n› Ask Codex to do anything\n' >"$PANE"
+  rm -f "$ENTERS" "$TYPED" "$CUS"; _wedge_clear seatx
+}
+codex_land() { [[ "${LAND:-nothing}" == rollout ]] && rec_roll "$(cat "$TYPED")" >>"$ROLL"; return 0; }
+sudo() {
+  while [[ "${1:-}" == -* ]]; do
+    case "$1" in -u) shift 2 ;; *) shift ;; esac
+  done
+  if [[ "${1:-}" == tmux ]]; then
+    if [[ "$2" == capture-pane ]]; then cat "$PANE"; return 0; fi
+    if [[ "${*: -2:1}" == -- ]]; then
+      printf '%s' "${*: -1}" >>"$TYPED"
+      printf 'some earlier output\n\n› %s\n' "$(cat "$TYPED")" >"$PANE"
+    fi
+    if [[ "$*" == *" C-u" && -s "${TYPED:-/nonexistent}" ]]; then
+      echo x >>"$CUS"
+      [[ "${STICKY:-0}" == 1 ]] || printf 'some earlier output\n\n› Ask Codex to do anything\n' >"$PANE"
+    fi
+    if [[ "$*" == *" Enter" ]]; then
+      local n; n=$(( $(cat "$ENTERS" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$ENTERS"
+      (( n == 1 )) && codex_land
+    fi
+    return 0
+  fi
+  "$@"
+}
+_hb_claude_pid()  { :; }
+_hb_agent_idle()  { return 0; }      # idle after every Enter: the turn never started
+agent_type()      { printf 'codex\n'; }
+sleep()           { :; }
+XREASON='the seat never started a turn after 5 Enters — the payload was typed but the submit could not be verified (DIVE-9767)'
+xrun() { # <LAND> [STICKY] -> "<rc>\t<json>"
+  local out rc=0
+  reset_codex
+  out=$(LAND="$1" STICKY="${2:-0}" JSON_MODE=1 cmd_send seatx "$PAYLOAD" --raw 2>"$TMP/err") || rc=$?
+  printf '%s\t%s' "$rc" "$out"
+}
+r=$(xrun rollout); rc="${r%%$'\t'*}"; out="${r#*$'\t'}"
+is "X send [landed in the rollout]: exits 0" 0 "$rc"
+is "X send [landed in the rollout]: sent:true" true "$(jq -r '.data.sent' <<<"$out")"
+is "X send [landed in the rollout]: the draft is not cleared under a landed message" 0 "$(grep -c '' "$CUS" 2>/dev/null || echo 0)"
+is "X send [landed in the rollout]: no wedge mark" no "$(wedged)"
+grep -q 'transcript shows the message landed' "$TMP/err" \
+  && ok_t "X send [landed in the rollout]: stderr names the transcript as the witness" \
+  || bad_t "X send [landed in the rollout]: stderr names the transcript as the witness" "$(cat "$TMP/err")"
+r=$(xrun nothing); rc="${r%%$'\t'*}"; out="${r#*$'\t'}"
+is "X send [miss]: exits 12" 12 "$rc"
+is "X send [miss]: five Enters were sent" 5 "$(cat "$ENTERS")"
+is "X send [miss]: the reason names Enters and no turn, never the composer" "$XREASON" "$(jq -r '.data.reason' <<<"$out")"
+is "X send [miss]: landed:false (the transcript was asked)" false "$(jq -r '.data.landed' <<<"$out")"
+is "X send [miss]: the composer clear ran" yes "$([[ -s "$CUS" ]] && echo yes || echo no)"
+is "X send [miss]: cleared:true" true "$(jq -r '.data.cleared' <<<"$out")"
+is "X send [miss]: next_step says one re-send is safe" "$SAFE" "$(jq -r '.data.next_step' <<<"$out")"
+is "X send [miss]: wedge mark written for a real miss" yes "$(wedged)"
+r=$(xrun nothing 1); rc="${r%%$'\t'*}"; out="${r#*$'\t'}"
+is "X send [miss, text stays typed]: exits 12" 12 "$rc"
+is "X send [miss, text stays typed]: cleared:false" false "$(jq -r '.data.cleared' <<<"$out")"
+is "X send [miss, text stays typed]: next_step says do not re-send" "$UNSAFE" "$(jq -r '.data.next_step' <<<"$out")"
+is "X send [miss, text stays typed]: the clear is bounded" yes "$( (( $(grep -c '' "$CUS") <= 7 )) && echo yes || echo no)"
+printf '' >"$PANE"; _REAL_HOLDS="$(declare -f _agent_tui_composer_holds)"
+_agent_tui_composer_holds() { return 2; }
+r=$(xrun nothing); out="${r#*$'\t'}"
+is "X send [miss, pane unreadable]: cleared:false, never a guess" false "$(jq -r '.data.cleared' <<<"$out")"
+is "X send [miss, pane unreadable]: next_step says do not re-send" "$UNSAFE" "$(jq -r '.data.next_step' <<<"$out")"
+eval "$_REAL_HOLDS"
+unset -f sleep
+
 printf 'agent_send_landed_transcript_unit: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

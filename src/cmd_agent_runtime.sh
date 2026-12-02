@@ -1976,6 +1976,9 @@ inject_and_submit() {
   # (measured on chill-gorge 2026-09-30, `_deliver` with a `…\n` payload). Inner
   # newlines stay: on this path they are the message's fields.
   while [[ "$payload" == *$'\n' || "$payload" == *$'\r' ]]; do payload="${payload%?}"; done
+  # DIVE-9767: what the receipt needs to name a safe next step on an rc 1. Reset
+  # per call; only a typed send sets them (a dispatcher seat has its own reason).
+  _AGENT_SEND_TUI=""; _AGENT_SEND_ENTERS=0; _AGENT_SEND_CLEARED=""; _AGENT_SEND_LANDED_STATE=""
   # DIVE-4036: route BEFORE the pane guard, because on a dispatcher seat there is
   # no chat pane to guard. _agent_pane_safe_to_type exists to stop a payload being
   # typed into an API-key field (DIVE-2137); writing a JSON message file into the
@@ -2054,6 +2057,7 @@ inject_and_submit() {
   sleep 0.3
   # Non-claude TUIs: no composer glyph to read — confirm via idle-state instead.
   if [[ -z "$(_hb_claude_pid "$name")" ]]; then
+    _AGENT_SEND_TUI="other"
     sleep 0.4
     while (( tries < 5 )); do
       sudo -u "$user" tmux send-keys -t "agent-${name}" Enter
@@ -2063,8 +2067,30 @@ inject_and_submit() {
       _hb_agent_idle "$name" 0.4 || return 0
       tries=$((tries+1))
     done
+    _AGENT_SEND_ENTERS=$tries
+    # DIVE-9767: this branch (a Codex TUI seat) used to stop here with rc 1 and
+    # the outcome unknown: it never asked the transcript and never cleared the
+    # draft, so the receipt could say neither "it landed" nor "safe to re-send"
+    # (box report 1940: a lead's sends to two Codex teammates came back
+    # unconfirmed and the client could not tell whether to send again). Same two
+    # steps as the Claude branch below, in the same order: the transcript (a
+    # Codex rollout since DIVE-9651) first, so a landed message is never cleared.
+    if _agent_send_landed "$name" "$payload"; then
+      step "the seat did not show a turn starting, but its transcript shows the message landed: ${_AGENT_SEND_LANDED} (DIVE-9373, DIVE-9767)"
+      _wedge_clear "$name"
+      return 0
+    fi
+    step "the seat never started a turn after ${tries} Enters and neither did its transcript show the message: ${_AGENT_SEND_MISS:-<no reason recorded>} (DIVE-9767)"
+    _wedge_mark "$name" "${#payload}" "$payload" "residual"
+    if _agent_tui_composer_clear "$name" "$payload"; then
+      _AGENT_SEND_CLEARED=1
+      _wedge_mark "$name" "${#payload}" "$payload" "cleared"
+    else
+      _AGENT_SEND_CLEARED=0
+    fi
     return 1
   fi
+  _AGENT_SEND_TUI="claude"
   # DIVE-4246: claude path — VERIFY the submit against the COMPOSER (no non-ghost
   # text left after the last `❯`) rather than against the paste placeholder. One
   # retry, then rc 1 so `send` / `ask` / `_deliver` report sent:false loudly
@@ -2079,6 +2105,7 @@ inject_and_submit() {
   sleep "${_HB_SUBMIT_RETRY_SEC:-0.5}"
   sudo -u "$user" tmux send-keys -t "agent-${name}" Enter
   _hb_submit_settled "$name" && { _wedge_clear "$name"; return 0; }
+  _AGENT_SEND_ENTERS=2
   # DIVE-9373: the pane is ONE witness, and it misfires. Measured 2026-11-26 on a
   # box: `agent send` exited 12 at 03:18:06Z while the target's transcript opened
   # with that exact message at 03:18:05.290Z and the run went ahead — so an
@@ -2106,8 +2133,79 @@ inject_and_submit() {
   # text you could not submit, and do not let the seat go on reading as busy.
   local _ias_left="${_HB_COMPOSER_UNSENT}"
   _wedge_mark "$name" "${#_ias_left}" "$_ias_left" "residual"
-  if _hb_composer_clear "$name"; then _wedge_mark "$name" "${#_ias_left}" "$_ias_left" "cleared"; fi
+  _AGENT_SEND_CLEARED=0
+  if _hb_composer_clear "$name"; then _AGENT_SEND_CLEARED=1; _wedge_mark "$name" "${#_ias_left}" "$_ias_left" "cleared"; fi
   return 1
+}
+
+# DIVE-9767 — does a NON-Claude TUI's composer still hold this payload?
+# 0 = holds, 1 = it does not (the composer row reads something else and the
+# payload's first words are nowhere in the bottom of the pane), 2 = cannot tell
+# (pane unreadable, no composer row found). Keyed on the payload's first words,
+# never on "the composer looks empty": a Codex composer draws a placeholder when
+# empty, so emptiness is not readable, but the absence of OUR text is. Biased to
+# "holds"/"cannot tell": either one keeps the receipt at "do not re-send".
+_agent_tui_composer_holds() { # <name> <payload>
+  local name="$1" payload="$2" pane marker line c last="" found=0 head tail8
+  head="${payload%%$'\n'*}"
+  head="${head#"${head%%[![:space:]]*}"}"; head="${head:0:24}"; head="${head%"${head##*[![:space:]]}"}"
+  [[ -n "$head" ]] || return 2
+  pane=$(sudo -u "agent-${name}" tmux capture-pane -p -t "agent-${name}" 2>/dev/null) || return 2
+  [[ -n "${pane//[[:space:]]/}" ]] || return 2
+  pane="${pane//$'\xc2\xa0'/ }"
+  tail8=$(grep -v '^[[:space:]]*$' <<<"$pane" | tail -n 8) || tail8=""
+  [[ "$tail8" == *"$head"* ]] && return 0
+  marker=$(_hb_idle_marker "$(agent_type "$name" 2>/dev/null)" 2>/dev/null) || marker=""
+  if [[ "$marker" == "›" || "$marker" == "❯" ]]; then
+    while IFS= read -r line; do
+      c="${line#"${line%%[![:space:]]*}"}"
+      [[ "$c" == "$marker"* ]] || continue
+      found=1; c="${c#"$marker"}"; last="${c#"${c%%[![:space:]]*}"}"
+    done <<<"$pane"
+    (( found )) || return 2
+    [[ "$last" == "$head"* ]] && return 0
+  fi
+  return 1
+}
+
+# DIVE-9767 — clear an unsent payload out of a non-Claude TUI's composer, the
+# counterpart of _hb_composer_clear on the Claude branch. C-u then BSpace, read,
+# repeat: bottom-up, one logical line a round, bounded by the payload's line
+# count. Never Escape (it interrupts a running turn). 0 = the payload is no
+# longer in the composer; 1 = it is, or the pane could not be read (one blind
+# C-u is still sent, as the pre-type hygiene step does).
+_agent_tui_composer_clear() { # <name> <payload>
+  local name="$1" payload="$2" i rc max lines
+  lines=$(grep -c '' <<<"$payload"); max=$(( lines + ${_AGENT_TUI_CLEAR_EXTRA:-4} ))
+  (( max > 200 )) && max=200
+  for (( i = 0; i <= max; i++ )); do
+    rc=0; _agent_tui_composer_holds "$name" "$payload" || rc=$?
+    (( rc == 1 )) && return 0
+    if (( rc == 2 )); then
+      sudo -u "agent-${name}" tmux send-keys -t "agent-${name}" C-u 2>/dev/null || true
+      return 1
+    fi
+    (( i == max )) && break
+    sudo -u "agent-${name}" tmux send-keys -t "agent-${name}" C-u 2>/dev/null || true
+    sudo -u "agent-${name}" tmux send-keys -t "agent-${name}" BSpace 2>/dev/null || true
+    sleep "${_AGENT_TUI_CLEAR_SEC:-0.2}"
+  done
+  return 1
+}
+
+# DIVE-9767 — the next step an unconfirmed typed send can honestly offer. Only
+# "not in the transcript AND our text is out of the composer" makes one more send
+# safe; anything else (the transcript could not be read, or the text may still be
+# typed) must say do not re-send, or the job runs twice. Empty when the last
+# inject_and_submit did not reach a typed verdict (a dispatcher seat, a stub).
+_agent_send_next_step() { # <name>
+  local name="$1"
+  [[ -n "${_AGENT_SEND_TUI:-}" && -n "${_AGENT_SEND_CLEARED:-}" ]] || return 0
+  if [[ "${_AGENT_SEND_LANDED_STATE:-}" == "false" && "$_AGENT_SEND_CLEARED" == "1" ]]; then
+    printf '%s\n' "not delivered; the typed text was cleared; sending it again once is safe"
+  else
+    printf '%s\n' "do not re-send; the text may still be typed into ${name}'s screen; the owner can clear it by restarting ${name}"
+  fi
 }
 
 # DIVE-9373 — did THIS payload land, whatever the pane said? 0 = yes, with the
@@ -2126,9 +2224,15 @@ inject_and_submit() {
 # No mark (unreadable store, no transcript yet) = cannot tell = rc 1.
 _AGENT_SEND_LANDED=""
 _AGENT_SEND_MISS=""
+# DIVE-9767: the typed-send verdict the receipt reads (set by inject_and_submit
+# and _agent_send_landed; true|false|unknown, 1|0, claude|other, a count).
+_AGENT_SEND_LANDED_STATE=""
+_AGENT_SEND_CLEARED=""
+_AGENT_SEND_TUI=""
+_AGENT_SEND_ENTERS=0
 _agent_send_landed() {
   local name="$1" text="$2" needle now_file mark_file first="" i tries="${_AGENT_SEND_LANDED_TRIES:-3}"
-  _AGENT_SEND_LANDED=""; _AGENT_SEND_MISS=""
+  _AGENT_SEND_LANDED=""; _AGENT_SEND_MISS=""; _AGENT_SEND_LANDED_STATE="unknown"
   declare -F _hb_landed_check >/dev/null 2>&1 || { _AGENT_SEND_MISS="the transcript receipt is not loaded"; return 1; }
   # Read the mark through cmd_heartbeat's accessors, never its globals by name:
   # a cross-module variable read is a load-time dependency edge in the lazy
@@ -2138,11 +2242,13 @@ _agent_send_landed() {
   # _hb_landed_check logs in heartbeat words ("counting the wake…"); this verb
   # prints its own line, so its log is not part of this command's output.
   if _hb_landed_check "$name" "$text" 2>/dev/null; then
-    _AGENT_SEND_LANDED=$(_hb_landed_evidence)
+    _AGENT_SEND_LANDED=$(_hb_landed_evidence); _AGENT_SEND_LANDED_STATE="true"
     return 0
   fi
   _AGENT_SEND_MISS=$(_hb_landed_miss)
+  # A payload too short to key on (below the needle floor) was never looked for.
   needle=$(_hb_landed_needle "$text") || return 1
+  _AGENT_SEND_LANDED_STATE="false"
   # The new file's first record can trail its creation by a beat (as in
   # DIVE-8269's /clear receipt): retry while it is empty, never once it is not.
   for (( i = 0; i < tries; i++ )); do
@@ -2168,6 +2274,7 @@ _agent_send_landed() {
     return 1
   fi
   _AGENT_SEND_LANDED="the session rotated to $(basename "$now_file") (was $(basename "$mark_file")) and its first user record carries this payload ('${needle:0:40}')"
+  _AGENT_SEND_LANDED_STATE="true"
   return 0
 }
 
@@ -2182,6 +2289,12 @@ _agent_submit_unconfirmed_reason() {
   local name="${1:-}"
   if [[ -n "$name" ]] && _agent_delivery_inbox "$name" >/dev/null 2>&1; then
     if [[ "${2:-1}" == "2" ]]; then _agent_dispatch_write_failed_reason; else _agent_dispatch_unconfirmed_reason; fi
+    return 0
+  fi
+  # DIVE-9767: a non-Claude TUI seat sends five Enters and never reads a
+  # composer, so "the composer still holds text after two Enters" was false there.
+  if [[ "${_AGENT_SEND_TUI:-}" == "other" ]]; then
+    printf '%s\n' "the seat never started a turn after ${_AGENT_SEND_ENTERS:-5} Enters — the payload was typed but the submit could not be verified (DIVE-9767)"
     return 0
   fi
   printf '%s\n' 'the composer still holds unsent text after two Enters — the payload was typed but the submit could not be verified (DIVE-4246; was the DIVE-147 paste-placeholder poll)'
@@ -3136,7 +3249,7 @@ cmd_deliver() {
   if ! _agent_delivery_inbox "$target" >/dev/null 2>&1 && ! wait_agent_input_ready "$target"; then
     step "agent '$target' input prompt not detected after 45s — sending best-effort (may be lost if still booting)"
   fi
-  local _rc=0 _delivered=1 _queued=0 _reason="" _summary="" _vouch=0 _halt_hint=""
+  local _rc=0 _delivered=1 _queued=0 _reason="" _summary="" _next="" _vouch=0 _halt_hint=""
   # DIVE-5098: the typed operator line only for a measured local seat.
   _wake_sender_vouchable "$s" "$_caller" && _vouch=1
   if (( urgent_eff )); then
@@ -3196,14 +3309,19 @@ cmd_deliver() {
       _summary="queued for agent '$target' — ${_reason}."
     else
       _summary="delivery to agent '$target' is unconfirmed — ${_reason}."
+      # DIVE-9767: as in cmd_send — name whether one more send is safe.
+      _next="$(_agent_send_next_step "$target")" || _next=""
+      [[ -n "$_next" ]] && _summary="${_summary} Next step: ${_next}."
     fi
     ok "$_summary" \
        '({name:$n, delivered:false, from:$s}
+         + (if ($nx|length) > 0 then {landed:(if $ld == "true" then true elif $ld == "false" then false else "unknown" end), cleared:($cl == "1"), next_step:$nx} else {} end)
          + (if ($t|length) > 0 then {tier:$t} else {} end)
          + (if $q == "1" then {queued:true} else {} end)
          + (if $ur == "1" then {urgent:($ue=="1"), urgent_requested:true} else {} end)
          + {reason:$r})' \
-       --arg n "$target" --arg s "$s" --arg t "$tier" --arg r "$_reason" --arg q "$_queued" --arg ur "$urgent" --arg ue "$urgent_eff"
+       --arg n "$target" --arg s "$s" --arg t "$tier" --arg r "$_reason" --arg q "$_queued" --arg ur "$urgent" --arg ue "$urgent_eff" \
+       --arg nx "$_next" --arg ld "${_AGENT_SEND_LANDED_STATE:-}" --arg cl "${_AGENT_SEND_CLEARED:-}"
     # DIVE-8957: as in cmd_send — the scoped caller's `send` execs into here, so
     # its exit code is this one. Unconfirmed is non-zero; queued stays 0.
     (( _queued )) || { mark_reported; return "$E_UNCONFIRMED"; }
@@ -4110,7 +4228,7 @@ cmd_send() {
     step "agent '$name' input prompt not detected after 45s — sending best-effort (may be lost if still booting)"
   fi
 
-  local _rc=0 _sent=1 _queued=0 _reason="" _summary="" _vouch=0 _halt_hint=""
+  local _rc=0 _sent=1 _queued=0 _reason="" _summary="" _next="" _vouch=0 _halt_hint=""
   # DIVE-5098: the typed operator line only when the sender measures as a local
   # seat. An a2a relay (`--from=<contact>` from root), a spoofed or --raw send
   # keeps the bare paste — see _wake_sender_vouchable.
@@ -4238,9 +4356,13 @@ cmd_send() {
       _summary="queued for agent '$name' — ${_reason}."
     else
       _summary="send to agent '$name' is unconfirmed — ${_reason}."
+      # DIVE-9767: say whether one more send is safe, in words and as keys.
+      _next="$(_agent_send_next_step "$name")" || _next=""
+      [[ -n "$_next" ]] && _summary="${_summary} Next step: ${_next}."
     fi
     ok "$_summary" \
        '({name:$n, sent:false, bytes:($p|length), woken:($w=="1")}
+         + (if ($nx|length) > 0 then {landed:(if $ld == "true" then true elif $ld == "false" then false else "unknown" end), cleared:($cl == "1"), next_step:$nx} else {} end)
          + (if $q == "1" then {queued:true} else {} end)
          + (if ($rd|length) > 0 then {ready:$rd} else {} end)
          + (if ($s|length) > 0 then {from:$s} else {} end)
@@ -4250,7 +4372,8 @@ cmd_send() {
          + (if $ur == "1" then {urgent:($ue=="1"), urgent_requested:true} else {} end)
          + (if ($hh|length) > 0 then {halt_hint:"5dive agent halt \($n)"} else {} end)
          + {reason:$reason})' \
-       --arg n "$name" --arg p "$payload" --arg s "$sender" --arg i "$msg_id" --arg rc "$reply_to_chat" --arg rm "$reply_to_msg" --arg w "$woken" --arg rd "$AGENT_WAKE_READY" --arg reason "$_reason" --arg q "$_queued" --arg ur "$urgent" --arg ue "$urgent_eff" --arg hh "$_halt_hint"
+       --arg n "$name" --arg p "$payload" --arg s "$sender" --arg i "$msg_id" --arg rc "$reply_to_chat" --arg rm "$reply_to_msg" --arg w "$woken" --arg rd "$AGENT_WAKE_READY" --arg reason "$_reason" --arg q "$_queued" --arg ur "$urgent" --arg ue "$urgent_eff" --arg hh "$_halt_hint" \
+       --arg nx "$_next" --arg ld "${_AGENT_SEND_LANDED_STATE:-}" --arg cl "${_AGENT_SEND_CLEARED:-}"
     # DIVE-8957: an unconfirmed submit EXITS NON-ZERO. The receipt above is the
     # same, but a caller that reads only the exit code (ship-watch.sh: `if 5dive
     # agent send …; then log told`) logged «olivia told» twice on 2026-11-21 for

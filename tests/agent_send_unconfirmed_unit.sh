@@ -330,5 +330,31 @@ done
 rm -rf "$d6586"
 _a2a_queue_depth() { printf '2\n'; }
 
+# DIVE-9767: the reason is per branch, and the receipt names whether one more
+# send is safe. The stub stands in for inject_and_submit's typed verdict.
+inject_and_submit() {
+  _AGENT_SEND_TUI="$V_TUI"; _AGENT_SEND_ENTERS="$V_ENTERS"
+  _AGENT_SEND_CLEARED="$V_CLEARED"; _AGENT_SEND_LANDED_STATE="$V_LANDED"
+  return 1
+}
+src=0; out=$(V_TUI=other V_ENTERS=5 V_CLEARED=1 V_LANDED=false run_send_json 1) || src=$?
+is 'T31 non-claude miss: reason names Enters and no turn, not the composer' \
+  'the seat never started a turn after 5 Enters — the payload was typed but the submit could not be verified (DIVE-9767)' \
+  "$(jq -r '.data.reason' <<<"$out")"
+is 'T32 non-claude miss, cleared: re-send is safe' \
+  'false|true|not delivered; the typed text was cleared; sending it again once is safe' \
+  "$(jq -r '[.data.landed, .data.cleared, .data.next_step]|map(tostring)|join("|")' <<<"$out")"
+src=0; out=$(V_TUI=claude V_ENTERS=2 V_CLEARED=1 V_LANDED=unknown run_send_json 1) || src=$?
+is 'T33 claude miss, transcript unreadable: do not re-send' \
+  "unknown|true|do not re-send; the text may still be typed into ada's screen; the owner can clear it by restarting ada" \
+  "$(jq -r '[.data.landed, .data.cleared, .data.next_step]|map(tostring)|join("|")' <<<"$out")"
+out=$(V_TUI=claude V_ENTERS=2 V_CLEARED=0 V_LANDED=false run_send_text 1 2>/dev/null) || true
+[[ "$out" == *"Next step: do not re-send; the text may still be typed into ada's screen"* ]] \
+  && ok_t 'T34 prose line: an uncleared draft says do not re-send' \
+  || bad_t 'T34 prose line: an uncleared draft says do not re-send' "$out"
+out=$(V_TUI=other V_ENTERS=5 V_CLEARED=1 V_LANDED=false run_deliver_json 1) || true
+is 'T35 cmd_deliver carries the same next_step' \
+  'not delivered; the typed text was cleared; sending it again once is safe' "$(jq -r '.data.next_step' <<<"$out")"
+
 printf 'agent_send_unconfirmed_unit: %d passed, %d failed, %d not reached\n' "$PASS" "$FAIL" "$NOT_REACHED"
 [[ "$FAIL" -eq 0 ]]
