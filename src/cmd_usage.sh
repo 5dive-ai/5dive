@@ -1335,6 +1335,13 @@ cmd_usage() {
     return
   fi
 
+  # DIVE-9778: limit alerts — one quiet heads-up per AI subscription.
+  if [[ "${1:-}" == "alerts" ]]; then
+    shift
+    cmd_usage_alerts "$@"
+    return
+  fi
+
   require_root
 
   local agent="" win_flag="24h" by="" acct=""
@@ -1958,6 +1965,61 @@ cmd_usage_budget() {
       cmd_usage_budget_check "$@"
       ;;
     *) fail "$E_USAGE" "unknown budget command: $sub (set|ls|clear|check)" ;;
+  esac
+}
+
+# cmd_usage_alerts — DIVE-9778. The one setting behind /alerts in Telegram and
+# the AI tab in the app: per subscription, which of «work starts waiting»,
+# «it runs out» and «it's back» the owner hears about. Engine: src/lib/limit_alerts.sh.
+#   5dive usage alerts [ls] [--json]
+#   5dive usage alerts set <account> [--waiting=on|off] [--out=on|off] [--back=on|off]
+#   5dive usage alerts check [--dry-run]
+cmd_usage_alerts() {
+  local sub="${1:-ls}"; [[ $# -gt 0 ]] && shift
+  case "$sub" in
+    ls|list)
+      local rows; rows=$(limit_alerts_list)
+      if (( JSON_MODE )); then jq -c '{ok:true,data:.}' <<<"$rows"; return 0; fi
+      if [[ "$(jq -r 'length' <<<"$rows")" == "0" ]]; then echo "no AI subscriptions with a seat on this box"; return 0; fi
+      jq -r '(["SUBSCRIPTION","SEATS","WORK WAITS","RUNS OUT","BACK","NOW"]|@tsv),
+             (.[] | [.label, (.seats|tostring),
+                     (if .alerts.waiting then "on" else "off" end),
+                     (if .alerts.out then "on" else "off" end),
+                     (if .alerts.back then "on" else "off" end),
+                     .now.level] | @tsv)' <<<"$rows" | column -t -s $'\t'
+      echo
+      echo "  An agent that answers your clients goes silent when a subscription runs out."
+      ;;
+    set)
+      require_root
+      local acct="" a k v kv=()
+      for a in "$@"; do
+        case "$a" in
+          --waiting=*|--out=*|--back=*)
+            k="${a%%=*}"; k="${k#--}"; v="${a#*=}"
+            case "$v" in on|true|1) v=true ;; off|false|0) v=false ;;
+              *) fail "$E_USAGE" "--${k} takes on or off" ;; esac
+            kv+=("${k}=${v}") ;;
+          --*) fail "$E_USAGE" "unknown flag: $a (--waiting|--out|--back=on|off)" ;;
+          *) [[ -z "$acct" ]] || fail "$E_USAGE" "one subscription at a time"; acct="$a" ;;
+        esac
+      done
+      [[ -n "$acct" && ${#kv[@]} -gt 0 ]] \
+        || fail "$E_USAGE" "usage: 5dive usage alerts set <account> [--waiting=on|off] [--out=on|off] [--back=on|off]"
+      jq -e --arg a "$acct" 'any(.[]; .account == $a)' <<<"$("$_LA_ACCOUNTS_CMD")" >/dev/null 2>&1 \
+        || fail "$E_VALIDATION" "no seat on this box uses the subscription '$acct' (see: 5dive usage alerts)"
+      local res; res=$(limit_alerts_set "$acct" "${kv[@]}") || fail "$E_GENERIC" "could not save the alert setting"
+      ok "limit alerts for ${acct}: $(jq -r '.alerts|to_entries|map("\(.key)=\(if .value then "on" else "off" end)")|join(" ")' <<<"$res")" "$res"
+      ;;
+    check)
+      require_root
+      local dry=0
+      for a in "$@"; do case "$a" in --dry-run|--dry) dry=1 ;; *) fail "$E_USAGE" "unknown arg: $a" ;; esac; done
+      local res; res=$(limit_alerts_check "$dry")
+      if (( JSON_MODE )); then jq -c '{ok:true,data:.}' <<<"$res"
+      else jq -r '"limit alerts: \(.checked) subscription(s), \(.fired|length) alert(s)" + (if (.fired|length)>0 then " — " + (.fired|map("\(.account) \(.event)")|join(", ")) else "" end)' <<<"$res"; fi
+      ;;
+    *) fail "$E_USAGE" "unknown alerts command: $sub (ls|set|check)" ;;
   esac
 }
 

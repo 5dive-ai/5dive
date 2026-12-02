@@ -9638,6 +9638,15 @@ _hb_task_budget_sweep() {  # <usage-json>
   return 0
 }
 
+_hb_limit_alerts_sweep() {
+  declare -F limit_alerts_check >/dev/null 2>&1 || return 0
+  local out
+  out=$(limit_alerts_check 0 2>/dev/null) || return 1
+  [[ "$(jq -r '.fired|length' <<<"$out" 2>/dev/null)" =~ ^[1-9] ]] \
+    && _hb_log "[limit-alerts] $(jq -r '.fired|map("\(.account) \(.event)")|join(", ")' <<<"$out")"
+  return 0
+}
+
 _hb_budget_sweep() {
   local out
   out=$(cmd_usage_budget_check 2>/dev/null) || return 1
@@ -11778,6 +11787,9 @@ cmd_heartbeat_tick() {
   # cap and (only if hard-stop is opted in) turn an agent off at the ceiling, and
   # refresh the state cache `watch` reads. Same isolation contract as above.
   _hb_budget_sweep || _hb_log "[budget] pass errored (non-fatal)"
+  # DIVE-9778: limit alerts — one self-editing heads-up per subscription when
+  # its team starts waiting, runs out and is back. Opt-in per subscription.
+  _hb_limit_alerts_sweep || _hb_log "[limit-alerts] pass errored (non-fatal)"
   # DIVE-4430: the PER-ROW cap, fed the tick's one usage snapshot. Same isolation
   # contract as every other sweep — it must never abort the wake loop.
   _hb_task_budget_sweep "$_HB_PACE_USAGE" || _hb_log "[task-budget] pass errored (non-fatal)"

@@ -157,6 +157,7 @@ LAZY_FILES=(
   src/task/crud.sh
   src/task/status.sh
   src/lib/pace.sh
+  src/lib/limit_alerts.sh
   src/task/loops.sh
   src/task/improve.sh
   src/task/heal.sh
