@@ -61,6 +61,7 @@ cmd_box_config() {
         "       5dive config mod-seat=on|off|default" \
         "       5dive config telegram-app=on|off|default" \
         "       5dive config seat-isolation=by-role|admin|standard|default" \
+        "       5dive config unbranded-links=on|off|default" \
         "       5dive config gate-reminders=daily[@HH]|per-gate|default" \
         "       5dive config agent-task-cap=<rows>|off|default" \
         "       5dive config wake-protected=<names>|none|default" \
@@ -148,6 +149,9 @@ cmd_box_config() {
         "             seat admin. standard = the first seat on an empty box admin, later" \
         "             seats standard. An explicit --isolation always wins." \
         "             Existing seats are not changed: 'agent grant <name> admin' does that." \
+        "  unbranded-links  on = a private app's link and its locked page carry no brand" \
+        "             (DIVE-9823): the link uses app_key and the page names no one. Links" \
+        "             already handed out keep working. Off by default." \
         "  account-poll  on = the heartbeat reads every Claude account's 5h/7d usage from" \
         "             the provider every 10 min, busy or not (DIVE-6713). Off by default." \
         "  gate-reminders  how often the owner is reminded about open questions (DIVE-8398)." \
@@ -169,7 +173,7 @@ cmd_box_config() {
         return 0 ;;
       -*) fail "$E_USAGE" "unknown flag: $1" ;;
       *=*) sets+=("$1") ;;
-      *)  fail "$E_USAGE" "usage: 5dive config [<key>=<value>]  (keys: verify, verify-small, coauthor, pace-week, pace-5h, reflex-receipts, reflex-model, reflex-key, reflex-endpoint, reflex-api, reflex-endpoint-key, openrouter-key, openrouter-key.<plugin>, mod-seat, telegram-app, seat-isolation, account-poll, gate-reminders, agent-task-cap, wake-protected, own-orgs, principals, projects-root)" ;;
+      *)  fail "$E_USAGE" "usage: 5dive config [<key>=<value>]  (keys: verify, verify-small, coauthor, pace-week, pace-5h, reflex-receipts, reflex-model, reflex-key, reflex-endpoint, reflex-api, reflex-endpoint-key, openrouter-key, openrouter-key.<plugin>, mod-seat, telegram-app, seat-isolation, unbranded-links, account-poll, gate-reminders, agent-task-cap, wake-protected, own-orgs, principals, projects-root)" ;;
     esac
     shift
   done
@@ -224,6 +228,8 @@ cmd_box_config() {
     [[ "$ta" == off ]] || ta=on
     # DIVE-6410/7143: the rule a new seat gets when nothing names a tier.
     local si; si=$(box_seat_rule)
+    # DIVE-9823: private-app links and locked pages with no brand; anything but "on" is off.
+    local ul=off; if box_unbranded_links; then ul=on; fi
     # DIVE-6713: the account-usage poll; anything but "on" is off. The
     # dashboard reads this field's PRESENCE to know the box can take the toggle.
     local ap; ap=$(jq -r '.account_poll // "off"' <<<"$(_box_config_read)" 2>/dev/null || printf off)
@@ -262,6 +268,7 @@ openrouter-keys = $(jq -r '"reflex: \(.reflex) · " + (if (.plugins | length) ==
 mod-seat = ${ms} (box-wide, default off)
 telegram-app = ${ta} (box-wide, default on)
 seat-isolation = ${si} (box-wide; default by-role = leads and solo agents admin, team members standard)
+unbranded-links = ${ul} (box-wide, default off)
 account-poll = ${ap} (box-wide, default off)
 gate-reminders = ${gr} (${grs})
 agent-task-cap = ${atc} (${atcs}; a person's tasks and high/urgent are never capped)
@@ -272,14 +279,14 @@ projects-root = ${prt}" \
        '{verify:$v, source:$s, verify_small:$sm, coauthor:$c, pace_week:$pw, pace_week_source:$pws, pace_5h:$p5, pace_5h_source:$p5s,
          reflex_receipts:$rr, reflex_receipts_source:$rrs, reflex_model:$rm, reflex_model_source:$rms, reflex_key:$rk, reflex_key_source:$rks,
          reflex_endpoint:$re, reflex_endpoint_source:$res, reflex_api:$ra, reflex_api_source:$ras, reflex_endpoint_key:$rek,
-         reflex_configured:(if $rc == "true" then true elif $rc == "false" then false else null end), openrouter_key:$ok, openrouter_keys:$oks, mod_seat:$ms, telegram_app:$ta, seat_isolation:$si, account_poll:$ap,
+         reflex_configured:(if $rc == "true" then true elif $rc == "false" then false else null end), openrouter_key:$ok, openrouter_keys:$oks, mod_seat:$ms, telegram_app:$ta, seat_isolation:$si, unbranded_links:$ul, account_poll:$ap,
          gate_reminders:$gr, gate_reminders_hour_utc:(if $grh == "" then null else ($grh|tonumber) end), gate_reminders_source:$grsrc, agent_task_cap:$atc, agent_task_cap_source:$atcs,
          wake_protected:($wp|split(" ")|map(select(. != ""))), own_orgs:($oo|split(" ")|map(select(. != ""))),
          principals:($pr|split(" ")|map(select(. != ""))), projects_root:$prt, path:$p}' \
        --arg wp "$wp" --arg oo "$oo" --arg pr "$pr" --arg prt "$prt" \
        --arg atc "$atc" --arg atcs "$atcs" \
        --arg gr "$_GATE_REM_MODE" --arg grh "$_GATE_REM_HOUR" --arg grsrc "$_GATE_REM_SRC" \
-       --arg ms "$ms" --arg ok "$ok_k" --arg ta "$ta" --arg si "$si" --arg ap "$ap" --argjson oks "$okeys" \
+       --arg ms "$ms" --arg ok "$ok_k" --arg ta "$ta" --arg si "$si" --arg ul "$ul" --arg ap "$ap" --argjson oks "$okeys" \
        --arg v "$policy" --arg s "$src" --arg sm "$small" --arg c "$coauthor" \
        --arg pw "$pw" --arg pws "$pws" --arg p5 "$p5" --arg p5s "$p5s" \
        --arg rr "$rr" --arg rrs "$rrs" --arg rm "$rm" --arg rms "$rms" --arg re "$re" --arg res "$res" \
@@ -397,6 +404,9 @@ projects-root = ${prt}" \
       # DIVE-6410/7143. Stored as .seat_isolation; `default` clears it (= by-role).
       seat-isolation|seat_isolation) [[ "$v" == by-role || "$v" == admin || "$v" == standard || "$v" == default ]] \
                 || fail "$E_VALIDATION" "seat-isolation takes one of: by-role, admin, standard, default — got '$v'" ;;
+      # DIVE-9823. Stored as .unbranded_links; `default` clears it (= off).
+      unbranded-links|unbranded_links) [[ "$v" == on || "$v" == off || "$v" == default ]] \
+                || fail "$E_VALIDATION" "unbranded-links takes one of: on, off, default — got '$v'" ;;
       # DIVE-6713. Stored as .account_poll; `default` clears it (= off). Our
       # own boxes only for now: it polls every Claude account every 10 min.
       account-poll|account_poll) [[ "$v" == on || "$v" == off || "$v" == default ]] \
@@ -421,7 +431,7 @@ projects-root = ${prt}" \
                 || fail "$E_VALIDATION" "pace-week takes <soft>/<hard> (integers, soft <= hard <= 100, e.g. 85/95), off, or default — got '$v'" ;;
       pace-5h|pace_5h) _pace_5h_valid "$v" \
                 || fail "$E_VALIDATION" "pace-5h takes a percentage (an integer 0-100, e.g. 85), off, or default — got '$v'" ;;
-      *) fail "$E_VALIDATION" "unknown box setting: $k (keys: verify, verify-small, coauthor, pace-week, pace-5h, reflex-receipts, reflex-model, reflex-key, reflex-endpoint, reflex-api, reflex-endpoint-key, openrouter-key, openrouter-key.<plugin>, mod-seat, telegram-app, seat-isolation, account-poll, gate-reminders, agent-task-cap, wake-protected, own-orgs, principals, projects-root)" ;;
+      *) fail "$E_VALIDATION" "unknown box setting: $k (keys: verify, verify-small, coauthor, pace-week, pace-5h, reflex-receipts, reflex-model, reflex-key, reflex-endpoint, reflex-api, reflex-endpoint-key, openrouter-key, openrouter-key.<plugin>, mod-seat, telegram-app, seat-isolation, unbranded-links, account-poll, gate-reminders, agent-task-cap, wake-protected, own-orgs, principals, projects-root)" ;;
     esac
   done
   require_root
@@ -454,6 +464,7 @@ projects-root = ${prt}" \
           || "$k" == reflex-endpoint || "$k" == reflex_endpoint || "$k" == reflex-api || "$k" == reflex_api \
           || "$k" == mod-seat || "$k" == mod_seat || "$k" == telegram-app || "$k" == telegram_app \
           || "$k" == seat-isolation || "$k" == seat_isolation \
+          || "$k" == unbranded-links || "$k" == unbranded_links \
           || "$k" == account-poll || "$k" == account_poll \
           || "$k" == gate-reminders || "$k" == gate_reminders \
           || "$k" == agent-task-cap || "$k" == agent_task_cap \

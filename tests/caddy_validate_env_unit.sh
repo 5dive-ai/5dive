@@ -27,7 +27,7 @@ TMP="$(mktemp -d /tmp/caddy-validate-env-unit.XXXXXX)"
 trap 'rc=$?; rm -rf "$TMP"; echo "HARNESS-RC=$rc"' EXIT
 export STATE_DIR="$TMP/state"; mkdir -p "$STATE_DIR"
 for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh lib/agent_setup.sh \
-  lib/state.sh lib/audit.sh lib/registry.sh lib/actor.sh cmd_route.sh cmd_secret_drop.sh; do
+  lib/state.sh lib/audit.sh lib/registry.sh lib/actor.sh lib/verify_policy.sh cmd_route.sh cmd_secret_drop.sh; do
   # shellcheck source=/dev/null
   source "src/$f"
 done

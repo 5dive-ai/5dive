@@ -101,13 +101,16 @@ _route_key() {
     inb && line ~ /^@5dive_open_[a-z0-9-]+ query (5dive_key|app_key)=[0-9a-f]+$/ { sub(/.*_key=/, "", line); print line; exit }' "$cf"
 }
 
-# DIVE-9714: the query parameter a private route's open link carries. A
-# partner's box (the one kind with the sysadmin seat) hands its client a link
-# with no brand in it: app_key. 5dive's own boxes keep 5dive_key, so every link
-# already handed out keeps working. A route keeps the parameter it was written
-# with until it is written again (route set).
-_route_partner_box() { [[ -r "${REGISTRY:-}" ]] && jq -e '.agents.sysadmin != null' "$REGISTRY" >/dev/null 2>&1; }
-_route_new_key_param() { if _route_partner_box; then printf 'app_key'; else printf '5dive_key'; fi; }
+# DIVE-9714: the query parameter a private route's open link carries. A box set
+# to `config unbranded-links=on` (DIVE-9823) hands a link with no brand in it:
+# app_key, and a plain locked page. Every other box keeps 5dive_key, so every
+# link already handed out keeps working. A route keeps the parameter it was
+# written with: a rewrite (route set, an invite) of a block that already checks
+# app_key keeps app_key and the plain page, whatever the setting says now, so
+# a link already handed out (the owner's or a guest's) never starts to hit the
+# locked page. _ROUTE_KEEP_UNBRANDED is set by the rewrite, from the old block.
+_route_unbranded() { [[ "${_ROUTE_KEEP_UNBRANDED:-}" == 1 ]] && return 0; box_unbranded_links; }
+_route_new_key_param() { if _route_unbranded; then printf 'app_key'; else printf '5dive_key'; fi; }
 
 # _route_key_param <name> [caddyfile] — the parameter a private route's block
 # checks (5dive_key when the block names none it knows).
@@ -165,7 +168,7 @@ _route_new_key() { od -An -tx1 -N16 /dev/urandom | tr -d ' \n'; }
 
 # What a stranger sees at a private app's address.
 ROUTE_PRIVATE_PAGE='<!DOCTYPE html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Private app</title></head><body style=\"font-family:system-ui;max-width:28rem;margin:4rem auto;padding:0 1rem\"><h1>This app is private</h1><p>Its owner opens it from My apps in the 5dive app.</p><p><a href=\"https://my.5dive.ai\">Open 5dive</a></p></body></html>'
-# DIVE-9714: on a partner's box the page names no one (its client never meets 5dive).
+# DIVE-9714/9823: with `config unbranded-links=on` the page names no one.
 ROUTE_PRIVATE_PAGE_NEUTRAL='<!DOCTYPE html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Private app</title></head><body style=\"font-family:system-ui;max-width:28rem;margin:4rem auto;padding:0 1rem\"><h1>This app is private</h1><p>Only its owner can open it, from their list of apps.</p></body></html>'
 
 # _route_private_body <indent> <name> <port> <key> <home> <icon> [<guests>] — the handlers
@@ -193,7 +196,7 @@ _route_private_body() {
   printf '%shandle {\n' "$i"
   printf '%s    header Content-Type "text/html; charset=utf-8"\n' "$i"
   local page="$ROUTE_PRIVATE_PAGE"
-  _route_partner_box && page="$ROUTE_PRIVATE_PAGE_NEUTRAL"
+  _route_unbranded && page="$ROUTE_PRIVATE_PAGE_NEUTRAL"
   printf '%s    respond "%s" 403\n' "$i" "$page"
   printf '%s}\n' "$i"
 }
@@ -644,6 +647,9 @@ _route_exec() {
     local key title icon base guests
     key=$(_route_key "$name" "$cf"); title=$(_route_meta "$name" title "$cf"); icon=$(_route_meta "$name" icon "$cf")
     guests=$(_route_guests "$name" "$cf")
+    # DIVE-9823: an unbranded block stays unbranded on a rewrite (see _route_unbranded).
+    local _ROUTE_KEEP_UNBRANDED=""
+    [[ -n "$key" && "$(_route_key_param "$name" "$cf")" == app_key ]] && _ROUTE_KEEP_UNBRANDED=1
     if [[ "$op" == invite ]]; then
       # DIVE-9679: a second key on the same gate, or one taken back. The owner's
       # key is never touched, so the owner's own link keeps working either way.

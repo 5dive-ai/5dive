@@ -62,7 +62,7 @@ source "$SRC/cmd_agent_create.sh"
 # its env and point at the box's REAL Caddyfile. Every arm stays on its temp one.
 unset SUDO_UID
 # shellcheck disable=SC1090
-source "$SRC/cmd_route.sh"
+source "$SRC/lib/verify_policy.sh"; source "$SRC/cmd_route.sh"
 export ROUTE_CADDYFILE="$TMP/Caddyfile" ROUTE_LOCK="$TMP/route.lock" ROUTE_RELOAD_CMD=":"
 
 PASS=0; FAIL=0

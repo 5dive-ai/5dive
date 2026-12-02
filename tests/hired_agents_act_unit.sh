@@ -12,7 +12,7 @@ export STATE_DIR="$TMP/state"
 mkdir -p "$STATE_DIR"
 for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh lib/agent_setup.sh \
   lib/state.sh lib/audit.sh lib/registry.sh lib/actor.sh cmd_agent_create.sh \
-  cmd_route.sh cmd_pkg.sh cmd_hire_link.sh; do
+  lib/verify_policy.sh cmd_route.sh cmd_pkg.sh cmd_hire_link.sh; do
   source "$SRC/$f"
 done
 set +e
@@ -218,47 +218,107 @@ TB=$(sed -n '/# 5dive-route:begin \/tool /,/# 5dive-route:end \/tool/p' "$CF")
 rr 1042 json rm /tool; rr 1042 json rm files; rc=$?
 cmp -s "$CF" "$TMP/Caddyfile.orig" && ok 'rm after set restores the original byte for byte' || bad "rm after set ($(diff "$TMP/Caddyfile.orig" "$CF"))"
 
-# ── DIVE-9714: a partner's box hands its client links and a page with no brand ──
+# ── DIVE-9714/9823: `config unbranded-links=on` hands links and a page with no brand ──
 cmp -s "$CF" "$TMP/Caddyfile.orig" || bad 'DIVE-9714 arms start from the original file'
 REG_SAVE="${REGISTRY}.9714"; [[ -e "$REGISTRY" ]] && cp "$REGISTRY" "$REG_SAVE"
 mkdir -p "$(dirname "$REGISTRY")"
+export BOX_CONFIG="$TMP/box9823.json"; rm -f "$BOX_CONFIG"
 printf '{"agents":{"olivia":{"type":"claude"}}}\n' >"$REGISTRY"
+box_unbranded_links && bad 'unset: links keep the brand' || ok 'unset: links keep the brand'
 rr 1042 json add old 3200; OK5=$(_route_key old)
 OB=$(sed -n '/# 5dive-route:begin old /,/# 5dive-route:end old/p' "$CF")
 [[ "$OB" == *"query 5dive_key=${OK5}"* && "$OB" == *'my.5dive.ai'* ]] \
-  && ok "5dive's own box keeps 5dive_key and its page" || bad "5dive box block ($OB)"
+  && ok "a box with the setting unset keeps 5dive_key and its page" || bad "default box block ($OB)"
+# DIVE-9823: core reads only the setting. A sysadmin seat alone changes nothing.
 printf '{"agents":{"olivia":{"type":"claude"},"sysadmin":{"type":"claude"}}}\n' >"$REGISTRY"
+box_unbranded_links && bad 'a sysadmin seat alone does not unbrand' || ok 'a sysadmin seat alone does not unbrand'
+printf '{"agents":{"olivia":{"type":"claude"}}}\n' >"$REGISTRY"
+printf '{"unbranded_links":"on"}\n' >"$BOX_CONFIG"
+box_unbranded_links && ok 'unbranded-links=on with no sysadmin seat unbrands' || bad 'unbranded-links=on with no sysadmin seat unbrands'
 rr 1042 json add fam 3300; rc=$?
 FB=$(sed -n '/# 5dive-route:begin fam /,/# 5dive-route:end fam/p' "$CF"); FK=$(_route_key fam)
 [[ $rc == 0 && "$FK" =~ ^[0-9a-f]{32}$ && "$FB" == *"@5dive_open_fam query app_key=${FK}"* && "$FB" != *5dive_key* ]] \
-  && ok 'a private app on a partner box opens with app_key' || bad "partner open matcher (rc=$rc $FB)"
+  && ok 'a private app on an unbranded box opens with app_key' || bad "unbranded open matcher (rc=$rc $FB)"
 [[ "$FB" == *'This app is private'*'" 403'* && "$FB" != *'my.5dive.ai'* && "$FB" != *'5dive app'* && "$FB" != *'Open 5dive'* ]] \
-  && ok "a partner box's private page names no one" || bad "partner page ($FB)"
+  && ok "an unbranded box's private page names no one" || bad "unbranded page ($FB)"
 ( ok(){ cli_ok "$@"; }; cmd_route ls --json ) >"$TMP/ls" 2>&1
 jq -e --arg k "$FK" --arg o "$OK5" '([.. | objects | select(.name? == "fam")][0].open_url == ("https://fam.box.example.com/?app_key=" + $k))
     and ([.. | objects | select(.name? == "old")][0].open_url == ("https://old.box.example.com/?5dive_key=" + $o))' "$TMP/ls" >/dev/null \
-  && ok 'ls hands each app the parameter its own block checks (old links keep working)' || bad "partner ls ($(cat "$TMP/ls"))"
+  && ok 'ls hands each app the parameter its own block checks (old links keep working)' || bad "unbranded ls ($(cat "$TMP/ls"))"
 rr 1042 json set old 'title=Old'; rc=$?
 OB=$(sed -n '/# 5dive-route:begin old /,/# 5dive-route:end old/p' "$CF")
 [[ $rc == 0 && "$(_route_key old)" == "$OK5" && "$OB" == *"query app_key=${OK5}"* && "$OB" != *'my.5dive.ai'* ]] \
-  && ok 'set on a partner box rewrites an old block unbranded, same key' || bad "partner set ($OB)"
-# A guest's link on a partner box (DIVE-9679 invites): unbranded too, and it survives a re-render.
+  && ok 'set on an unbranded box rewrites an old block unbranded, same key' || bad "unbranded set ($OB)"
+# A guest's link (DIVE-9679 invites): unbranded too, and it survives a re-render.
 rr 1042 json invite fam to=Mom; rc=$?
 GO=$(grep -o '"open_url":"[^"]*"' "$TMP/out" | tail -1); GK="${GO##*=}"; GK="${GK%\"}"
 [[ $rc == 0 && "$GK" =~ ^[0-9a-f]{32}$ && "$GK" != "$FK" && "$GO" == "\"open_url\":\"https://fam.box.example.com/?app_key=$GK\"" ]] \
-  && ok "invite on a partner box answers an app_key link" || bad "partner invite reply (rc=$rc $(cat "$TMP/out"))"
+  && ok "invite on an unbranded box answers an app_key link" || bad "unbranded invite reply (rc=$rc $(cat "$TMP/out"))"
 FB=$(sed -n '/# 5dive-route:begin fam /,/# 5dive-route:end fam/p' "$CF")
 [[ "$FB" == *"@5dive_open_fam_1 query app_key=${GK}"* && "$FB" != *5dive_key* ]] \
-  && ok "the guest's open matcher on a partner box checks app_key" || bad "partner guest matcher ($FB)"
+  && ok "the guest's open matcher on an unbranded box checks app_key" || bad "unbranded guest matcher ($FB)"
 ( ok(){ cli_ok "$@"; }; cmd_route ls --json ) >"$TMP/ls" 2>&1
 jq -e --arg k "$GK" '[.. | objects | select(.name? == "fam")][0].guests == [{n:1, label:"Mom", open_url:("https://fam.box.example.com/?app_key=" + $k)}]' "$TMP/ls" >/dev/null \
-  && ok "ls hands a partner guest's link with app_key" || bad "partner ls guests ($(cat "$TMP/ls"))"
+  && ok "ls hands an unbranded guest's link with app_key" || bad "unbranded ls guests ($(cat "$TMP/ls"))"
 rr 1042 json set fam 'title=Fam'; rc=$?
 FB=$(sed -n '/# 5dive-route:begin fam /,/# 5dive-route:end fam/p' "$CF")
 [[ $rc == 0 && "$(_route_guests fam | cut -d' ' -f1,2)" == "1 $GK" && "$FB" == *"@5dive_open_fam_1 query app_key=${GK}"* && "$(_route_key fam)" == "$FK" ]] \
-  && ok "set on a partner box keeps the guest's link (its key and app_key matcher)" || bad "partner set drops guest ($FB)"
+  && ok "set on an unbranded box keeps the guest's link (its key and app_key matcher)" || bad "unbranded set drops guest ($FB)"
+# DIVE-9823: a block already written with app_key keeps it, and its plain page, on any rewrite while
+# the setting is unset or off, so the owner's and every guest's link already handed out keeps opening.
+rm -f "$BOX_CONFIG"
+rr 1042 json set fam 'title=Fam2'; rc=$?
+FB=$(sed -n '/# 5dive-route:begin fam /,/# 5dive-route:end fam/p' "$CF")
+[[ $rc == 0 && "$(_route_key fam)" == "$FK" && "$FB" == *"@5dive_open_fam query app_key=${FK}"* && "$FB" == *"@5dive_open_fam_1 query app_key=${GK}"* \
+   && "$FB" != *5dive_key* && "$FB" != *'my.5dive.ai'* ]] \
+  && ok 'unset: a rewrite keeps an app_key block (owner and guest links, same keys) and its plain page' || bad "sticky unbranded set ($FB)"
+printf '{"unbranded_links":"off"}\n' >"$BOX_CONFIG"
+rr 1042 json invite fam to=Dad; rc=$?
+GO2=$(grep -o '"open_url":"[^"]*"' "$TMP/out" | tail -1); GK2="${GO2##*=}"; GK2="${GK2%\"}"
+FB=$(sed -n '/# 5dive-route:begin fam /,/# 5dive-route:end fam/p' "$CF")
+[[ $rc == 0 && "$GO2" == "\"open_url\":\"https://fam.box.example.com/?app_key=$GK2\"" && "$FB" == *"@5dive_open_fam_2 query app_key=${GK2}"* \
+   && "$FB" == *"@5dive_open_fam_1 query app_key=${GK}"* && "$FB" != *5dive_key* ]] \
+  && ok 'off: an invite on an app_key block hands app_key and keeps the earlier guest' || bad "sticky unbranded invite (rc=$rc $FB)"
+printf '{"unbranded_links":"on"}\n' >"$BOX_CONFIG"
 rr 1042 json rm fam; rr 1042 json rm old
-cmp -s "$CF" "$TMP/Caddyfile.orig" && ok 'partner arms leave the original file' || bad "partner rm ($(diff "$TMP/Caddyfile.orig" "$CF"))"
+# An app made before the setting, then the owner's private switch (route set
+# public, then private: the path the app's private toggle takes).
+rm -f "$BOX_CONFIG"
+rr 1042 json add rt 3200; RK=$(_route_key rt)
+RB=$(sed -n '/# 5dive-route:begin rt /,/# 5dive-route:end rt/p' "$CF")
+[[ "$RB" == *"query 5dive_key=${RK}"* && "$RB" == *'my.5dive.ai'* ]] \
+  && ok 'before the setting the app is written branded' || bad "pre-setting block ($RB)"
+printf '{"unbranded_links":"on"}\n' >"$BOX_CONFIG"
+rr 1042 json set rt public; rc=$?; rr 1042 json set rt private; rc2=$?
+RB=$(sed -n '/# 5dive-route:begin rt /,/# 5dive-route:end rt/p' "$CF"); RK=$(_route_key rt)
+[[ $rc == 0 && $rc2 == 0 && "$RK" =~ ^[0-9a-f]{32}$ && "$RB" == *"@5dive_open_rt query app_key=${RK}"* && "$RB" != *5dive_key* ]] \
+  && ok 'the private switch after the setting writes an app_key link' || bad "private switch matcher (rc=$rc/$rc2 $RB)"
+[[ "$RB" == *'Only its owner can open it'*'" 403'* && "$RB" != *'my.5dive.ai'* && "$RB" != *'Open 5dive'* ]] \
+  && ok "the switched app's private page names no one" || bad "switched page ($RB)"
+( ok(){ cli_ok "$@"; }; cmd_route ls --json ) >"$TMP/ls" 2>&1
+jq -e --arg k "$RK" '[.. | objects | select(.name? == "rt")][0].open_url == ("https://rt.box.example.com/?app_key=" + $k)' "$TMP/ls" >/dev/null \
+  && ok 'ls hands the switched app an app_key link' || bad "switched ls ($(cat "$TMP/ls"))"
+printf '{"unbranded_links":"off"}\n' >"$BOX_CONFIG"
+box_unbranded_links && bad 'unbranded-links=off is off' || ok 'unbranded-links=off is off'
+printf '{"unbranded_links":"yes"}\n' >"$BOX_CONFIG"
+box_unbranded_links && bad 'a hand-edited value is not on' || ok 'a hand-edited value is not on'
+rr 1042 json rm rt; rm -f "$BOX_CONFIG"; unset BOX_CONFIG
+# `5dive config unbranded-links=` stores, reports and clears it.
+CFG9823=$(
+  export BOX_CONFIG="$TMP/box9823c.json"
+  for f in lib/state.sh lib/audit.sh cmd_box_config.sh; do source "$SRC/$f"; done
+  require_root() { return 0; }; ok(){ cli_ok "$@"; }
+  JSON_MODE=1 cmd_box_config 2>/dev/null | jq -r '"read=\(.data.unbranded_links)"'
+  JSON_MODE=1 cmd_box_config unbranded-links=on 2>/dev/null >/dev/null; printf 'stored=%s\n' "$(jq -r .unbranded_links "$BOX_CONFIG")"
+  JSON_MODE=1 cmd_box_config 2>/dev/null | jq -r '"reread=\(.data.unbranded_links)"'
+  ( JSON_MODE=0 cmd_box_config unbranded-links=yes ) >/dev/null 2>&1; printf 'bad=%s\n' "$?"
+  JSON_MODE=0 cmd_box_config unbranded-links=default >/dev/null 2>&1; printf 'cleared=%s\n' "$(jq -r '.unbranded_links // "absent"' "$BOX_CONFIG")"
+  h=$(cmd_box_config --help 2>&1); grep -q 'unbranded-links=on|off|default' <<<"$h" && echo help=1
+)
+[[ "$CFG9823" == *'read=off'* && "$CFG9823" == *'stored=on'* && "$CFG9823" == *'reread=on'* \
+   && "$CFG9823" =~ bad=[1-9] && "$CFG9823" == *'cleared=absent'* && "$CFG9823" == *'help=1'* ]] \
+  && ok 'config unbranded-links=on|off|default stores, reports and clears it' || bad "config unbranded-links ($CFG9823)"
+cmp -s "$CF" "$TMP/Caddyfile.orig" && ok 'unbranded arms leave the original file' || bad "unbranded rm ($(diff "$TMP/Caddyfile.orig" "$CF"))"
 if [[ -e "$REG_SAVE" ]]; then mv "$REG_SAVE" "$REGISTRY"; else rm -f "$REGISTRY"; fi
 
 # the REAL listener check, against a fake ss naming this shell's own pid

@@ -5,9 +5,9 @@ set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/../lib/grading_tree.sh" \
   || printf 'grading tree: UNRESOLVED (tests/lib/grading_tree.sh not reachable; no tree named)\n' >&2
 # m1: a partner's box writes the branded parameter -> the client's link names 5dive.
-m1() { sed -i "s/^_route_new_key_param() { if _route_partner_box; then printf 'app_key'; else printf '5dive_key'; fi; }$/_route_new_key_param() { printf '5dive_key'; }/" src/cmd_route.sh; }
+m1() { sed -i "s/^_route_new_key_param() { if _route_unbranded; then printf 'app_key'; else printf '5dive_key'; fi; }$/_route_new_key_param() { printf '5dive_key'; }/" src/cmd_route.sh; }
 # m2: a partner's box shows 5dive's page -> it links my.5dive.ai.
-m2() { sed -i 's/^  _route_partner_box && page="\$ROUTE_PRIVATE_PAGE_NEUTRAL"$/  :/' src/cmd_route.sh; }
+m2() { sed -i 's/^  _route_unbranded && page="\$ROUTE_PRIVATE_PAGE_NEUTRAL"$/  :/' src/cmd_route.sh; }
 # m3: ls always hands 5dive_key -> a partner app's tap hits the 403 page.
 m3() { sed -i 's/^        kp=\$(_route_key_param "\$n")$/        kp=5dive_key/' src/cmd_route.sh; }
 # m4: the key reader knows only 5dive_key -> a set re-keys an app_key route, the owner's cookie stops.

@@ -35,6 +35,17 @@
 # a test that writes the production task board.
 _box_config_path() { printf '%s' "${BOX_CONFIG:-${STATE_DIR:-/var/lib/5dive}/box.json}"; }
 
+# DIVE-9823: `5dive config unbranded-links=on` — a private app's link and its
+# locked page carry no brand (the app_key parameter and a plain locked page),
+# for a box whose users should not be sent to 5dive. Anything but "on" is off:
+# links already handed out keep their 5dive_key and keep working.
+box_unbranded_links() {
+  local f v=""; f=$(_box_config_path)
+  if [[ -r "$f" ]]; then v=$(jq -r '.unbranded_links // empty | strings' "$f" 2>/dev/null || true); fi
+  if [[ "$v" == on ]]; then return 0; fi
+  return 1
+}
+
 # The three legal values, in one place, so the setter, the validator and the
 # help text cannot drift apart.
 _VERIFY_POLICIES="always delivered-only never"
