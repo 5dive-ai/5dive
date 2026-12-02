@@ -4698,10 +4698,10 @@ cmd_create() {
       + (if $bu == "" then {} else {botUsername: $bu} end)
       + (if $mf == "" then {} else {modelFamily: $mf} end)
     )' <<<"$reg" | registry_write
-  # DIVE-5187: on a partner box (the one kind that has the sysadmin seat) the
-  # seat user lingers, so its own `systemctl --user` app outlives a turn and a
-  # reboot. 5dive's own boxes are unchanged.
-  if jq -e '.agents.sysadmin != null' "$REGISTRY" >/dev/null 2>&1; then
+  # DIVE-5187: on a partner box the seat user lingers, so its own `systemctl
+  # --user` app outlives a turn and a reboot. 5dive's own boxes are unchanged.
+  # DIVE-9823: box_is_partner, not the sysadmin seat a by-role partner lacks.
+  if declare -F box_is_partner >/dev/null && box_is_partner; then
     loginctl enable-linger "agent-${name}" >/dev/null 2>&1 || true
   fi
 

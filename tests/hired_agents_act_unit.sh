@@ -12,7 +12,7 @@ export STATE_DIR="$TMP/state"
 mkdir -p "$STATE_DIR"
 for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh lib/agent_setup.sh \
   lib/state.sh lib/audit.sh lib/registry.sh lib/actor.sh cmd_agent_create.sh \
-  cmd_route.sh cmd_pkg.sh cmd_hire_link.sh; do
+  lib/verify_policy.sh cmd_route.sh cmd_pkg.sh cmd_hire_link.sh; do
   source "$SRC/$f"
 done
 set +e
@@ -258,6 +258,51 @@ FB=$(sed -n '/# 5dive-route:begin fam /,/# 5dive-route:end fam/p' "$CF")
 [[ $rc == 0 && "$(_route_guests fam | cut -d' ' -f1,2)" == "1 $GK" && "$FB" == *"@5dive_open_fam_1 query app_key=${GK}"* && "$(_route_key fam)" == "$FK" ]] \
   && ok "set on a partner box keeps the guest's link (its key and app_key matcher)" || bad "partner set drops guest ($FB)"
 rr 1042 json rm fam; rr 1042 json rm old
+# ── DIVE-9823: a by-role partner's box (OINOA's) has no sysadmin seat ───────
+# The build's partner-box setting decides; the sysadmin seat is only the
+# fallback when the setting is unset. The OINOA shape: an app made before the
+# marker, then the cabinet's private switch (route set public, then private).
+export BOX_CONFIG="$TMP/box9823.json"; rm -f "$BOX_CONFIG"
+printf '{"agents":{"olivia":{"type":"claude"}}}\n' >"$REGISTRY"
+box_is_partner && bad 'no marker, no sysadmin: not a partner box' || ok 'no marker, no sysadmin: not a partner box'
+rr 1042 json add rt 3200; RK=$(_route_key rt)
+RB=$(sed -n '/# 5dive-route:begin rt /,/# 5dive-route:end rt/p' "$CF")
+[[ "$RB" == *"query 5dive_key=${RK}"* && "$RB" == *'my.5dive.ai'* ]] \
+  && ok 'before the marker the app is written as on a 5dive box' || bad "pre-marker block ($RB)"
+printf '{"partner_box":"on"}\n' >"$BOX_CONFIG"
+box_is_partner && ok 'partner-box=on with no sysadmin seat is a partner box' || bad 'partner-box=on with no sysadmin seat is a partner box'
+rr 1042 json set rt public; rc=$?; rr 1042 json set rt private; rc2=$?
+RB=$(sed -n '/# 5dive-route:begin rt /,/# 5dive-route:end rt/p' "$CF"); RK=$(_route_key rt)
+[[ $rc == 0 && $rc2 == 0 && "$RK" =~ ^[0-9a-f]{32}$ && "$RB" == *"@5dive_open_rt query app_key=${RK}"* && "$RB" != *5dive_key* ]] \
+  && ok 'the private switch on a by-role partner box writes an app_key link' || bad "by-role private matcher (rc=$rc/$rc2 $RB)"
+[[ "$RB" == *'Only its owner can open it'*'" 403'* && "$RB" != *'my.5dive.ai'* && "$RB" != *'Open 5dive'* ]] \
+  && ok "the by-role partner box's private page names no one" || bad "by-role page ($RB)"
+( ok(){ cli_ok "$@"; }; cmd_route ls --json ) >"$TMP/ls" 2>&1
+jq -e --arg k "$RK" '[.. | objects | select(.name? == "rt")][0].open_url == ("https://rt.box.example.com/?app_key=" + $k)' "$TMP/ls" >/dev/null \
+  && ok 'ls hands the by-role partner app an app_key link' || bad "by-role ls ($(cat "$TMP/ls"))"
+printf '{"agents":{"olivia":{"type":"claude"},"sysadmin":{"type":"claude"}}}\n' >"$REGISTRY"
+printf '{"partner_box":"off"}\n' >"$BOX_CONFIG"
+box_is_partner && bad 'partner-box=off wins over the sysadmin seat' || ok 'partner-box=off wins over the sysadmin seat'
+rm -f "$BOX_CONFIG"
+box_is_partner && ok 'unset falls back to the sysadmin seat' || bad 'unset falls back to the sysadmin seat'
+printf '{"partner_box":"yes"}\n' >"$BOX_CONFIG"; printf '{"agents":{"olivia":{"type":"claude"}}}\n' >"$REGISTRY"
+box_is_partner && bad 'a hand-edited value is not on' || ok 'a hand-edited value is not on'
+rr 1042 json rm rt; rm -f "$BOX_CONFIG"; unset BOX_CONFIG
+# `5dive config partner-box=` stores, reports and clears it (the build's write).
+CFG9823=$(
+  export BOX_CONFIG="$TMP/box9823c.json"
+  for f in lib/state.sh lib/audit.sh cmd_box_config.sh; do source "$SRC/$f"; done
+  require_root() { return 0; }; ok(){ cli_ok "$@"; }
+  JSON_MODE=1 cmd_box_config 2>/dev/null | jq -r '"read=\(.data.partner_box)"'
+  JSON_MODE=1 cmd_box_config partner-box=on 2>/dev/null >/dev/null; printf 'stored=%s\n' "$(jq -r .partner_box "$BOX_CONFIG")"
+  JSON_MODE=1 cmd_box_config 2>/dev/null | jq -r '"reread=\(.data.partner_box) \(.data.partner_box_source)"'
+  ( JSON_MODE=0 cmd_box_config partner-box=yes ) >/dev/null 2>&1; printf 'bad=%s\n' "$?"
+  JSON_MODE=0 cmd_box_config partner-box=default >/dev/null 2>&1; printf 'cleared=%s\n' "$(jq -r '.partner_box // "absent"' "$BOX_CONFIG")"
+  ( trap '' PIPE; cmd_box_config --help ) | grep -q 'partner-box=on|off|default' && echo help=1
+)
+[[ "$CFG9823" == *'read=false'* && "$CFG9823" == *'stored=on'* && "$CFG9823" == *'reread=true set on this box'* \
+   && "$CFG9823" =~ bad=[1-9] && "$CFG9823" == *'cleared=absent'* && "$CFG9823" == *'help=1'* ]] \
+  && ok 'config partner-box=on|off|default stores, reports and clears it' || bad "config partner-box ($CFG9823)"
 cmp -s "$CF" "$TMP/Caddyfile.orig" && ok 'partner arms leave the original file' || bad "partner rm ($(diff "$TMP/Caddyfile.orig" "$CF"))"
 if [[ -e "$REG_SAVE" ]]; then mv "$REG_SAVE" "$REGISTRY"; else rm -f "$REGISTRY"; fi
 

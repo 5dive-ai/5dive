@@ -35,6 +35,19 @@
 # a test that writes the production task board.
 _box_config_path() { printf '%s' "${BOX_CONFIG:-${STATE_DIR:-/var/lib/5dive}/box.json}"; }
 
+# DIVE-9823: whether this is a partner's box (its client never meets 5dive: a
+# private app's link and locked page carry no brand, seat users linger). The
+# partner build writes `5dive config partner-box=on` (5dive-api
+# applyPartnerProfile; a tunnel backfill reaches boxes built before it), and
+# `off` says no outright. Unset falls back to the older sign, the sysadmin seat
+# — never the only test: a by-role partner's box (OINOA's) has no such seat.
+box_is_partner() {
+  local f v; f=$(_box_config_path)
+  v=$( [[ -r "$f" ]] && jq -r '.partner_box // empty | strings' "$f" 2>/dev/null || true)
+  case "$v" in on) return 0 ;; off) return 1 ;; esac
+  [[ -r "${REGISTRY:-}" ]] && jq -e '.agents.sysadmin != null' "$REGISTRY" >/dev/null 2>&1
+}
+
 # The three legal values, in one place, so the setter, the validator and the
 # help text cannot drift apart.
 _VERIFY_POLICIES="always delivered-only never"

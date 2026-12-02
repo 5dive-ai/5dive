@@ -102,11 +102,12 @@ _route_key() {
 }
 
 # DIVE-9714: the query parameter a private route's open link carries. A
-# partner's box (the one kind with the sysadmin seat) hands its client a link
-# with no brand in it: app_key. 5dive's own boxes keep 5dive_key, so every link
-# already handed out keeps working. A route keeps the parameter it was written
-# with until it is written again (route set).
-_route_partner_box() { [[ -r "${REGISTRY:-}" ]] && jq -e '.agents.sysadmin != null' "$REGISTRY" >/dev/null 2>&1; }
+# partner's box hands its client a link with no brand in it: app_key. 5dive's
+# own boxes keep 5dive_key, so every link already handed out keeps working. A
+# route keeps the parameter it was written with until it is written again
+# (route set). DIVE-9823: which box is a partner's is box_is_partner's call (the
+# build's partner-box setting), not the sysadmin seat a by-role partner lacks.
+_route_partner_box() { box_is_partner; }
 _route_new_key_param() { if _route_partner_box; then printf 'app_key'; else printf '5dive_key'; fi; }
 
 # _route_key_param <name> [caddyfile] — the parameter a private route's block
