@@ -3350,7 +3350,7 @@ cmd_deliver() {
       # DIVE-9767: as in cmd_send — name whether one more send is safe.
       _next="$(_agent_send_next_step "$target")" || _next=""
       [[ -n "$_next" ]] && _summary="${_summary} Next step: ${_next}."
-      local _ak; while IFS= read -r _ak; do [[ -n "$_ak" ]] && AUDIT_ARGS+=("$_ak"); done < <(_agent_send_audit_keys)
+      local _ak _aks; _aks=$(_agent_send_audit_keys); while IFS= read -r _ak; do [[ -n "$_ak" ]] && AUDIT_ARGS+=("$_ak"); done <<<"$_aks"
     fi
     ok "$_summary" \
        '({name:$n, delivered:false, from:$s}
@@ -4398,7 +4398,7 @@ cmd_send() {
       # DIVE-9767: say whether one more send is safe, in words and as keys.
       _next="$(_agent_send_next_step "$name")" || _next=""
       [[ -n "$_next" ]] && _summary="${_summary} Next step: ${_next}."
-      local _ak; while IFS= read -r _ak; do [[ -n "$_ak" ]] && AUDIT_ARGS+=("$_ak"); done < <(_agent_send_audit_keys)
+      local _ak _aks; _aks=$(_agent_send_audit_keys); while IFS= read -r _ak; do [[ -n "$_ak" ]] && AUDIT_ARGS+=("$_ak"); done <<<"$_aks"
     fi
     ok "$_summary" \
        '({name:$n, sent:false, bytes:($p|length), woken:($w=="1")}
