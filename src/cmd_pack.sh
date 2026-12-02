@@ -450,6 +450,23 @@ _pack_stage_skill_bodies() {   # _pack_stage_skill_bodies <skills-dir> <stage>
 # lists every staged member but the manifest itself, each with its sha256, so it
 # runs LAST, after everything is staged. No persona, no `persona` key: openagent
 # then refuses the file by name rather than guessing an identity.
+# _pack_files_sha_map <stage> — {"<path>": "<sha256>"} for every file of the
+# stage but manifest.json (DIVE-9814: an app .gz carries the same map).
+_pack_files_sha_map() {
+  # DIVE-7813: one sha256sum over the whole list (xargs batches it), not two
+  # processes per file — that was ~3ms a fact. sha256sum prints "<hash>  <path>"
+  # and, for a name holding a backslash or a newline, a leading backslash with
+  # the name escaped (backslash-backslash, backslash-n); jq undoes exactly that.
+  (cd "$1" && find . -type f ! -path ./manifest.json -print0 | sort -z \
+    | xargs -0 -r sha256sum -- \
+    | jq -Rn '[inputs
+        | (startswith("\\")) as $esc
+        | (if $esc then .[1:] else . end)
+        | capture("^(?<h>[0-9a-f]{64}) [ *](?<p>.*)$")
+        | .p |= (if $esc then gsub("\\\\(?<c>.)"; if .c == "n" then "\n" elif .c == "r" then "\r" else .c end) else . end)
+        | {(.p | ltrimstr("./")): .h}] | add // {}')
+}
+
 _pack_bundle_manifest() {   # _pack_bundle_manifest <stage> <has-persona:true|false>
   local stage="$1" has_persona="$2" fm
   # DIVE-7806: the checksum map goes to jq as a FILE, never an argument. A
@@ -457,18 +474,7 @@ _pack_bundle_manifest() {   # _pack_bundle_manifest <stage> <has-persona:true|fa
   # string over 128 KB is "Argument list too long" (measured: a 2.8k-fact seat).
   # Outside the stage, or the map would checksum itself.
   fm=$(mktemp) || return 1
-  # DIVE-7813: one sha256sum over the whole list (xargs batches it), not two
-  # processes per file — that was ~3ms a fact. sha256sum prints "<hash>  <path>"
-  # and, for a name holding a backslash or a newline, a leading backslash with
-  # the name escaped (backslash-backslash, backslash-n); jq undoes exactly that.
-  (cd "$stage" && find . -type f ! -path ./manifest.json -print0 | sort -z \
-    | xargs -0 -r sha256sum -- \
-    | jq -Rn '[inputs
-        | (startswith("\\")) as $esc
-        | (if $esc then .[1:] else . end)
-        | capture("^(?<h>[0-9a-f]{64}) [ *](?<p>.*)$")
-        | .p |= (if $esc then gsub("\\\\(?<c>.)"; if .c == "n" then "\n" elif .c == "r" then "\r" else .c end) else . end)
-        | {(.p | ltrimstr("./")): .h}] | add // {}') > "$fm" \
+  _pack_files_sha_map "$stage" > "$fm" \
     || { rm -f "$fm"; return 1; }
   jq --argjson bv "$OPENAGENT_BUNDLE_VERSION" --arg oa "$OPENAGENT_BUNDLE_SPEC" \
      --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson hp "$has_persona" --slurpfile files "$fm" \

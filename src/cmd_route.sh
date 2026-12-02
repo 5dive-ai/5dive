@@ -371,6 +371,9 @@ _route_usage() {
     "       5dive route invite <name>|/<name> --to=<who> | --rm=<n>  # a personal link for one person" \
     "       5dive route rm  <name>|/<name>                 # take down a route you added" \
     "       5dive route ls  [--json]                       # the routes added this way" \
+    "       sudo 5dive route export <name> [-o <path>]     # the app as <name>.app.tar.gz (not its data/)" \
+    "       sudo 5dive route import <file|url|slug> [--agent=<seat>] [--as=<name>]  # install one" \
+    "       5dive route inspect <file|url|slug>            # what import would do" \
     "" \
     "  <name>   https://<name>.<your-domain>/  (its own subdomain)" \
     "  /<name>  https://<your-domain>/<name>/  (a path; the app sees paths from /)" \
@@ -387,8 +390,10 @@ cmd_route() {
   local sub="${1:-}"; shift || true
   case "$sub" in
     add|set|invite|rm|remove|ls|list) ;;
+    # DIVE-9814: one app as its own .gz (src/cmd_route_app.sh).
+    export|import|inspect) "cmd_route_$sub" "$@"; return ;;
     -h|--help|"") _route_usage; return 0 ;;
-    *) fail "$E_USAGE" "unknown route subcommand '$sub' (add, set, invite, rm, ls)" ;;
+    *) fail "$E_USAGE" "unknown route subcommand '$sub' (add, set, invite, rm, ls, export, import, inspect)" ;;
   esac
   local name="" port="" vis="" a inv=""
   local -a meta=()
@@ -628,6 +633,8 @@ _route_exec() {
       _route_strip "$cf" "$name" > "$cand"
       _route_apply "$cand"
       audit_log "_route_do rm" ok 0 -- "by=$by" "$name"
+      # DIVE-9814: an imported app's note leaves its agent's instructions with it.
+      declare -F _route_app_note_remove >/dev/null 2>&1 && _route_app_note_remove "$found" "$name"
       ok "removed route $name" '{name:$n, removed:true}' --arg n "$name"
       return 0
     fi
