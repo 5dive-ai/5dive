@@ -1922,6 +1922,8 @@ delete_agent_user() {
   _rm_disable_seat_units "$name"
   # DIVE-5807: so are the seat's public routes (route_remove_seat, cmd_route.sh).
   declare -F route_remove_seat >/dev/null 2>&1 && route_remove_seat "$name"
+  # DIVE-9847: and the client domains it pointed at its sites (cmd_site.sh).
+  declare -F site_domain_remove_seat >/dev/null 2>&1 && site_domain_remove_seat "$name"
   if ! id -u "$user" &>/dev/null; then
     # No passwd entry is NOT the same as nothing left to do.
     _rm_drop_group_membership "$name"

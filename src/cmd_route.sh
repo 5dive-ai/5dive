@@ -260,7 +260,11 @@ _route_reload() {
 _route_try_apply() {
   local cand="$1" cf="$ROUTE_CADDYFILE" bak out
   _ROUTE_APPLY_WHY=""
-  if ! out=$(caddy_validate "$cand" "$ROUTE_CADDY_BIN" 2>&1); then
+  # DIVE-9847: validated as the user caddy.service runs as (a root validate
+  # creates Caddy's log files as root and every reload after it fails,
+  # DIVE-9016), so that user must be able to read the candidate.
+  chmod 644 "$cand" 2>/dev/null || true
+  if ! out=$(caddy_validate_as_unit "$cand" "$ROUTE_CADDY_BIN" 2>&1); then
     rm -f "$cand"
     _ROUTE_APPLY_WHY=$(caddy_validate_why "$out")
     return 1
@@ -503,7 +507,12 @@ cmd_route_delegated() {
     set) (( ${#wire[@]} >= 4 )) || fail "$E_VALIDATION" "_route_do set takes a name and at least one change." ;;
     invite) (( ${#wire[@]} == 4 )) || fail "$E_VALIDATION" "_route_do invite takes a name and to=<who> or rm=<n>." ;;
     rm)  (( ${#wire[@]} == 3 )) || fail "$E_VALIDATION" "_route_do rm takes a name." ;;
-    *)   fail "$E_VALIDATION" "_route_do allows only add, set, invite or rm." ;;
+    # DIVE-9847: a client's own domain on a seat's site folder (src/cmd_site.sh).
+    domain-add) (( ${#wire[@]} == 4 )) || fail "$E_VALIDATION" "_route_do domain-add takes a domain and a folder."
+      _site_domain_exec "${SUDO_UID:-0}" "${wire[@]:1}"; return ;;
+    domain-rm)  (( ${#wire[@]} == 3 )) || fail "$E_VALIDATION" "_route_do domain-rm takes a domain."
+      _site_domain_exec "${SUDO_UID:-0}" "${wire[@]:1}"; return ;;
+    *)   fail "$E_VALIDATION" "_route_do allows only add, set, invite, rm, domain-add or domain-rm." ;;
   esac
   _route_exec "${SUDO_UID:-0}" "${wire[@]:1}"
 }
