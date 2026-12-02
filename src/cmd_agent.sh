@@ -198,14 +198,35 @@ _AGENT_LIST_HB_DEFS='
     else "" end;
 '
 
+# DIVE-9757 — a Codex seat enrolled before 0.148.0 stored the reason
+# "codex seat: a fresh wake does not work on a codex pane yet" in
+# heartbeat.freshWhy. DIVE-9648 (0.148.0) made that false: a Codex seat now
+# follows the org chart like any seat. The existing enrolment keeps its MODE on
+# purpose (DIVE-8189: an enrolment is never flipped behind the owner's back),
+# but the stored text kept stating a limitation that is gone, and a box's own
+# agents read `agent list --json` to decide what they can do (report 1915: they
+# escalated it as a blocker). So the reason is rewritten ON READ, never stored:
+# only for a default-sourced enrolment carrying exactly the retired text, and
+# never the mode. Applied to the heartbeat object in `agent list --json` and
+# `agent show --json`. Input: a heartbeat object or null; $n is the seat name.
+_AGENT_HB_FRESH_WHY_DEF='
+  def hb_fresh_why_fix($n):
+    if type == "object"
+       and (.freshSource // "") == "default"
+       and .freshWhy == "codex seat: a fresh wake does not work on a codex pane yet"
+    then .freshWhy = ("kept from an enrolment before 0.148.0; a Codex seat can start each task fresh now (sudo 5dive heartbeat on " + $n + " --fresh)")
+    else . end;
+'
+
 # The derived heartbeat verdict, for `--json`. The reason string must be
 # machine-readable too: a dashboard that re-derives "overdue" from lastRunAt by
 # hand re-creates the exact defect this fixes (DIVE-4278). Null for a seat that
 # is not enrolled, so a consumer can tell "not overdue" from "not asked".
 _agent_list_hb_json() { # <merged-json> [now]
   local merged="$1" now="${2:-$(date +%s)}"
-  /usr/bin/jq -c --argjson now "$now" "$_AGENT_LIST_HB_DEFS"'
-    map(. + {heartbeatStatus:
+  /usr/bin/jq -c --argjson now "$now" "$_AGENT_LIST_HB_DEFS$_AGENT_HB_FRESH_WHY_DEF"'
+    map((if has("heartbeat") then (.name as $nm | .heartbeat |= hb_fresh_why_fix($nm)) else . end)
+        | . + {heartbeatStatus:
       (if hb_on | not then null
        else {overdue: hb_overdue,
              working: hb_working,
@@ -456,7 +477,7 @@ _cmd_list_legacy() {
                          quota: {state: $qState}}}' <<<"$enriched")
   done
   local merged
-  merged=$(jq -c --arg default_wd "$DEFAULT_WORKDIR" --argjson live "$enriched" '.agents | to_entries | map({
+  merged=$(jq -c --arg default_wd "$DEFAULT_WORKDIR" --argjson live "$enriched" "$_AGENT_HB_FRESH_WHY_DEF"'.agents | to_entries | map({
     name: .key,
     type: .value.type,
     channels: .value.channels,
@@ -471,7 +492,7 @@ _cmd_list_legacy() {
     # plan agent count skip any row with a system value.
     system: (.value.system // null),
     isolation: (.value.isolation // "admin"),
-    heartbeat: (.value.heartbeat // null),
+    heartbeat: (.key as $k | .value.heartbeat // null | hb_fresh_why_fix($k)),
     createdAt: .value.createdAt,
     active: ($live[.key].active // "unknown"),
     enabled: ($live[.key].enabled // "unknown"),
@@ -2584,7 +2605,7 @@ cmd_info() {
     --arg haRefusal "$_ha_refusal" \
     --arg hsState "$_hs_state" --arg hsReason "$_hs_reason" --arg opState "$_op_state" \
     --arg authLine "$_auth_line" \
-    '.agents[$n] as $a | {
+    "$_AGENT_HB_FRESH_WHY_DEF"'.agents[$n] as $a | {
       name: $n,
       type: $a.type,
       # DIVE-2766: `channels` is the DECLARED value and always was. It keeps its
@@ -2638,7 +2659,7 @@ cmd_info() {
           and $grantImplied != ($a.isolation // "admin")
         )
       },
-      heartbeat: ($a.heartbeat // null),
+      heartbeat: ($a.heartbeat // null | hb_fresh_why_fix($n)),
       createdAt: $a.createdAt,
       active: $active,
       enabled: $enabled,

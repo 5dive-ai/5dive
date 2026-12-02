@@ -20,6 +20,13 @@
 #   F8 org root (reports to no agent)               -> fresh off
 #   C1-C3 `agent create`: the enrolment passes --fresh/--no-fresh through, and
 #         the line create prints after it names the mode and the reason
+#   F9  DIVE-9757: a Codex seat enrolled before 0.148.0 stored the retired
+#       "fresh wake does not work on a codex pane" reason; `agent list --json`
+#       (the REAL cmd_list, production snapshot path) shows a true reason, the
+#       mode stays off, and the registry is not written
+#   F9b a seat whose reason is anything else is listed verbatim
+#   F9c NEGATIVE CONTROL: with the rewrite neutralised, F9 reads the old text
+#   F9d `agent show --json` and the legacy lister apply the same rewrite
 set -uo pipefail
 trap 'rc=$?; rm -rf "${TMP:-}"; echo "HARNESS-RC=$rc"' EXIT
 . "$(dirname "${BASH_SOURCE[0]}")/lib/grading_tree.sh" \
@@ -154,6 +161,47 @@ body=$(declare -f cmd_create)
    && "$body" == *'_hb_args+=("$heartbeat_fresh")'* && "$body" == *'_create_heartbeat_fresh_line "$name"'* ]] \
   && ok_t 'C3 agent create parses --fresh/--no-fresh, hands it to the enrolment, and prints the reason line' \
   || bad_t 'C3 cmd_create is not wired' "$(grep -n 'heartbeat_fresh\|_create_heartbeat_fresh_line' src/cmd_agent_create.sh)"
+
+# F9: an enrolment written by a pre-0.148.0 CLI (DIVE-9648 retired the codex
+# branch; the stored reason did not follow). The seat keeps its mode; only the
+# reason it reads back changes. Real cmd_list, production path (SUDOERS_D unset),
+# the snapshot's sudo crossing replaced by the same embedded shaper.
+OLD_WHY='codex seat: a fresh wake does not work on a codex pane yet'
+jq --arg w "$OLD_WHY" '.agents["codex-old"] = {type:"codex", channels:"telegram",
+    heartbeat:{enabled:true, everyMin:30, fresh:false, lastRunAt:0, freshSource:"default", freshWhy:$w}}' \
+  "$REGISTRY" > "$TMP/r" && mv "$TMP/r" "$REGISTRY"
+before=$(sha256sum < "$REGISTRY")
+export AUTH_PROFILES_DIR="$TMP/profiles" CONNECTORS_DIR="$TMP/connectors" AGENT_HOME_ROOT="$TMP/home" \
+       DEFAULT_WORKDIR=/default QUOTA_SNAPSHOT_FILE="$TMP/usage.json" QUOTA_WALL_PCT=100 QUOTA_SNAPSHOT_MAX_AGE=600
+mkdir -p "$TMP/profiles" "$TMP/connectors" "$TMP/home" "$TMP/sudoers"
+ensure_state_ro() { :; }
+claude_seat_on_anthropic_login() { return 0; }
+agent_list_snapshot() { SUDOERS_D="$TMP/sudoers" _agent_list_snapshot_python; }
+list_hb() { ( unset SUDOERS_D; JSON_MODE=1 cmd_list 2>"$TMP/list.err" ) \
+  | jq -c --arg n "$1" '.data[] | select(.name == $n) | .heartbeat'; }
+hb=$(list_hb codex-old)
+why=$(jq -r '.freshWhy // "<none>"' <<<"$hb" 2>/dev/null)
+[[ "$why" == *"kept from an enrolment before 0.148.0"* && "$why" == *"sudo 5dive heartbeat on codex-old --fresh"* \
+   && "$why" != *"does not work"* && "$(jq -r '.fresh' <<<"$hb")" == false \
+   && "$(jq -r '.freshSource' <<<"$hb")" == default && "$(fresh_of codex-old)" == false \
+   && "$(sha256sum < "$REGISTRY")" == "$before" ]] \
+  && ok_t 'F9 agent list --json: a pre-0.148.0 codex enrolment reads a true reason, fresh stays off, registry unwritten' \
+  || bad_t 'F9' "hb=$hb err=$(head -c 300 "$TMP/list.err")"
+# F9b: every other reason is passed through untouched
+[[ "$(list_hb chatty-x | jq -r .freshWhy)" == "reports to lead-x but holds a human chat (telegram)" ]] \
+  && ok_t 'F9b a current reason is listed verbatim' \
+  || bad_t 'F9b' "hb=$(list_hb chatty-x)"
+# F9c: negative control — neutralise the rewrite and the old text is back
+saved_def="${_AGENT_HB_FRESH_WHY_DEF:-}"
+_AGENT_HB_FRESH_WHY_DEF='def hb_fresh_why_fix($n): .;'
+[[ "$(list_hb codex-old | jq -r .freshWhy)" == "$OLD_WHY" ]] \
+  && ok_t 'F9c NEGATIVE CONTROL: with the rewrite neutralised, list shows the retired codex reason (F9 discriminates)' \
+  || bad_t 'F9c' "hb=$(list_hb codex-old)"
+_AGENT_HB_FRESH_WHY_DEF="$saved_def"
+# F9d: the other two readers of the stored heartbeat object carry the rewrite
+[[ "$(declare -f cmd_info)" == *'hb_fresh_why_fix($n)'* && "$(declare -f _cmd_list_legacy)" == *'hb_fresh_why_fix($k)'* ]] \
+  && ok_t 'F9d agent show --json and the legacy lister apply the same rewrite' \
+  || bad_t 'F9d' "$(grep -n 'hb_fresh_why_fix' src/cmd_agent.sh)"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 (( fail == 0 ))
