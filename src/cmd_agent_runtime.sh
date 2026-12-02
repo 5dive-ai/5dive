@@ -2139,12 +2139,16 @@ inject_and_submit() {
 }
 
 # DIVE-9767 — does a NON-Claude TUI's composer still hold this payload?
-# 0 = holds, 1 = it does not (the composer row reads something else and the
-# payload's first words are nowhere in the bottom of the pane), 2 = cannot tell
-# (pane unreadable, no composer row found). Keyed on the payload's first words,
-# never on "the composer looks empty": a Codex composer draws a placeholder when
-# empty, so emptiness is not readable, but the absence of OUR text is. Biased to
-# "holds"/"cannot tell": either one keeps the receipt at "do not re-send".
+# 0 = holds, 1 = the composer is KNOWN empty, 2 = cannot tell. 1 is earned only
+# by a positive read of an empty composer: the last composer row is the bare
+# marker or a known idle placeholder (the two "Ask …" strings below, both in
+# the shipped codex binary). "Our first words are not there" is NOT absence:
+# Codex collapses a long typed message to "[Pasted Content N chars]" (quinn,
+# DIVE-9767 it1: a 1.5k payload read absent and the receipt said re-send was
+# safe while the draft sat in the composer), so a paste placeholder, or any
+# other text on the composer row, reads as holds (the clear keeps going), and a
+# TUI with no composer marker reads as cannot tell. Biased to holds/cannot
+# tell: either one keeps the receipt at "do not re-send".
 _agent_tui_composer_holds() { # <name> <payload>
   local name="$1" payload="$2" pane marker line c last="" found=0 head tail8
   head="${payload%%$'\n'*}"
@@ -2163,21 +2167,33 @@ _agent_tui_composer_holds() { # <name> <payload>
       found=1; c="${c#"$marker"}"; last="${c#"${c%%[![:space:]]*}"}"
     done <<<"$pane"
     (( found )) || return 2
-    [[ "$last" == "$head"* ]] && return 0
+    last="${last%"${last##*[![:space:]]}"}"
+    [[ -z "$last" ]] && return 1
+    local ph
+    for ph in "Ask Codex to do anything" "Ask a follow-up question"; do
+      [[ "$last" == "$ph" ]] && return 1
+    done
+    # Our text, a paste placeholder ("[Pasted Content N chars]"), or anything
+    # else on the composer row: something is typed there.
+    return 0
   fi
-  return 1
+  return 2
 }
 
 # DIVE-9767 — clear an unsent payload out of a non-Claude TUI's composer, the
 # counterpart of _hb_composer_clear on the Claude branch. C-u then BSpace, read,
 # repeat: bottom-up, one logical line a round, bounded by the payload's line
-# count. Never Escape (it interrupts a running turn). 0 = the payload is no
-# longer in the composer; 1 = it is, or the pane could not be read (one blind
-# C-u is still sent, as the pre-type hygiene step does).
+# count. Never Escape (it interrupts a running turn). 0 = the composer reads
+# known-empty AFTER at least one C-u; 1 = it does not, or the pane could not be
+# read (one blind C-u is still sent, as the pre-type hygiene step does). The
+# first C-u goes out before the first read, so "empty" is never trusted from a
+# read that no key preceded (quinn, DIVE-9767 it1: zero keys, cleared:true).
 _agent_tui_composer_clear() { # <name> <payload>
   local name="$1" payload="$2" i rc max lines
   lines=$(grep -c '' <<<"$payload"); max=$(( lines + ${_AGENT_TUI_CLEAR_EXTRA:-4} ))
   (( max > 200 )) && max=200
+  sudo -u "agent-${name}" tmux send-keys -t "agent-${name}" C-u 2>/dev/null || true
+  sleep "${_AGENT_TUI_CLEAR_SEC:-0.2}"
   for (( i = 0; i <= max; i++ )); do
     rc=0; _agent_tui_composer_holds "$name" "$payload" || rc=$?
     (( rc == 1 )) && return 0

@@ -335,7 +335,7 @@ reset_codex() {
   rm -rf "$ROOT" "$CODEX"; mkdir -p "$ROOT" "$RDIR"
   rec_roll 'an earlier, unrelated turn' >"$ROLL"; touch -d '-1 hour' "$ROLL"
   printf 'some earlier output\n\n› Ask Codex to do anything\n' >"$PANE"
-  rm -f "$ENTERS" "$TYPED" "$CUS"; _wedge_clear seatx
+  rm -f "$ENTERS" "$TYPED" "$CUS" "$TMP/ph_seen"; _wedge_clear seatx
 }
 codex_land() { [[ "${LAND:-nothing}" == rollout ]] && rec_roll "$(cat "$TYPED")" >>"$ROLL"; return 0; }
 sudo() {
@@ -346,7 +346,13 @@ sudo() {
     if [[ "$2" == capture-pane ]]; then cat "$PANE"; return 0; fi
     if [[ "${*: -2:1}" == -- ]]; then
       printf '%s' "${*: -1}" >>"$TYPED"
-      printf 'some earlier output\n\n› %s\n' "$(cat "$TYPED")" >"$PANE"
+      # PASTE=1: Codex collapses a long typed message to a placeholder.
+      if [[ "${PASTE:-0}" == 1 ]] && (( $(wc -c <"$TYPED") > 1000 )); then
+        printf 'some earlier output\n\n› [Pasted Content %d chars]\n' "$(wc -c <"$TYPED")" >"$PANE"
+        echo drawn >"$TMP/ph_seen"
+      else
+        printf 'some earlier output\n\n› %s\n' "$(cat "$TYPED")" >"$PANE"
+      fi
     fi
     if [[ "$*" == *" C-u" && -s "${TYPED:-/nonexistent}" ]]; then
       echo x >>"$CUS"
@@ -360,6 +366,7 @@ sudo() {
   fi
   "$@"
 }
+_HB_IDLE_MARKER_DEF="$(declare -f _hb_idle_marker)"
 _hb_claude_pid()  { :; }
 _hb_agent_idle()  { return 0; }      # idle after every Enter: the turn never started
 agent_type()      { printf 'codex\n'; }
@@ -368,7 +375,7 @@ XREASON='the seat never started a turn after 5 Enters — the payload was typed 
 xrun() { # <LAND> [STICKY] -> "<rc>\t<json>"
   local out rc=0
   reset_codex
-  out=$(LAND="$1" STICKY="${2:-0}" JSON_MODE=1 cmd_send seatx "$PAYLOAD" --raw 2>"$TMP/err") || rc=$?
+  out=$(LAND="$1" STICKY="${2:-0}" JSON_MODE=1 cmd_send seatx "${XPAY:-$PAYLOAD}" --raw 2>"$TMP/err") || rc=$?
   printf '%s\t%s' "$rc" "$out"
 }
 r=$(xrun rollout); rc="${r%%$'\t'*}"; out="${r#*$'\t'}"
@@ -393,6 +400,44 @@ is "X send [miss, text stays typed]: exits 12" 12 "$rc"
 is "X send [miss, text stays typed]: cleared:false" false "$(jq -r '.data.cleared' <<<"$out")"
 is "X send [miss, text stays typed]: next_step says do not re-send" "$UNSAFE" "$(jq -r '.data.next_step' <<<"$out")"
 is "X send [miss, text stays typed]: the clear is bounded" yes "$( (( $(grep -c '' "$CUS") <= 7 )) && echo yes || echo no)"
+# X [long paste] (quinn, DIVE-9767 it1): Codex draws a typed message over 1000
+# chars as "› [Pasted Content N chars]", so the payload's first words are never
+# on screen. That row must read as holding text: cleared:true only after a C-u
+# took the placeholder away, else cleared:false and do not re-send.
+XPAY="Please run the weekly supplier report for Bella Salon. $(printf 'x%.0s' {1..1500})"
+PASTE=1
+r=$(xrun nothing); rc="${r%%$'\t'*}"; out="${r#*$'\t'}"
+is "X send [long paste]: exits 12" 12 "$rc"
+is "X send [long paste]: the stub drew the paste placeholder, not the text" yes "$([[ -s "$TMP/ph_seen" ]] && echo yes || echo no)"
+is "X send [long paste]: a C-u went out before the clear was trusted" yes "$([[ -s "$CUS" ]] && echo yes || echo no)"
+is "X send [long paste]: cleared:true only after the C-u removed the placeholder" true "$(jq -r '.data.cleared' <<<"$out")"
+is "X send [long paste]: next_step says one re-send is safe" "$SAFE" "$(jq -r '.data.next_step' <<<"$out")"
+r=$(xrun nothing 1); rc="${r%%$'\t'*}"; out="${r#*$'\t'}"
+is "X send [long paste, placeholder stays]: exits 12" 12 "$rc"
+grep -q '\[Pasted Content' "$PANE" \
+  && ok_t "X send [long paste, placeholder stays]: the pane still shows the placeholder" \
+  || bad_t "X send [long paste, placeholder stays]: the pane still shows the placeholder" "$(cat "$PANE")"
+is "X send [long paste, placeholder stays]: cleared:false" false "$(jq -r '.data.cleared' <<<"$out")"
+is "X send [long paste, placeholder stays]: next_step says do not re-send" "$UNSAFE" "$(jq -r '.data.next_step' <<<"$out")"
+unset XPAY PASTE
+# X [holds, direct]: only a known-empty composer reads absent (1).
+hold_rc() { local rc=0; printf '%b' "$1" >"$PANE"; _agent_tui_composer_holds seatx "$2" || rc=$?; printf '%s' "$rc"; }
+is "X holds: a paste placeholder row reads holds" 0 "$(hold_rc 'out\n\n› [Pasted Content 1532 chars]\n' 'Please run the weekly report')"
+is "X holds: other text on the composer row reads holds" 0 "$(hold_rc 'out\n\n› something else typed\n' 'Please run the weekly report')"
+is "X holds: the idle placeholder reads empty" 1 "$(hold_rc 'out\n\n› Ask Codex to do anything\n' 'Please run the weekly report')"
+is "X holds: the follow-up placeholder reads empty" 1 "$(hold_rc 'out\n\n› Ask a follow-up question\n' 'Please run the weekly report')"
+is "X holds: a bare marker reads empty" 1 "$(hold_rc 'out\n\n›\n' 'Please run the weekly report')"
+is "X holds: our text reads holds" 0 "$(hold_rc 'out\n\n› Please run the weekly report\n' 'Please run the weekly report')"
+agent_type() { printf 'gemini\n'; }
+_hb_idle_marker() { printf '\n'; }
+is "X holds: a TUI with no composer marker, head not found, cannot tell" 2 "$(hold_rc 'out\n\n> blah\n' 'Please run the weekly report')"
+agent_type() { printf 'codex\n'; }
+unset -f _hb_idle_marker; eval "$_HB_IDLE_MARKER_DEF"
+# X [clear, nothing typed]: even a composer that reads empty gets one C-u first.
+printf 'out\n\n› Ask Codex to do anything\n' >"$PANE"; echo typed >"$TYPED"; rm -f "$CUS"
+rc=0; _agent_tui_composer_clear seatx 'Please run the weekly report' || rc=$?
+is "X clear [reads empty]: returns cleared" 0 "$rc"
+is "X clear [reads empty]: still sent one C-u first (never zero keys)" 1 "$(grep -c '' "$CUS" 2>/dev/null || echo 0)"
 printf '' >"$PANE"; _REAL_HOLDS="$(declare -f _agent_tui_composer_holds)"
 _agent_tui_composer_holds() { return 2; }
 r=$(xrun nothing); out="${r#*$'\t'}"
