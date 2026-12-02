@@ -106,6 +106,38 @@ rm -f "$D/id_ed25519"
 printf 'a lesson about secret handling\n' > "$D/dive931-secret-drop-cli.md"
 _pack_secret_tripwire "$D" >/dev/null 2>&1; check "a fact named ...secret....md is clean" "$?" "0"
 
+printf '\n3b. DIVE-9796: a certificate-only .pem is public; every other .pem still refuses\n'
+# Reserved fakes: the base64 bodies are filler, never a real certificate or key.
+CERT=$'-----BEGIN CERTIFICATE-----\nMIIBfakefakefakefakefakefakefakefake\n-----END CERTIFICATE-----'
+KEYBODY='MIIEfakefakefakefakefakefakefakefake'
+pem() {  # pem <label> <filename> <content> clean|refuse
+  local d out rc; d=$(mktemp -d "$TMP/pem.XXXXXX"); mkdir -p "$d/skills/s/scripts/ca"
+  printf '%s\n' "$3" > "$d/skills/s/scripts/ca/$2"
+  out=$(_pack_secret_tripwire "$d" 2>&1); rc=$?
+  if [[ "$4" == clean ]]; then
+    if [[ $rc -eq 0 ]]; then ok_ "$1 -> clean"; else bad_ "$1 -> REFUSED, want clean [$out]"; fi
+  else
+    if [[ $rc -ne 1 ]]; then bad_ "$1 -> rc=$rc, want refusal"; return; fi
+    ok_ "$1 -> refused"
+    has "$out" "skills/s/scripts/ca/$2: credential-file" "$1: still named a credential-file"
+    hasnt "$out" "$KEYBODY" "$1: refusal never echoes file content"
+    hasnt "$out" "MIIBfake" "$1: refusal never echoes the certificate body either"
+  fi
+}
+pem "one CERTIFICATE block"       root_ca.pem "$CERT"                                    clean
+pem "two CERTIFICATE blocks"      chain.pem   "$CERT"$'\n'"$CERT"                         clean
+pem "CRLF line endings"           crlf.pem    "${CERT//$'\n'/$'\r\n'}"                    clean
+pem "cert + PRIVATE KEY"          mixed.pem   "$CERT"$'\n-----BEGIN PRIVATE KEY-----\n'"$KEYBODY"$'\n-----END PRIVATE KEY-----'  refuse
+pem "ENCRYPTED PRIVATE KEY"       enc.pem     $'-----BEGIN ENCRYPTED PRIVATE KEY-----\n'"$KEYBODY"$'\n-----END ENCRYPTED PRIVATE KEY-----'  refuse
+pem "RSA PRIVATE KEY"             rsa.pem     $'-----BEGIN RSA PRIVATE KEY-----\n'"$KEYBODY"$'\n-----END RSA PRIVATE KEY-----'  refuse
+pem "no PEM block at all"         empty.pem   "$KEYBODY"                                 refuse
+pem "cert + unknown label"        crl.pem     "$CERT"$'\n-----BEGIN X509 CRL-----\n'"$KEYBODY"$'\n-----END X509 CRL-----'  refuse
+pem "cert + hyphenated label"     hyph.pem    "$CERT"$'\n-----BEGIN EC-PRIVATE KEY-----'  refuse
+# .p12 is binary and can hold keys: name-refused whatever it holds, even a cert.
+pem "x.p12 holding a cert"        x.p12       "$CERT"                                    refuse
+# Only the .pem NAME is relaxed: the same cert under a store's name still refuses.
+pem "cert text in a .env"         .env        "$CERT"                                    refuse
+
 printf '\n4. the refusal is actionable and is not itself a leak\n'
 D2="$TMP/report"; mkdir -p "$D2"
 printf 'line one\nOPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwxyz0123\n' > "$D2/fact.md"
