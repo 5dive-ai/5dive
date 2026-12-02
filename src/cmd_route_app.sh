@@ -139,11 +139,14 @@ _route_app_fetch_slug() {
   [[ -n "$path" ]] && _pack_app_relpath_ok "$path" || return 1
   _marketplace_get_required "$base/$path/manifest.json" "$stage/manifest.json" || return 2
   jq -e '.files | type == "object"' "$stage/manifest.json" >/dev/null 2>&1 || return 2
+  # Captured first, read from a herestring: an early return out of a
+  # `done < <(…)` loop SIGPIPEs its writer (epipe_corpus_guard C3).
+  local files; files=$(jq -r '.files | keys[]' "$stage/manifest.json") || return 2
   while IFS= read -r p; do
     [[ -n "$p" ]] || continue
     [[ "$p" == apps/* ]] && _pack_app_relpath_ok "$(dirname "$p")" && [[ "$(basename "$p")" =~ ^[A-Za-z0-9_.][A-Za-z0-9._-]{0,127}$ && "$p" != *..* ]] || return 2
     mkdir -p "$stage/$(dirname "$p")" && _marketplace_get_required "$base/$path/$p" "$stage/$p" || return 2
-  done < <(jq -r '.files | keys[]' "$stage/manifest.json")
+  done <<<"$files"
   return 0
 }
 
@@ -276,9 +279,10 @@ _route_app_parse() {
 cmd_route_export() {
   _route_app_parse export "$@"
   require_root
-  local name="${_RA_SRC#/}" n p by seat="" rname=""
+  local name="${_RA_SRC#/}" n p by seat="" rname="" lines
   _route_name_ok "$name" || fail "$E_USAGE" "route export <name>: an app's name (route ls lists them)"
-  while read -r n p by; do [[ -n "$n" && "${n#/}" == "$name" ]] && { seat="$by"; rname="$n"; }; done < <(_route_list_lines)
+  lines=$(_route_list_lines)
+  while read -r n p by; do [[ -n "$n" && "${n#/}" == "$name" ]] && { seat="$by"; rname="$n"; }; done <<<"$lines"
   [[ -n "$seat" ]] || fail "$E_NOT_FOUND" "no app '$name' (route ls lists them)"
   [[ "$seat" != root && "$seat" != claude ]] && id -u "agent-$seat" >/dev/null 2>&1 \
     || fail "$E_VALIDATION" "app '$name' is not an agent's app (built by $seat); only an agent's app is exported"
