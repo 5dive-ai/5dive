@@ -566,6 +566,27 @@ caddy_validate() {
   )
 }
 
+# caddy_validate_as_unit <caddyfile> [<caddy-bin>] — caddy_validate, run as the
+# user caddy.service runs as when called by root (DIVE-9847, the DIVE-9016
+# rule: a root validate leaves root-owned log files that break every reload).
+# The unit's environment is loaded first, as root, and passes through runuser.
+# Not root, no unit user, or the unit runs as root: plain caddy_validate.
+caddy_validate_as_unit() {
+  local cf="$1" bin="${2:-caddy}" u=""
+  if [[ $EUID -eq 0 ]] && command -v systemctl >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1; then
+    u=$(systemctl show -p User --value caddy 2>/dev/null) || u=""
+  fi
+  if [[ -z "$u" || "$u" == root ]] || ! id -u "$u" >/dev/null 2>&1; then
+    caddy_validate "$cf" "$bin"; return
+  fi
+  (
+    while IFS= read -r f; do
+      if [[ -r "$f" ]]; then _caddy_env_load "$f"; fi
+    done < <(caddy_env_files)
+    cd / && runuser -u "$u" -- "$bin" validate --config "$cf" --adapter caddyfile
+  )
+}
+
 # caddy_validate_why <output> — the one line of validate's output that says why:
 # `Error: …` (older Caddy) or the error log line's msg (2.11 logs it as JSON),
 # kept to its last 300 characters, where the cause is.

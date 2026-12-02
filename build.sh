@@ -213,6 +213,7 @@ LAZY_FILES=(
   src/cmd_route.sh
   src/cmd_pack_apps.sh
   src/cmd_route_app.sh
+  src/cmd_site.sh
   src/cmd_pkg.sh
   src/cmd_agent_rights.sh
   src/cmd_dashboard_relay.sh

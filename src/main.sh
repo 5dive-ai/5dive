@@ -462,6 +462,7 @@ Hire, publish, install (any agent, no sudo — DIVE-5396):
   5dive agent unshare <name|link>                    # root: that link stops working
   5dive config public-address=<https://name>|clear   # root, self-hosted: the address share links use (checked on set)
   5dive route add <name>|/<name> --port=<port>       # publish an app you run on 127.0.0.1:<port> (private; --public); route set|rm|ls
+  5dive site domain add <domain> <folder>            # your own domain on a site folder of yours (/srv/sites/<you>/<folder>); site domain rm|ls
   5dive pkg install <package>...                     # a system package from the box's apt repositories (install only)
 
 Telegram app (open 5dive inside Telegram from your agent's bot):
@@ -1345,7 +1346,7 @@ main() {
   # Written as an if, not a `case "$top" in`: install-contract T4 reads the
   # SECOND 2-space `case "$top" in` of main() as the verb table.
   if [[ $top == host || $top == usage ]]; then _verb_path_help "$top" "$@" && exit 0
-  elif [[ $top == route || $top == pkg ]] && _verb_help_wanted "$@"; then "cmd_$top" --help; exit $?; fi
+  elif [[ $top == route || $top == pkg || $top == site ]] && _verb_help_wanted "$@"; then "cmd_$top" --help; exit $?; fi
   # DIVE-9485: every other verb, one generic arm (src/lib/output.sh). Its own
   # statement, so the DIVE-9374 mutant (both lines above deleted) still parses.
   _verb_leaf_help "$top" "$@" && exit 0
@@ -1678,6 +1679,11 @@ main() {
       # DIVE-9814: an import's source can be a signed link, so its args are never audited.
       case "${1:-}" in add|rm|remove|export) AUDIT_CMD="route ${1}"; AUDIT_ARGS=("${@:2}") ;; import) AUDIT_CMD="route import"; AUDIT_ARGS=() ;; esac
       cmd_route "$@" ;;
+    site)
+      # DIVE-9847: a client's own domain on a seat's published site folder
+      # (a non-root seat crosses _route_do, src/cmd_site.sh).
+      case "${2:-}" in add|rm|remove) AUDIT_CMD="site domain ${2}"; AUDIT_ARGS=("${@:3}") ;; esac
+      cmd_site "$@" ;;
     pkg)
       # DIVE-5396: install a system package from the box's apt repositories
       # (a non-root seat crosses _pkg_do). Install only.

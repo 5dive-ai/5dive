@@ -114,7 +114,7 @@ cp "$TMP/Caddyfile.orig" "$CF"
 [[ $rc != 0 ]] && grep -q 'BADVALIDATE, line 3' "$TMP/out" && cmp -s "$CF" "$TMP/Caddyfile.orig" \
   && ok 'a real validate failure leaves the file and prints the reason' || bad "fail path rc=$rc ($(cat "$TMP/out"))"
 # Mutation: the pre-fix bare call. The same candidate must be refused.
-sed 's|caddy_validate "$cand" "$ROUTE_CADDY_BIN"|"$ROUTE_CADDY_BIN" validate --config "$cand" --adapter caddyfile|' src/cmd_route.sh >"$TMP/route.mutant.sh"
+sed 's|caddy_validate_as_unit "$cand" "$ROUTE_CADDY_BIN"|"$ROUTE_CADDY_BIN" validate --config "$cand" --adapter caddyfile|' src/cmd_route.sh >"$TMP/route.mutant.sh"
 grep -q '"$ROUTE_CADDY_BIN" validate --config' "$TMP/route.mutant.sh" || bad 'mutant did not apply'
 { cat "$CF"; printf '\napp.box.example.com {\n    reverse_proxy 127.0.0.1:3200\n}\n'; } >"$cand"
 ( source "$TMP/route.mutant.sh"; _route_apply "$cand" ) >"$TMP/out" 2>&1; rc=$?
