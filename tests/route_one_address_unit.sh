@@ -52,11 +52,11 @@ run(){ ( JSON_MODE=1; _route_exec "$@" ) 2>&1 | grep '^{' | tail -1; }
 box maple-fox.5dive.app
 out=$(run 0 add myapp 4100)
 [[ $(jq -r '.ok' <<<"$out") == true ]] && pass "A1 route add myapp is accepted on an .app box" || bad "A1 add: $out"
-_route_list_lines | grep -q '^/myapp 4100 root$' && pass "A2 it is stored as the path /myapp" || bad "A2 stored: $(_route_list_lines)"
+grep -q '^/myapp 4100 root$' <<<"$(_route_list_lines)" && pass "A2 it is stored as the path /myapp" || bad "A2 stored: $(_route_list_lines)"
 grep -q 'myapp\.maple-fox\.5dive\.app' "$CF" && bad "A3 a myapp.<name>.5dive.app site was written" || pass "A3 no second hostname in the Caddyfile"
 [[ $(_route_url myapp) == https://maple-fox.5dive.app/myapp/ ]] && pass "A4 its link is https://maple-fox.5dive.app/myapp/" || bad "A4 url: $(_route_url myapp)"
 out=$(run 0 rm myapp)
-[[ $(jq -r '.ok' <<<"$out") == true ]] && ! _route_list_lines | grep -q myapp && pass "A5 route rm myapp finds and removes /myapp" || bad "A5 rm: $out"
+[[ $(jq -r '.ok' <<<"$out") == true ]] && ! grep -q myapp <<<"$(_route_list_lines)" && pass "A5 route rm myapp finds and removes /myapp" || bad "A5 rm: $out"
 out=$(run 0 add /secret 4101)
 [[ $(jq -r '.ok' <<<"$out") != true ]] && pass "A6 /secret is reserved (the box's secret links)" || bad "A6 /secret was accepted"
 out=$(run 0 add secret 4101)
@@ -66,7 +66,7 @@ ST="$TMP/stage"; mkdir -p "$ST/apps/family"
 printf '<h1>Our family</h1>\n' >"$ST/apps/family/index.html"
 printf '{"apps":[{"name":"family","title":"Family tree"}]}' >"$ST/manifest.json"
 res=$(_pack_install_apps felix "$ST" 2>"$TMP/err")
-_route_list_lines | grep -q '^/family [0-9]* felix$' && pass "A8 a pack's app is the path /family" || bad "A8 pack app: $(_route_list_lines) $(cat "$TMP/err")"
+grep -q '^/family [0-9]* felix$' <<<"$(_route_list_lines)" && pass "A8 a pack's app is the path /family" || bad "A8 pack app: $(_route_list_lines) $(cat "$TMP/err")"
 [[ $(jq -r '.[0].url // .[0].link // empty' <<<"$res" 2>/dev/null) == https://maple-fox.5dive.app/family/ || "$res" == *'https://maple-fox.5dive.app/family/'* ]] \
   && pass "A9 the pack app's link is on the one name" || bad "A9 link: $res"
 res2=$(_pack_install_apps felix "$ST" 2>"$TMP/err2")
@@ -76,7 +76,7 @@ res2=$(_pack_install_apps felix "$ST" 2>"$TMP/err2")
 # ── control: a 5dive.com box keeps subdomain routes ──────────────────────────
 box maple-fox.5dive.com
 out=$(run 0 add myapp 4100)
-_route_list_lines | grep -q '^myapp 4100 root$' && grep -q '^myapp\.maple-fox\.5dive\.com' "$CF" \
+grep -q '^myapp 4100 root$' <<<"$(_route_list_lines)" && grep -q '^myapp\.maple-fox\.5dive\.com' "$CF" \
   && pass "C1 on a 5dive.com box myapp stays a subdomain" || bad "C1: $out / $(_route_list_lines)"
 [[ $(_route_url myapp) == https://myapp.maple-fox.5dive.com/ ]] && pass "C2 its link is unchanged" || bad "C2 url: $(_route_url myapp)"
 
