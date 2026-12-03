@@ -4609,6 +4609,12 @@ cmd_import() {
   fi
   [[ -f "$cdir/persona.yaml" ]] \
     && pk_members=$(jq -c --arg s "$(_pack_file_sha "$cdir/persona.yaml")" '.persona = $s' <<<"$pk_members")
+  # DIVE-9897: the helpers this pack may hire itself (helper hire), as the pack
+  # named them at import. Root writes the registry; the seat cannot widen it.
+  lazy_need _helper_manifest_helpers
+  local pk_with_h
+  pk_with_h=$(jq -c --argjson h "$(_helper_manifest_helpers "$stage/manifest.json")" '.helpers = $h' <<<"$pk_members" 2>/dev/null) \
+    && pk_members="$pk_with_h"
   _pack_record_write "$as" "$pk_src" "$pk_slug" "$(_pack_skill_shas "$as" "${added[@]+"${added[@]}"}")" "$pk_members" \
     || warn "could not record the pack source for '$as' — 'agent pack-sync' will need the pack named explicitly"
 

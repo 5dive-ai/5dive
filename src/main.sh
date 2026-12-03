@@ -54,6 +54,7 @@ Agents:
   5dive hire <role> --from-market [--as=<name>]  # hire from the open market; see '5dive hire --help'
   5dive handover status                              # 5dive-built boxes: the pre-sale handover to the first hire (hosted@5dive-plugins)
   5dive partner hire <pack> [--as=<name>]            # partner boxes: from the hosted plugin (hosted@5dive-plugins)
+  5dive helper hire <pack> [--as=<name>] [--model=<m>]  # an agent hires a helper its own pack lists; see '5dive helper --help'
   5dive agent list
   5dive agent info <name>                            # type, CLI version, model, channel, state + OUTPUT (DIVE-3274:
                                                      # whether the seat is transacting, not only whether it is up)
@@ -1664,6 +1665,17 @@ main() {
       # STDIN, so auditing argv here never captures the secret.
       AUDIT_CMD="secret"; AUDIT_ARGS=("$@")
       cmd_secret "$@" ;;
+    helper)
+      # DIVE-9897: a pack seat hires a helper its own pack lists. The public
+      # form crosses one sudoers line (helper _do *) from a seat; _do is the
+      # root half and derives the caller from SUDO_UID. Hire and model are
+      # audited inside the verb (refusals too), with the seat named.
+      if [[ "${1:-}" == _do ]]; then
+        shift; AUDIT_CMD="helper _do"; AUDIT_ARGS=("${1:-}")
+        cmd_helper_do "$@"
+      else
+        cmd_helper "$@"
+      fi ;;
     hire-link)
       # DIVE-5396: the one-tap hire link a lead sends its owner instead of
       # creating agents. Read-shaped (no registry, no lock, nothing written).
