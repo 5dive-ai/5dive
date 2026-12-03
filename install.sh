@@ -2060,6 +2060,42 @@ _hosted_push_notify_stage() {
 }
 # <<< DIVE-9324 hosted plugin
 
+# >>> DIVE-9924 agent mail (extracted verbatim by tests/agent_mail_install_unit.sh)
+# Every agent on a box 5dive built gets <agent>@<name>.5dive.app with no owner
+# step (lodar, DIVE-9864). 5dive's API decides which boxes: asked as the box, it
+# answers a 5dive.app name only for a 5dive cloud box (never a partner's box, a
+# test box or a self-hosted one), and names such a box that has none. Then the
+# email plugin is added once, and `email server setup --5dive-app --if-needed`
+# gives every agent that has no address its own. It runs at install and on every
+# nightly upgrade, so a box that missed it catches up. A plugin the owner
+# disabled stays disabled. Best-effort: it never blocks an install or upgrade.
+_agent_mail_ensure() {
+  local prov="${FIVEDIVE_PROVISIONING_ENV:-/etc/5dive/provisioning.env}"
+  local tok_file="${FIVEDIVE_CONNECTORD_ENV:-/etc/5dive/connectord.env}"
+  local api="${FIVEDIVE_API_BASE:-https://api.5dive.com}" tok domain
+  offline_update && return 0
+  [[ -f "$prov" ]] || return 0
+  tok=$(sed -n 's/^CONNECTORD_TOKEN=//p' "$tok_file" 2>/dev/null | tail -1 | tr -d "\"'") || tok=""
+  [[ -n "$tok" ]] || return 0
+  domain=$(curl -fsS -m 20 -H "authorization: Bearer $tok" "${api%/}/server/mail" 2>/dev/null | jq -r '.domain // empty' 2>/dev/null) || domain=""
+  unset tok
+  [[ "$domain" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.5dive\.app$ ]] || return 0
+  if [[ ! -e "$STATE_DIR/plugins/enabled/email@5dive-email" ]]; then
+    jq -e '.["email@5dive-email"]' "$STATE_DIR/plugins/installed.json" >/dev/null 2>&1 && return 0
+    say "Adding email: every agent gets its own address at $domain"
+    # The || is load-bearing: install.sh runs under set -euo pipefail, so a failed add (clone, network) with no
+    # || would end the whole install or nightly upgrade here (ops, DIVE-9924 it5; E1 in the harness).
+    "$BIN_DIR/5dive" plugin add "$GH_ORG/5dive-email" --yes 2>&1 | tail -3 \
+      || { echo "warn: email plugin not added: agents get their $domain address at the next upgrade" >&2; return 0; }
+    [[ -e "$STATE_DIR/plugins/enabled/email@5dive-email" ]] \
+      || { echo "warn: email plugin not added: agents get their $domain address at the next upgrade" >&2; return 0; }
+  fi
+  "$BIN_DIR/5dive" email server setup --5dive-app --if-needed 2>&1 | tail -3 \
+    || echo "warn: agent email at $domain not set up yet: the next upgrade retries ('sudo 5dive email server setup --5dive-app' now)" >&2
+  return 0
+}
+# <<< DIVE-9924 agent mail
+
 # >>> DIVE-4128 shared wiki (extracted verbatim by tests/shared_wiki_upgrade_unit.sh)
 # ── the per-box shared team wiki ────────────────────────────────────────────
 # Knowledge sharing between seats had NO on-box home. `5dive memory` resolved
@@ -2231,6 +2267,7 @@ if [[ "${1:-}" == "--upgrade" ]]; then
   fi
   # <<< DIVE-5247 partner plugin migration
   _hosted_plugin_ensure   # DIVE-9324
+  _agent_mail_ensure      # DIVE-9924
   # DIVE-9481: boxes installed before the wiki existed get it here, on the
   # nightly upgrade. Best-effort: a box without the `claude` group warns and
   # the upgrade goes on.
@@ -2412,6 +2449,7 @@ echo
 # DIVE-9324: a box 5dive is building gets the hosted plugin now, not at its
 # first nightly upgrade. DIVE-9546: before the health check, which grades it.
 _hosted_plugin_ensure
+_agent_mail_ensure   # DIVE-9924: and its agents their <agent>@<name>.5dive.app
 
 # Show health state immediately so a fresh user knows whether anything is
 # missing before they try to create an agent.

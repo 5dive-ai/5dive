@@ -3126,6 +3126,25 @@ _resolve_inherit_sources() {
 # message. Checked where Claude Code really runs it (the checkout, for a
 # directory-source marketplace) and Claude Code's own 15-minute failure cache.
 # Emits `ok:` / `issue:` lines; never fails. Root reads the seat's files.
+# DIVE-9924: on a box whose agents each have <agent>@<name>.5dive.app (the email
+# plugin's mail server, signed by 5dive), a new agent gets its address too, on
+# its own. Run ~20 s later, outside this create: connecting turns the email
+# channel on (an agent config change), which must not race the first start.
+# `--if-needed` gives only agents without an address theirs. Best-effort.
+agent_mail_for_new_seat() {  # <name>
+  local conf="${FIVEDIVE_MAIL_ETC:-/etc/5dive/mail}/server.json"
+  [[ -r "$conf" ]] && jq -e '.signer' "$conf" >/dev/null 2>&1 || return 0
+  declare -F _plugin_verb_claims >/dev/null 2>&1 && [[ -n "$(_plugin_verb_claims email 2>/dev/null)" ]] || return 0
+  local bin="${BIN_DIR:-/usr/local/bin}/5dive"
+  if command -v systemd-run >/dev/null 2>&1 \
+     && systemd-run --quiet --no-block --collect --on-active=20 --unit="5dive-mail-new-$1-$$" \
+          "$bin" email server setup --5dive-app --if-needed >/dev/null 2>&1; then
+    step "agent-$1 gets its email address at $(jq -r .domain "$conf") in a moment"
+  else
+    warn "agent-$1 has no email address yet; give it one: sudo 5dive email connect $1 --self-hosted"
+  fi
+}
+
 selfcheck_chat_plugin_ready() { # <name> <plugin or plugin channel>
   local name="$1" plugin="$2" home d bad="" mkt=5dive-plugins _pce
   # DIVE-8315: a plugin channel is installed as its own plugin@marketplace.
@@ -4603,6 +4622,7 @@ cmd_create() {
     step "Registering enabled 5dive plugins with agent-${name}"
     plugin_seat_backfill "$name" "$type" || true
   fi
+  agent_mail_for_new_seat "$name" || true   # DIVE-9924
 
   # DIVE-4936: on a box that turned it on (`5dive config mod-seat=on` — OUR box;
   # off everywhere else by default; the code is the devteam plugin's since

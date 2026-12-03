@@ -16,6 +16,7 @@
 #   O1-O2  local-only: a plugin channel with a local_only block is not "outside";
 #          one without is
 #   S1     every core site that used to name a channel asks the hook instead
+#   S2-S2b core names no channel; the one written carve-out (DIVE-9924) wires none
 #
 # Run: bash tests/plugin_channel_hook_unit.sh   (no root, no network)
 set -uo pipefail
@@ -142,10 +143,30 @@ for pat in "src/cmd_agent_config.sh:plugin_channels_in \"\$channels_changed_to\"
 done
 (( s_ok )) && ok_t "S1 config, create, per-seat install, allowlist, agent info, people and local-only all ask the hook"
 # Core names no plugin's channel: no launch line, allowlist pair or channel case for one.
-if grep -rnE 'plugin:email|email@5dive|channels=email|channel=email|^ *email\)' src bin/5dive-agent-start install.sh >/dev/null; then
-  bad_t "S2 core must not name the email channel" "$(grep -rnE 'plugin:email|email@5dive|channels=email|channel=email|^ *email\)' src bin/5dive-agent-start install.sh | head -3)"
+# ONE carve-out (DIVE-9924), written down: install.sh's ">>> DIVE-9924 agent mail"
+# block adds the email plugin by default on a box 5dive built, the way
+# _hosted_plugin_ensure adds hosted@5dive-plugins. It names the plugin to INSTALL
+# it (its enabled/ link and installed.json key), which is not channel wiring. The
+# block is blanked out of the S2 scan by its markers (line numbers kept), and S2b
+# proves it holds no channel wiring, so the carve-out cannot hide a launch line,
+# an allowlist pair or a channel case.
+S2RE='plugin:email|email@5dive|channels=email|channel=email|^ *email\)'
+S2INST="$TMP/s2-install.sh"
+awk '/^# >>> DIVE-9924 agent mail/{skip=1} {print (skip ? "" : $0)} /^# <<< DIVE-9924 agent mail/{skip=0}' install.sh >"$S2INST"
+S2HIT=$( { grep -rnE "$S2RE" src bin/5dive-agent-start; grep -nE "$S2RE" "$S2INST" | sed 's/^/install.sh:/'; } 2>/dev/null | head -3)
+if [[ -n "$S2HIT" ]]; then
+  bad_t "S2 core must not name the email channel" "$S2HIT"
 else
   ok_t "S2 core names no plugin's channel (no email launch line, pair or case)"
+fi
+# S2b: the carve-out is one closed block, and it wires no channel.
+S2B=$(awk '/^# >>> DIVE-9924 agent mail/{on=1} on{print} /^# <<< DIVE-9924 agent mail/{on=0}' install.sh)
+S2BRE='plugin:email|channels?=|allowedChannelPlugins|--channels|^ *email\)|case |5dive-agent-start|agent config'
+if [[ "$(grep -c '^# >>> DIVE-9924 agent mail' install.sh)" == 1 && "$(grep -c '^# <<< DIVE-9924 agent mail' install.sh)" == 1 ]] \
+   && [[ -n "$S2B" ]] && ! grep -qE "$S2BRE" <<<"$S2B"; then
+  ok_t "S2b the one carve-out (install.sh DIVE-9924 block) installs the plugin and wires no channel"
+else
+  bad_t "S2b the DIVE-9924 carve-out must be one closed block with no channel wiring" "$(grep -nE "$S2BRE" <<<"$S2B" | head -3)"
 fi
 
 echo "plugin_channel_hook_unit: $PASS passed, $FAIL failed"
