@@ -639,6 +639,12 @@ export function makeBox(dir: string) {
         inner = { t: 'msg', text: String(msg.text ?? '') }
         if (Array.isArray(msg.files)) inner.files = msg.files.slice(0, 10).map((x: any) => ({ path: String(x?.path ?? ''), name: String(x?.name ?? ''), size: Number(x?.size ?? 0) }))
         if (msg.question && typeof msg.question === 'object') inner.question = { id: String(msg.question.id ?? ''), options: Array.isArray(msg.question.options) ? msg.question.options.slice(0, 10) : [] }
+        // DIVE-9861: the browser's Connect link, sealed with its ask, so an encrypted
+        // chat draws the button and the one-time link never crosses the API in the clear.
+        // An https URL and a short label, or nothing: the app re-checks both (chatLink).
+        if (msg.link && typeof msg.link === 'object' && typeof msg.link.url === 'string' && typeof msg.link.label === 'string'
+            && msg.link.url.length <= 2000 && /^https:\/\/[^\s/?#]+\/\S*$/.test(msg.link.url) && msg.link.label.trim() && msg.link.label.length <= 60)
+          inner.link = { url: msg.link.url, label: msg.link.label.trim() }
       }
       // DIVE-7520: root names the agent that sealed it; a seat cannot pose as another.
       if (agent) inner.agent = agent

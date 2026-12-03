@@ -183,6 +183,17 @@ rail '{"op":"seal","conv":"dashboard","m":"r-1","msg":{"t":"roster","text":"hi"}
 check 'seal: root writes the type, a seat t is ignored' \
   '[[ "$(jq -r .env "$TMP/out" | jq -c . | dev open dev-laptop1 dashboard "$BOXPUB" | jq -r .t)" == msg ]]'
 rail '{"op":"seal","conv":"dashboard","m":"roster-9","msg":{"text":"x"}}'; check 'seal: a roster- id is refused' '[[ $? != 0 ]]'
+# DIVE-9861: the browser's Connect link is kept inside the seal; a bad one is dropped.
+LINKURL="https://chill-gorge.5dive.app/browser/viewer/github.com/$(printf 'a%.0s' {1..64})"
+rail "$(jq -nc --arg u "$LINKURL" '{op:"seal",conv:"dashboard",m:"r-l1",msg:{text:"connect?",link:{url:$u,label:"Connect github.com"},question:{id:"browser-done-github.com",options:[{label:"Done"},{label:"Not now"}]}}}')"
+LINKOPEN=$(jq -r .env "$TMP/out" | jq -c . | dev open dev-laptop1 dashboard "$BOXPUB")
+check 'seal: a Connect link rides inside the seal, with its question' \
+  '[[ "$(jq -r .link.url <<<"$LINKOPEN")" == "$LINKURL" && "$(jq -r .link.label <<<"$LINKOPEN")" == "Connect github.com" && "$(jq -r .question.id <<<"$LINKOPEN")" == browser-done-github.com ]]'
+check 'seal: the link is not in the clear' '! grep -q "browser/viewer" "$TMP/out"'
+for badlink in '{"url":"http://x.example/a","label":"L"}' '{"url":"javascript:alert(1)","label":"L"}' '{"url":"https://x.example/a","label":""}' '{"url":"https://x.example/a"}' '"https://x.example/a"'; do
+  rail "$(jq -nc --argjson l "$badlink" '{op:"seal",conv:"dashboard",m:"r-l2",msg:{text:"x",link:$l}}')"
+  check "seal: a bad link is dropped ($badlink)" '[[ "$(jq -r .env "$TMP/out" | jq -c . | dev open dev-laptop1 dashboard "$BOXPUB" | jq -c ".link // null")" == null ]]'
+done
 rail '{"op":"seal-file","conv":"dashboard","m":"r-1","data":"aGk"}'; check 'seal-file: an id without #f<n> is refused' '[[ $? != 0 ]]'
 rail '{"op":"seal-file","conv":"dashboard","m":"r-1#f0","data":"aGk"}'; check 'seal-file: #f0 seals' '[[ $? == 0 ]] && jq -e .env "$TMP/out" >/dev/null'
 UID_=1077 rail '{"op":"seal","conv":"dashboard","m":"r-2","msg":{"text":"x"}}'; check 'a uid that is not a seat is refused' '[[ $? == "$E_AUTH_REQUIRED" ]]'
