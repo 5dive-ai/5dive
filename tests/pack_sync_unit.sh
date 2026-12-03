@@ -438,20 +438,20 @@ jq '.agents.felix = {type:"claude", pack:{source:"url", slug:"felix"}}' "$REGIST
 FIX_PACK="$TMP/pf"; mk_pack "$FIX_PACK" "notes=notes v1"
 jq '. + {apps:[{name:"family", title:"Family tree"}, {name:"Bad_Name"}]}' "$FIX_PACK/manifest.json" >"$FIX_PACK/m" && mv "$FIX_PACK/m" "$FIX_PACK/manifest.json"
 mkdir -p "$FIX_PACK/apps/family"; printf '<h1>tree</h1>\n' >"$FIX_PACK/apps/family/index.html"
-out=$(_pack_sync_one felix "https://api.example/partner/packs/oinoa/felix.tar.gz?e=1&sig=x" 1 0); rc=$?
+out=$(_pack_sync_one felix "https://api.example/partner/packs/partner/felix.tar.gz?e=1&sig=x" 1 0); rc=$?
 is "26a dry-run names the app it would add" "$(jq -c .appsAdded <<<"$out")" '["family"]'
 is "26b dry-run installs nothing" "$(cat "$APPLOG")" ""
-out=$(_pack_sync_one felix "https://api.example/partner/packs/oinoa/felix.tar.gz?e=1&sig=x" 0 0); rc=$?
+out=$(_pack_sync_one felix "https://api.example/partner/packs/partner/felix.tar.gz?e=1&sig=x" 0 0); rc=$?
 is "26c rc 0" "$rc" 0
 is "26d status changed" "$(jq -r .status <<<"$out")" changed
 is "26e the app is in My apps now" "$(jq -c .appsAdded <<<"$out")" '["family"]'
 is "26f installed once, for felix, from the pack's own folder" "$(cat "$APPLOG")" "felix family index.html,"
 : >"$APPLOG"
-out=$(_pack_sync_one felix "https://api.example/partner/packs/oinoa/felix.tar.gz?e=1&sig=x" 0 0)
+out=$(_pack_sync_one felix "https://api.example/partner/packs/partner/felix.tar.gz?e=1&sig=x" 0 0)
 is "26g a second sync leaves the app the seat has alone" "$(cat "$APPLOG")" ""
 is "26h ...and reports no app added" "$(jq -c .appsAdded <<<"$out")" '[]'
 rm -rf "$AGENT_HOME_ROOT/agent-felix/apps"; APP_ROUTED=false
-out=$(_pack_sync_one felix "https://api.example/partner/packs/oinoa/felix.tar.gz?e=1&sig=x" 0 0); rc=$?
+out=$(_pack_sync_one felix "https://api.example/partner/packs/partner/felix.tar.gz?e=1&sig=x" 0 0); rc=$?
 is "26i an app that does not install is a failure, with its reason" "$(jq -c .failed <<<"$out")" '["app family: no folder apps/family in the pack"]'
 is "26j ...and the sync says so (rc 1)" "$rc" 1
 unset -f _pack_install_app
