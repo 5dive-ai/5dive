@@ -364,7 +364,8 @@ _cmd_list_legacy() {
       asandbox=$(resolve_codex_setting "$name" sandbox_mode || true)
       aconfig_source="/home/agent-${name}/.codex/config.toml"
       # DIVE-6888: only an unset model needs the live one (one read per such agent).
-      [[ -n "$amodel" ]] || alive=$(resolve_codex_live_model "$name" || true)
+      # DIVE-9921: an unset effort too (codex then runs its own default effort).
+      [[ -n "$amodel" && -n "$aeffort" ]] || alive=$(resolve_codex_live_model "$name" || true)
     fi
     # DIVE-1219: surface reachability/autonomy health so the dashboard can badge
     # agents that look up-and-running but are silently broken. Mirrors the
@@ -1002,6 +1003,7 @@ def model_and_effort(name, agent_type):
 def codex_live_model(name):
     # DIVE-6888: with no model in config.toml, codex runs its own pick; the
     # dispatcher's health names the live thread's model, as `/status` does.
+    # DIVE-9921: read with no effort in config.toml as well.
     obj = read_json(os.path.join(home_root, f"agent-{name}", ".codex/channels/dispatcher/health.json"))
     if not isinstance(obj, dict) or not isinstance(obj.get("threadModel"), str) or not obj["threadModel"]:
         return None, None
@@ -1483,7 +1485,9 @@ for name, value in agents.items():
     channels = value.get("channels")
     profile = value.get("authProfile") or ""
     model, effort = model_and_effort(name, agent_type)
-    live_model, live_effort = codex_live_model(name) if agent_type == "codex" and not model else (None, None)
+    # DIVE-9921: an unset effort reads the live thread too (codex runs its own
+    # default effort), so the Model sheet ticks what the seat runs on.
+    live_model, live_effort = codex_live_model(name) if agent_type == "codex" and not (model and effort) else (None, None)
     b2b = False
     if channels == "telegram":
         state = access_dir(name, agent_type)
