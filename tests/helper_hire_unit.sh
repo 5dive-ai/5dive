@@ -130,8 +130,10 @@ cmd_import() {
 }
 cmd_config() { printf '%s\n' "$*" >>"$TMP/config"; }
 reset() { : >"$TMP/import"; : >"$TMP/audit"; : >"$TMP/cap"; : >"$TMP/config"; }
-helper() { reset; ( cmd_helper_do "$@" ) >"$TMP/out" 2>"$TMP/err"; RC=$?; }
-as_seat() { local uid="$1"; shift; SUDO_UID="$uid" helper "$@"; }
+# Hermetic: the ambient SUDO_UID (sudo, the computed grade, task verify) never
+# leaks in. A bare helper() call IS root; as_seat() sets the seat's uid itself.
+helper() { reset; ( unset SUDO_UID; [[ -n "${_SEAT_UID:-}" ]] && export SUDO_UID="$_SEAT_UID"; cmd_helper_do "$@" ) >"$TMP/out" 2>"$TMP/err"; RC=$?; }
+as_seat() { local uid="$1"; shift; _SEAT_UID="$uid" helper "$@"; }
 no_import() { [[ ! -s "$TMP/import" ]]; }
 reg() { jq -r "$1" "$REGISTRY"; }
 
@@ -172,6 +174,9 @@ check 'H12 a seat cannot name another hirer with --by' arm_H12
 arm_H13() { seed; helper hire ada; local a=$RC; helper hire ada --by=felix; [[ $a == "$E_USAGE" && $RC == 0 ]] \
   && [[ "$(reg '.agents.ada.helperOf')" == felix ]]; }
 check 'H13 root must name the hirer; with --by=felix it hires for felix' arm_H13
+arm_H17() { seed; as_seat 1019 hire ada --by=felix; [[ $RC == "$E_AUTH_REQUIRED" ]] && no_import \
+  && grep -q 'not an agent seat' "$TMP/err" && grep -q 'root shell' "$TMP/err"; }
+check 'H17 sudo from a human login (a non-seat uid) is refused and points at a root shell' arm_H17
 arm_H14() { seed; IMPORT_FAIL=1; as_seat 2001 hire ada; local r=$RC; IMPORT_FAIL=0
   [[ $r != 0 && "$(reg '.agents.ada // empty')" == "" ]] && ! grep -q 'helper hire ok' "$TMP/audit" \
   && grep -q 'setting up .ada. from pack .ada. failed' "$TMP/err"; }

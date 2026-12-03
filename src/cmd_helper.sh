@@ -266,7 +266,7 @@ cmd_helper_do() {
   local by="" a
   local -a rest=()
   if [[ -n "${SUDO_UID:-}" && "${SUDO_UID}" != 0 ]]; then
-    by=$(_rights_caller) || fail "$E_AUTH_REQUIRED" "helper: caller uid ${SUDO_UID} is not an agent seat"
+    by=$(_rights_caller) || fail "$E_AUTH_REQUIRED" "helper: caller uid ${SUDO_UID} is not an agent seat (an admin hires for a seat from a root shell: sudo -i, then 5dive helper hire <pack> --by=<agent>)"
     for a in "$@"; do [[ "$a" == --by=* ]] && fail "$E_USAGE" "--by is for root only: a seat hires for itself"; rest+=("$a"); done
   else
     for a in "$@"; do
@@ -297,6 +297,8 @@ usage: 5dive helper hire <pack> [--as=<name>] [--model=<id|alias>]
        5dive helper list
          the helpers your pack lists, and the ones you hired
 Ask the owner in chat first: the hire adds an agent to their team.
+An admin hires for a seat from a root shell (sudo -i) with --by=<agent>;
+'sudo 5dive helper ... --by=' from a login is refused: sudo names you, not a seat.
 EOF
       return 0 ;;
     *) fail "$E_USAGE" "unknown helper command '${1:0:40}' (see: 5dive helper --help)" ;;
