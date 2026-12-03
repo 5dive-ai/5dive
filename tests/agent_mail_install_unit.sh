@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# DIVE-9924 — every agent on a box 5dive built gets <agent>@<name>.5dive.app with
+# no owner step. install.sh's _agent_mail_ensure asks 5dive's API (as the box)
+# whether this box gets mail, adds the email plugin once, and runs
+# `email server setup --5dive-app --if-needed`; agent create schedules the same
+# for a new agent.
+#
+# The block is extracted VERBATIM from install.sh (its >>> / <<< markers) and run
+# against a stub `5dive` and a stub `curl`, both recording their argv:
+#   M1  built box, token, API names it -> plugin add 5dive-ai/5dive-email --yes, then setup --5dive-app --if-needed
+#   M2  the API asks with the box token, at the default https://api.5dive.com/server/mail
+#   M3  API answers no name (a partner's box, a test box) -> nothing added, nothing set up
+#   M4  self-hosted (no provisioning.env)                  -> no call at all, not even the API
+#   M5  no box token                                       -> no call at all
+#   M6  offline update                                     -> no call at all
+#   M7  email already enabled -> no add; setup --if-needed still runs (new agents, a missed setup)
+#   M8  email installed but disabled by the owner          -> left alone
+#   M9  a failed add warns, sets nothing up, returns 0
+#   M10 a failed setup warns and returns 0 (never blocks an upgrade)
+#   M11 the API is down -> nothing, returns 0
+#   W1  the upgrade branch and the fresh install each call it once
+#   A1  agent create calls agent_mail_for_new_seat after the plugin backfill
+#   A2  agent_mail_for_new_seat: no 5dive-signed mail server -> nothing scheduled
+# Run: bash tests/agent_mail_install_unit.sh   (no root, no network)
+set -uo pipefail
+
+# DIVE-2211: name the tree this harness grades (tests/lib/grading_tree.sh).
+. "$(dirname "${BASH_SOURCE[0]}")/lib/grading_tree.sh" \
+  || printf 'grading tree: UNRESOLVED (tests/lib/grading_tree.sh not reachable; no tree named)\n' >&2
+
+# shellcheck disable=SC2154
+trap 'rc=$?; rm -rf "${TMP:-}"; echo "HARNESS-RC=$rc"' EXIT
+cd "$(dirname "$0")/.." || exit 2
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/agent-mail-install.XXXXXX")"
+
+pass=0; fail=0
+ok_t()  { pass=$((pass+1)); printf 'ok   - %s\n' "$1"; }
+bad_t() { fail=$((fail+1)); printf 'FAIL - %s\n   %s\n' "$1" "${2:-}"; }
+
+BLOCK="$TMP/block.sh"
+sed -n '/^# >>> DIVE-9924 agent mail/,/^# <<< DIVE-9924 agent mail/p' install.sh >"$BLOCK"
+[[ -s "$BLOCK" ]] && grep -q '^_agent_mail_ensure()' "$BLOCK" \
+  && ok_t "the block is in install.sh between its markers" \
+  || { bad_t "the block is in install.sh between its markers" "extracted nothing"; echo "TESTS pass=$pass fail=$fail"; exit 1; }
+
+STATE="$TMP/state"
+mkdir -p "$TMP/bin" "$STATE/plugins/enabled" "$TMP/cache/email"
+cat >"$TMP/bin/5dive" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$STUB_DIR/calls"
+case "$1 ${2:-}" in
+  "plugin add") [[ "${STUB_ADD_RC:-0}" == 0 ]] || { echo "add failed"; exit "$STUB_ADD_RC"; }
+    ln -sfn "$STUB_DIR/cache/email" "$STUB_STATE/plugins/enabled/email@5dive-email"; echo "installed" ;;
+  "email server") echo "Mail for great-flint.5dive.app is on."; exit "${STUB_SETUP_RC:-0}" ;;
+esac
+STUB
+cat >"$TMP/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$STUB_DIR/curl"
+[[ "${STUB_API:-}" == down ]] && exit 7
+printf '%s' "${STUB_API:-}"
+STUB
+chmod +x "$TMP/bin/5dive" "$TMP/bin/curl"
+export STUB_DIR="$TMP" STUB_STATE="$STATE"
+NAMED='{"domain":"great-flint.5dive.app","sending":"ok"}'
+
+# case_run <prov 0|1> <token 0|1> — run the block once; sets CALLS, CURLS, OUT, ERR, RC.
+case_run() {
+  rm -f "$TMP/calls" "$TMP/curl" "$TMP/prov" "$TMP/conn"; : >"$TMP/calls"; : >"$TMP/curl"
+  [[ "$1" == 1 ]] && : >"$TMP/prov"
+  [[ "$2" == 1 ]] && printf 'CONNECTORD_TOKEN=tok-abc\n' >"$TMP/conn" || printf 'CONNECTORD_TOKEN=\n' >"$TMP/conn"
+  # shellcheck disable=SC2034  # read by the sourced block
+  ( PATH="$TMP/bin:$PATH" BIN_DIR="$TMP/bin" STATE_DIR="$STATE" GH_ORG=5dive-ai
+    offline_update() { [[ "${FIVEDIVE_OFFLINE_UPDATE:-0}" == 1 ]]; }
+    say() { echo "→ $*"; }
+    FIVEDIVE_PROVISIONING_ENV="$TMP/prov" FIVEDIVE_CONNECTORD_ENV="$TMP/conn"
+    # shellcheck source=/dev/null
+    source "$BLOCK"; _agent_mail_ensure ) >"$TMP/out" 2>"$TMP/err"; RC=$?
+  CALLS=$(cat "$TMP/calls"); CURLS=$(cat "$TMP/curl"); OUT=$(cat "$TMP/out"); ERR=$(cat "$TMP/err")
+}
+disable() { rm -f "$STATE/plugins/enabled/email@5dive-email" "$STATE/plugins/installed.json"; }
+ADD='plugin add 5dive-ai/5dive-email --yes'
+SETUP='email server setup --5dive-app --if-needed'
+
+disable; STUB_API=$NAMED case_run 1 1
+[[ "$CALLS" == "$ADD"$'\n'"$SETUP" && $RC -eq 0 && "$OUT" == *"every agent gets its own address at great-flint.5dive.app"* ]] \
+  && ok_t "M1 a built box 5dive names: the plugin is added, then setup --5dive-app --if-needed" || bad_t "M1 add + setup" "rc=$RC calls=$CALLS out=$OUT"
+[[ "$CURLS" == "-fsS -m 20 -H authorization: Bearer tok-abc https://api.5dive.com/server/mail" ]] \
+  && ok_t "M2 the API is asked as the box, at https://api.5dive.com/server/mail" || bad_t "M2 api call" "$CURLS"
+disable; STUB_API='{"domain":null,"sending":"no_name"}' case_run 1 1
+[[ -z "$CALLS" && $RC -eq 0 ]] && ok_t "M3 5dive gives no name (a partner's or a test box): nothing added, nothing set up" || bad_t "M3 no name" "calls=$CALLS"
+STUB_API=$NAMED case_run 0 1
+[[ -z "$CALLS" && -z "$CURLS" && $RC -eq 0 ]] && ok_t "M4 a self-hosted box (no provisioning.env): not even the API is asked" || bad_t "M4 self-hosted" "calls=$CALLS curl=$CURLS"
+STUB_API=$NAMED case_run 1 0
+[[ -z "$CALLS" && -z "$CURLS" && $RC -eq 0 ]] && ok_t "M5 no box token: nothing" || bad_t "M5 no token" "calls=$CALLS curl=$CURLS"
+FIVEDIVE_OFFLINE_UPDATE=1 STUB_API=$NAMED case_run 1 1
+[[ -z "$CALLS" && -z "$CURLS" && $RC -eq 0 ]] && ok_t "M6 an offline update: nothing" || bad_t "M6 offline" "calls=$CALLS"
+disable; ln -sfn "$TMP/cache/email" "$STATE/plugins/enabled/email@5dive-email"; STUB_API=$NAMED case_run 1 1
+[[ "$CALLS" == "$SETUP" && $RC -eq 0 ]] && ok_t "M7 email already enabled: no add; setup --if-needed still runs" || bad_t "M7 enabled" "calls=$CALLS"
+disable; printf '{"email@5dive-email":{"plugin":"email","enabled":false}}\n' >"$STATE/plugins/installed.json"; STUB_API=$NAMED case_run 1 1
+[[ -z "$CALLS" && $RC -eq 0 ]] && ok_t "M8 email installed but disabled by the owner: left alone" || bad_t "M8 disabled" "calls=$CALLS"
+disable; STUB_ADD_RC=1 STUB_API=$NAMED case_run 1 1
+[[ "$CALLS" == "$ADD" && $RC -eq 0 && "$ERR" == *"email plugin not added"* ]] && ok_t "M9 a failed add warns, sets nothing up, returns 0" || bad_t "M9 failed add" "rc=$RC calls=$CALLS err=$ERR"
+disable; STUB_SETUP_RC=4 STUB_API=$NAMED case_run 1 1
+[[ $RC -eq 0 ]] && grep -qx "$SETUP" "$TMP/calls" && ok_t "M10 a failed setup returns 0 (never blocks an upgrade)" || bad_t "M10 failed setup" "rc=$RC"
+disable; STUB_API=down case_run 1 1
+[[ -z "$CALLS" && $RC -eq 0 ]] && ok_t "M11 the API is down: nothing, returns 0" || bad_t "M11 api down" "calls=$CALLS"
+
+# W1 — wired once in each path, after the hosted plugin.
+n=$(grep -cE '^\s*_agent_mail_ensure( |$)' install.sh)
+up=$(sed -n '/^  _hosted_plugin_ensure   # DIVE-9324/{n;p}' install.sh)
+fresh=$(sed -n '/^_hosted_plugin_ensure$/{n;p}' install.sh)
+[[ "$n" == 2 && "$up" == *_agent_mail_ensure* && "$fresh" == _agent_mail_ensure* ]] \
+  && ok_t "W1 the upgrade branch and the fresh install each call it once, right after the hosted plugin" || bad_t "W1 wiring" "n=$n up=$up fresh=$fresh"
+
+# A1-A2 — a new agent.
+grep -qE '^  agent_mail_for_new_seat "\$name" \|\| true' src/cmd_agent_create.sh \
+  && [[ "$(grep -n 'plugin_seat_backfill "\$name"' src/cmd_agent_create.sh | cut -d: -f1)" -lt "$(grep -n '^  agent_mail_for_new_seat "\$name"' src/cmd_agent_create.sh | cut -d: -f1)" ]] \
+  && ok_t "A1 agent create gives the new agent its address, after the plugin backfill" || bad_t "A1 create wiring"
+FN="$TMP/fn.sh"
+sed -n '/^agent_mail_for_new_seat() {/,/^}/p' src/cmd_agent_create.sh >"$FN"
+mkdir -p "$TMP/mail"; printf '{"domain":"example.com","agents":{}}\n' >"$TMP/mail/server.json"
+out=$( step() { echo "step $*"; }; warn() { echo "warn $*"; }; _plugin_verb_claims() { echo email@5dive-email; }
+       systemd-run() { echo "SCHEDULED $*"; }
+       # shellcheck source=/dev/null
+       source "$FN"; FIVEDIVE_MAIL_ETC="$TMP/mail" agent_mail_for_new_seat max )
+[[ -z "$out" ]] && ok_t "A2 a box whose mail is not signed by 5dive: nothing scheduled" || bad_t "A2 own mail" "$out"
+printf '{"domain":"great-flint.5dive.app","signer":{"api":"x"},"agents":{}}\n' >"$TMP/mail/server.json"
+out=$( step() { echo "step $*"; }; warn() { echo "warn $*"; }; _plugin_verb_claims() { echo email@5dive-email; }
+       systemd-run() { echo "SCHEDULED $*" >>"$TMP/sched"; }
+       # shellcheck source=/dev/null
+       source "$FN"; BIN_DIR=/usr/local/bin FIVEDIVE_MAIL_ETC="$TMP/mail" agent_mail_for_new_seat max 2>&1 )
+out="$out $(cat "$TMP/sched" 2>/dev/null)"
+[[ "$out" == *"SCHEDULED --quiet --no-block --collect --on-active=20 --unit=5dive-mail-new-max-"*" /usr/local/bin/5dive email server setup --5dive-app --if-needed"* \
+   && "$out" == *"step agent-max gets its email address at great-flint.5dive.app in a moment"* ]] \
+  && ok_t "A3 a 5dive-signed mail server: setup --if-needed is scheduled 20 s out, and the create says so" || bad_t "A3 scheduled" "$out"
+
+echo "TESTS pass=$pass fail=$fail"
+(( fail == 0 ))
