@@ -4671,7 +4671,7 @@ cmd_import() {
   # agent that answers is not a green import, and the summary line says so.
   local think_note=""
   [[ "$can_think" == "no" ]] && think_note=" INERT: no credential and no model on this '$type' seat — see the warning above."
-  ok "imported '$as' from pack onto a '$type' seat ($mem_note). Skills added: ${#added[@]}, skipped: ${#skipped[@]}; template: $templated; avatar: $avatar_note; hooks: $hooks_note.$(jq -r 'map(select(.routed)) | if length > 0 then " In My apps: " + (map(.name) | join(", ")) + "." else "" end' <<<"$apps_j")${call_seeded:+ In groups it also answers to $call_seeded.}${think_note}" \
+  ok "imported '$as' from pack onto a '$type' seat ($mem_note). Skills added: ${#added[@]}, skipped: ${#skipped[@]}; template: $templated; avatar: $avatar_note; hooks: $hooks_note.$(jq -r 'map(select(.routed)) | if length > 0 then " In My apps: " + (map(.name) | join(", ")) + "." else "" end' <<<"$apps_j")$(jq -r 'map(select(.routed | not)) | if length > 0 then " Not in My apps: " + (map(.name + " (" + (.why // "did not start") + ")") | join(", ")) + "." else "" end' <<<"$apps_j" 2>/dev/null)${call_seeded:+ In groups it also answers to $call_seeded.}${think_note}" \
      '{name:$n, type:$t, callNameSeeded:$cs, persona:$pa, landsOn:$lands, notApplied:$nap, canThink:$ct, thinkFix:$tf, memory:$mem, memorySeeded:$ms, memoryInEffect:$me, skillsAdded:$a, skillsSkipped:$s, template:$tpl, avatar:$av, reported:$ri, hooks:$hk, apps:$apps, disclosure:$disc}' \
      --arg ct "$can_think" --arg tf "$think_fix" --arg cs "$call_seeded" \
      --arg n "$as" --arg t "$type" --arg pa "$persona_at" --argjson lands "$lands_j" --argjson nap "$cross_dropped" \
@@ -5167,6 +5167,26 @@ _pack_sync_one() {
     read -r p_st p_sha < <(_pack_sync_persona "$stage" "$name" "$rec" "$dry")
     read -r c_st c_sha c_nb < <(_pack_sync_claudemd "$stage" "$name" "${type:-claude}" "$rec" "$dry" "$reclaim")
   fi
+  # DIVE-9920: a pack app the seat does not have yet (a partner hire whose pack
+  # came without its app folder, or an app the pack added later) is installed.
+  # One the seat has is left alone: its folder may hold what the agent recorded.
+  local -a apps_added=() apps_e
+  if jq -e '(.apps // []) | type == "array" and length > 0' "$stage/manifest.json" >/dev/null 2>&1; then
+    local ae an ar
+    mapfile -t apps_e < <(_pack_app_entries "$stage/manifest.json" 2>/dev/null)
+    for ae in "${apps_e[@]+"${apps_e[@]}"}"; do
+      an=$(jq -r '.name // "" | tostring' <<<"$ae" 2>/dev/null)
+      _route_name_ok "$an" 2>/dev/null || continue
+      [[ -e "${PACK_APP_HOME_ROOT:-/home}/agent-${name}/apps/$an" ]] && continue
+      if (( dry )); then apps_added+=("$an"); continue; fi
+      ar=$(_pack_install_app "$name" "$stage" "$ae" 2>/dev/null) || ar=""
+      if jq -e '.routed == true' <<<"$ar" >/dev/null 2>&1; then
+        apps_added+=("$an")
+      else
+        failed+=("app $an: $(jq -r '.why // "did not install"' <<<"$ar" 2>/dev/null)")
+      fi
+    done
+  fi
   local c_diff="" c_bak=""
   [[ -f "$stage/.md.diff" ]] && c_diff=$(cat "$stage/.md.diff")
   [[ -f "$stage/.md.bak" ]] && c_bak=$(cat "$stage/.md.bak")
@@ -5194,11 +5214,11 @@ _pack_sync_one() {
   res=$(jq -c --argjson a "$(_j "${added[@]+"${added[@]}"}")" --argjson u "$(_j "${updated[@]+"${updated[@]}"}")" \
       --argjson c "$(_j "${unchanged[@]+"${unchanged[@]}"}")" --argjson d "$(_j "${drift[@]+"${drift[@]}"}")" \
       --argjson f "$(_j "${failed[@]+"${failed[@]}"}")" --argjson m "$(_j "${managed[@]+"${managed[@]}"}")" \
-      --argjson b "$(_j "${backfilled[@]+"${backfilled[@]}"}")" \
+      --argjson b "$(_j "${backfilled[@]+"${backfilled[@]}"}")" --argjson ap "$(_j "${apps_added[@]+"${apps_added[@]}"}")" \
       --arg r "$restart_note" --argjson dry "$dry" \
       --arg ps "$p_st" --arg cs "$c_st" --argjson mc "$mchanged" --arg cdiff "$c_diff" --arg cbak "$c_bak" \
-      '.status = (if ($f|length) > 0 then "partial" elif (($a|length)+($u|length)+($b|length)+$mc) > 0 then (if $dry == 1 then "would-change" else "changed" end) else "unchanged" end)
-       | .added = $a | .updated = $u | .backfilled = $b | .unchanged = $c | .drift = $d | .failed = $f | .managedElsewhere = $m | .restart = $r
+      '.status = (if ($f|length) > 0 then "partial" elif (($a|length)+($u|length)+($b|length)+($ap|length)+$mc) > 0 then (if $dry == 1 then "would-change" else "changed" end) else "unchanged" end)
+       | .added = $a | .updated = $u | .backfilled = $b | .appsAdded = $ap | .unchanged = $c | .drift = $d | .failed = $f | .managedElsewhere = $m | .restart = $r
        | .persona = {status:$ps}
        | .claudeMd = ({status:(if $cs == "drift-unrecorded" or $cs == "drift-link" or $cs == "drift-noboundary" then "drift" else $cs end)}
            + (if $cdiff != "" then {diff:$cdiff} else {} end) + (if $cbak != "" then {backup:$cbak} else {} end)
@@ -5246,6 +5266,7 @@ cmd_pack_sync() {
       + (if (.added|length? // 0) > 0 then "; added \(.added|join(","))" else "" end)
       + (if (.updated|length? // 0) > 0 then "; updated \(.updated|join(","))" else "" end)
       + (if (.backfilled|length? // 0) > 0 then "; restored missing files in \(.backfilled|join(","))" else "" end)
+      + (if (.appsAdded|length? // 0) > 0 then "; in My apps now: \(.appsAdded|join(","))" else "" end)
       + (if (.drift|length? // 0) > 0 then "; LEFT (edited since install) \(.drift|join(","))" else "" end)
       + (if (.persona.status // "") | test("^(added|updated|drift)$") then "; persona.yaml \(.persona.status)" else "" end)
       + (if (.claudeMd.status // "") | test("^(updated|baselined|reclaimed|drift)$") then "; CLAUDE.md section \(.claudeMd.status)" + (if .claudeMd.reason then " (\(.claudeMd.reason))" else "" end) else "" end)

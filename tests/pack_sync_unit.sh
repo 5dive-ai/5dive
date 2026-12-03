@@ -422,5 +422,39 @@ FIX_PACK="$TMP/i2"; out=$(_pack_sync_one rana "" 0 0); unset -f dd
 is "25a the linked dir is still empty" "$(ls -A "$TMP/victim-r" | wc -l | tr -d ' ')" 0
 [[ ! -L "$LH/persona.yaml" ]] && grep -q 'audio: Puck' "$LH/persona.yaml" && ok_ "25b the new persona replaced the link itself" || bad_ "25b persona.yaml: $(ls -l "$LH/persona.yaml")"
 
+echo "== 26. DIVE-9920: a pack app the seat lacks is installed; one it has is left alone =="
+# A partner hire made while 5dive-api's pack had no apps/ folder has no app. The
+# daily partner sync runs pack-sync with a fresh link: that is how it gets one.
+source src/cmd_route.sh; source src/cmd_pack_apps.sh
+export PACK_APP_HOME_ROOT="$AGENT_HOME_ROOT"
+APPLOG="$TMP/app-installs"; : >"$APPLOG"; APP_ROUTED=true
+_pack_install_app() {   # the seam: record what would be installed, as the real one answers
+  local n; n=$(jq -r .name <<<"$3"); printf '%s %s %s\n' "$1" "$n" "$(ls "$2/apps/$n" 2>/dev/null | tr '\n' ,)" >>"$APPLOG"
+  [[ "$APP_ROUTED" == true ]] && mkdir -p "$PACK_APP_HOME_ROOT/agent-$1/apps/$n"
+  jq -cn --arg n "$n" --argjson r "$APP_ROUTED" '{name:$n, routed:$r, why:(if $r then null else "no folder apps/\($n) in the pack" end)}'
+}
+mkdir -p "$AGENT_HOME_ROOT/agent-felix/.claude"
+jq '.agents.felix = {type:"claude", pack:{source:"url", slug:"felix"}}' "$REGISTRY" >"$REGISTRY.n" && mv "$REGISTRY.n" "$REGISTRY"
+FIX_PACK="$TMP/pf"; mk_pack "$FIX_PACK" "notes=notes v1"
+jq '. + {apps:[{name:"family", title:"Family tree"}, {name:"Bad_Name"}]}' "$FIX_PACK/manifest.json" >"$FIX_PACK/m" && mv "$FIX_PACK/m" "$FIX_PACK/manifest.json"
+mkdir -p "$FIX_PACK/apps/family"; printf '<h1>tree</h1>\n' >"$FIX_PACK/apps/family/index.html"
+out=$(_pack_sync_one felix "https://api.example/partner/packs/oinoa/felix.tar.gz?e=1&sig=x" 1 0); rc=$?
+is "26a dry-run names the app it would add" "$(jq -c .appsAdded <<<"$out")" '["family"]'
+is "26b dry-run installs nothing" "$(cat "$APPLOG")" ""
+out=$(_pack_sync_one felix "https://api.example/partner/packs/oinoa/felix.tar.gz?e=1&sig=x" 0 0); rc=$?
+is "26c rc 0" "$rc" 0
+is "26d status changed" "$(jq -r .status <<<"$out")" changed
+is "26e the app is in My apps now" "$(jq -c .appsAdded <<<"$out")" '["family"]'
+is "26f installed once, for felix, from the pack's own folder" "$(cat "$APPLOG")" "felix family index.html,"
+: >"$APPLOG"
+out=$(_pack_sync_one felix "https://api.example/partner/packs/oinoa/felix.tar.gz?e=1&sig=x" 0 0)
+is "26g a second sync leaves the app the seat has alone" "$(cat "$APPLOG")" ""
+is "26h ...and reports no app added" "$(jq -c .appsAdded <<<"$out")" '[]'
+rm -rf "$AGENT_HOME_ROOT/agent-felix/apps"; APP_ROUTED=false
+out=$(_pack_sync_one felix "https://api.example/partner/packs/oinoa/felix.tar.gz?e=1&sig=x" 0 0); rc=$?
+is "26i an app that does not install is a failure, with its reason" "$(jq -c .failed <<<"$out")" '["app family: no folder apps/family in the pack"]'
+is "26j ...and the sync says so (rc 1)" "$rc" 1
+unset -f _pack_install_app
+
 echo "RESULT: $PASS passed, $FAIL failed"
 (( FAIL == 0 ))
