@@ -216,7 +216,7 @@ LAZY_FILES=(
   src/cmd_site.sh
   src/cmd_pkg.sh
   src/cmd_agent_rights.sh
-  src/cmd_helper.sh
+  src/cmd_pack_helpers.sh
   src/cmd_dashboard_relay.sh
   src/cmd_chat.sh
   src/cmd_selfupdate.sh

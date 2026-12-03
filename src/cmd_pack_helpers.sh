@@ -1,8 +1,8 @@
 # -------- DIVE-9897: a pack seat hires its own helper ----------------------------
 #
-#   5dive helper hire <pack> [--as=<name>] [--model=<id|alias>]
-#   5dive helper model <name> <model>
-#   5dive helper list
+#   5dive helpers hire <pack> [--as=<name>] [--model=<id|alias>]
+#   5dive helpers model <name> <model>
+#   5dive helpers list
 #
 # A listed pack (Felix) names the helpers it may bring in (Ada, a researcher on
 # the cheaper AI). Before this verb a standard seat could not hire at all:
@@ -10,7 +10,7 @@
 # boxes only, and `hire-link` needs an owner tap. The owner's yes stays in the
 # pack's own words in chat; this verb opens no card.
 #
-# One sudoers line, `5dive helper _do *`, reaches the root half. Like the
+# One sudoers line, `5dive helpers _do *`, reaches the root half. Like the
 # DIVE-7143 verbs (cmd_agent_rights.sh):
 #   * the caller is derived from SUDO_UID, never from argv;
 #   * the packs it may hire come from what ROOT recorded or fetched, never from
@@ -117,11 +117,11 @@ _helper_plan_check() {
     409)
       max=$(jq -r '.maxAgents // empty' <<<"$HELPER_CAP_BODY" 2>/dev/null)
       have=$(jq -r '.agents // empty' <<<"$HELPER_CAP_BODY" 2>/dev/null)
-      _rights_refuse "helper hire" "$E_CONFLICT" "$by" \
+      _rights_refuse "helpers hire" "$E_CONFLICT" "$by" \
         "Not hired: the plan includes ${max:-its} agents and the team has ${have:-$n}. A bigger plan is an upgrade in the app." "pack=$pack" ;;
     403)
       [[ "$(jq -r '.error // empty' <<<"$HELPER_CAP_BODY" 2>/dev/null)" == partner_box ]] \
-        && _rights_refuse "helper hire" "$E_PERMISSION" "$by" \
+        && _rights_refuse "helpers hire" "$E_PERMISSION" "$by" \
           "Not hired: on this server new agents come from your provider. Use: 5dive partner hire $pack" "pack=$pack" ;;
   esac
   return 0
@@ -161,7 +161,7 @@ _helper_hire_locked() {
   [[ -n "$iso" ]] && args+=("--isolation=$iso")
   [[ -n "$model" ]] && args+=("--model=$model")
   ( cmd_import "${args[@]}" ) >&2 \
-    || _rights_refuse "helper hire" "$E_GENERIC" "$by" "Not hired: setting up '$name' from pack '$pack' failed (see the lines above)" "pack=$pack" "as=$name"
+    || _rights_refuse "helpers hire" "$E_GENERIC" "$by" "Not hired: setting up '$name' from pack '$pack' failed (see the lines above)" "pack=$pack" "as=$name"
   local reg
   reg=$(registry_read)
   jq --arg n "$name" --arg b "$by" --arg p "$pack" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
@@ -173,8 +173,8 @@ _helper_hire_locked() {
 
 _helper_do_hire() {
   local by="$1"; shift
-  local verb="helper hire" pack="" as="" model="" a
-  local usage="usage: 5dive helper hire <pack> [--as=<name>] [--model=<id|alias>]"
+  local verb="helpers hire" pack="" as="" model="" a
+  local usage="usage: 5dive helpers hire <pack> [--as=<name>] [--model=<id|alias>]"
   for a in "$@"; do
     case "$a" in
       --as=*)    as="${a#--as=}" ;;
@@ -202,16 +202,18 @@ _helper_do_hire() {
   declared=$(_helper_declared "$by")
   entry=$(jq -c --arg p "$pack" '.[] | select(.pack == $p)' <<<"$declared" 2>/dev/null | head -1)
   if [[ -z "$entry" ]]; then
-    local list; list=$(jq -r 'map(.pack) | join(", ")' <<<"$declared" 2>/dev/null)
+    local list lists="it lists none"
+    list=$(jq -r 'map(.pack) | join(", ")' <<<"$declared" 2>/dev/null) || list=""
+    if [[ -n "$list" ]]; then lists="it lists: $list"; fi
     _rights_refuse "$verb" "$E_PERMISSION" "$by" \
-      "Not hired: your pack does not list '$pack' as a helper (${list:+it lists: $list}${list:-it lists none}). For anyone else, send the owner: 5dive hire-link $pack" "pack=$pack"
+      "Not hired: your pack does not list '$pack' as a helper ($lists). For anyone else, send the owner: 5dive hire-link $pack" "pack=$pack"
   fi
   dmodel=$(jq -r '.model // empty' <<<"$entry")
   [[ -n "$model" ]] || model="$dmodel"
   [[ "$(jq -r --arg n "$name" '.agents[$n] != null' <<<"$reg")" != true ]] \
     || _rights_refuse "$verb" "$E_CONFLICT" "$by" "Not hired: there is already an agent named '$name' (pick another with --as=<name>)" "pack=$pack" "as=$name"
   local mine
-  mine=$(_helper_mine "$by" | grep -c .)
+  mine=$(_helper_mine "$by" | grep -c .) || mine=0
   (( mine < HELPER_MAX_PER_SEAT )) \
     || _rights_refuse "$verb" "$E_CONFLICT" "$by" "Not hired: you already have $mine helpers, the most one agent may have. Ask the owner to remove one first." "pack=$pack"
   _helper_plan_check "$by" "$pack"
@@ -228,8 +230,8 @@ _helper_do_hire() {
 
 _helper_do_model() {
   local by="$1"; shift
-  local verb="helper model"
-  [[ $# -eq 2 ]] || fail "$E_USAGE" "usage: 5dive helper model <name> <model>"
+  local verb="helpers model"
+  [[ $# -eq 2 ]] || fail "$E_USAGE" "usage: 5dive helpers model <name> <model>"
   local name="$1" model="$2"
   _rights_name_ok "$name" || fail "$E_VALIDATION" "invalid agent name '${name:0:40}'"
   valid_model "$model" || fail "$E_VALIDATION" "invalid model '${model:0:40}'"
@@ -260,50 +262,50 @@ _helper_do_list() {
 
 # Root half. Reached only as root: through the one sudoers line from a seat
 # (the caller from SUDO_UID), or by root itself naming the seat with --by=.
-cmd_helper_do() {
-  _gate_is_root || fail "$E_PERMISSION" "helper _do is a privileged internal primitive (reachable only through its exact NOPASSWD grant). Use: 5dive helper hire|model|list"
+cmd_pack_helpers_do() {
+  _gate_is_root || fail "$E_PERMISSION" "helpers _do is a privileged internal primitive (reachable only through its exact NOPASSWD grant). Use: 5dive helpers hire|model|list"
   local sub="${1:-}"; shift || true
   local by="" a
   local -a rest=()
   if [[ -n "${SUDO_UID:-}" && "${SUDO_UID}" != 0 ]]; then
-    by=$(_rights_caller) || fail "$E_AUTH_REQUIRED" "helper: caller uid ${SUDO_UID} is not an agent seat (an admin hires for a seat from a root shell: sudo -i, then 5dive helper hire <pack> --by=<agent>)"
+    by=$(_rights_caller) || fail "$E_AUTH_REQUIRED" "helpers: caller uid ${SUDO_UID} is not an agent seat (an admin hires for a seat from a root shell: sudo -i, then 5dive helpers hire <pack> --by=<agent>)"
     for a in "$@"; do [[ "$a" == --by=* ]] && fail "$E_USAGE" "--by is for root only: a seat hires for itself"; rest+=("$a"); done
   else
     for a in "$@"; do
       if [[ "$a" == --by=* ]]; then by="${a#--by=}"; else rest+=("$a"); fi
     done
-    [[ -n "$by" ]] || fail "$E_USAGE" "as root, name the hiring agent: 5dive helper $sub ... --by=<agent>"
+    [[ -n "$by" ]] || fail "$E_USAGE" "as root, name the hiring agent: 5dive helpers $sub ... --by=<agent>"
     _rights_name_ok "$by" || fail "$E_VALIDATION" "invalid --by '${by:0:40}'"
   fi
   case "$sub" in
     hire)  _helper_do_hire  "$by" "${rest[@]+"${rest[@]}"}" ;;
     model) _helper_do_model "$by" "${rest[@]+"${rest[@]}"}" ;;
     list|ls) _helper_do_list "$by" ;;
-    *) fail "$E_USAGE" "usage: 5dive helper hire <pack> [--as=<name>] [--model=<id|alias>] | helper model <name> <model> | helper list" ;;
+    *) fail "$E_USAGE" "usage: 5dive helpers hire <pack> [--as=<name>] [--model=<id|alias>] | helpers model <name> <model> | helpers list" ;;
   esac
 }
 
 # Public form. Root runs the root half in-process; any other caller crosses the
 # one sudoers line.
-cmd_helper() {
+cmd_pack_helpers() {
   case "${1:-}" in
     hire|model|list|ls) ;;
     ""|-h|--help|help)
       cat <<'EOF'
-usage: 5dive helper hire <pack> [--as=<name>] [--model=<id|alias>]
+usage: 5dive helpers hire <pack> [--as=<name>] [--model=<id|alias>]
          hire a helper your own pack lists; it reports to you, at your access level or below
-       5dive helper model <name> <model>
+       5dive helpers model <name> <model>
          switch the AI of a helper you hired (e.g. sonnet)
-       5dive helper list
+       5dive helpers list
          the helpers your pack lists, and the ones you hired
 Ask the owner in chat first: the hire adds an agent to their team.
 An admin hires for a seat from a root shell (sudo -i) with --by=<agent>;
-'sudo 5dive helper ... --by=' from a login is refused: sudo names you, not a seat.
+'sudo 5dive helpers ... --by=' from a login is refused: sudo names you, not a seat.
 EOF
       return 0 ;;
-    *) fail "$E_USAGE" "unknown helper command '${1:0:40}' (see: 5dive helper --help)" ;;
+    *) fail "$E_USAGE" "unknown helpers command '${1:0:40}' (see: 5dive helpers --help)" ;;
   esac
-  if _gate_is_root; then cmd_helper_do "$@"; return; fi
+  if _gate_is_root; then cmd_pack_helpers_do "$@"; return; fi
   local -a j=(); (( ${JSON_MODE:-0} )) && j=(--json)
-  exec sudo -n /usr/local/bin/5dive helper _do "$@" "${j[@]}"
+  exec sudo -n /usr/local/bin/5dive helpers _do "$@" "${j[@]}"
 }

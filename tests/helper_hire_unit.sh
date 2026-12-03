@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# DIVE-9897: a pack seat hires its own helper (src/cmd_helper.sh).
+# DIVE-9897: a pack seat hires its own helper (src/cmd_pack_helpers.sh).
 #
 #   G  the grant: one exact line in render_standard_sudoers, still cli-scoped
 #      (bash and python classifiers)
@@ -30,7 +30,7 @@ export STATE_DIR="$TMP/state"
 mkdir -p "$STATE_DIR/tasks" "$STATE_DIR/agents.d" "$STATE_DIR/teams"
 for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh lib/agent_setup.sh lib/models.sh \
   lib/state.sh lib/audit.sh lib/registry.sh lib/agent_env.sh lib/tasks_db.sh lib/actor.sh \
-  cmd_agent_create.sh cmd_org.sh cmd_agent_rights.sh cmd_helper.sh; do
+  cmd_agent_create.sh cmd_org.sh cmd_agent_rights.sh cmd_pack_helpers.sh; do
   # shellcheck source=/dev/null
   source "$SRC/$f"
 done
@@ -45,11 +45,11 @@ check(){ local name="$1"; shift; if "$@"; then pass "$name"; else nope "$name"; 
 
 # ── G: the grant ───────────────────────────────────────────────────────────────
 SUD=$(render_standard_sudoers agent-felix 0 0)
-[[ $(grep -cxF 'agent-felix ALL=(root) NOPASSWD: /usr/local/bin/5dive helper _do *' <<<"$SUD") == 1 ]] \
-  && pass 'G1 helper _do line rendered once, exact' || nope 'G1 helper _do line rendered once, exact'
+[[ $(grep -cxF 'agent-felix ALL=(root) NOPASSWD: /usr/local/bin/5dive helpers _do *' <<<"$SUD") == 1 ]] \
+  && pass 'G1 helpers _do line rendered once, exact' || nope 'G1 helpers _do line rendered once, exact'
 [[ "$(classify_sudo_grant <<<"$SUD")" == 'cli-scoped|root|0' ]] \
   && pass 'G2 rendered grant still classifies cli-scoped, extra=0' || nope "G2 classifies cli-scoped (got $(classify_sudo_grant <<<"$SUD"))"
-[[ "$(printf 'agent-x ALL=(root) NOPASSWD: /usr/local/bin/5dive helper *\n' | classify_sudo_grant)" == 'custom|root|0' ]] \
+[[ "$(printf 'agent-x ALL=(root) NOPASSWD: /usr/local/bin/5dive helpers *\n' | classify_sudo_grant)" == 'custom|root|0' ]] \
   && pass 'G3 a wider helper line is NOT recognised as scoped' || nope 'G3 a wider helper line is not scoped'
 PYC=$(awk '/^def classify_sudo\(/{p=1} p&&/^sudo_sources = \[\]/{exit} p' "$SRC/cmd_agent.sh")
 if [[ -n "$PYC" ]] && command -v python3 >/dev/null; then
@@ -132,7 +132,7 @@ cmd_config() { printf '%s\n' "$*" >>"$TMP/config"; }
 reset() { : >"$TMP/import"; : >"$TMP/audit"; : >"$TMP/cap"; : >"$TMP/config"; }
 # Hermetic: the ambient SUDO_UID (sudo, the computed grade, task verify) never
 # leaks in. A bare helper() call IS root; as_seat() sets the seat's uid itself.
-helper() { reset; ( unset SUDO_UID; [[ -n "${_SEAT_UID:-}" ]] && export SUDO_UID="$_SEAT_UID"; cmd_helper_do "$@" ) >"$TMP/out" 2>"$TMP/err"; RC=$?; }
+helper() { reset; ( unset SUDO_UID; [[ -n "${_SEAT_UID:-}" ]] && export SUDO_UID="$_SEAT_UID"; cmd_pack_helpers_do "$@" ) >"$TMP/out" 2>"$TMP/err"; RC=$?; }
 as_seat() { local uid="$1"; shift; _SEAT_UID="$uid" helper "$@"; }
 no_import() { [[ ! -s "$TMP/import" ]]; }
 reg() { jq -r "$1" "$REGISTRY"; }
@@ -142,7 +142,7 @@ arm_H1() { seed; as_seat 2001 hire ada; [[ $RC == 0 ]] \
   && [[ "$(cat "$TMP/import")" == 'ada --as=ada --isolation=standard --model=sonnet' ]] \
   && [[ "$(reg '.agents.ada.helperOf')" == felix && "$(reg '.agents.ada.helperPack')" == ada ]] \
   && [[ "$(db "SELECT reports_to FROM agents_org WHERE name='ada';")" == felix ]] \
-  && grep -q '^helper hire ok 0 -- by=felix pack=ada as=ada isolation=standard model=sonnet$' "$TMP/audit"; }
+  && grep -q '^helpers hire ok 0 -- by=felix pack=ada as=ada isolation=standard model=sonnet$' "$TMP/audit"; }
 check 'H1 standard felix hires ada: standard tier, the pack-declared sonnet, helperOf + org row, audited' arm_H1
 arm_H2() { seed; as_seat 2001 hire theo --as=theo2 --model=haiku; [[ $RC == 0 ]] \
   && [[ "$(cat "$TMP/import")" == 'theo --as=theo2 --isolation=standard --model=haiku' ]] \
@@ -150,7 +150,7 @@ arm_H2() { seed; as_seat 2001 hire theo --as=theo2 --model=haiku; [[ $RC == 0 ]]
 check 'H2 --as names the helper and --model overrides the declared one' arm_H2
 arm_H3() { seed; as_seat 2001 hire olivia; [[ $RC == "$E_PERMISSION" ]] && no_import \
   && grep -q "does not list 'olivia'" "$TMP/err" && grep -q 'it lists: ada, pip, quill, theo' "$TMP/err" \
-  && grep -q '^helper hire refused' "$TMP/audit"; }
+  && grep -q '^helpers hire refused' "$TMP/audit"; }
 check 'H3 a pack NOT in the caller'"'"'s helper list: refused with the list, nothing imported, audited' arm_H3
 arm_H4() { seed; as_seat 2001 hire olivia --helpers=olivia; [[ $RC != 0 ]] && no_import; }
 check 'H4 argv cannot add to the list (unknown flag refused)' arm_H4
@@ -178,7 +178,7 @@ arm_H17() { seed; as_seat 1019 hire ada --by=felix; [[ $RC == "$E_AUTH_REQUIRED"
   && grep -q 'not an agent seat' "$TMP/err" && grep -q 'root shell' "$TMP/err"; }
 check 'H17 sudo from a human login (a non-seat uid) is refused and points at a root shell' arm_H17
 arm_H14() { seed; IMPORT_FAIL=1; as_seat 2001 hire ada; local r=$RC; IMPORT_FAIL=0
-  [[ $r != 0 && "$(reg '.agents.ada // empty')" == "" ]] && ! grep -q 'helper hire ok' "$TMP/audit" \
+  [[ $r != 0 && "$(reg '.agents.ada // empty')" == "" ]] && ! grep -q 'helpers hire ok' "$TMP/audit" \
   && grep -q 'setting up .ada. from pack .ada. failed' "$TMP/err"; }
 check 'H14 a failed import: non-zero, no helper record, no ok audit' arm_H14
 arm_H15() { seed; ROOT=0; helper hire ada --by=felix; local r=$RC; ROOT=1; [[ $r == "$E_PERMISSION" ]] && no_import; }
@@ -213,7 +213,7 @@ check 'C4 no answer from 5dive: the hire goes ahead (fails open, as the API does
 # ── D: helper model ────────────────────────────────────────────────────────────
 arm_D1() { seed; as_seat 2001 hire ada >/dev/null; as_seat 2001 model ada sonnet
   [[ $RC == 0 && "$(cat "$TMP/config")" == 'ada set model=claude-sonnet-5-5' ]] \
-  && grep -q '^helper model ok 0 -- by=felix target=ada model=claude-sonnet-5-5$' "$TMP/audit"; }
+  && grep -q '^helpers model ok 0 -- by=felix target=ada model=claude-sonnet-5-5$' "$TMP/audit"; }
 check 'D1 felix switches his helper ada to sonnet (alias resolved to the full id), audited' arm_D1
 arm_D2() { seed; as_seat 2001 model carol haiku; [[ $RC == "$E_PERMISSION" && ! -s "$TMP/config" ]]; }
 check 'D2 helper model on a seat that is not my helper: refused' arm_D2
@@ -228,10 +228,10 @@ arm_L1() { seed; as_seat 2001 hire ada >/dev/null; as_seat 2001 list
 check 'L1 list shows the declared helpers and the hired ones' arm_L1
 
 # ── W: wiring ──────────────────────────────────────────────────────────────────
-grep -qx '  src/cmd_helper.sh' build.sh && pass 'W1 build.sh bundles cmd_helper.sh' || nope 'W1 build.sh bundles cmd_helper.sh'
-grep -q 'cmd_helper_do "\$@"' "$SRC/main.sh" && grep -q 'cmd_helper "\$@"' "$SRC/main.sh" \
-  && pass 'W2 main dispatches helper and helper _do' || nope 'W2 main dispatches helper and helper _do'
-grep -q 'exec sudo -n /usr/local/bin/5dive helper _do "\$@"' "$SRC/cmd_helper.sh" \
+grep -qx '  src/cmd_pack_helpers.sh' build.sh && pass 'W1 build.sh bundles cmd_pack_helpers.sh' || nope 'W1 build.sh bundles cmd_pack_helpers.sh'
+grep -q 'cmd_pack_helpers_do "\$@"' "$SRC/main.sh" && grep -q 'cmd_pack_helpers "\$@"' "$SRC/main.sh" \
+  && pass 'W2 main dispatches helpers and helpers _do' || nope 'W2 main dispatches helpers and helpers _do'
+grep -q 'exec sudo -n /usr/local/bin/5dive helpers _do "\$@"' "$SRC/cmd_pack_helpers.sh" \
   && pass 'W3 the public form crosses exactly the granted line' || nope 'W3 public form crosses the granted line'
 grep -q '_helper_manifest_helpers "\$stage/manifest.json"' "$SRC/cmd_pack.sh" \
   && pass 'W4 import records the pack helpers in the registry' || nope 'W4 import records the pack helpers'
@@ -239,8 +239,8 @@ grep -q '_helper_manifest_helpers "\$stage/manifest.json"' "$SRC/cmd_pack.sh" \
 # ── N: negative controls, on a mutated COPY of the verb source ─────────────────
 mutant() {  # mutant <label> <sed-expr> <arm> — the arm must go RED on the mutant
   local label="$1" expr="$2" arm="$3" m="$TMP/mutant.sh"
-  sed "$expr" "$SRC/cmd_helper.sh" >"$m"
-  if cmp -s "$m" "$SRC/cmd_helper.sh"; then nope "N $label: the mutation did not apply"; return; fi
+  sed "$expr" "$SRC/cmd_pack_helpers.sh" >"$m"
+  if cmp -s "$m" "$SRC/cmd_pack_helpers.sh"; then nope "N $label: the mutation did not apply"; return; fi
   local out
   out=$( ( source "$m"
        _helper_market_manifest() { (( MARKET_UP )) || return 1
