@@ -14,8 +14,15 @@
 # this box's connectord token): an owner who signs in with Telegram gets
 # https://t.me/<bot>?startapp=agent-<slug>, which opens the Mini App on that
 # agent's Hire card in the account this box belongs to; a web owner gets the
-# dashboard's new-agent page (the Mini App would open a different account). A
-# partner's box hires in the partner's own app, which 5dive has no link for.
+# app's own hire page for that agent, https://my.5dive.ai/hire/<slug> (the Mini
+# App would open a different account). A partner's box hires in the partner's
+# own app, which 5dive has no link for.
+#
+# DIVE-9895: the web link was the classic dashboard's new-agent page, which is
+# retiring (the app is the dashboard). The request says `web:"app"`, so the API
+# sends the app's page only to a CLI that accepts it; an older CLI, which
+# refuses any web link but the dashboard's, keeps getting that one. The
+# dashboard shape is still accepted here, for an API that has not moved yet.
 #
 # The slug is checked against the catalogue first, so a name that is neither a
 # catalogue agent nor one the owner made gets a plain answer, and the way to
@@ -165,13 +172,14 @@ _hire_link_err() { jq -r '.error // empty' <<<"$HIRE_LINK_BODY" 2>/dev/null || t
 _hire_link_lookup() {
   local slug="$1" url channel err
   HIRE_LINK_URL=""; HIRE_LINK_CHANNEL=""
-  _hire_link_call POST /server/telegram/hire-link "$(jq -nc --arg s "$slug" '{slug:$s}')"
+  _hire_link_call POST /server/telegram/hire-link "$(jq -nc --arg s "$slug" '{slug:$s, web:"app"}')"
   url=$(jq -r '.url // empty' <<<"$HIRE_LINK_BODY" 2>/dev/null || true)
   channel=$(jq -r '.channel // empty' <<<"$HIRE_LINK_BODY" 2>/dev/null || true)
   err=$(_hire_link_err)
   case "$HIRE_LINK_CODE" in
     200)
       if [[ "$channel" == miniapp && "$url" =~ ^https://t\.me/[A-Za-z0-9_]+\?startapp=agent-${slug}$ ]] \
+         || [[ "$channel" == web && "$url" == "https://my.5dive.ai/hire/$slug" ]] \
          || [[ "$channel" == web && ! "$slug" =~ $_HIRE_LINK_CUSTOM_RE && "$url" =~ ^https://[A-Za-z0-9.-]+/dashboard/agents/new$ ]]; then
         HIRE_LINK_STATUS=ready; HIRE_LINK_URL="$url"; HIRE_LINK_CHANNEL="$channel"; HIRE_LINK_PROSE="$url"
       else

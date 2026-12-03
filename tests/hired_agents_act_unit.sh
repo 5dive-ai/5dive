@@ -451,7 +451,20 @@ hl marcus; rc=$?
   && ok 'hire-link marcus prints the startapp link (Telegram owner)' || bad "hire-link miniapp ($(cat "$TMP/out"))"
 HL_BODY='{"channel":"web","url":"https://5dive.example/dashboard/agents/new"}'
 hl marcus --json; grep -qF '"status":"ready"' "$TMP/out" && grep -qF '"channel":"web"' "$TMP/out" \
-  && ok 'a web owner gets the dashboard link' || bad "hire-link web ($(cat "$TMP/out"))"
+  && ok 'a web owner still gets the dashboard link from an API that has not moved' || bad "hire-link web ($(cat "$TMP/out"))"
+# DIVE-9895: the classic dashboard is retiring; a web owner hires on the app's own page.
+HL_BODY='{"channel":"web","url":"https://my.5dive.ai/hire/marcus"}'
+hl marcus; rc=$?
+[[ $rc == 0 && "$(cat "$TMP/out")" == 'https://my.5dive.ai/hire/marcus' ]] \
+  && ok "a web owner gets the app's hire page for that agent (DIVE-9895)" || bad "hire-link app ($(cat "$TMP/out"))"
+HL_BODY='{"channel":"web","url":"https://my.5dive.ai/hire/olivia"}'
+hl marcus --json; grep -qF '"status":"error"' "$TMP/out" && ok "the app's page for a different agent is not passed on" || bad "mismatched app link ($(cat "$TMP/out"))"
+for u in 'https://evil.example/hire/marcus' 'http://my.5dive.ai/hire/marcus' 'https://my.5dive.ai.evil.example/hire/marcus' 'https://my.5dive.ai/hire/marcus?x=1' 'https://my.5dive.ai/hire/marcus/'; do
+  HL_BODY=$(jq -nc --arg u "$u" '{channel:"web",url:$u}')
+  hl marcus --json; grep -qF '"status":"error"' "$TMP/out" && ok "an off-app web link is not passed on ($u)" || bad "foreign web link $u ($(cat "$TMP/out"))"
+done
+HL_BODY='{"channel":"miniapp","url":"https://my.5dive.ai/hire/marcus"}'
+hl marcus --json; grep -qF '"status":"error"' "$TMP/out" && ok "the app's page under channel miniapp is not passed on" || bad "app link as miniapp ($(cat "$TMP/out"))"
 HL_BODY='{"channel":"miniapp","url":"https://t.me/FiveDiveBot?startapp=agent-olivia"}'
 hl marcus --json; grep -qF '"status":"error"' "$TMP/out" && ok 'a link for a different agent is not passed on' || bad "mismatched link ($(cat "$TMP/out"))"
 HL_BODY='{"channel":"miniapp","url":"https://evil.example/?startapp=agent-marcus"}'
@@ -511,8 +524,8 @@ grep -qiE 'their yes|clear yes|not a yes' <<<"$OUT" && bad '--create never tells
 
 grep -qxF 'POST /server/custom-agents {"name":"Ivy Chase","description":"Chases unpaid invoices, politely, every week."}' "$TMP/calls" \
   && ok '--create sends the name and the need as written, to the Mini App create' || bad "create body ($(cat "$TMP/calls"))"
-grep -qxF 'POST /server/telegram/hire-link {"slug":"custom-abcdef123456"}' "$TMP/calls" \
-  && ok 'the card link is the hire-link of custom-<id>' || bad "card lookup ($(cat "$TMP/calls"))"
+grep -qxF 'POST /server/telegram/hire-link {"slug":"custom-abcdef123456","web":"app"}' "$TMP/calls" \
+  && ok 'the card link is the hire-link of custom-<id>, and says it takes the app page (DIVE-9895)' || bad "card lookup ($(cat "$TMP/calls"))"
 grep -qE '/hire( |$)' "$TMP/calls" && bad '--create hires nothing' "$(cat "$TMP/calls")" || ok '--create hires nothing'
 grep -q 'NO-TOKEN' "$TMP/calls" && bad 'every call carries the box token on stdin' || ok 'every call carries the box token on stdin'
 grep -qE 'skills' <(grep '^POST /server/custom-agents ' "$TMP/calls") \
@@ -535,6 +548,11 @@ hlc --create --name=Ivy '--description=Chases unpaid invoices, politely.'
 LK_BODY='{"channel":"web","url":"https://5dive.example/dashboard/agents/new"}'
 hlc --create --name=Ivy '--description=Chases unpaid invoices, politely.'
 [[ "$(cat "$TMP/out")" == *'Card: none'* ]] && ok 'a made agent is never sent to the web dashboard' || bad "web dashboard card ($(cat "$TMP/out"))"
+# DIVE-9895: should the API ever send a made agent's own app page, it is its card.
+LK_BODY='{"channel":"web","url":"https://my.5dive.ai/hire/custom-abcdef123456"}'
+hlc --create --name=Ivy '--description=Chases unpaid invoices, politely.'
+[[ "$(cat "$TMP/out")" == *'Card: https://my.5dive.ai/hire/custom-abcdef123456'* ]] \
+  && ok "a made agent's own app page is its card" || bad "app card ($(cat "$TMP/out"))"
 LK_BODY='{"channel":"miniapp","url":"https://t.me/FiveDiveBot?startapp=agent-custom-abcdef123456"}'
 
 CA_CODE=400; CA_BODY='{"error":"invalid_description"}'
