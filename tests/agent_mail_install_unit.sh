@@ -144,7 +144,7 @@ STUB_API=$NAMED errexit_run;                          [[ "$OUT" == *NEXT-INSTALL
   || bad_t "E2 errexit" "$e2"
 
 # W1 — wired once in each path, after the hosted plugin.
-n=$(grep -cE '^\s*_agent_mail_ensure( |$)' install.sh)
+n=$(grep -cE '^\s*_agent_mail_ensure( |$)' install.sh) || n=0
 up=$(sed -n '/^  _hosted_plugin_ensure   # DIVE-9324/{n;p}' install.sh)
 fresh=$(sed -n '/^_hosted_plugin_ensure$/{n;p}' install.sh)
 [[ "$n" == 2 && "$up" == *_agent_mail_ensure* && "$fresh" == _agent_mail_ensure* ]] \
