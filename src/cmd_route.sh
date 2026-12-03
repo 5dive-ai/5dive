@@ -188,18 +188,18 @@ ROUTE_PRIVATE_PAGE_NEUTRAL='<!DOCTYPE html><html><head><meta name=\"viewport\" c
 # handlers for its own key, matcher names suffixed _<n>; the cookie name is the same.
 # `redir *`: a bare `redir / 303` reads "/" as a path MATCHER and redirects to "303".
 _route_private_body() {
-  local i="$1" n="$2" p="$3" k="$4" home="$5" icon="${6:-/favicon.ico}" guests="${7:-}" id="${2#/}" cpath="/"
+  local i="$1" n="$2" p="$3" k="$4" home="$5" icon="${6:-/favicon.ico}" guests="${7:-}" title="${8:-}" id="${2#/}" cpath="/"
   [[ "$n" == /* ]] && cpath="$n/"
   printf '%s@5dive_icon_%s path %s\n' "$i" "$id" "$icon"
   printf '%shandle @5dive_icon_%s {\n' "$i" "$id"
   printf '%s    reverse_proxy 127.0.0.1:%s\n' "$i" "$p"
   printf '%s}\n' "$i"
   local kp; kp=$(_route_new_key_param)
-  _route_key_handlers "$i" "$id" "" "$p" "$k" "$home" "$cpath" "$kp"
+  _route_key_handlers "$i" "$id" "" "$p" "$k" "$home" "$cpath" "$kp" "$n" "$title" "$icon"
   local gn gk _gl
   while read -r gn gk _gl; do
     [[ "$gn" =~ ^[0-9]+$ && "$gk" =~ ^[0-9a-f]{32}$ ]] || continue
-    _route_key_handlers "$i" "$id" "_$gn" "$p" "$gk" "$home" "$cpath" "$kp"
+    _route_key_handlers "$i" "$id" "_$gn" "$p" "$gk" "$home" "$cpath" "$kp" "$n" "$title" "$icon"
   done <<<"$guests"
   printf '%shandle {\n' "$i"
   printf '%s    header Content-Type "text/html; charset=utf-8"\n' "$i"
@@ -209,20 +209,125 @@ _route_private_body() {
   printf '%s}\n' "$i"
 }
 
-# _route_key_handlers <indent> <id> <suffix> <port> <key> <home> <cookie path> [<key param>] —
+# _route_key_handlers <indent> <id> <suffix> <port> <key> <home> <cookie path> [<key param>] [<name> <title> <icon>] —
 # one key's open link (sets the cookie, drops the key from the address) and its
 # cookie pass. The owner's key has no suffix; a guest's is _<n>.
+# DIVE-9925: the open link on the install page lands back on the install page
+# (My apps' «Install on phone»), and behind the cookie the block answers the
+# app's /__5dive/ install paths (_route_pwa_handlers) before the app itself.
 _route_key_handlers() {
-  local i="$1" id="$2" sx="$3" p="$4" k="$5" home="$6" cpath="$7" kp="${8:-5dive_key}"
+  local i="$1" id="$2" sx="$3" p="$4" k="$5" home="$6" cpath="$7" kp="${8:-5dive_key}" n="${9:-}" title="${10:-}" icon="${11:-}"
   printf '%s@5dive_open_%s%s query %s=%s\n' "$i" "$id" "$sx" "$kp" "$k"
   printf '%shandle @5dive_open_%s%s {\n' "$i" "$id" "$sx"
   printf '%s    header Set-Cookie "5dive_app_%s=%s; Path=%s; Max-Age=31536000; HttpOnly; Secure; SameSite=Lax"\n' "$i" "$id" "$k" "$cpath"
+  [[ -n "$n" ]] && printf '%s    redir %s/app %s%s/app 303\n' "$i" "$ROUTE_PWA_PATH" "$home" "${ROUTE_PWA_PATH#/}"
   printf '%s    redir * %s 303\n' "$i" "$home"
   printf '%s}\n' "$i"
   printf '%s@5dive_in_%s%s header Cookie *5dive_app_%s=%s*\n' "$i" "$id" "$sx" "$id" "$k"
   printf '%shandle @5dive_in_%s%s {\n' "$i" "$id" "$sx"
-  printf '%s    reverse_proxy 127.0.0.1:%s\n' "$i" "$p"
+  if [[ -n "$n" ]]; then
+    _route_pwa_handlers "$i    " "$n" "$home" "$title" "$icon" "${home}?${kp}=${k}"
+    printf '%s    handle {\n' "$i"
+    printf '%s        reverse_proxy 127.0.0.1:%s\n' "$i" "$p"
+    printf '%s    }\n' "$i"
+  else
+    printf '%s    reverse_proxy 127.0.0.1:%s\n' "$i" "$p"
+  fi
   printf '%s}\n' "$i"
+}
+
+# ── DIVE-9925: every app installs on a phone as its own home-screen app ──────
+# lodar 2026-12-03: the apps the agents build should each install on a phone in
+# one tap, with their own name and icon. A browser installs a page that links a
+# web app manifest, and the agent's own files are never rewritten, so the
+# route's block itself answers four paths beside the app, under /__5dive/:
+#   app                    the install page My apps opens: it links the manifest
+#                          and offers the install (Android: the browser's own
+#                          prompt behind one button; iPhone: Share, then Add to
+#                          Home Screen); opened from the home screen, it goes
+#                          straight to the app.
+#   manifest.webmanifest   the app's title and icon, display standalone,
+#                          start_url and scope the app's home.
+#   sw.js                  a minimal worker, scoped to /__5dive/ ONLY: it never
+#                          sits in front of the agent's pages and never replaces
+#                          a worker the agent registered itself.
+#   icon.svg               a letter icon, for an app whose own icon (default
+#                          /favicon.ico) is too small for a home screen.
+# On a private route they answer only behind a key (inside each key's cookie
+# pass), and the manifest's start_url carries that key: the installed app sets
+# its own cookie on launch (an iPhone home-screen app has its own cookie jar),
+# then lands on the app's home with the key gone from the address.
+# A title reaches respond bodies, where Caddy expands {placeholders} ({file.*}
+# reads a file, {env.*} a secret): _route_pwa_text drops braces, quotes,
+# backslashes and markup before it gets there.
+ROUTE_PWA_PATH=/__5dive
+_route_pwa_text() { printf '%s' "$1" | tr -d '"\\{}<>&`$' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'; }
+# «password-vault» → «Password vault»: the name My apps shows for an app with no title.
+_route_pwa_label() { local l="${1#/}"; l="${l//-/ }"; printf '%s' "${l^}"; }
+
+# _route_pwa_handlers <indent> <name> <home> <title> <icon> <start> — the four
+# /__5dive/ paths, for a block whose app answers at <home> (/ or /<name>/).
+# Every quote below is \" : these are Caddyfile respond bodies.
+_route_pwa_handlers() {
+  local i="$1" name="$2" home="$3" icon="${5:-}" start="$6" t q='\"' letter
+  t=$(_route_pwa_text "$4"); [[ -n "$t" ]] || t=$(_route_pwa_label "$name")
+  letter=$(printf '%s' "${name#/}" | cut -c1 | tr '[:lower:]' '[:upper:]')
+  local base="${home}${ROUTE_PWA_PATH#/}/" own="" img
+  # The app's own icon when it named one; the default favicon is rarely big enough.
+  [[ -n "$icon" && "$icon" != /favicon.ico ]] && own="${home}${icon#/}"
+  img="${own:-${base}icon.svg}"
+  local icons="{${q}src${q}:${q}${base}icon.svg${q},${q}sizes${q}:${q}any${q},${q}type${q}:${q}image/svg+xml${q},${q}purpose${q}:${q}any maskable${q}}"
+  [[ -n "$own" ]] && icons="{${q}src${q}:${q}${own}${q},${q}sizes${q}:${q}any${q}},${icons}"
+  local man="{${q}name${q}:${q}${t}${q},${q}short_name${q}:${q}${t}${q},${q}id${q}:${q}${home}${q},${q}start_url${q}:${q}${start}${q},${q}scope${q}:${q}${home}${q},${q}display${q}:${q}standalone${q},${q}background_color${q}:${q}#ffffff${q},${q}theme_color${q}:${q}#ffffff${q},${q}icons${q}:[${icons}]}"
+  local svg="<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'><rect width='512' height='512' fill='#2f6fed'/><text x='256' y='256' dy='.35em' font-family='system-ui,-apple-system,Segoe UI,Roboto,sans-serif' font-size='280' font-weight='600' text-anchor='middle' fill='#ffffff'>${letter}</text></svg>"
+  local sw="self.addEventListener('install',function(){self.skipWaiting()});self.addEventListener('activate',function(e){e.waitUntil(self.clients.claim())});self.addEventListener('fetch',function(e){e.respondWith(fetch(e.request))});"
+  local js="var d=document,n=navigator,b=d.getElementById('i'),p=null;"
+  js+="if(matchMedia('(display-mode: standalone)').matches||n.standalone===true)location.replace('${home}');"
+  js+="if(n.serviceWorker)n.serviceWorker.register('sw.js').catch(function(){});"
+  js+="function show(x){d.getElementById(x).hidden=false}function hide(x){d.getElementById(x).hidden=true}"
+  js+="if(/iPhone|iPad|iPod/.test(n.userAgent)||(n.platform==='MacIntel'&&n.maxTouchPoints>1)){show('ios');show('ios2')}else setTimeout(function(){if(!p&&b.hidden)show('m')},1500);"
+  js+="addEventListener('beforeinstallprompt',function(e){e.preventDefault();p=e;b.hidden=false;hide('m')});"
+  js+="b.onclick=function(){if(!p)return;p.prompt();p.userChoice.then(function(c){if(c.outcome==='accepted'){b.hidden=true;show('ok')}});p=null};"
+  js+="addEventListener('appinstalled',function(){b.hidden=true;hide('m');show('ok')});"
+  local html="<!DOCTYPE html><html><head><meta charset=${q}utf-8${q}><meta name=${q}viewport${q} content=${q}width=device-width,initial-scale=1${q}><title>${t}</title>"
+  html+="<link rel=${q}manifest${q} href=${q}manifest.webmanifest${q} crossorigin=${q}use-credentials${q}><link rel=${q}apple-touch-icon${q} href=${q}${img}${q}>"
+  html+="<meta name=${q}apple-mobile-web-app-capable${q} content=${q}yes${q}><meta name=${q}mobile-web-app-capable${q} content=${q}yes${q}><meta name=${q}apple-mobile-web-app-title${q} content=${q}${t}${q}><meta name=${q}theme-color${q} content=${q}#ffffff${q}></head>"
+  html+="<body style=${q}font-family:system-ui,-apple-system,sans-serif;max-width:24rem;margin:0 auto;padding:3.5rem 1.25rem;text-align:center;color:#111;background:#fff${q}>"
+  html+="<img src=${q}${img}${q} alt=${q}${q} width=${q}96${q} height=${q}96${q} style=${q}border-radius:22px;object-fit:cover${q} onerror=${q}this.onerror=null;this.src='${base}icon.svg'${q}>"
+  html+="<h1 style=${q}font-size:1.5rem;margin:1rem 0 .25rem${q}>${t}</h1><p style=${q}color:#666;margin:0 0 2rem${q}>Put this app on your home screen.</p>"
+  html+="<button id=${q}i${q} hidden style=${q}font:inherit;font-weight:600;font-size:1.0625rem;width:100%;padding:.9rem;border:0;border-radius:14px;background:#2f6fed;color:#fff${q}>Install</button>"
+  html+="<p id=${q}ios${q} hidden style=${q}font-size:1.0625rem${q}>Tap Share, then Add to Home Screen.</p><p id=${q}ios2${q} hidden style=${q}color:#888;font-size:.875rem${q}>No Share at the bottom? It is under ••• next to the address.</p>"
+  html+="<p id=${q}m${q} hidden style=${q}font-size:1.0625rem${q}>Open the browser menu ⋮, then Install app or Add to Home screen.</p>"
+  html+="<p id=${q}ok${q} hidden style=${q}font-size:1.0625rem${q}>Installed. Open it from your home screen.</p>"
+  html+="<p style=${q}margin-top:2rem${q}><a href=${q}${home}${q} style=${q}color:#2f6fed${q}>Open the app</a></p><script>${js}</script></body></html>"
+  local path ct body
+  for path in app manifest.webmanifest sw.js icon.svg; do
+    case "$path" in
+      app) ct="text/html; charset=utf-8"; body="$html" ;;
+      manifest.webmanifest) ct="application/manifest+json"; body="$man" ;;
+      sw.js) ct="text/javascript; charset=utf-8"; body="$sw" ;;
+      icon.svg) ct="image/svg+xml"; body="$svg" ;;
+    esac
+    printf '%shandle %s/%s {\n' "$i" "$ROUTE_PWA_PATH" "$path"
+    printf '%s    header Content-Type "%s"\n' "$i" "$ct"
+    printf '%s    header Cache-Control "no-cache"\n' "$i"
+    printf '%s    respond "%s" 200\n' "$i" "$body"
+    printf '%s}\n' "$i"
+  done
+}
+
+# _route_installable <name> [caddyfile] — the block answers the /__5dive/ install
+# paths (written by a CLI with DIVE-9925; an older block gets them on its next
+# rewrite: `route set <name> --installable`).
+_route_installable() {
+  local name="$1" cf="${2:-$ROUTE_CADDYFILE}"
+  [[ -r "$cf" ]] || return 1
+  awk -v n="$name" -v h="handle ${ROUTE_PWA_PATH}/manifest.webmanifest {" '
+    { line = $0; sub(/^[ \t]+/, "", line) }
+    line ~ "^# 5dive-route:begin " && $3 == n { inb = 1; next }
+    inb && line == "# 5dive-route:end " n { exit 1 }
+    inb && line == h { f = 1; exit 0 }
+    END { exit !f }' "$cf"
 }
 
 # _route_taken <caddyfile> <name|/name> <domain> — true when the name is
@@ -382,7 +487,7 @@ route_rehome_port() {
 _route_usage() {
   printf '%s\n' \
     "usage: 5dive route add <name>|/<name> --port=<port> [--public] [--title=<title>] [--icon=</path>]" \
-    "       5dive route set <name>|/<name> [--public|--private] [--title=<title>] [--icon=</path>]" \
+    "       5dive route set <name>|/<name> [--public|--private] [--title=<title>] [--icon=</path>] [--installable]" \
     "       5dive route invite <name>|/<name> --to=<who> | --rm=<n>  # a personal link for one person" \
     "       5dive route rm  <name>|/<name>                 # take down a route you added" \
     "       5dive route ls  [--json]                       # the routes added this way" \
@@ -396,6 +501,7 @@ _route_usage() {
     "  --public lets anyone with the address open it (a public site, a webhook)." \
     "  --title  the name My apps shows (default: from <name>)." \
     "  --icon   the app's own icon, a path it serves (default /favicon.ico); serve one." \
+    "  --installable  an app added before install pages: give it one (/__5dive/app, a phone's home screen)." \
     "  invite   --to=<who> makes a private app's link for one person (route ls --json .guests);" \
     "           --rm=<n> takes that link back. Your own link never changes." \
     "  Start the app first: a route is refused for a port you are not listening on."
@@ -420,6 +526,7 @@ cmd_route() {
       --port=*) port="${a#*=}" ;;
       --title=*) _route_title_ok "${a#*=}" || fail "$E_USAGE" "--title: 1-120 characters on one line"; meta+=("title=${a#*=}") ;;
       --icon=*) _route_icon_ok "${a#*=}" || fail "$E_USAGE" "--icon: a path your app serves, like /icon.png"; meta+=("icon=${a#*=}") ;;
+      --installable) [[ " ${meta[*]} " != *" refresh "* ]] || fail "$E_USAGE" "--installable once"; meta+=("refresh") ;;
       --to=*) [[ -z "$inv" ]] || fail "$E_USAGE" "--to or --rm, once"; _route_label_ok "${a#*=}" || fail "$E_USAGE" "--to: who the link is for, 1-120 characters on one line"; inv="to=${a#*=}" ;;
       --rm=*) [[ -z "$inv" ]] || fail "$E_USAGE" "--to or --rm, once"; [[ "${a#*=}" =~ ^[0-9]{1,4}$ ]] || fail "$E_USAGE" "--rm: the link's number (route ls --json .guests[].n)"; inv="rm=${a#*=}" ;;
       -*) fail "$E_USAGE" "unknown flag: $a" ;;
@@ -430,7 +537,7 @@ cmd_route() {
   if [[ "$sub" == ls || "$sub" == list ]]; then
     local rows; rows=$(_route_list_lines)
     if (( ${JSON_MODE:-0} )); then
-      local out="[]" n p by u k kp ti ic gs
+      local out="[]" n p by u k kp ti ic gs inst
       while read -r n p by; do
         [[ -n "$n" ]] || continue
         u=$(_route_url "$n"); k=$(_route_key "$n"); ti=$(_route_meta "$n" title); ic=$(_route_meta "$n" icon)
@@ -443,10 +550,14 @@ cmd_route() {
         # DIVE-9579: open_url is the one-tap link the owner's app opens; for a
         # private route it carries the key (the Caddyfile beside it already does).
         # icon_url answers without the key (the block lets that one path through).
+        # DIVE-9925: install_url, the page that puts the app on a phone's home
+        # screen (null for a block written before it: route set --installable).
+        inst=false; _route_installable "$n" && inst=true
         out=$(jq -c --arg n "$n" --argjson p "$p" --arg b "$by" --arg u "$u" --arg k "$k" --arg kp "$kp" --arg t "$ti" --arg i "${ic#/}" \
-          --argjson g "$gs" \
+          --argjson g "$gs" --argjson inst "$inst" --arg pwa "${ROUTE_PWA_PATH#/}/app" \
           '. + [{name:$n, port:$p, by:$b, url:$u, private:($k != ""), guests:$g,
                  open_url:(if $k != "" then $u + "?" + $kp + "=" + $k else $u end),
+                 install_url:(if $inst then $u + $pwa + (if $k != "" then "?" + $kp + "=" + $k else "" end) else null end),
                  title:(if $t != "" then $t else null end), icon_url:($u + $i)}]' <<<"$out")
       done <<<"$rows"
       ok "routes" '{routes:$r}' --argjson r "$out"
@@ -467,12 +578,13 @@ cmd_route() {
   case "$sub" in
     add)
       [[ -z "$inv" ]] || fail "$E_USAGE" "--to and --rm are for route invite"
+      [[ " ${meta[*]} " != *" refresh "* ]] || fail "$E_USAGE" "--installable is for route set (route add makes an app installable already)"
       [[ "$port" =~ ^[0-9]+$ ]] || fail "$E_USAGE" "route add needs --port=<port> (the port your app listens on)"
       [[ "$vis" != private ]] || fail "$E_USAGE" "route add is private already; --public is the other way" ;;
     set)
       [[ -z "$inv" ]] || fail "$E_USAGE" "--to and --rm are for route invite"
       [[ -z "$port" ]] || fail "$E_USAGE" "route set takes no --port (rm it and add it again)"
-      [[ -n "$vis" || ${#meta[@]} -gt 0 ]] || fail "$E_USAGE" "route set needs --public, --private, --title= or --icon=" ;;
+      [[ -n "$vis" || ${#meta[@]} -gt 0 ]] || fail "$E_USAGE" "route set needs --public, --private, --title=, --icon= or --installable" ;;
     invite)
       [[ -n "$inv" ]] || fail "$E_USAGE" "route invite needs --to=<who> (a new link) or --rm=<n> (take one back)"
       [[ -z "$port" && -z "$vis" && ${#meta[@]} -eq 0 ]] || fail "$E_USAGE" "route invite takes only --to= or --rm=" ;;
@@ -530,7 +642,7 @@ cmd_route_delegated() {
 # at most once, or fail. add takes public only (private is its default).
 _route_fields() {
   local op="$1" f; shift
-  _RF_VIS="" _RF_TITLE="" _RF_ICON=""
+  _RF_VIS="" _RF_TITLE="" _RF_ICON="" _RF_REFRESH=""
   local seen=" "
   for f in "$@"; do
     case "$f" in
@@ -546,7 +658,11 @@ _route_fields() {
         [[ "$seen" != *" icon "* ]] || fail "$E_VALIDATION" "route: one icon"; seen+="icon "
         _route_icon_ok "${f#icon=}" || fail "$E_VALIDATION" "route icon: a path the app serves, like /icon.png"
         _RF_ICON="${f#icon=}" ;;
-      *) fail "$E_VALIDATION" "route: unknown field '${f:0:20}' (public, private, title=, icon=)" ;;
+      # DIVE-9925: write the block again as it is, which adds the install paths.
+      refresh)
+        [[ "$op" == set && -z "$_RF_REFRESH" ]] || fail "$E_VALIDATION" "route: refresh is for route set, once"
+        _RF_REFRESH=1 ;;
+      *) fail "$E_VALIDATION" "route: unknown field '${f:0:20}' (public, private, title=, icon=, refresh)" ;;
     esac
   done
 }
@@ -568,9 +684,11 @@ _route_render() {
     [[ -n "$glines" ]] && printf '%s\n' "$glines"
     printf '%s.%s {\n' "$name" "$domain"
     if [[ -n "$key" ]]; then
-      _route_private_body "    " "$name" "$port" "$key" "/" "$icon" "$guests"
+      _route_private_body "    " "$name" "$port" "$key" "/" "$icon" "$guests" "$title"
     else
-      printf '    reverse_proxy 127.0.0.1:%s\n' "$port"
+      # DIVE-9925: a public app answers its install paths to anyone, like the app.
+      _route_pwa_handlers "    " "$name" "/" "$title" "$icon" "/"
+      printf '    handle {\n        reverse_proxy 127.0.0.1:%s\n    }\n' "$port"
     fi
     printf '}\n# 5dive-route:end %s\n' "$name"
     return 0
@@ -581,7 +699,12 @@ _route_render() {
   ind=$(sed -n 's/^\([[:space:]]\{1,\}\)handle \/files\/\* {.*/\1/p' "$cf" | head -1)
   [[ -n "$ind" ]] || return 1
   local inner=""
-  [[ -n "$key" ]] && inner=$(_route_private_body "$ind$ind" "$name" "$port" "$key" "$name/" "$icon" "$guests")
+  if [[ -n "$key" ]]; then
+    inner=$(_route_private_body "$ind$ind" "$name" "$port" "$key" "$name/" "$icon" "$guests" "$title")
+  else
+    inner=$(_route_pwa_handlers "$ind$ind" "$name" "$name/" "$title" "$icon" "$name/"
+      printf '%shandle {\n%s    reverse_proxy 127.0.0.1:%s\n%s}' "$ind$ind" "$ind$ind" "$port" "$ind$ind")
+  fi
   # The handlers and the title go in through ENVIRON: awk -v would eat the page's \" escapes.
   _ROUTE_INNER="$inner" _ROUTE_TITLE="$title" _ROUTE_GUESTS="$glines" awk -v i="$ind" -v n="$name" -v p="$port" -v b="$by" -v ic="$icon" '
     BEGIN { inner = ENVIRON["_ROUTE_INNER"]; title = ENVIRON["_ROUTE_TITLE"]; gl = ENVIRON["_ROUTE_GUESTS"] }
@@ -618,7 +741,7 @@ _route_exec() {
     esac
   fi
   _route_fields "$op" "$@"
-  [[ "$op" != set || -n "$_RF_VIS$_RF_TITLE$_RF_ICON" ]] || fail "$E_VALIDATION" "route set: nothing to change"
+  [[ "$op" != set || -n "$_RF_VIS$_RF_TITLE$_RF_ICON$_RF_REFRESH" ]] || fail "$E_VALIDATION" "route set: nothing to change"
   [[ "$uid" =~ ^[0-9]+$ ]] || fail "$E_AUTH_REQUIRED" "route: no caller uid"
   if [[ "$uid" == 0 ]]; then
     by=root; privileged=1
