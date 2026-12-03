@@ -177,30 +177,42 @@ _la_edit() {
   [[ "$out" == *"message is not modified"* ]]
 }
 
-# `_la_push <account> <event> <title> <body> <has-chat>` — POST to the control
-# plane, which pushes to the owner's devices under ONE tag per account and emails
-# only when no device took it AND the box had no Telegram chat (has-chat=0).
-# A box with no connectord token (OSS / unprovisioned) is a silent no-op.
+# `_la_push <account> <event> <title> <body> <has-chat> [<reset-at>]` — POST to the
+# control plane, which pushes to the owner's devices under ONE tag per account and
+# emails only when no device took it AND the box had no Telegram chat (has-chat=0).
+# Prints the control plane's answer (or nothing). A box with no connectord token
+# (OSS / unprovisioned) is a silent no-op.
+# DIVE-9894: <reset-at> (epoch seconds) rides as resetAt, and canSkipChat says this
+# box obeys {skipChat:true}: on a partner's box the partner's cabinet tells the
+# client in their own language, so the box's English line must stay home.
 _la_push() {
-  local tf="$_LA_TOKEN_FILE" token body
+  local tf="$_LA_TOKEN_FILE" token body reset="${6:-}"
   [[ -r "$tf" ]] || return 0
   token=$(sed -n 's/^CONNECTORD_TOKEN=//p' "$tf" 2>/dev/null | head -1)
   [[ -n "$token" ]] || return 0
-  body=$(jq -nc --arg a "$1" --arg e "$2" --arg t "$3" --arg b "$4" --argjson c "${5:-0}" \
-    '{account:$a, event:$e, title:$t, body:$b, tag:("limit-" + $a), hasChat:($c == 1)}') || return 0
+  [[ "$reset" =~ ^[0-9]+$ ]] || reset=""
+  body=$(jq -nc --arg a "$1" --arg e "$2" --arg t "$3" --arg b "$4" --argjson c "${5:-0}" --arg r "$reset" \
+    '{account:$a, event:$e, title:$t, body:$b, tag:("limit-" + $a), hasChat:($c == 1), canSkipChat:true}
+     + (if $r == "" then {} else {resetAt:($r|tonumber)} end)') || return 0
   curl -fsS --max-time 5 -X POST "${FIVE_API_BASE:-https://api.5dive.com}/server/push/limit" \
     -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
-    --data "$body" >/dev/null 2>&1 || true
+    --data "$body" 2>/dev/null || true
 }
 
 # `_la_deliver <account> <event> <text> <episode-json>` → prints the episode with
 # the Telegram message it now lives in. Push first, then Telegram (edit the
-# episode's message, else send a new one).
+# episode's message, else send a new one) — unless the control plane's answer says
+# skipChat (a partner's box, DIVE-9894): then no Telegram at all, and the episode
+# keeps no message to edit later. No answer, or any other answer, is the old path.
 _la_deliver() {
-  local acct="$1" ev="$2" text="$3" ep="$4" has_chat=0 chat mid sent
+  local acct="$1" ev="$2" text="$3" ep="$4" has_chat=0 chat mid sent ans reset
   chat=$(jq -r '.chat // empty' <<<"$ep"); mid=$(jq -r '.mid // empty' <<<"$ep")
+  reset=$(jq -r '.resetAt // empty' <<<"$ep" 2>/dev/null)
   "$_LA_CHANNEL_CMD" >/dev/null 2>&1 && has_chat=1
-  "$_LA_PUSH_CMD" "$acct" "$ev" "${text%%:*}" "${text#*: }" "$has_chat" || true
+  ans=$("$_LA_PUSH_CMD" "$acct" "$ev" "${text%%:*}" "${text#*: }" "$has_chat" "$reset" 2>/dev/null) || true
+  if jq -e '.skipChat == true' <<<"$ans" >/dev/null 2>&1; then
+    jq -c '. + {chat:null, mid:null}' <<<"$ep"; return 0
+  fi
   (( has_chat )) || { printf '%s' "$ep"; return 0; }
   if [[ -n "$chat" && -n "$mid" ]] && "$_LA_EDIT_CMD" "$chat" "$mid" "$text"; then
     printf '%s' "$ep"; return 0

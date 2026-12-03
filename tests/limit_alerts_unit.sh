@@ -14,6 +14,13 @@
 #   L9  --dry-run reports the alert but neither sends nor saves.
 #   N1  NEGATIVE CONTROL: with the window dedupe removed from a copy of the lib,
 #       L2's repeat reading fires again — so L2 is testing the dedupe.
+# DIVE-9894 (a partner's box: the cabinet speaks, the box's English line stays home):
+#   S1  {skipChat:true} in the push answer: no Telegram send or edit for the whole
+#       pause, and the episode keeps no chat/mid.
+#   S2  no answer, an error answer, or skipChat:false is today's path (one message).
+#   S3  every push carries the window's reset (epoch s); `back` carries the closed one's.
+#   S4  the push body: canSkipChat:true, resetAt a number only when given and numeric.
+#   N2  NEGATIVE CONTROL: with the skipChat check removed, S1's box sends its line.
 # Run: bash tests/limit_alerts_unit.sh (no root, no network).
 set -uo pipefail
 # DIVE-2211: name the tree this harness grades (tests/lib/grading_tree.sh).
@@ -32,7 +39,7 @@ fx_reading()  { cat "$TMP/reading"; }
 fx_chan()     { return 0; }
 fx_send()     { local n; n=$(( $(grep -c '^SEND' "$LOG" 2>/dev/null) + 100 )); printf 'SEND %s\n' "$1" >>"$LOG"; printf 'chat1 %s' "$n"; }
 fx_edit()     { printf 'EDIT %s %s %s\n' "$1" "$2" "$3" >>"$LOG"; return 0; }
-fx_push()     { printf 'PUSH %s %s haschat=%s\n' "$1" "$2" "$5" >>"$LOG"; }
+fx_push()     { printf 'PUSH %s %s haschat=%s reset=%s\n' "$1" "$2" "$5" "${6:-}" >>"$LOG"; [[ -s "$TMP/answer" ]] && cat "$TMP/answer"; return 0; }
 fx_waiting()  { echo 6; }
 _pace_floors_load() { _PACE_FLOOR_5H=95; _PACE_FLOOR_7D_HARD=95; _PACE_5H_OFF=0; _PACE_WEEK_OFF=0; }
 
@@ -48,7 +55,7 @@ load() {  # <lib-file>
 NOW=$(date +%s); R1=$(( (NOW / 600 + 12) * 600 )); R2=$(( R1 + 18000 ))
 meter() { jq -cn --argjson p "$1" --argjson r "$2" --argjson a "$NOW" \
   '{asOf:$a, fiveHourPct:$p, fiveResetsAt:$r, sevenDayPct:40, sevenResetsAt:($a+86400*3)}' >"$TMP/reading"; }
-fresh() { rm -f "$TMP/store.json" "$LOG"; : >"$LOG"; }
+fresh() { rm -f "$TMP/store.json" "$LOG" "$TMP/answer"; : >"$LOG"; }
 cnt() { grep -c "^$1" "$LOG" 2>/dev/null || true; }
 
 load src/lib/limit_alerts.sh
@@ -107,6 +114,48 @@ else
   meter 96 "$R1"; limit_alerts_check 0 >/dev/null; meter 97 "$R1"; limit_alerts_check 0 >/dev/null
   (( $(cnt PUSH) >= 2 )) && ok_ "N1 without the window dedupe the repeat reading fires again (L2 is real)" \
     || bad_ N1 "mutant stayed quiet: $(cat "$LOG")"
+fi
+
+# ── S1–S4, N2: DIVE-9894 skipChat + resetAt ──────────────────────────────────
+pause() {  # waiting → out → back with all three on; the log is what the box did
+  fresh; printf '%s' "${1:-}" >"$TMP/answer"
+  limit_alerts_set max1 waiting=true out=true back=true >/dev/null
+  meter 96 "$R1"; limit_alerts_check 0 >/dev/null
+  ep_mid=$(jq -r '.state.max1.episode.mid // "none"' "$TMP/store.json")
+  meter 100 "$R1"; limit_alerts_check 0 >/dev/null
+  meter 100 "$(( NOW - 60 ))"; limit_alerts_check 0 >/dev/null
+}
+load src/lib/limit_alerts.sh
+pause '{"ok":true,"sent":0,"email":"partner-sent","skipChat":true}'
+[[ "$(cnt PUSH)" == 3 && "$(cnt SEND)" == 0 && "$(cnt EDIT)" == 0 && "$ep_mid" == none ]] \
+  && ok_ "S1 skipChat: 3 pushes, no Telegram send or edit, the episode keeps no message" \
+  || bad_ S1 "mid=$ep_mid $(cat "$LOG")"
+s2=""
+for a in "" 'curl: (28) Operation timed out' '{"error":"invalid body"}' '{"ok":true,"sent":1,"email":"pushed","skipChat":false}'; do
+  pause "$a"
+  [[ "$(cnt SEND)" == 1 && "$(cnt EDIT)" == 2 && "$ep_mid" == 100 ]] || s2+=" [${a:-none}] $(tr '\n' ';' <"$LOG")"
+done
+[[ -z "$s2" ]] && ok_ "S2 no answer, an error, or skipChat:false: today's path (1 message, 2 edits)" || bad_ S2 "$s2"
+pause ""
+[[ "$(grep -c "^PUSH max1 waiting haschat=1 reset=$R1\$" "$LOG")" == 1 && "$(grep -c "^PUSH max1 out haschat=1 reset=$R1\$" "$LOG")" == 1 \
+   && "$(grep -c "^PUSH max1 back haschat=1 reset=$R1\$" "$LOG")" == 1 ]] \
+  && ok_ "S3 every push carries the window's reset; back carries the closed one's" || bad_ S3 "R1=$R1 $(cat "$LOG")"
+curl() { printf '%s\n' "$@" >"$TMP/curl"; printf '{"ok":true,"skipChat":true}'; }
+a1=$(_LA_TOKEN_FILE="$TMP/cd.env" _la_push max1 out "Claude (max1)" "paused." 1 "$R1"); b1=$(grep '^{' "$TMP/curl")
+_LA_TOKEN_FILE="$TMP/cd.env" _la_push max1 out "Claude (max1)" "paused." 1 >/dev/null; b2=$(grep '^{' "$TMP/curl")
+_LA_TOKEN_FILE="$TMP/cd.env" _la_push max1 out "Claude (max1)" "paused." 1 "soon" >/dev/null; b3=$(grep '^{' "$TMP/curl")
+unset -f curl
+if [[ "$(jq -c '[.resetAt, .canSkipChat, .hasChat]' <<<"$b1")" == "[$R1,true,true]" \
+   && "$(jq -c '[has("resetAt"), .canSkipChat]' <<<"$b2")" == '[false,true]' \
+   && "$(jq -c 'has("resetAt")' <<<"$b3")" == false && "$(jq -r '.skipChat' <<<"$a1")" == true ]]; then
+  ok_ "S4 push body: canSkipChat, resetAt a number only when given; the answer is printed"
+else bad_ S4 "b1=$b1 b2=$b2 b3=$b3 a1=$a1"; fi
+sed 's/if jq -e .\.skipChat == true. <<<"\$ans"/if false/' src/lib/limit_alerts.sh >"$TMP/mut2.sh"
+if cmp -s "$TMP/mut2.sh" src/lib/limit_alerts.sh; then bad_ N2 "mutation did not apply"
+else
+  load "$TMP/mut2.sh"; pause '{"ok":true,"skipChat":true}'
+  (( $(cnt SEND) >= 1 )) && ok_ "N2 without the skipChat check the partner box sends its English line (S1 is real)" \
+    || bad_ N2 "mutant stayed quiet: $(cat "$LOG")"
 fi
 
 printf '\n%d pass, %d fail\n' "$PASS" "$FAIL"
