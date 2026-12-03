@@ -5,6 +5,7 @@
 # newest first, no file names, indexes not listed), delete one fact by id and
 # grep the store and its index for it, and check other harnesses say the memory
 # cannot be shown instead of reading as empty.
+# DIVE-9859 adds --search: every fact in the whole store holding every word.
 # Run: bash tests/agent_memory_unit.sh (no root, no network).
 set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib/grading_tree.sh" \
@@ -98,6 +99,64 @@ t "empty claude seat: supported, zero" "true 0" "$(mem eve --json | jq -r '"\(.d
 # 5. prose mode shows the fact, not the file
 pr=$(JSON_MODE=0 cmd_agent_memory ann 2>&1)
 t "prose: header"                  "What ann remembers (2, newest first):" "$(head -1 <<<"$pr")"
+
+# 6. search (DIVE-9859): the WHOLE store, not the newest batch the list shows.
+#    A store bigger than the list's cap: the one fact holding "zebra" is the
+#    oldest, so the list never shows it; the search does, and forget takes its id.
+S="$AGENT_HOME_ROOT/agent-sam/.claude/projects/-big/memory"
+mkdir -p "$S"
+jq '.agents.sam = {"type":"claude"}' "$REGISTRY" >"$TMP/r2" && mv "$TMP/r2" "$REGISTRY"
+for i in $(seq 1 305); do
+  printf -- '---\nname: f%s\ndescription: Routine fact number %s\n---\n' "$i" "$i" >"$S/f$i.md"
+  touch -d "@$((1700000000 + i * 60))" "$S/f$i.md"
+done
+printf -- '---\nname: zoo\ndescription: The zebra crossing is by the Shop door\n---\nzebra\n' >"$S/zoo.md"
+touch -d '@1600000000' "$S/zoo.md"
+printf -- '---\nname: dup1\ndescription: Always send the Invoice before noon\n---\n' >"$S/dup1.md"
+printf -- '---\nname: dup2\ndescription: invoices go out before 12, every time\n---\n' >"$S/dup2.md"
+printf -- '---\nname: dup3\ndescription: Send INVOICES early on Fridays\n---\n' >"$S/dup3.md"
+printf -- '---\nname: ru\ndescription: Клиент платит СЧЁТ пятого числа\n---\n' >"$S/ru.md"
+printf -- '---\nname: hidden\ndescription: A plain line\n---\nthe body says zebra too\n' >"$S/hidden.md"
+touch -d '@1600000100' "$S/dup1.md"; touch -d '@1600000200' "$S/dup2.md"; touch -d '@1600000300' "$S/dup3.md"
+touch -d '@1600000050' "$S/ru.md" "$S/hidden.md"
+long="$(printf 'word%.0s ' $(seq 1 60))needle at the very end"
+printf -- '---\nname: long\ndescription: %s\n---\n' "$long" >"$S/long.md"
+touch -d '@1600000010' "$S/long.md"
+lst=$(mem sam --json)
+t "search: the list is capped, so the old fact is not in it" "312 300 0" \
+  "$(jq -r '"\(.data.total) \(.data.items|length) \([.data.items[].text|select(test("zebra"))]|length)"' <<<"$lst")"
+sr=$(mem sam --search=zebra --json)
+t "search: ok"                     "true"   "$(jq '.ok' <<<"$sr")"
+t "search: finds the fact older than the newest batch" '["The zebra crossing is by the Shop door"]' "$(jq -c '[.data.items[].text]' <<<"$sr")"
+t "search: matched and total"      "1 312 zebra" "$(jq -r '"\(.data.matched) \(.data.total) \(.data.query)"' <<<"$sr")"
+t "search: the hidden body is never searched" "0" "$(jq '[.data.items[].text|select(.=="A plain line")]|length' <<<"$sr")"
+t "search: no file name or path leaves the box" "none" \
+  "$(grep -qE '\.md|/memory|"rel"|"name"|zoo' <<<"$sr" && echo leaked || echo none)"
+t "search: any case, inside longer words, newest first: every copy of a lesson" \
+  '["Send INVOICES early on Fridays","invoices go out before 12, every time","Always send the Invoice before noon"]' \
+  "$(mem sam --search=INVOICE --json | jq -c '[.data.items[].text]')"
+t "search: every word, any order" '["Always send the Invoice before noon"]' \
+  "$(mem sam --search='noon   invoice' --json | jq -c '[.data.items[].text]')"
+t "search: the query is tidied"    "noon invoice" "$(mem sam --search='  noon   invoice ' --json | jq -r '.data.query')"
+t "search: Unicode case (Russian)" '["Клиент платит СЧЁТ пятого числа"]' \
+  "$(mem sam --search='счёт' --json | jq -c '[.data.items[].text]')"
+t "search: past the list's 240-character cut" "1" "$(mem sam --search=needle --json | jq '.data.matched')"
+t "search: no match is an empty list, not an error" "true 0 0" \
+  "$(mem sam --search=platypus --json | jq -r '"\(.ok) \(.data.matched) \(.data.items|length)"')"
+many=$(mem sam --search=routine --json)
+t "search: many matches keep the cap, matched is the full count" "305 300 Routine fact number 305" \
+  "$(jq -r '"\(.data.matched) \(.data.items|length) \(.data.items[0].text)"' <<<"$many")"
+zid=$(jq -r '.data.items[0].id' <<<"$sr")
+t "search: forget takes the id a search gave" "true" "$(mem sam --forget="$zid" --json | jq '.ok')"
+t "search: the fact is gone from the store" "0" "$(grep -rl 'zebra crossing' "$S" | wc -l | tr -d ' ')"
+t "search: and from the next search" "0" "$(mem sam --search=zebra --json | jq '.data.matched')"
+t "search: empty text refused"     "$E_VALIDATION" "$(rc_of sam --search='   ')"
+t "search: 100 Russian letters pass (bytes, not the locale's characters)" "0" "$(rc_of sam --search="$(printf 'я%.0s' $(seq 1 100))")"
+t "search: over 400 bytes refused" "$E_VALIDATION" "$(rc_of sam --search="$(printf 'x%.0s' $(seq 1 401))")"
+t "search: with forget refused"    "$E_USAGE" "$(rc_of sam --search=x --forget=0123456789abcdef)"
+t "search: codex says not supported" "false codex" "$(mem cody --search=x --json | jq -r '"\(.data.supported) \(.data.harness)"')"
+ps=$(JSON_MODE=0 cmd_agent_memory sam --search=invoice 2>&1)
+t "search prose: header"           "3 of sam's 311 notes match \"invoice\" (newest first):" "$(head -1 <<<"$ps")"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))
