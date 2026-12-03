@@ -644,6 +644,7 @@ classify_sudo_grant() {
         "/usr/local/bin/5dive _gate_card_retire"|\
         "/usr/local/bin/5dive agent _peek *"|"/usr/local/bin/5dive agent _skill_give *"|\
         "/usr/local/bin/5dive heartbeat _self on"|"/usr/local/bin/5dive heartbeat _self off"|\
+        "/usr/local/bin/5dive helpers _do *"|\
         "/usr/local/bin/5dive sysadmin _broker"|"/usr/local/bin/5dive --json sysadmin _broker") has_a2a=1 ;;
         *)                                              has_other=1 ;;
       esac
@@ -930,6 +931,12 @@ ${user} ALL=(root) NOPASSWD: /usr/local/bin/5dive agent _peek *
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/5dive agent _skill_give *
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/5dive heartbeat _self on
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/5dive heartbeat _self off
+# DIVE-9897: hire a helper that this seat's OWN pack lists, or switch the AI of
+# a helper it hired. The caller is derived from SUDO_UID; the packs it may hire
+# are read root-side from the registry and the marketplace, never from argv or
+# this seat's home. The helper is made at this seat's tier or narrower, reports
+# to it, and counts against the account's plan. A helper cannot hire helpers.
+${user} ALL=(root) NOPASSWD: /usr/local/bin/5dive helpers _do *
 SUDOERS
   if [[ "$can_push" == "1" ]]; then
     cat <<SUDOERS
