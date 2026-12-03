@@ -60,7 +60,7 @@ _route_trust_env
 # would shadow (or be shadowed by) the box's own.
 ROUTE_RESERVED_SUBS=" shell secrets paperclip buzz relay www mail api admin dashboard "
 # Path prefixes the main site already routes (services.sh, agent-sites.sh).
-ROUTE_RESERVED_PATHS=" shell browser s a files api "
+ROUTE_RESERVED_PATHS=" shell browser s a files api secret hooks "
 # The box's own backends. Refused for every caller, root included, so a typo
 # cannot publish one of them; a seat is also held to ports it listens on.
 ROUTE_RESERVED_PORTS=" 2019 3101 3106 3127 5432 6379 "
@@ -76,10 +76,18 @@ _route_domain() {
   printf '%s' "$d"
 }
 
+# DIVE-9865: a box whose only name is <name>.5dive.app has ONE address and one
+# certificate: no wildcard record, and .app has no self-signed fallback, so a
+# <app>.<name>.5dive.app block would never resolve and would cost a second
+# certificate. There every route is a path: a bare name means /<name>.
+_route_one_address() { local d; d=$(_route_domain) && [[ "$d" == *.5dive.app ]]; }
+# _route_norm <name|/name> — the name as this box stores it.
+_route_norm() { if [[ "$1" != /* ]] && _route_one_address; then printf '/%s' "$1"; else printf '%s' "$1"; fi; }
+
 # _route_url <name|/name> — the public link a route answers on.
 _route_url() {
   local d; d=$(_route_domain) || d="<your-domain>"
-  if [[ "$1" == /* ]]; then printf 'https://%s%s/' "$d" "$1"; else printf 'https://%s.%s/' "$1" "$d"; fi
+  if [[ "$1" == /* || "$d" == *.5dive.app ]]; then printf 'https://%s/%s/' "$d" "${1#/}"; else printf 'https://%s.%s/' "$1" "$d"; fi
 }
 
 # The managed blocks: one "<name> <port> <by>" line each.
@@ -623,6 +631,8 @@ _route_exec() {
     [[ -n "$by" ]] || fail "$E_AUTH_REQUIRED" "route: caller uid ${uid} is not an agent seat"
   fi
 
+  # DIVE-9865: on a one-address (.5dive.app) box, myapp means /myapp.
+  name=$(_route_norm "$name")
   local bare="${name#/}" kind=sub
   [[ "$name" == /* ]] && kind=path
   _route_name_ok "$bare" || fail "$E_VALIDATION" "route name '${name:0:40}': lowercase letters, digits and dashes, up to 32 (e.g. myapp or /myapp)"

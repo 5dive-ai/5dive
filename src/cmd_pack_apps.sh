@@ -203,12 +203,14 @@ _pack_install_app() {
   fi
 
   # Route: the seat's own, private. One the seat already has is kept as it is.
+  # DIVE-9865: on a one-address (.5dive.app) box the app is the path /<name>.
+  local rname; rname=$(_route_norm "$name")
   local n p by owner="" routes
   routes=$(_route_list_lines)
-  while read -r n p by; do [[ -n "$n" && "$n" == "$name" ]] && owner="$by"; done <<<"$routes"
+  while read -r n p by; do [[ -n "$n" && "$n" == "$rname" ]] && owner="$by"; done <<<"$routes"
   if [[ "$owner" == "$seat" ]]; then
-    step "pack app '$name' already in My apps: $(_route_url "$name")"
-    _pack_app_result "$(_route_url "$name")" "$port" true ""; return 0
+    step "pack app '$name' already in My apps: $(_route_url "$rname")"
+    _pack_app_result "$(_route_url "$rname")" "$port" true ""; return 0
   fi
   if [[ -n "$owner" ]]; then
     warn "pack app '$name' runs on port $port but the name is taken by ${owner}'s app; publish it under another name: 5dive route add <name> --port=$port"
@@ -218,13 +220,13 @@ _pack_install_app() {
   [[ -n "$title" ]] && fields+=("title=$title")
   [[ -n "$icon" ]] && fields+=("icon=$icon")
   local out rc=0
-  out=$( JSON_MODE=1; _route_exec "$uid" add "$name" "$port" "${fields[@]+"${fields[@]}"}" 2>&1 ) || rc=$?
+  out=$( JSON_MODE=1; _route_exec "$uid" add "$rname" "$port" "${fields[@]+"${fields[@]}"}" 2>&1 ) || rc=$?
   if (( rc != 0 )); then
     warn "pack app '$name' runs on port $port but did not reach My apps: $(grep '^{' <<<"$out" | tail -1 | jq -r '.error.message // empty' 2>/dev/null)"
     _pack_app_result "" "$port" false "route add failed"; return 0
   fi
-  step "pack app '$name' is in My apps (private): $(_route_url "$name")"
-  _pack_app_result "$(_route_url "$name")" "$port" true ""
+  step "pack app '$name' is in My apps (private): $(_route_url "$rname")"
+  _pack_app_result "$(_route_url "$rname")" "$port" true ""
 }
 
 # _pack_install_apps <seat> <stage> — every app of the pack. Prints a JSON array.
