@@ -64,14 +64,16 @@ PY_CLASS="$(jq -r '.[0].sudo.grant' <<<"$SCOPED")|$(jq -r '.[0].sudo.runas' <<<"
 
 # DIVE-6888: codex's model and effort. config.toml's values when set; with no
 # model there, the dispatcher's live thread as liveModel/liveEffort (the app's
-# chat names it, never a blank). A set model never reads the live file.
-mkdir -p "$TMP/home/agent-cx/.codex/channels/dispatcher" "$TMP/home/agent-cy/.codex/channels/dispatcher"
-printf '%s\n' '{"agents":{"cx":{"type":"codex","channels":"none"},"cy":{"type":"codex","channels":"none"}}}' >"$TMP/cx.json"
+# chat names it, never a blank). A set model and effort never read the live file.
+# DIVE-9921: a set model with no effort (every seat agent create makes) reads it too.
+mkdir -p "$TMP/home/agent-cx/.codex/channels/dispatcher" "$TMP/home/agent-cy/.codex/channels/dispatcher" "$TMP/home/agent-cz/.codex/channels/dispatcher"
+printf '%s\n' '{"agents":{"cx":{"type":"codex","channels":"none"},"cy":{"type":"codex","channels":"none"},"cz":{"type":"codex","channels":"none"}}}' >"$TMP/cx.json"
 printf 'model = "gpt-6-astra"\nmodel_reasoning_effort = "high"\n' >"$TMP/home/agent-cx/.codex/config.toml"
 printf 'approval_policy = "never"\n' >"$TMP/home/agent-cy/.codex/config.toml"
-for a in cx cy; do printf '%s' '{"threadModel":"gpt-6-sol","threadEffort":"medium"}' >"$TMP/home/agent-$a/.codex/channels/dispatcher/health.json"; done
+printf 'model = "gpt-6.2-sol"\n' >"$TMP/home/agent-cz/.codex/config.toml"
+for a in cx cy cz; do printf '%s' '{"threadModel":"gpt-6-sol","threadEffort":"medium"}' >"$TMP/home/agent-$a/.codex/channels/dispatcher/health.json"; done
 CX=$(python3 "$PY" "$TMP/cx.json" "$TMP/profiles" "$TMP/connectors" "$TMP/home" "$TMP/sudoers" /default 2>/dev/null)
-[[ "$(jq -c '[.[] | [.name, .model, .effort, .liveModel, .liveEffort]]' <<<"$CX")" == '[["cx","gpt-6-astra","high",null,null],["cy",null,null,"gpt-6-sol","medium"]]' ]] \
+[[ "$(jq -c '[.[] | [.name, .model, .effort, .liveModel, .liveEffort]]' <<<"$CX")" == '[["cx","gpt-6-astra","high",null,null],["cy",null,null,"gpt-6-sol","medium"],["cz","gpt-6.2-sol",null,"gpt-6-sol","medium"]]' ]] \
   && ok 'codex: config model+effort, else the live thread' || bad "codex model/effort/live: $(jq -c '[.[] | [.name, .model, .effort, .liveModel, .liveEffort]]' <<<"$CX")"
 
 retired_private="/usr/local/bin/5dive agent _list"'_private'
