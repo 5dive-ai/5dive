@@ -6,6 +6,7 @@
 #
 #   5dive agent memory <name> [--json]               list, newest first
 #   5dive agent memory <name> --forget=<id> [--json] delete that one fact
+#   5dive agent memory <name> --search=<text> [--json] every fact that matches
 #
 # WHAT IS READ. Claude Code keeps one fact per file in
 # ~/.claude/projects/<project>/memory/*.md, with a `description:` line in the
@@ -26,6 +27,16 @@
 # The running one is told too, in one line, so it stops using it now and does
 # not write it back.
 #
+# SEARCH (DIVE-9859) runs over the WHOLE store, not the newest batch the list
+# shows: at 1,000 facts the owner cannot scroll to the one to delete. A fact
+# matches when its line (the full description, before the list's 240-character
+# cut) holds every word of the search, in any order and any case (Unicode
+# casefold, so it works in Russian too). A word matches inside a longer word,
+# so "pay" finds "pays" and "payment": one word shows every copy of a lesson
+# saved several times in different words. Matches come newest first, at most
+# the list's cap; `matched` is the full count. Only the shown line is searched,
+# never the hidden body, so every result visibly holds what was typed.
+#
 # OTHER HARNESSES. Codex keeps its memory as a few long documents, not as one
 # fact per file, and OpenClaw/Hermes have no store 5dive reads yet: those return
 # supported:false with the harness name, and the app says the memory cannot be
@@ -39,14 +50,16 @@ _am_type() {
   jq -r --arg n "$1" '.agents[$n].type // "claude"' "$REGISTRY" 2>/dev/null || printf 'claude\n'
 }
 
-# _am_scan <projects-root> → JSON array of every fact, newest first:
+# _am_scan <projects-root> [<search>] → JSON array of every fact, newest first:
 # {id, text, at (unix), type, rel (project/file) and name (the frontmatter
 # name:, which index lines may use instead of the file name); rel and name
-# never leave the box}
+# never leave the box}. With <search>, only the facts whose line holds every
+# word of it (casefolded, before the 240-character cut).
 _am_scan() {
-  python3 - "$1" <<'PY'
+  python3 - "$1" "${2:-}" <<'PY'
 import hashlib, json, os, re, sys
 root = sys.argv[1]
+words = [w.casefold() for w in sys.argv[2].split()]
 out = []
 try:
     projects = sorted(os.listdir(root))
@@ -99,6 +112,10 @@ for p in projects:
                     break
         if not desc:
             continue
+        if words:
+            hay = desc.casefold()
+            if not all(w in hay for w in words):
+                continue
         if len(desc) > 240:
             desc = desc[:237].rstrip() + "…"
         rel = p + "/" + f
@@ -160,11 +177,12 @@ _am_tell_agent() {   # <name> <text>
 }
 
 cmd_agent_memory() {
-  local name="" forget=""
+  local name="" forget="" search="" searching=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --json) JSON_MODE=1 ;;
       --forget=*) forget="${1#--forget=}" ;;
+      --search=*) search="${1#--search=}"; searching=1 ;;
       -h|--help)
         cat <<'HELP'
 5dive agent memory <name> [--json]
@@ -172,6 +190,10 @@ cmd_agent_memory() {
     newest first.
 5dive agent memory <name> --forget=<id> [--json]
     Delete that one fact from the agent's memory; it stops using it.
+5dive agent memory <name> --search=<text> [--json]
+    Every fact in the agent's whole memory whose line holds every word of
+    <text>, in any order and any case, newest first. Each comes with the id
+    --forget takes.
 HELP
         return 0 ;;
       -*) fail "$E_USAGE" "unknown flag: $1" ;;
@@ -184,6 +206,15 @@ HELP
   name="${name#agent-}"
   [[ "$name" =~ ^[a-z0-9][a-z0-9_-]{0,63}$ ]] || fail "$E_VALIDATION" "not an agent name: $name"
   [[ -z "$forget" || "$forget" =~ ^[0-9a-f]{16}$ ]] || fail "$E_VALIDATION" "--forget takes the 16-character id from the list"
+  if (( searching )); then
+    [[ -z "$forget" ]] || fail "$E_USAGE" "--search and --forget are separate: search first, then forget the id it gives"
+    search=$(tr -s '[:space:]' ' ' <<<"$search"); search="${search# }"; search="${search% }"
+    [[ -n "$search" ]] || fail "$E_VALIDATION" "--search needs a word to look for"
+    # bytes, not characters, so the box's locale cannot change the answer: the
+    # app sends at most 100 characters, and 100 of any alphabet fit in 400 bytes
+    (( $(LC_ALL=C; printf '%s' "${#search}") <= 400 )) || fail "$E_VALIDATION" "--search is too long"
+    [[ "$search" != *[[:cntrl:]]* ]] || fail "$E_VALIDATION" "--search takes one line of text"
+  fi
   jq -e --arg n "$name" '.agents[$n] != null' "$REGISTRY" >/dev/null 2>&1 \
     || fail "$E_NOT_FOUND" "no agent named ${name} on this box"
 
@@ -199,6 +230,27 @@ HELP
 
   local all
   all=$(_am_scan "$root") || all='[]'
+
+  if (( searching )); then
+    local hits total
+    hits=$(_am_scan "$root" "$search") || hits='[]'
+    total=$(jq length <<<"$all")
+    if (( JSON_MODE )); then
+      jq -c --arg a "$name" --arg q "$search" --argjson total "$total" --argjson max "$AGENT_MEMORY_MAX_ITEMS" \
+        '{ok:true, data:{agent:$a, harness:"claude", supported:true, total:$total, query:$q,
+          matched:length, items:(.[:$max] | map({id, text, at, type}))}}' <<<"$hits"
+      return 0
+    fi
+    local m; m=$(jq length <<<"$hits")
+    if (( m == 0 )); then
+      echo "No notes in ${name}'s memory match \"${search}\" (${total} searched)."
+      return 0
+    fi
+    echo "${m} of ${name}'s ${total} notes match \"${search}\" (newest first):"
+    jq -r --argjson max "$AGENT_MEMORY_MAX_ITEMS" \
+      '.[:$max][] | "  \(.id)  \(.at | strftime("%Y-%m-%d"))  \(.text)"' <<<"$hits"
+    return 0
+  fi
 
   if [[ -n "$forget" ]]; then
     local rel text slug
