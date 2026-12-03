@@ -48,8 +48,12 @@ _DENY_B64 = [
 ]
 DENY = re.compile("|".join("(?:%s)" % base64.b64decode(p).decode() for p in _DENY_B64), re.I)
 
-# Vendored data we do not write (emoji keyword tables, installed packages).
-SKIP_PATHS = re.compile(r"(^|/)(node_modules|vendor)/|(^|/)emoji-data\.json$")
+# Vendored data we do not write (emoji keyword tables, installed packages), and
+# one owner exception (lodar, 2026-12-03): the marketplace's Felix pack ships
+# archive-research skills whose whole subject is the records of the regions they
+# cover. Only that skills folder is exempt; his card, persona and index entry
+# are still scanned.
+SKIP_PATHS = re.compile(r"(^|/)(node_modules|vendor)/|(^|/)emoji-data\.json$|^packs/felix/skills/")
 
 ADVICE = ('public repos name no country, city, partner or region-only service. '
           'Write "a partner"; Russian as a language is fine.')
