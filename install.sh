@@ -2083,7 +2083,10 @@ _agent_mail_ensure() {
   if [[ ! -e "$STATE_DIR/plugins/enabled/email@5dive-email" ]]; then
     jq -e '.["email@5dive-email"]' "$STATE_DIR/plugins/installed.json" >/dev/null 2>&1 && return 0
     say "Adding email: every agent gets its own address at $domain"
-    "$BIN_DIR/5dive" plugin add "$GH_ORG/5dive-email" --yes 2>&1 | tail -3
+    # The || is load-bearing: install.sh runs under set -euo pipefail, so a failed add (clone, network) with no
+    # || would end the whole install or nightly upgrade here (ops, DIVE-9924 it5; E1 in the harness).
+    "$BIN_DIR/5dive" plugin add "$GH_ORG/5dive-email" --yes 2>&1 | tail -3 \
+      || { echo "warn: email plugin not added: agents get their $domain address at the next upgrade" >&2; return 0; }
     [[ -e "$STATE_DIR/plugins/enabled/email@5dive-email" ]] \
       || { echo "warn: email plugin not added: agents get their $domain address at the next upgrade" >&2; return 0; }
   fi

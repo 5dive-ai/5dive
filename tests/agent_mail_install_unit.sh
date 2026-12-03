@@ -18,6 +18,8 @@
 #   M9  a failed add warns, sets nothing up, returns 0
 #   M10 a failed setup warns and returns 0 (never blocks an upgrade)
 #   M11 the API is down -> nothing, returns 0
+#   E1  under install.sh's own `set -euo pipefail`: a failed add warns and the NEXT install step still runs
+#   E2  the same for a failed setup, a down API, and the happy path (the caller always carries on)
 #   W1  the upgrade branch and the fresh install each call it once
 #   A1  agent create calls agent_mail_for_new_seat after the plugin backfill
 #   A2  agent_mail_for_new_seat: no 5dive-signed mail server -> nothing scheduled
@@ -105,6 +107,41 @@ disable; STUB_SETUP_RC=4 STUB_API=$NAMED case_run 1 1
 [[ $RC -eq 0 ]] && grep -qx "$SETUP" "$TMP/calls" && ok_t "M10 a failed setup returns 0 (never blocks an upgrade)" || bad_t "M10 failed setup" "rc=$RC"
 disable; STUB_API=down case_run 1 1
 [[ -z "$CALLS" && $RC -eq 0 ]] && ok_t "M11 the API is down: nothing, returns 0" || bad_t "M11 api down" "calls=$CALLS"
+
+# E1-E2 — the cases above run the block WITHOUT errexit, so they cannot see a line that kills install.sh,
+# which runs under `set -euo pipefail` (install.sh:44). Here the block runs in its own bash under exactly
+# that, followed by a sentinel standing in for the next install step. The sentinel is read from STDOUT:
+# nothing is attached to the child with ||, because an errexit-exempt context would mask the death.
+DRIVER="$TMP/errexit.sh"
+cat >"$DRIVER" <<'DRV'
+set -euo pipefail
+offline_update() { [[ "${FIVEDIVE_OFFLINE_UPDATE:-0}" == 1 ]]; }
+say() { echo "→ $*"; }
+# shellcheck source=/dev/null
+source "$1"
+_agent_mail_ensure
+echo "NEXT-INSTALL-STEP"
+DRV
+errexit_run() { # like case_run, under set -euo pipefail; sets OUT, ERR, RC.
+  rm -f "$TMP/calls"; : >"$TMP/calls"; : >"$TMP/prov"; printf 'CONNECTORD_TOKEN=tok-abc\n' >"$TMP/conn"
+  # shellcheck disable=SC2031  # PATH is set for the child bash only, on purpose
+  OUT=$(PATH="$TMP/bin:$PATH" BIN_DIR="$TMP/bin" STATE_DIR="$STATE" GH_ORG=5dive-ai \
+        FIVEDIVE_PROVISIONING_ENV="$TMP/prov" FIVEDIVE_CONNECTORD_ENV="$TMP/conn" \
+        bash "$DRIVER" "$BLOCK" 2>"$TMP/err"); RC=$?
+  ERR=$(cat "$TMP/err")
+}
+disable; STUB_ADD_RC=1 STUB_API=$NAMED errexit_run
+[[ "$OUT" == *NEXT-INSTALL-STEP* && $RC -eq 0 && "$ERR" == *"email plugin not added"* ]] \
+  && ok_t "E1 under set -euo pipefail a failed plugin add warns and the next install step still runs" \
+  || bad_t "E1 failed add under errexit" "rc=$RC out=$OUT err=$ERR"
+e2=""
+disable; STUB_SETUP_RC=4 STUB_API=$NAMED errexit_run; [[ "$OUT" == *NEXT-INSTALL-STEP* && $RC -eq 0 ]] || e2+=" failed-setup(rc=$RC)"
+disable; STUB_API=down errexit_run;                   [[ "$OUT" == *NEXT-INSTALL-STEP* && $RC -eq 0 ]] || e2+=" api-down(rc=$RC)"
+disable; STUB_API=$NAMED errexit_run;                 [[ "$OUT" == *NEXT-INSTALL-STEP* && $RC -eq 0 ]] || e2+=" happy(rc=$RC)"
+disable; printf '{"email@5dive-email":{"plugin":"email","enabled":false}}\n' >"$STATE/plugins/installed.json"
+STUB_API=$NAMED errexit_run;                          [[ "$OUT" == *NEXT-INSTALL-STEP* && $RC -eq 0 ]] || e2+=" owner-disabled(rc=$RC)"
+[[ -z "$e2" ]] && ok_t "E2 under set -euo pipefail a failed setup, a down API, the owner's disabled plugin and the happy path all carry on" \
+  || bad_t "E2 errexit" "$e2"
 
 # W1 — wired once in each path, after the hosted plugin.
 n=$(grep -cE '^\s*_agent_mail_ensure( |$)' install.sh)
