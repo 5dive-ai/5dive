@@ -54,7 +54,7 @@ gh=$(jq -r '.data.tools[] | select(.id=="github") | .connected' <<<"$out")
 el=$(jq -r '.data.tools[] | select(.id=="elevenlabs") | .connected' <<<"$out")
 n=$(jq -r '.data.tools | length' <<<"$out")
 # 19 catalog keys (aws joined in DIVE-5934) + the google sign-in row.
-[[ "$gh" == true && "$el" == false && "$n" == 23 ]] && ok_t "T2 ls: github connected, elevenlabs not, 21 key tools + tailscale + google" || bad_t "T2 ls" "$out"
+[[ "$gh" == true && "$el" == false && "$n" == 24 ]] && ok_t "T2 ls: github connected, elevenlabs not, 22 key tools + tailscale + google" || bad_t "T2 ls" "$out"
 [[ "$out" != *ghp_FAKE* ]] && ok_t "T2 ls never prints a key" || bad_t "T2 ls leaks" "$out"
 
 # --- T3: replace is idempotent; another tool's line survives -------------------
@@ -75,6 +75,19 @@ out=$(run ls --json)
 run rm vapi >/dev/null; run rm retell >/dev/null
 [[ -z "$(seen VAPI_API_KEY)" && -z "$(seen RETELL_API_KEY)" && "$(seen GH_TOKEN)" == ghp_SECOND12345678 ]] \
   && ok_t "T3b rm drops the phone keys, github kept" || bad_t "T3b rm" "$(cat "$F")"
+
+# --- T3c (DIVE-9883): Twilio is two lines, SID then token, both or nothing ----
+printf 'ACFAKESIDFIXTURE00000000000000000\nFAKE_TOKEN_FIXTURE_NOT_REAL\n' | run set twilio >/dev/null
+[[ "$(seen TWILIO_ACCOUNT_SID)" == ACFAKESIDFIXTURE00000000000000000 && "$(seen TWILIO_AUTH_TOKEN)" == FAKE_TOKEN_FIXTURE_NOT_REAL ]] \
+  && ok_t "T3c twilio saves its SID and token in stdin order" || bad_t "T3c twilio" "$(cat "$F")"
+out=$(run ls --json)
+[[ "$(jq -r '.data.tools[] | select(.id=="twilio") | "\(.connected) \(.env | join(","))"' <<<"$out")" == "true TWILIO_ACCOUNT_SID,TWILIO_AUTH_TOKEN" ]] \
+  && ok_t "T3c tool ls lists twilio connected with both variables" || bad_t "T3c ls" "$out"
+run rm twilio >/dev/null
+before=$(cat "$F")
+printf 'ACFAKESIDFIXTURE00000000000000000\n' | run set twilio >/dev/null 2>&1 && rc=0 || rc=$?
+[[ $rc != 0 && "$(cat "$F")" == "$before" && -z "$(seen TWILIO_ACCOUNT_SID)" ]] \
+  && ok_t "T3c a SID without its token is refused, nothing saved" || bad_t "T3c half" "rc=$rc $(cat "$F")"
 
 # --- T4: a value that could leave its quotes is refused, nothing written -------
 before=$(cat "$F")
@@ -199,7 +212,7 @@ for t in elevenlabs meta; do run rm "$t" >/dev/null; done
 out=$( ( set -euo pipefail; cmd_tool ls ) 2>&1 ); rc=$?
 gh=$(jq -r '.data.tools[] | select(.id=="github") | .connected' <<<"$out" 2>/dev/null)
 n=$(jq -r '.data.tools | length' <<<"$out" 2>/dev/null)
-[[ $rc -eq 0 && "$gh" == false && "$n" == 23 ]] && ok_t "T10 ls with every key removed: rc 0, 23 rows, none connected" || bad_t "T10 ls after last rm" "rc=$rc $out"
+[[ $rc -eq 0 && "$gh" == false && "$n" == 24 ]] && ok_t "T10 ls with every key removed: rc 0, 24 rows, none connected" || bad_t "T10 ls after last rm" "rc=$rc $out"
 
 # --- T11: the business apps (DIVE-5513) -----------------------------------------
 # The ten ids, each with its vars in stdin order, after the first nine (aws is
@@ -252,13 +265,13 @@ out=$(printf 'user@example.com\nappPassFAKE16chr\n' | run set acme-cal --env="AC
 out=$(printf 'stockFAKEtoken\n' | run set acme-stock --env=ACME_STOCK_TOKEN); rc=$?
 [[ $rc -eq 0 && "$(seen ACME_STOCK_TOKEN)" == stockFAKEtoken ]] && ok_t "T12 a one-variable custom tool" || bad_t "T12 one var" "rc=$rc $out"
 out=$(run ls --tool=acme-cal:ACME_LOGIN,ACME_CALDAV_PASSWORD --tool=acme-stock:ACME_STOCK_TOKEN --tool=acme-crm:ACME_CRM_TOKEN)
-got=$(jq -r '[.data.tools[21:][] | "\(.id)=\(.env | join(","))=\(.connected)"] | join(" ")' <<<"$out")
+got=$(jq -r '[.data.tools[22:][] | "\(.id)=\(.env | join(","))=\(.connected)"] | join(" ")' <<<"$out")
 [[ "$got" == "acme-cal=ACME_LOGIN,ACME_CALDAV_PASSWORD=true acme-stock=ACME_STOCK_TOKEN=true acme-crm=ACME_CRM_TOKEN=false tailscale==false google==false" ]] \
   && ok_t "T12 ls --tool lists custom ids after the catalog, connected from the keys, then tailscale, google last" || bad_t "T12 ls --tool" "got: $got"
 n=$(run ls | jq -r '.data.tools | length')
-[[ "$n" == 23 ]] && ok_t "T12 a plain ls lists the catalog only" || bad_t "T12 plain ls" "$n"
+[[ "$n" == 24 ]] && ok_t "T12 a plain ls lists the catalog only" || bad_t "T12 plain ls" "$n"
 n=$(run ls --tool=github:GH_TOKEN | jq -r '.data.tools | length')
-[[ "$n" == 23 ]] && ok_t "T12 --tool on a catalog id adds no second row" || bad_t "T12 catalog --tool" "$n"
+[[ "$n" == 24 ]] && ok_t "T12 --tool on a catalog id adds no second row" || bad_t "T12 catalog --tool" "$n"
 out=$(printf 'x\n' | run set acme-x); rc=$?
 [[ $rc -ne 0 && "$out" == *"unknown tool"* && "$out" == *"--env"* ]] && ok_t "T12 an unknown id without --env: refused, names --env" || bad_t "T12 no --env" "rc=$rc $out"
 before=$(cat "$F")
