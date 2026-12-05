@@ -125,6 +125,11 @@ cat_of "${cur[@]}" anthropic/claude-sonnet-9.1:batch anthropic/claude-sonnet-9.1
 is "only :batch / -fast variants newer: green"    "$(latest)" "rc=0"
 cat_of "${cur[@]}" anthropic/claude-tempo-1
 is "a family name we do not know: red"            "$(latest)" "rc=1"
+cat_of "${cur[@]}" anthropic/claude-mythos-5 anthropic/claude-mythos-5.2 anthropic/claude-mythos-9.9
+is "mythos (gated twin of fable) is not a family: green" "$(latest)" "rc=0"
+grep -qx 'mythos twin-of=fable' "$TMPC/out" && ok "...and it says whose twin" || no "mythos line: $(cat "$TMPC/out")"
+cat_of "${cur[@]}" anthropic/claude-mythos-5.2 anthropic/claude-tempo-1
+is "a twin does not hide a real new family: red"  "$(latest)" "rc=1"
 cat_of openai/gpt-6.1-sol
 is "no Claude in the catalog: could not check"    "$(latest)" "rc=2"
 # Negative control: the 2026-10-16 table (sonnet 5, haiku 4.5) against today's
