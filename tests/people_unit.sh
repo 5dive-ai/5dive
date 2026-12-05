@@ -41,6 +41,13 @@
 #       Allow/No card from the manifest, no person, no access, the answer dropped
 #       into channels/chatx/knocks; --kind is required and unknown kinds refused.
 #   G1  the caller seat is read only under root; non-root fails closed to "-".
+#   A1  (DIVE-9971) the app's exec answers without a proof: shelld runs as user
+#       claude, the same uid as the claude seat, and is told apart by its cgroup.
+#       The claude seat in its own unit is still refused without a proof.
+#   A2  (DIVE-9971) _people_caller_seat: shelld's cgroup reads as the app (""),
+#       the claude seat's unit reads as "claude".
+#   H2  (DIVE-9971) both knock cards go out as HTML (FIVEDIVE_NOTIFY_HTML=1), so
+#       the owner sees a bold name and never the raw <b> tags.
 #
 # Isolation: source src/ directly, throwaway TASKS_DB and fake homes, stubbed
 # registry/send/audit, no root, no network.
@@ -113,7 +120,12 @@ registry_read() { printf '%s' '{"agents":{"vesper":{"type":"claude","channels":"
 audit_log() { :; }
 CARDS="$TMP/cards"; : >"$CARDS"; CARDS_TEXT="$TMP/cards.text"; : >"$CARDS_TEXT"
 _task_agent_channel() { return 0; }
-_task_send_owner() { printf '%s\n' "$2" >>"$CARDS"; printf '%s\n' "$1" >>"$CARDS_TEXT"; TASK_SEND_DELIVERED=1; }
+CARDS_HTML="$TMP/cards.html"; : >"$CARDS_HTML"
+_task_send_owner() { printf '%s\n' "$2" >>"$CARDS"; printf '%s\n' "$1" >>"$CARDS_TEXT"; printf '%s\n' "${FIVEDIVE_NOTIFY_HTML:-0}" >>"$CARDS_HTML"; TASK_SEND_DELIVERED=1; }
+# DIVE-9971: the cgroup reader is the one link stubbed (an agent unit unless an
+# arm names another), so no arm depends on the cgroup the harness runs in.
+_CG_FIX='/system.slice/system-5dive\x2dagent.slice/5dive-agent@vesper.service'
+_gate_caller_cgroup() { printf '%s' "$_CG_FIX"; }
 VA="$AGENT_HOME_ROOT/agent-vesper/.claude/channels/telegram/access.json"
 OA="$AGENT_HOME_ROOT/agent-otto/.claude/channels/telegram/access.json"
 VT="$AGENT_HOME_ROOT/agent-vesper/.claude/channels/teams/config.json"
@@ -441,6 +453,41 @@ G1R=$( SUDO_UID=4321 _people_caller_seat )
 [[ "$G1" == "-" && "$G1R" == otto ]] \
   && ok_t "G1 caller seat: non-root fails closed to '-', root reads the sudo-stamped seat" \
   || bad_t "G1 caller seat" "nonroot='$G1' root='$G1R'"
+
+# H2 — DIVE-9971: every knock card above went out with HTML on (the Teams card
+# in K1 and the plugin card in PC1). Without it Telegram shows "<b>" literally.
+[[ -s "$CARDS_HTML" && -z "$(grep -vx 1 "$CARDS_HTML")" ]] \
+  && ok_t "H2 knock cards are sent as HTML ($(wc -l <"$CARDS_HTML") sends, all FIVEDIVE_NOTIFY_HTML=1)" \
+  || bad_t "H2 knock card html" "flags=$(tr '\n' ' ' <"$CARDS_HTML")"
+
+# A1/A2 — DIVE-9971: the app's Allow. shelld runs as User=claude and calls
+# `sudo 5dive people knock answer <id> allow --json` with no proof; the claude
+# seat is the same uid. Only the cgroup tells them apart.
+A1K=$( cmd_people_knock_file --agent=otto --channel=telegram --sender=1234567871 --name="Theo Fixture" 2>&1 )
+A1ID=$(jq -r .data.id <<<"$A1K")
+A1=$(
+  actor_uid_to_name() { printf 'claude'; }
+  _CG_FIX='/system.slice/claude-session.service'
+  ( SUDO_UID=1001 cmd_people_knock_answer "$A1ID" allow ) >/dev/null 2>&1; seat_rc=$?
+  seat_st=$(db "SELECT status FROM knocks WHERE id=$A1ID;")
+  _CG_FIX='/system.slice/shelld.service'
+  app_out=$( SUDO_UID=1001 cmd_people_knock_answer "$A1ID" allow 2>&1 ); app_rc=$?
+  printf '%s|%s|%s|%s' "$seat_rc" "$seat_st" "$app_rc" "$(jq -r .data.status <<<"$app_out" 2>/dev/null)"
+)
+[[ "$A1ID" =~ ^[0-9]+$ && "$A1" == "$E_PERMISSION|pending|0|allowed" \
+   && "$(db "SELECT status FROM knocks WHERE id=$A1ID;")" == allowed ]] \
+  && ok_t "A1 the app (shelld cgroup, uid claude) answers a knock without a proof; the claude seat's own unit is still refused and the knock stayed pending" \
+  || bad_t "A1 app answer" "id=$A1ID seat_rc|seat_status|app_rc|app_status=$A1"
+A2=$(
+  actor_uid_to_name() { printf 'claude'; }
+  _CG_FIX='/system.slice/shelld.service';         a=$( SUDO_UID=1001 _people_caller_seat )
+  _CG_FIX='/system.slice/claude-session.service'; b=$( SUDO_UID=1001 _people_caller_seat )
+  _CG_FIX='';                                     c=$( SUDO_UID=1001 _people_caller_seat )
+  printf '[%s][%s][%s]' "$a" "$b" "$c"
+)
+[[ "$A2" == "[][claude][claude]" ]] \
+  && ok_t "A2 caller seat: shelld's cgroup is the app, the claude seat's unit (or an unreadable cgroup) is the seat" \
+  || bad_t "A2 caller seat by cgroup" "$A2"
 
 echo "-----"
 echo "people_unit: $PASS passed, $FAIL failed"
