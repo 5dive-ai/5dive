@@ -73,6 +73,19 @@ res2=$(_pack_install_apps felix "$ST" 2>"$TMP/err2")
 [[ "$res2" == *'https://maple-fox.5dive.app/family/'* ]] && [[ $(_route_list_lines | grep -c family) == 1 ]] \
   && pass "A10 a re-import keeps the same /family route" || bad "A10 reimport: $res2 / $(_route_list_lines)"
 
+# ── a partner box with one name (FIVE_ONE_NAME=1) ───────────────────────────
+box even-branch.example.me; printf 'FIVE_ONE_NAME=1\n' >>"$PROV"
+out=$(run 0 add myapp 4100)
+grep -q '^/myapp 4100 root$' <<<"$(_route_list_lines)" && pass "O1 on a one-name partner box myapp is the path /myapp" || bad "O1 stored: $out / $(_route_list_lines)"
+grep -q 'myapp\.even-branch' "$CF" && bad "O2 a myapp.<name> site was written" || pass "O2 no second hostname in the Caddyfile"
+[[ $(_route_url myapp) == https://even-branch.example.me/myapp/ ]] && pass "O3 its link is https://even-branch.example.me/myapp/" || bad "O3 url: $(_route_url myapp)"
+box even-branch.example.com
+out=$(run 0 add myapp 4100)
+grep -q '^myapp 4100 root$' <<<"$(_route_list_lines)" && [[ $(_route_url myapp) == https://myapp.even-branch.example.com/ ]] \
+  && pass "O4 control: a two-name partner box with no FIVE_ONE_NAME keeps subdomain routes" || bad "O4: $out / $(_route_list_lines)"
+box even-branch.example.com; printf 'FIVE_ONE_NAME=\n' >>"$PROV"
+[[ $(_route_url myapp) == https://myapp.even-branch.example.com/ ]] && pass "O5 an empty FIVE_ONE_NAME (every two-name box) changes nothing" || bad "O5 url: $(_route_url myapp)"
+
 # ── control: a 5dive.com box keeps subdomain routes ──────────────────────────
 box maple-fox.5dive.com
 out=$(run 0 add myapp 4100)
