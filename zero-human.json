@@ -1,17 +1,17 @@
 {
-  "generatedAtUtc": "2026-12-04T02:01:25Z",
-  "date": "2026-12-04",
+  "generatedAtUtc": "2026-12-05T02:01:35Z",
+  "date": "2026-12-05",
   "week": {
-    "shipped": 2207,
-    "humanAsks": 32
+    "shipped": 2147,
+    "humanAsks": 31
   },
   "day": {
-    "shipped": 77,
-    "humanAsks": 1
+    "shipped": 3,
+    "humanAsks": 0
   },
   "cumulative": {
-    "daysPublished": 147,
-    "shipped": 8109,
+    "daysPublished": 148,
+    "shipped": 8112,
     "humanAsks": 400,
     "since": "2026-07-11"
   },
@@ -29,23 +29,23 @@
     "verifierFirstPassRate": {
       "value": "45.5%",
       "window": "30d",
-      "firstPass": 451,
-      "graded": 991,
-      "shippedStandardTasks": 2207,
-      "coveragePct": 44.9,
+      "firstPass": 440,
+      "graded": 967,
+      "shippedStandardTasks": 2147,
+      "coveragePct": 45.0,
       "basis": "live tasks.db query: status='done' AND kind='standard' AND done_at within the last 30 calendar days from datetime('now') \u2014 a DIFFERENT instrument from this datapoint's own week.shipped above (a frozen sum of the last 30 PUBLISHED daily datapoints, DIVE-1552, which can span more than 30 calendar days while publishing is paused). Do not read the two as the same number.",
       "iterationNullGraded": 5,
       "iterationNullBiasPctPtsMax": 0.5,
       "note": "rows with a NULL iteration count as first-pass, biasing this rate UP by at most iterationNullBiasPctPtsMax"
     },
     "policyBlockedAttempts": {
-      "value": 2254,
+      "value": 2194,
       "window": "30d",
       "instrumentedSites": 44,
       "firedSites": 40,
       "firedSitesLifetime": 52,
       "ledgerSince": "2026-07-25 12:04:55",
-      "ledgerAgeDays": 131.6,
+      "ledgerAgeDays": 132.6,
       "note": "a site that never fires is not evidence of compliance \u2014 -8 of 44 instrumented sites have never fired lifetime; no baseline exists yet while the ledger is young (see ledgerAgeDays)"
     }
   },
