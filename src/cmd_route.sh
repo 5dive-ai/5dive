@@ -80,14 +80,20 @@ _route_domain() {
 # certificate: no wildcard record, and .app has no self-signed fallback, so a
 # <app>.<name>.5dive.app block would never resolve and would cost a second
 # certificate. There every route is a path: a bare name means /<name>.
-_route_one_address() { local d; d=$(_route_domain) && [[ "$d" == *.5dive.app ]]; }
+# OINOA-97: a partner server with one name (<name>.oinoa.me) is the same shape;
+# provisioning says so with FIVE_ONE_NAME=1 in provisioning.env.
+_route_one_address() {
+  local d; d=$(_route_domain) || return 1
+  [[ "$d" == *.5dive.app ]] && return 0
+  [[ -r "$ROUTE_PROVISIONING" && "$(sed -n 's/^FIVE_ONE_NAME=//p' "$ROUTE_PROVISIONING" | tail -1)" =~ ^\"?1\"?$ ]]
+}
 # _route_norm <name|/name> — the name as this box stores it.
 _route_norm() { if [[ "$1" != /* ]] && _route_one_address; then printf '/%s' "$1"; else printf '%s' "$1"; fi; }
 
 # _route_url <name|/name> — the public link a route answers on.
 _route_url() {
   local d; d=$(_route_domain) || d="<your-domain>"
-  if [[ "$1" == /* || "$d" == *.5dive.app ]]; then printf 'https://%s/%s/' "$d" "${1#/}"; else printf 'https://%s.%s/' "$1" "$d"; fi
+  if [[ "$1" == /* ]] || _route_one_address; then printf 'https://%s/%s/' "$d" "${1#/}"; else printf 'https://%s.%s/' "$1" "$d"; fi
 }
 
 # The managed blocks: one "<name> <port> <by>" line each.
