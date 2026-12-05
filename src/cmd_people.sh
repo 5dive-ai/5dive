@@ -49,7 +49,8 @@
 # (knocks.nonce_hash = {"allow":h,"admin":h,"no":h}), and a raw nonce exists only
 # in the button the owner taps (the Bot API has no history a seat could read it
 # back from), so a seat cannot answer its own knock. A nonce proves only the
-# choice its button names: the owner's No cannot be replayed as Admin. Root (the app's exec) answers without a proof. The answer is handed to
+# choice its button names: the owner's No cannot be replayed as Admin. Root and the
+# app's exec (shelld, told apart from the claude seat by its cgroup) answer without a proof. The answer is handed to
 # the agent's Teams server as knocks/<kid>.json in its state dir (DIVE-8036).
 
 _PEOPLE_ID_RX='^[a-z0-9][a-z0-9_-]{0,31}$'
@@ -127,10 +128,21 @@ _people_in_use() {
 # a non-root caller fails CLOSED to "-" — never to empty, which means "root, no
 # proof needed". Both callers already refuse non-root; this keeps the read sound
 # on its own.
+#
+# DIVE-9971: the app's exec is a sudo caller too. shelld runs as User=claude,
+# the same uid as the primary claude seat, so SUDO_UID alone named the app
+# "claude" and every Allow / Admin / No tapped in the app was refused for want
+# of a Telegram tap proof ("Your server didn't answer"). The uid cannot tell the
+# two apart; the cgroup can. systemd writes it at fork, sudo does not move it,
+# and an unprivileged process cannot rewrite it: _gate_cgroup_human_capable
+# accepts shelld.service, a real login session and the office panel, the same
+# owner surfaces that clear a tier-2 gate. The claude seat's own unit is not on
+# that list, so it still answers only with the owner's tap proof.
 _people_caller_seat() {
   _gate_is_root || { printf '%s' "-"; return 0; }
   local ruid="${SUDO_UID:-}" who=""
   [[ "$ruid" =~ ^[0-9]+$ && "$ruid" != 0 ]] || return 0
+  _gate_cgroup_human_capable && return 0
   who=$(actor_uid_to_name "$ruid" 2>/dev/null)
   case "$who" in
     agent-*) printf '%s' "${who#agent-}" ;;
@@ -689,7 +701,8 @@ _people_plugin_knock_card() {  # <kid> <agent> <channel entry json> <kind> <send
   markup=$(jq -cn --arg k "$kid" --arg a "$n_allow" --arg n "$n_no" '{inline_keyboard:[[
       {text:"Allow", callback_data:("kn:"+$k+":allow:"+$a)},
       {text:"No",    callback_data:("kn:"+$k+":no:"+$n)}]]}')
-  _task_send_owner "$text" "$markup" "" "$plain" >/dev/null 2>&1 || true
+  # DIVE-9971: $text is built escaped, so it goes out as HTML (bold name).
+  FIVEDIVE_NOTIFY_HTML=1 _task_send_owner "$text" "$markup" "" "$plain" >/dev/null 2>&1 || true
   [[ "${TASK_SEND_DELIVERED:-0}" == 1 ]]
 }
 
@@ -709,7 +722,8 @@ _people_knock_card() {  # <kid> <agent> <channel> <name> <email> <nonce allow> <
       {text:"Allow", callback_data:("kn:"+$k+":allow:"+$a)},
       {text:"Admin", callback_data:("kn:"+$k+":admin:"+$d)},
       {text:"No",    callback_data:("kn:"+$k+":no:"+$n)}]]}')
-  _task_send_owner "$text" "$markup" "" "$plain" >/dev/null 2>&1 || true
+  # DIVE-9971: $text is built escaped, so it goes out as HTML (bold name).
+  FIVEDIVE_NOTIFY_HTML=1 _task_send_owner "$text" "$markup" "" "$plain" >/dev/null 2>&1 || true
   [[ "${TASK_SEND_DELIVERED:-0}" == 1 ]]
 }
 

@@ -567,7 +567,13 @@ _mirror_post() {
     # no-duplicate rule keys on the COMPUTED markup, not the DELIVERED one), so
     # the old retry handed the human an open question with nothing to choose
     # from. Send the keyboard-less variant when the caller supplied one.
-    resp=$(_mirror_send "$token" "$chat" "$thread" "${text_plain:-$text}" "") || resp="${resp:-}"
+    # DIVE-9971: the plain variant is not HTML: send it with parse_mode off, so a
+    # name holding "<" cannot fail the one retry that must land.
+    if [[ -n "$text_plain" ]]; then
+      resp=$(FIVEDIVE_NOTIFY_HTML=0 _mirror_send "$token" "$chat" "$thread" "$text_plain" "") || resp="${resp:-}"
+    else
+      resp=$(_mirror_send "$token" "$chat" "$thread" "$text" "") || resp="${resp:-}"
+    fi
     ok=$(jq -r '.ok // false' <<<"$resp" 2>/dev/null) || ok=false
     if [[ "$ok" == "true" ]]; then
       mid=$(jq -r '.result.message_id // empty' <<<"$resp" 2>/dev/null) || mid=""
@@ -671,6 +677,12 @@ _mirror_send() {
   # byte-identical on the wire.
   [[ -n "${FIVEDIVE_NOTIFY_SILENT:-}" && "${FIVEDIVE_NOTIFY_SILENT}" != "0" ]] \
     && args+=(--data-urlencode "disable_notification=true")
+  # DIVE-9971: opt-in HTML, same shape as SILENT. Every other send stays plain
+  # text (a gate's words may hold a bare "<"). Set ONLY by a caller whose text is
+  # built escaped (the knock cards); its keyboard-less retry below drops it,
+  # since that variant is plain text. Without it the knock card's <b>name</b>
+  # reached the owner as literal tags (lodar, 2026-12-04, via the gate notifier).
+  [[ "${FIVEDIVE_NOTIFY_HTML:-0}" == 1 ]] && args+=(--data-urlencode "parse_mode=HTML")
   # Bounded so a hung/slow Telegram API can't wedge the FOREGROUND callers
   # (task_need_notify runs this after the gate UPDATE has already committed;
   # mirror_interagent_outbound likewise). --connect-timeout caps the TCP/TLS
