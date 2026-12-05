@@ -16,7 +16,9 @@
 # Prints one line per family, `<family> current=<id> latest=<slug>`, and one
 # `new-family latest=<slug>` line for a claude-<name>-<ver> whose <name> is no
 # family of ours. A family absent from the catalog prints `latest=none` and is
-# not an error (fable was not always listed). rc 0 = every family is current;
+# not an error (fable was not always listed). A name in `twins` below is the
+# same model as one of our families under a gated name: it prints
+# `<name> twin-of=<family>` and is never a new family (DIVE-9984). rc 0 = every family is current;
 # rc 1 = something newer exists; rc 2 = could not read the table or the catalog.
 # --catalog reads a saved catalog JSON instead of fetching (the test seam).
 set -uo pipefail
@@ -45,6 +47,12 @@ plain="$(jq -r '.data[]?.id // empty' <<<"$json" 2>/dev/null \
   | sed -n 's#^anthropic/claude-\([a-z][a-z]*\)-\([0-9][0-9]*\(\.[0-9][0-9]*\)*\)$#\1 \2#p')"
 [[ -n "$plain" ]] || { echo "no anthropic/claude-<family>-<version> id in the catalog" >&2; exit 2; }
 
+# claude-mythos-<v> is the same model as claude-fable-<v>, sold by Anthropic
+# only to organisations it has verified (its Cyber Verification Program), so no
+# seat of ours can call it and it is not a family to add. Its fable twin is
+# watched above. It flagged `new-family` from mythos-5 on (5dive#1904, DIVE-9984).
+declare -A twins=([mythos]=fable)
+
 rc=0
 while read -r fam; do
   id="$(model_latest "$fam")"
@@ -66,6 +74,10 @@ done <<<"$families"
 while read -r name; do
   [[ -n "$name" ]] || continue
   grep -qxF -- "$name" <<<"$families" && continue
+  if [[ -n "${twins[$name]:-}" ]]; then
+    echo "$name twin-of=${twins[$name]}"
+    continue
+  fi
   up="$(awk -v f="$name" '$1 == f { print $2 }' <<<"$plain" | sort -V | tail -1)"
   echo "new-family latest=anthropic/claude-$name-$up"
   rc=1
