@@ -93,6 +93,8 @@ p = sys.argv[1]; s = open(p).read()
 a = s.index('# 5dive-route:begin family '); z = s.index('# 5dive-route:end family')
 b = re.sub(r'\n( +)handle /__5dive/[^\n]* \{\n(?:\1    [^\n]*\n)*?\1\}', '', s[a:z])
 b = b.replace('        redir /__5dive/app /__5dive/app 303\n', '')
+b = re.sub(r'\n( +)@5dive_ru_[^\n]* \{\n(?:\1    [^\n]*\n)*?\1\}', '', b)
+b = re.sub(r'\n +redir @5dive_ru_[^\n]*', '', b)
 open(p, 'w').write(s[:a] + b + s[z:])
 PY
 [[ "$(app family | jq -r .install_url)" == null ]] && ! _route_installable family \
@@ -113,6 +115,33 @@ grep -q "start_url\\\\\":\\\\\"/?5dive_key=$G" <<<"$B" \
   && [[ "$(awk '/handle @5dive_in_family_1 \{/{f=1} f && /handle \/__5dive\/app \{/{print "y"; exit}' <<<"$B")" == y ]] \
   && pass 'a guest'"'"'s cookie pass answers the install page too, its manifest carrying the guest'"'"'s own key' || bad "guest pwa ($B)"
 
+# ── an unbranded box: the install link names no brand (DIVE-9823 follow-up) ──
+export BOX_CONFIG="$TMP/box.json"
+printf '{"unbranded_links":"on"}\n' >"$BOX_CONFIG"
+run 1042 add neat "$BPORT" 'title=Neat' >/dev/null
+run 1042 add npub "$BPORT" public >/dev/null
+KU=$(_route_key neat); AU=$(app neat); IU=$(jq -r .install_url <<<"$AU")
+[[ "$IU" == "https://neat.box.example.com/__app/app?app_key=$KU" && "$IU" != *5dive* ]] \
+  && pass 'unbranded: install_url is /__app/app?app_key=…, no brand in it' || bad "unbranded install_url ($AU)"
+BU=$(blk neat)
+grep -qF 'handle /__app/manifest.webmanifest {' <<<"$BU" && ! grep -qF '/__5dive/' <<<"$BU" \
+  && grep -qF 'redir @5dive_ru_neat /__app/app?lang=ru 303' <<<"$BU" && grep -qF 'redir /__app/app /__app/app 303' <<<"$BU" \
+  && pass 'unbranded: the block answers /__app/ only, and the open link keeps ?lang=ru' || bad "unbranded block ($BU)"
+[[ "$(app npub | jq -r .install_url)" == "https://npub.box.example.com/__app/app" ]] && pass 'unbranded: a public app installs from /__app/app' || bad "unbranded public ($(app npub))"
+# an app installed under /__5dive before the setting moves to /__app on --installable, same key
+R=$(run 1042 set family refresh)
+[[ "$(app family | jq -r .install_url)" == "https://family.box.example.com/__app/app?app_key=$K" && "$(_route_key family)" == "$K" ]] \
+  && ! blk family | grep -qF '/__5dive/' \
+  && pass 'unbranded: route set --installable moves an older app to /__app, same key (app_key, as any DIVE-9823 rewrite)' || bad "unbranded refresh ($R / $(app family))"
+printf '{}\n' >"$BOX_CONFIG"
+R=$(run 1042 set npub 'title=Npub two')
+[[ "$(app npub | jq -r .install_url)" == "https://npub.box.example.com/__app/app" ]] \
+  && pass 'a public /__app app keeps /__app on a rewrite after the setting is off (links handed out keep working)' || bad "keep neutral ($R / $(app npub))"
+[[ "$(app pub | jq -r .install_url)" == "https://pub.box.example.com/__5dive/app" ]] && pass 'setting off: other apps keep /__5dive' || bad "branded kept ($(app pub))"
+R=$(run 1042 set family refresh)
+[[ "$(app family | jq -r .install_url)" == "https://family.box.example.com/__app/app?app_key=$K" ]] \
+  && pass 'a private app on /__app keeps /__app (and app_key) on a rewrite with the setting off' || bad "keep neutral private ($R / $(app family))"
+
 # ── live: a real caddy serves the rendered file ──────────────────────────────
 CADDY="${ROUTE_TEST_CADDY:-$(command -v caddy 2>/dev/null)}"
 if [[ -z "$CADDY" || ! -x "$CADDY" ]]; then
@@ -131,29 +160,30 @@ else
   get(){ local host="$1" path="$2"; shift 2; curl -s --max-time 5 -H "Host: $host" "$@" "http://127.0.0.1:$CPORT$path"; }
   code(){ local host="$1" path="$2"; shift 2; curl -s -o /dev/null -w '%{http_code}' --max-time 5 -H "Host: $host" "$@" "http://127.0.0.1:$CPORT$path"; }
   H=family.box.example.com; CK="Cookie: 5dive_app_family=$K"
-  [[ "$(code $H /__5dive/app)" == 403 && "$(get $H /__5dive/manifest.webmanifest)" == *'This app is private'* ]] \
-    && pass 'live: no key, no install page and no manifest (the private page)' || bad "live no key ($(code $H /__5dive/app))"
-  HD=$(curl -s -D - -o /dev/null --max-time 5 -H "Host: $H" "http://127.0.0.1:$CPORT/__5dive/app?5dive_key=$K")
-  grep -qi '^location: /__5dive/app' <<<"$HD" && grep -qi "^set-cookie: 5dive_app_family=$K" <<<"$HD" \
+  FP=/__app
+  [[ "$(code $H $FP/app)" == 403 && "$(get $H $FP/manifest.webmanifest)" == *'This app is private'* ]] \
+    && pass 'live: no key, no install page and no manifest (the private page)' || bad "live no key ($(code $H $FP/app))"
+  HD=$(curl -s -D - -o /dev/null --max-time 5 -H "Host: $H" "http://127.0.0.1:$CPORT$FP/app?app_key=$K")
+  grep -qi '^location: /__app/app' <<<"$HD" && grep -qi "^set-cookie: 5dive_app_family=$K" <<<"$HD" \
     && pass 'live: the install link sets the cookie and lands on the install page, key gone' || bad "live open ($HD)"
-  HTML=$(get $H /__5dive/app -H "$CK")
+  HTML=$(get $H $FP/app -H "$CK")
   [[ "$HTML" == *'<link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">'* && "$HTML" == *'<title>Family env.HOME tree</title>'* \
      && "$HTML" == *"addEventListener('beforeinstallprompt',function(e){e.preventDefault();p=e;b.hidden=false;hide('m')});"* \
      && "$HTML" == *'Tap Share, then Add to Home Screen.'* && "$HTML" != *"$HOME"* ]] \
     && pass 'live: the install page links the manifest, keeps its script byte for byte, says the iPhone steps; {env.HOME} never expanded' || bad "live html ($HTML)"
-  M=$(get $H /__5dive/manifest.webmanifest -H "$CK")
-  jq -e --arg k "$K" '.start_url == "/?5dive_key=" + $k and .scope == "/" and .id == "/" and .display == "standalone"
-      and .name == "Family env.HOME tree" and (.icons | map(.src)) == ["/icon.png", "/__5dive/icon.svg"]' <<<"$M" >/dev/null \
+  M=$(get $H $FP/manifest.webmanifest -H "$CK")
+  jq -e --arg k "$K" '.start_url == "/?app_key=" + $k and .scope == "/" and .id == "/" and .display == "standalone"
+      and .name == "Family env.HOME tree" and (.icons | map(.src)) == ["/icon.png", "/__app/icon.svg"]' <<<"$M" >/dev/null \
     && pass 'live: the manifest is JSON: own name, start_url carries the key, standalone, own icon then the letter icon' || bad "live manifest ($M)"
-  [[ "$(curl -s -o /dev/null -w '%{content_type}' -H "Host: $H" -H "$CK" "http://127.0.0.1:$CPORT/__5dive/manifest.webmanifest")" == application/manifest+json ]] \
+  [[ "$(curl -s -o /dev/null -w '%{content_type}' -H "Host: $H" -H "$CK" "http://127.0.0.1:$CPORT$FP/manifest.webmanifest")" == application/manifest+json ]] \
     && pass 'live: served as application/manifest+json' || bad 'live manifest type'
-  SW=$(get $H /__5dive/sw.js -H "$CK"); SV=$(get $H /__5dive/icon.svg -H "$CK")
+  SW=$(get $H $FP/sw.js -H "$CK"); SV=$(get $H $FP/icon.svg -H "$CK")
   [[ "$SW" == *"self.addEventListener('fetch',function(e){e.respondWith(fetch(e.request))});" && "$SV" == "<svg "*'>F</text></svg>' ]] \
     && pass 'live: the worker and the letter icon answer intact' || bad "live sw/svg ($SW / $SV)"
   [[ "$(get $H / -H "$CK")" == THE-AGENT-APP && "$(get $H /icon.png)" == PNG ]] \
     && pass 'live: the app itself and its public icon are untouched' || bad 'live app'
-  GM=$(get $H /__5dive/manifest.webmanifest -H "Cookie: 5dive_app_family=$G")
-  jq -e --arg g "$G" '.start_url == "/?5dive_key=" + $g' <<<"$GM" >/dev/null \
+  GM=$(get $H $FP/manifest.webmanifest -H "Cookie: 5dive_app_family=$G")
+  jq -e --arg g "$G" '.start_url == "/?app_key=" + $g' <<<"$GM" >/dev/null \
     && pass 'live: a guest gets a manifest with the guest'"'"'s own key' || bad "live guest ($GM)"
   N=box.example.com
   HD=$(curl -s -D - -o /dev/null --max-time 5 -H "Host: $N" "http://127.0.0.1:$CPORT/notes/__5dive/app?5dive_key=$KN")
@@ -165,6 +195,36 @@ else
   jq -e '.start_url == "/" and .name == "Pub" and (.icons | length) == 1' <<<"$PM" >/dev/null && jq -e '.start_url == "/pubp/"' <<<"$PPM" >/dev/null \
      && [[ "$(get pub.box.example.com /)" == THE-AGENT-APP ]] \
     && pass 'live: public apps answer the manifest to anyone; no own icon means the letter icon only' || bad "live public ($PM / $PPM)"
+  # unbranded: /__app, the Russian words, and ?lang=ru kept through the key hop
+  U=neat.box.example.com
+  HD=$(curl -s -D - -o /dev/null --max-time 5 -H "Host: $U" "http://127.0.0.1:$CPORT/__app/app?app_key=$KU&lang=ru")
+  HD2=$(curl -s -D - -o /dev/null --max-time 5 -H "Host: $U" "http://127.0.0.1:$CPORT/__app/app?app_key=$KU")
+  grep -qi '^location: /__app/app?lang=ru' <<<"$HD" && grep -qi "^set-cookie: 5dive_app_neat=$KU" <<<"$HD" && grep -qi '^location: /__app/app'$'\r''$' <<<"$HD2" \
+    && pass 'live unbranded: the link lands on /__app/app, ?lang=ru kept, the key gone' || bad "live unbranded open ($HD / $HD2)"
+  UH=$(get $U '/__app/app?lang=ru' -H "Cookie: 5dive_app_neat=$KU")
+  [[ "$UH" == *'Установить'* && "$UH" == *'«На экран Домой»'* && "$UH" == *"<html lang=\"en\">"* && "$UH" == *"d.getElementById(x).textContent=R[x]"* && "$UH" != *5dive* ]] \
+    && pass 'live unbranded: the page carries its Russian words and names no brand' || bad "live unbranded html ($UH)"
+  # The page's own script, run against a stub page: which words a person reads.
+  if command -v node >/dev/null 2>&1; then
+    words(){ printf '%s' "$UH" | node -e '
+      const h=require("fs").readFileSync(0,"utf8"), js=h.slice(h.indexOf("<script>")+8, h.lastIndexOf("</script>"));
+      const el={}, ids=[...h.matchAll(/ id="([a-z0-9]+)"/g)].map(m=>m[1]);
+      for (const i of ids) el[i]={hidden:true,textContent:"",onclick:null};
+      const document={documentElement:{lang:"en"},getElementById:i=>el[i]};
+      const navigator={userAgent:"Android",platform:"Linux",maxTouchPoints:5,languages:[process.argv[1]],language:process.argv[1]};
+      const location={search:process.argv[2],replace(){}};
+      new Function("document","navigator","location","matchMedia","addEventListener","setTimeout",js)(
+        document,navigator,location,()=>({matches:false}),()=>{},()=>{});
+      process.stdout.write(document.documentElement.lang+"|"+el.i.textContent+"|"+el.o.textContent);' "$1" "$2"; }
+    [[ "$(words ru-RU '')" == 'ru|Установить|Открыть приложение' && "$(words en-US '?lang=ru')" == 'ru|Установить|Открыть приложение' \
+       && "$(words en-US '')" == 'en||' && "$(words ru '?lang=en')" == 'en||' ]] \
+      && pass 'live unbranded: the page reads Russian on a Russian phone or with ?lang=ru, English otherwise' \
+      || bad "live unbranded words ($(words ru-RU '') / $(words en-US '?lang=ru') / $(words en-US ''))"
+  else echo 'SKIP the page-script arm: no node'; fi
+  UM=$(get $U /__app/manifest.webmanifest -H "Cookie: 5dive_app_neat=$KU")
+  jq -e --arg k "$KU" '.start_url == "/?app_key=" + $k and (.icons | map(.src)) == ["/__app/icon.svg"]' <<<"$UM" >/dev/null \
+     && [[ "$(get $U /__5dive/app -H "Cookie: 5dive_app_neat=$KU")" != *'rel="manifest"'* ]] \
+    && pass 'live unbranded: the manifest names /__app only; /__5dive is just the app'"'"'s own path' || bad "live unbranded manifest ($UM)"
 fi
 
 printf '\n%d passed, %d failed\n' "$P" "$F"
