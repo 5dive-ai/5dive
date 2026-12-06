@@ -2517,7 +2517,13 @@ console.log(`\n— fetched ${found}/${wanted.length} slug(s), ~${used} tokens �
 process.exit(found === 0 ? 4 : 0);
 MEMGETJS
   local truth=0; _memory_truth_on && truth=1
-  FIVE_PROJECTS_ROOT="$(box_projects_root)" node "$js" "${slugs[@]}" --max-tokens="$maxtok" --roots="$roots" --truth="$truth"
+  # DIVE-10001: rc 4 (nothing resolved) is a reported miss — the helper printed
+  # "no atom for …" — so claim it, or the EXIT-trap backstop overprints the
+  # "bug in the CLI" banner on a plain not-found (as the distill pass does above).
+  local rc=0
+  FIVE_PROJECTS_ROOT="$(box_projects_root)" node "$js" "${slugs[@]}" --max-tokens="$maxtok" --roots="$roots" --truth="$truth" || rc=$?
+  [ "$rc" -eq 0 ] || mark_reported
+  return "$rc"
 }
 
 # memory router — DIVE-3821: rebuild an always-loaded MEMORY.md as a ROUTER.

@@ -1818,6 +1818,10 @@ _gate_ask_url_strip() {
 # gates are the holder's.
 _gate_is_human_tap() {
   local type="${1:-}" tier="${2:-}" needs="${3:-}"
+  # DIVE-10001: a secret gate is always a person at a browser making a key, so
+  # the provider page they make it on (https://openrouter.ai/keys) is the
+  # instruction, not a path. Its other caller already excludes secret.
+  [[ "$type" == "secret" ]] && return 0
   [[ "$type" == "manual" && "$tier" == "2" ]] && return 0
   [[ " $needs " == *" human_tap "* ]] && return 0
   case "$needs" in *human_tap*) [[ "$needs" =~ (^|[^a-z_])human_tap([^a-z_]|$) ]] && return 0 ;; esac
