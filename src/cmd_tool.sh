@@ -62,10 +62,14 @@ declare -gA TOOL_ENV=(
   # (above) doubles as one. Each is the variable the platform's docs name.
   [vapi]="VAPI_API_KEY"
   [retell]="RETELL_API_KEY"
+  # DIVE-9883: Twilio, the owner's own account. Local numbers in other countries
+  # (bought there, then imported into the owner's Retell or Vapi) and the text
+  # codes sites send at sign-up. The two names Twilio's CLI and SDKs read.
+  [twilio]="TWILIO_ACCOUNT_SID TWILIO_AUTH_TOKEN"
 )
 TOOL_IDS=(github vercel stripe cloudflare meta elevenlabs fal higgsfield aws
   bitrix24 amocrm hubspot pipedrive notion asana calendly lexoffice sevdesk
-  holded vapi retell)
+  holded vapi retell twilio)
 
 # Any other app (DIVE-5627): the CALLER names its variables, so a partner keeps
 # its own app list in its own code and this catalog stays the shared one.
@@ -111,6 +115,7 @@ _tool_usage() {
 
   Phone calls (your own account; calls bill there):
     vapi VAPI_API_KEY · retell RETELL_API_KEY · elevenlabs ELEVENLABS_API_KEY
+    twilio TWILIO_ACCOUNT_SID TWILIO_AUTH_TOKEN   (numbers abroad, text codes)
 
   Any other app: name its variables (credential names, or *_LOGIN/_USER/_DOMAIN)
     5dive tool set <id> --env="APP_LOGIN APP_TOKEN"
@@ -329,7 +334,7 @@ _tool_set() {
 }
 
 # DIVE-9740: a tool some skill drives (TOOL_AGENT_SKILLS in lib/agent_setup.sh,
-# today vapi/retell -> phone-assistant) is useless to an employee without that
+# today vapi/retell/twilio -> phone-assistant) is useless to an employee without that
 # skill. The provisioner and the nightly refresh read the same list, so a new
 # hire and the next night are covered; this installs it on today's employees
 # now. Detached in a transient unit, like `agent install --detach`: the Mini
