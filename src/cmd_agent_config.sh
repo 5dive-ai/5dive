@@ -851,25 +851,45 @@ cmd_config() {
   # DIVE-7353: AccuracySec, or "~1s" is anywhere up to a minute (systemd's
   # default timer slack): a pin then a message, as init-smoke and a person do,
   # had the restart land mid-reply 15s later and kill the session answering it.
-  step "Restarting agent to apply (deferred ~1s)"
+  #
+  # DIVE-9999: try-restart, never restart. `systemctl restart` STARTS a stopped
+  # unit, so a bulk config rollout (teal-fox 2026-12-03, channels=…,email on
+  # every seat) brought 4 operator-parked seats back up. try-restart restarts a
+  # running seat and leaves a stopped one stopped: the config is saved and the
+  # seat reads it at its next start. Starting a seat is `agent start`'s job.
+  local _cfg_restart=queued
+  if systemctl is-active --quiet "5dive-agent@${name}.service" 2>/dev/null; then
+    step "Restarting agent to apply (deferred ~1s)"
+  else
+    _cfg_restart=not-running
+    step "Agent '$name' is not running: saved; applies at next start (not started)"
+  fi
   if (( profile_dirty )); then
     # DIVE-7747: an account move is done when the restart is QUEUED; a seat whose
     # files moved and whose process was never told to re-read them is the drift.
+    # A stopped seat holds no stale process: the moved files are what its next
+    # start reads, so a queued try-restart (a no-op on it) still closes the move.
     systemd-run --on-active=1 --timer-property=AccuracySec=100ms --collect \
-      /bin/systemctl restart "5dive-agent@${name}.service" >&2 \
+      /bin/systemctl try-restart "5dive-agent@${name}.service" >&2 \
       || _config_move_abort "$name" "$type" "$prev_profile" \
            "$(jq -r --arg n "$name" '.agents[$n].authProfile // empty' <<<"$reg")" "restart" "$_mv_traps"
     trap - PIPE HUP TERM INT
     eval "$_mv_traps"
   else
     systemd-run --on-active=1 --timer-property=AccuracySec=100ms --collect \
-      /bin/systemctl restart "5dive-agent@${name}.service" >&2
+      /bin/systemctl try-restart "5dive-agent@${name}.service" >&2
   fi
   local applied_json
   applied_json=$(printf '%s\n' "${applied_keys[@]+"${applied_keys[@]}"}" | jq -R . | jq -cs '. | map(select(length > 0))')
-  ok "config applied." \
-     '{name:$n, applied:$a}' \
-     --arg n "$name" --argjson a "$applied_json"
+  if [[ "$_cfg_restart" == queued ]]; then
+    ok "config applied." \
+       '{name:$n, applied:$a, restart:$r}' \
+       --arg n "$name" --argjson a "$applied_json" --arg r "$_cfg_restart"
+  else
+    ok "config saved; applies at next start (agent '$name' is not running and was not started)." \
+       '{name:$n, applied:$a, restart:$r}' \
+       --arg n "$name" --argjson a "$applied_json" --arg r "$_cfg_restart"
+  fi
 }
 
 # DIVE-7747: an account move that did not land. Put the registry, the binding
