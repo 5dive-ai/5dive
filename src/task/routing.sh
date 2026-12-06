@@ -2053,6 +2053,13 @@ _task_lane_asleep_note() {
 _task_require_lane() {
   local name="$1" flag="$2" hint=""
   [[ -n "$name" ]] || return 0
+  # DIVE-10059: the owner's AI assistant is a lane only while it is connected.
+  # Callers resolve the `assistant` keyword first (_task_assistant_resolve); an
+  # unresolved keyword reaching here means nothing is registered at all.
+  if _task_is_assistant "$name" || { [[ "$name" == "assistant" ]] && ! _task_roster_has assistant; }; then
+    _task_assistant_connected && _task_is_assistant "$name" && return 0
+    fail "$E_VALIDATION" "$_TASK_ASSISTANT_REFUSAL"
+  fi
   _task_roster
   [[ "$_TASK_ROSTER_STATE" == "ok" ]] || { _task_roster_unestablished_note "$name"; return 0; }
   if _task_roster_has "$name"; then _task_lane_asleep_note "$name" "$flag"; return 0; fi
@@ -2095,6 +2102,140 @@ _task_require_principal() {
   fail "$E_VALIDATION" "${flag}='${name}' is not a registered agent or a known principal$([[ -n "$hint" ]] && printf -- " — did you mean '%s'?" "$hint") (a creator that does not exist misroutes every gate this row ever files; known non-agent principals: ${_TASK_PRINCIPAL_SENTINELS})"
 }
 
+
+# ---------------------------------------------------------------------------
+# DIVE-10059: THE OWNER'S OWN AI ASSISTANT IS A BOARD ASSIGNEE, NOT A SEAT.
+# Contract: community/wiki/the-owners-assistant-is-a-board-assignee-not-a-seat.md
+#
+# The owner's ChatGPT/Dot can be handed a research row like any other assignee.
+# It has no unit, no heartbeat and no wake path on this box, so a row assigned to
+# it is left alone by everything that dispatches, reaps, grades or audits lanes;
+# the API wakes it (task.assigned) and closes the row for it
+# (`task done --from=connector`). The box keeps ONE record, written by the API
+# over its box exec because only the API knows a connector is live:
+# task_prefs key 'assistant' = {name,label,until}. "Connected" = a record exists
+# and until is empty (a wake link) or still in the future (a subscription), so a
+# lapsed subscription stops counting with no clear call.
+_TASK_ASSISTANT_PREF="assistant"
+_TASK_ASSISTANT_REFUSAL="No AI assistant is connected to this team, so nothing would pick this task up. Give it to an agent, or ask your owner to connect one in the 5dive app."
+
+_task_assistant_record() {
+  db "SELECT value FROM task_prefs WHERE key=$(sqlq "$_TASK_ASSISTANT_PREF");" 2>/dev/null || true
+}
+
+# The registered name, connected or not. A lapsed record still NAMES the rows it
+# was given, so the exclusions keep holding for them.
+_task_assistant_name() {
+  local r; r=$(_task_assistant_record)
+  [[ -n "$r" ]] || return 0
+  jq -r '.name // empty' <<<"$r" 2>/dev/null || true
+}
+
+_task_assistant_connected() {
+  local r u ue now
+  r=$(_task_assistant_record); [[ -n "$r" ]] || return 1
+  [[ -n "$(jq -r '.name // ""' <<<"$r" 2>/dev/null)" ]] || return 1
+  u=$(jq -r '.until // ""' <<<"$r" 2>/dev/null) || return 1
+  [[ -z "$u" ]] && return 0
+  ue=$(date -u -d "$u" +%s 2>/dev/null) || return 1
+  now="${_TASK_ASSISTANT_NOW:-$(date -u +%s)}"   # test seam
+  (( ue > now ))
+}
+
+# _task_is_assistant <name> — 0 when <name> is the registered assistant.
+_task_is_assistant() {
+  [[ -n "${1:-}" ]] || return 1
+  local n; n=$(_task_assistant_name)
+  [[ -n "$n" && "$1" == "$n" ]]
+}
+
+# _task_assistant_resolve <name> — prints the lane to store. `assistant` (the
+# word an agent types) resolves to the registered name; anything else is printed
+# back unchanged. A real seat named `assistant` keeps its name: the keyword never
+# shadows an agent.
+_task_assistant_resolve() {
+  local name="${1:-}" reg
+  if [[ "$name" == "assistant" ]] && ! _task_roster_has assistant; then
+    reg=$(_task_assistant_name)
+    printf '%s' "${reg:-assistant}"; return 0
+  fi
+  printf '%s' "$name"
+}
+
+# _task_require_assistant_ungraded <id> <ident> — refuse to hand the assistant a
+# row that already carries a grader. A grader is never detached quietly (see
+# cmd_task_verifier), so a question for the assistant goes on its own row.
+_task_require_assistant_ungraded() {
+  local id="$1" ident="$2" v
+  v=$(db "SELECT COALESCE(verifier,'') FROM tasks WHERE id=${id};" 2>/dev/null || true)
+  [[ -z "$v" ]] && return 0
+  fail "$E_VALIDATION" "${ident} has a grader (${v}), and the owner's AI assistant answers without one. File the question as its own task for it instead, with --assignee=assistant and what the answer must contain."
+}
+
+cmd_task_assistant() {
+  tasks_db_init
+  local sub="${1:-show}"; [[ $# -gt 0 ]] && shift
+  local name="" label="" until="" json_flag=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --name=*)  name="${1#*=}" ;;
+      --label=*) label="${1#*=}" ;;
+      --until=*) until="${1#*=}" ;;
+      --json)    json_flag=1 ;;
+      *) fail "$E_USAGE" "unknown arg: $1 (usage: 5dive task assistant set --name=<slug> --label=<text> [--until=<iso>] | clear | show [--json])" ;;
+    esac
+    shift
+  done
+  (( json_flag )) && JSON_MODE=1
+  case "$sub" in
+    set)
+      require_root "task assistant set"
+      [[ "$name" =~ ^[a-z0-9][a-z0-9_-]{0,39}$ ]] \
+        || fail "$E_VALIDATION" "--name must be a lowercase slug (letters, digits, - or _), e.g. --name=chatgpt"
+      [[ -n "$label" ]] || label="$name"
+      (( ${#label} <= 80 )) || fail "$E_VALIDATION" "--label is at most 80 characters"
+      if [[ -n "$until" ]]; then
+        local _ue; _ue=$(date -u -d "$until" +%s 2>/dev/null) \
+          || fail "$E_VALIDATION" "--until='${until}' is not a time (ISO-8601, e.g. 2026-12-31T00:00:00Z)"
+        until=$(date -u -d "@${_ue}" +%Y-%m-%dT%H:%M:%SZ)
+      fi
+      _task_roster
+      if _task_roster_has "$name" || _task_is_principal_sentinel "$name"; then
+        fail "$E_CONFLICT" "'${name}' is already an agent on this box, so a task given to it would go to that agent. Register the assistant under another name (e.g. --name=${name}-assistant)"
+      fi
+      local rec; rec=$(jq -cn --arg n "$name" --arg l "$label" --arg u "$until" '{name:$n, label:$l, until:(if $u=="" then null else $u end)}')
+      db "INSERT INTO task_prefs (key,value) VALUES ($(sqlq "$_TASK_ASSISTANT_PREF"),$(sqlq "$rec"))
+          ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=datetime('now');"
+      ok "the owner's AI assistant '${label}' takes tasks as '${name}'${until:+ until ${until}}" \
+        '{name:$n, label:$l, until:(if $u=="" then null else $u end), connected:true}' \
+        --arg n "$name" --arg l "$label" --arg u "$until"
+      ;;
+    clear)
+      require_root "task assistant clear"
+      db "DELETE FROM task_prefs WHERE key=$(sqlq "$_TASK_ASSISTANT_PREF");"
+      ok "no AI assistant is connected to this team now" '{name:null, label:null, until:null, connected:false}'
+      ;;
+    show)
+      local r c=false
+      r=$(_task_assistant_record)
+      _task_assistant_connected && c=true
+      if (( JSON_MODE )); then
+        [[ -n "$r" ]] || r='{}'
+        jq -c --argjson c "$c" '{ok:true, data:{name:(.name // null), label:(.label // null), until:(.until // null), connected:$c}}' <<<"$r"
+      elif [[ -z "$r" ]]; then
+        printf '%s\n' "No AI assistant is connected to this team."
+      else
+        local n l u; n=$(jq -r '.name // ""' <<<"$r"); l=$(jq -r '.label // ""' <<<"$r"); u=$(jq -r '.until // ""' <<<"$r")
+        if [[ "$c" == true ]]; then
+          printf '%s\n' "Connected: ${l:-$n}. Give it a task with --assignee=assistant${u:+ (connected until ${u})}."
+        else
+          printf '%s\n' "Not connected: ${l:-$n}'s connection ended ${u}. Nothing would pick up a task given to it."
+        fi
+      fi
+      ;;
+    *) fail "$E_USAGE" "usage: 5dive task assistant set --name=<slug> --label=<text> [--until=<iso>] | clear | show [--json]" ;;
+  esac
+}
 # _task_roster_sql_notin — a SQL fragment listing the roster, for the surfacer.
 # Prints nothing when the roster is unestablished, so a caller that interpolates
 # it cannot turn "could not measure" into "everything is an orphan".
@@ -2107,6 +2248,9 @@ _task_require_principal() {
 _task_seat_is_gone() {
   local name="${1:-}"
   [[ -n "$name" ]] || return 0
+  # DIVE-10059: the owner's assistant is not a seat and never was; its rows
+  # stay where they are (the API closes them).
+  _task_is_assistant "$name" && return 1
   local roster; _task_roster; roster="$_TASK_ROSTER"
   [[ "$_TASK_ROSTER_STATE" == "ok" ]] || return 1
   grep -Fxq -- "$name" <<<"$roster" && return 1
@@ -2148,5 +2292,9 @@ _task_roster_sql_notin() {
     [[ -n "$n" ]] || continue
     out+="${out:+,}$(sqlq "$n")"
   done <<<"$roster"
+  # DIVE-10059: the owner's assistant is a real assignee with its own wake path
+  # (the API), not a non-agent lane, so the surfacer and doctor never list it.
+  n=$(_task_assistant_name)
+  [[ -n "$n" ]] && out+="${out:+,}$(sqlq "$n")"
   printf '%s' "$out"
 }

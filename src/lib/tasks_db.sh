@@ -534,6 +534,10 @@ CREATE TABLE IF NOT EXISTS tasks (
   -- Declared HERE as well as in _TASKS_ADDITIVE_COLUMNS.
   tell_me_by  TEXT,
   told_at     TEXT,
+  -- DIVE-10059: the actor who handed this row to the owner's AI assistant
+  -- (`task add/assign --assignee=assistant`). NULL on every other row.
+  -- Declared HERE as well as in _TASKS_ADDITIVE_COLUMNS.
+  asked_by    TEXT,
   -- DIVE-9565: Auto model per agent. The model the heartbeat switched the seat
   -- to for this row ('sonnet', 'opus', ...), the one plain line saying why
   -- ('simple copy fix', 'came back once', 'escalated: ...'), and when the seat
@@ -2252,6 +2256,8 @@ _TASKS_ADDITIVE_COLUMNS=(
   # DIVE-5852: who asked to be woken on close, and when they were. See the
   # CREATE TABLE comment. NULL on every existing row, which is the truth.
   'tell_me_by TEXT' 'told_at TEXT'
+  # DIVE-10059: who handed the row to the owner's AI assistant.
+  'asked_by TEXT'
   # DIVE-9565: the per-row Auto model pick. See the CREATE TABLE comment.
   'model_pick TEXT' 'model_why TEXT' 'model_escalated_at TEXT'
 )

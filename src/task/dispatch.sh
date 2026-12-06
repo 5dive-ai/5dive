@@ -88,6 +88,8 @@ _task_usage() {
   grade-context <id|TASK-N> [--check=<path>]    materialize/check the private detached grading
                                                 worktree and print the bounded grading packet
   assign <id> <agent>                           reassign
+  assistant set|clear|show [--json]             the owner's own AI assistant as an assignee:
+                                                `--assignee=assistant` hands it a question
   verifier <id> <agent> [--accept=] [--max-iters=]   attach or re-point the verifier rail
   set-body <id> <text...>|--file=<path> [--append]   replace the body, or append to it
                                                 (--body-file=<path> is the same as --file=)
@@ -468,6 +470,7 @@ cmd_task() {
     grade-context)   cmd_task_grade_context "$@" ;;
     gate-history)    cmd_task_gate_history "$@" ;;
     assign)          cmd_task_assign "$@" ;;
+    assistant)       cmd_task_assistant "$@" ;;     # DIVE-10059 the owner's AI assistant as an assignee
     set-branch)      cmd_task_set_branch "$@" ;;
     set-body)        cmd_task_set_body "$@" ;;
     set-title)       cmd_task_set_title "$@" ;;

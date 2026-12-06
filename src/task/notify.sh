@@ -1812,6 +1812,15 @@ _task_tell_filer() {
   result="${result//$'\n'/ }"
   (( ${#result} > 400 )) && result="${result:0:400}…"
   closer=$(task_actor 2>/dev/null)
+  # DIVE-10059: the owner's AI assistant answered through the hosted tools. The
+  # process runs as the API's box exec, so name the assistant, not that uid.
+  local via_connector=0 _asst_label=""
+  if [[ "${_TASK_CLOSE_VIA_CONNECTOR:-0}" == "1" ]]; then
+    via_connector=1
+    _asst_label=$(declare -F _task_assistant_record >/dev/null 2>&1 && jq -r '.label // .name // ""' <<<"$(_task_assistant_record)" 2>/dev/null || true)
+    [[ -n "$_asst_label" ]] || _asst_label="The owner's AI assistant"
+    closer="$_asst_label"
+  fi
   if [[ "$closer" == "$who" ]]; then
     # Closing your own watched row: you are mid-turn already, so a wake into
     # your own pane would only interrupt you. The reminder rides the close.
@@ -1819,8 +1828,13 @@ _task_tell_filer() {
     ledger_emit task.tell_filer ident="$ident" task_id="$id" actor="$closer" detail="self-close; reminder printed to ${who}" 2>/dev/null || true
     return 0
   fi
+  if (( via_connector )); then
+    msg="🔔 ${closer} answered ${ident}: ${result:-<none>}"
+    msg+=$'\n\n'"You gave this question to the owner's AI assistant. Read the whole answer with: 5dive task show ${ident}. Then carry on with the work that needed it."
+  else
   msg="🔔 ${ident} is ${status} (closed by ${closer:-?}). Result: ${result:-<none>}"
   msg+=$'\n\n'"You asked to be told (--tell-me), so you promised your owner a ping. Check it is actually LIVE (merged, released, deployed, on the box), then send your owner the result itself now, in one message: the file attached if there is one, never a grade or verification note. Not live yet: arm an 'at' timer to check again, do not file a row."
+  fi
   errf=$(mktemp "${TMPDIR:-/tmp}/5dive-tell.XXXXXX" 2>/dev/null) || errf=/dev/null
   if ( _5DIVE_SYSTEM_NOTICE=1 cmd_send "$who" --from="task-engine" --message="$msg" ) >/dev/null 2>"$errf"; then
     ledger_emit task.tell_filer ident="$ident" task_id="$id" actor="$closer" detail="woke ${who} on ${status}" 2>/dev/null || true
