@@ -92,7 +92,8 @@ _owner_ask_seat_ok() { # <user>
 # A seat acts on its own asks only: sudo stamps SUDO_USER truthfully at EUID 0, and
 # the lead seat is held to it like an agent-* seat (DIVE-10009). 0 = another seat ran it.
 _owner_ask_other_seat() { # <seat the ask belongs to>
-  [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "$1" ]] && _owner_ask_seat_ok "$SUDO_USER"
+  [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "$1" ]] || return 1
+  _owner_ask_seat_ok "$SUDO_USER"
 }
 
 # _owner_ask_load <request-file> — sets OA_ID / OA_SEAT / OA_HEX / OA_DIR, or fails.
