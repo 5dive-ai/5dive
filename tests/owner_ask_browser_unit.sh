@@ -38,6 +38,10 @@ set -uo pipefail
   || printf 'grading tree: UNRESOLVED (tests/lib/grading_tree.sh not reachable; no tree named)\n' >&2
 trap 'rc=$?; rm -rf "${TMP:-}"; echo "HARNESS-RC=$rc"' EXIT   # DIVE-2692: fires on every exit path (incl. SKIP/precondition-fail early-exits); folds in tempdir cleanup so the two EXIT traps don't clobber each other.
 cd "$(dirname "$0")/.."
+# DIVE-10009 it3: the arms that test the caller set SUDO_USER themselves. An
+# ambient one (a grader running under sudo, `5dive task verify`) is the CALLER of
+# this harness, not a seat in its fixture: drop it so every arm starts with none.
+unset SUDO_USER SUDO_UID SUDO_GID SUDO_COMMAND
 SRC=src
 TMP="$(mktemp -d /tmp/owner-ask-unit.XXXXXX)"
 
@@ -175,6 +179,11 @@ out=$(browser "$R2"); rc=$?
   && ok_t "a11 no owner route: nothing sent, nothing written, and it says why (rc 0)" || bad_t "a11 no route" "rc=$rc $out"
 out=$(SUDO_USER="$OTHER" browser "$R1"); rc=$?
 [[ $rc == "$E_PERMISSION" ]] && ok_t "a12 a seat cannot send another seat's ask" || bad_t "a12 cross-seat" "rc=$rc $out"
+# The same refusal with SUDO_USER exported into the environment, as a sudo caller has it.
+out=$(export SUDO_USER="$OTHER"; browser "$R1"); rc=$?
+[[ $rc == "$E_PERMISSION" && "$out" == *"$OTHER cannot send $SEAT's ask"* ]] \
+  && ok_t "a12b an ambient SUDO_USER of another seat is refused too (rc $E_PERMISSION)" || bad_t "a12b ambient SUDO_USER" "rc=$rc $out"
+[[ -z "${SUDO_USER:-}" ]] && ok_t "a12c the harness itself runs with no SUDO_USER (a caller's is dropped at the top)" || bad_t "a12c SUDO_USER leaked" "$SUDO_USER"
 cp "$R1" "$TMP/stray-$H1.json"
 out=$(browser "$TMP/stray-$H1.json"); rc=$?
 [[ $rc != 0 ]] && ok_t "a13 a file outside the seat's approvals dir is refused" || bad_t "a13 stray file" "rc=$rc $out"
