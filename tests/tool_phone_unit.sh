@@ -47,6 +47,14 @@ printf 'ghp_FAKE123\n' | run set github >/dev/null
 out=$(run phone status bo --json)
 [[ "$(field '.data.tools' "$out")" == '["retell"]' ]] && ok_t "P2 tools lists retell only" || bad_t "P2" "$out"
 
+# --- P2b (DIVE-9959): a telnyx key is a phone tool too ---------------------------
+printf 'KEY_FAKE_telnyx\n' | run set telnyx >/dev/null
+out=$(run phone status bo --json)
+[[ "$(field '.data.tools | sort' "$out")" == '["retell","telnyx"]' ]] && ok_t "P2b tools lists telnyx beside retell" || bad_t "P2b" "$out"
+out=$(run phone set ann --number=+14155550188 --platform=telnyx); rc=$?
+[[ $rc -eq 0 && "$(field '.data.platform' "$out")" == '"telnyx"' ]] && ok_t "P2b telnyx is a phone platform" || bad_t "P2b platform" "rc=$rc $out"
+run phone off ann >/dev/null; run rm telnyx >/dev/null
+
 # --- P3: set records E.164, platform, texts; status reads it back -------------
 out=$(run phone set bo --number="+1 (415) 555-0134" --platform=retell --texts); rc=$?
 [[ $rc -eq 0 && "$(field '.data.number' "$out")" == '"+14155550134"' ]] && ok_t "P3 set normalizes to E.164" || bad_t "P3 set" "rc=$rc $out"

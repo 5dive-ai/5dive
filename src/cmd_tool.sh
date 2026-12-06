@@ -62,10 +62,14 @@ declare -gA TOOL_ENV=(
   # (above) doubles as one. Each is the variable the platform's docs name.
   [vapi]="VAPI_API_KEY"
   [retell]="RETELL_API_KEY"
+  # DIVE-9959: Telnyx, the owner's own account: numbers and its own voice AI
+  # from one vendor, so an employee answers and places calls with no second
+  # platform. The variable Telnyx's docs and SDKs read.
+  [telnyx]="TELNYX_API_KEY"
 )
 TOOL_IDS=(github vercel stripe cloudflare meta elevenlabs fal higgsfield aws
   bitrix24 amocrm hubspot pipedrive notion asana calendly lexoffice sevdesk
-  holded vapi retell)
+  holded vapi retell telnyx)
 
 # Any other app (DIVE-5627): the CALLER names its variables, so a partner keeps
 # its own app list in its own code and this catalog stays the shared one.
@@ -111,6 +115,7 @@ _tool_usage() {
 
   Phone calls (your own account; calls bill there):
     vapi VAPI_API_KEY · retell RETELL_API_KEY · elevenlabs ELEVENLABS_API_KEY
+    telnyx TELNYX_API_KEY   (numbers and voice AI from one vendor)
 
   Any other app: name its variables (credential names, or *_LOGIN/_USER/_DOMAIN)
     5dive tool set <id> --env="APP_LOGIN APP_TOKEN"
@@ -131,7 +136,7 @@ _tool_usage() {
   An agent's own phone number (the app's Phone row on the agent's sheet):
     5dive tool phone status <agent> [--json]  its number, the account it is on,
                                      and which phone tools have a key
-    5dive tool phone set <agent> --number=+14155550134 --platform=retell|vapi|elevenlabs|twilio [--texts]
+    5dive tool phone set <agent> --number=+14155550134 --platform=retell|vapi|elevenlabs|twilio|telnyx [--texts]
                                      the agent records the number it was given
     5dive tool phone off <agent>     the agent stops using it (the number stays
                                      on your account: release it there)
@@ -329,7 +334,7 @@ _tool_set() {
 }
 
 # DIVE-9740: a tool some skill drives (TOOL_AGENT_SKILLS in lib/agent_setup.sh,
-# today vapi/retell -> phone-assistant) is useless to an employee without that
+# today vapi/retell/telnyx -> phone-assistant) is useless to an employee without that
 # skill. The provisioner and the nightly refresh read the same list, so a new
 # hire and the next night are covered; this installs it on today's employees
 # now. Detached in a transient unit, like `agent install --detach`: the Mini
@@ -864,7 +869,7 @@ _tool_tailscale_down() {
 # `off` forgets the record and the skill stops using the number. It never
 # releases the number on the platform: that is the owner's money and their call.
 TOOL_PHONE_DIR="${TOOL_PHONE_DIR:-${STATE_DIR}/phone}"
-TOOL_PHONE_PLATFORMS=(retell vapi elevenlabs twilio)
+TOOL_PHONE_PLATFORMS=(retell vapi elevenlabs twilio telnyx)
 TOOL_PHONE_AGENT_RE='^[a-z][a-z0-9-]{0,31}$'
 # E.164: a plus, then 8 to 15 digits, never a leading zero.
 TOOL_PHONE_NUMBER_RE='^\+[1-9][0-9]{7,14}$'
