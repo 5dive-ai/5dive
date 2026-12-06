@@ -437,6 +437,115 @@ else
   bad_t "a stopped unit was restarted or held a marker forever" "sweep said '$out'"
 fi
 
+# ------------------------- DIVE-10042: background helpers + the agent's notice --
+# A background helper (Agent tool / workflow) outlives the turn that started it
+# and dies with the restart. Its transcript is the signal: a finished helper's
+# last line is an assistant record with stop_reason end_turn; anything else is
+# still working. `bh <live-stub-setup>` runs _agent_busy_state with the board
+# idle and the session idle, so ONLY the helper reading can make it busy.
+HH="$WORK/helperhome"; SUB="$HH/.claude/projects/-p/sess-1/subagents"
+HNOW=$(date +%s)
+LIVE_LINE='{"type":"assistant","message":{"stop_reason":"tool_use","content":[{"type":"tool_use","name":"Bash"}]}}'
+DONE_LINE='{"type":"assistant","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}}'
+HSTUBS='_agent_home(){ printf "%s\n" "$HH"; }; _hb_claude_pid(){ echo 4242; }; _hb_claude_started(){ echo $((HNOW - 600)); }; systemctl(){ return 0; }; _hb_agent_native_state(){ printf idle; }'
+helpers_reset() { rm -rf "$HH"; mkdir -p "$SUB"; }
+bh() { ( eval "$BOARD_IDLE"; eval "$block"; eval "$HSTUBS"; eval "${1:-:}"; _agent_busy_state alice ); }
+bc() { ( eval "$block"; eval "$HSTUBS"; eval "${1:-:}"; _agent_bg_helpers alice ); }
+
+helpers_reset; printf '%s\n%s\n' "$DONE_LINE" "$LIVE_LINE" > "$SUB/agent-a1.jsonl"
+if [[ "$(bh)" == busy ]]; then
+  ok_t "DIVE-10042: board idle + session idle + one helper still working reads BUSY — the restart waits for it"
+else
+  bad_t "a working background helper did not hold the restart" "got '$(bh)' — the helper dies with the restart (Felix's pack review)"
+fi
+helpers_reset; printf '%s\n%s\n' "$LIVE_LINE" "$DONE_LINE" > "$SUB/agent-a1.jsonl"
+if [[ "$(bh)" == idle ]]; then
+  ok_t "a helper whose last line is end_turn is finished — idle, the restart is taken (NEVER FIRES stays closed)"
+else
+  bad_t "a finished helper still held the seat" "got '$(bh)'"
+fi
+helpers_reset; printf '%s\n' "$LIVE_LINE" > "$SUB/agent-a1.jsonl"; touch -d "@$((HNOW - 1200))" "$SUB/agent-a1.jsonl"
+if [[ "$(bh)" == idle ]]; then
+  ok_t "a helper file older than the seat's claude process is a corpse from the last restart — idle"
+else
+  bad_t "a helper killed by an earlier restart holds the seat forever" "got '$(bh)'"
+fi
+helpers_reset; printf '%s\n' "$LIVE_LINE" > "$SUB/agent-a1.jsonl"
+if [[ "$(bh '_hb_claude_pid(){ :; }')" == idle ]]; then
+  ok_t "no claude process means no live helper (they run inside it) — idle"
+else
+  bad_t "a seat with no claude process read busy on a helper file" "got '$(bh '_hb_claude_pid(){ :; }')'"
+fi
+helpers_reset; printf '%s\n' "$LIVE_LINE" > "$SUB/agent-a1.jsonl"; touch -d "@$((HNOW - 2*3600))" "$SUB/agent-a1.jsonl"
+if [[ "$(bh '_hb_claude_started(){ echo $((HNOW - 5*3600)); }')" == idle ]]; then
+  ok_t "a helper silent past the stale window (stopped by hand, session alive) does not hold the seat"
+else
+  bad_t "a stopped helper in a live session held the restart forever" "got '$(bh '_hb_claude_started(){ echo $((HNOW - 5*3600)); }')'"
+fi
+helpers_reset; printf '%s\n' "$LIVE_LINE" > "$SUB/agent-a1.jsonl"; printf '%s\n' "$LIVE_LINE" > "$SUB/agent-a2.jsonl"
+printf '%s\n' "$DONE_LINE" > "$SUB/agent-a3.jsonl"; mkdir -p "$SUB/wf"; printf '%s\n' "$LIVE_LINE" > "$SUB/wf/agent-w1.jsonl"
+if [[ "$(bc)" == 3 ]]; then
+  ok_t "the count is per working helper (2 + 1 nested under subagents/, the finished one not counted)"
+else
+  bad_t "helper count wrong" "got '$(bc)', want 3"
+fi
+helpers_reset
+if [[ "$(bc '_agent_home(){ printf "%s\n" "$WORK/nohome"; }')" == 0 ]]; then
+  ok_t "no ~/.claude/projects reads 0 helpers — an added busy reason, never a new unknown"
+else
+  bad_t "a missing home did not read 0" "got '$(bc '_agent_home(){ printf "%s\n" "$WORK/nohome"; }')'"
+fi
+mut_h="$(printf '%s\n' "$block" | sed '/(( helpers > 0 )); then printf .busy/d')"
+helpers_reset; printf '%s\n' "$LIVE_LINE" > "$SUB/agent-a1.jsonl"
+if [[ "$mut_h" != "$block" ]] \
+   && [[ "$( eval "$BOARD_IDLE"; eval "$mut_h"; eval "$HSTUBS"; _agent_busy_state alice )" == idle ]]; then
+  ok_t "MUTANT: without the helper line the same seat reads 'idle' — the arms above are not vacuous"
+else
+  bad_t "helper mutant did not reproduce the defect" "the helper arms pass without the change"
+fi
+
+# The notice. `nm <setup>` marks a fresh debt with cmd_send recorded to SENDS.
+SENDS="$WORK/sends"
+nm() { ( eval "$block"; systemctl(){ return 0; }
+  cmd_send(){ printf '%s\n' "$*" >>"$SENDS"; return 0; }; _agent_is_parked(){ return 1; }
+  eval "${1:-:}"; _pending_restart_mark "${2:-notee}" "pack felix updated" ); }
+rm -rf "$PENDING_RESTART_DIR"; : >"$SENDS"
+if nm && [[ "$(grep -c . "$SENDS")" == 1 ]] && grep -q -- '--from=5dive-update' "$SENDS" \
+   && grep -q 'pack felix updated' "$SENDS" && grep -q 'background helpers' "$SENDS" \
+   && grep -q 'notee' "$SENDS"; then
+  ok_t "DIVE-10042: a NEW owed restart sends the agent one notice naming what is updating and when it restarts"
+else
+  bad_t "no notice (or a wrong one) on a new deferral" "sends=[$(cat "$SENDS")]"
+fi
+: >"$SENDS"; UPN=$(( $(date +%s) - 3600 ))
+nm "systemctl(){ [[ \"\${1:-}\" == show ]] && printf '@%s\n' $UPN; return 0; }" >/dev/null
+if [[ ! -s "$SENDS" ]]; then
+  ok_t "a re-mark of a debt still owed sends nothing — one notice per restart, not one a night"
+else
+  bad_t "the nightly re-mark re-sent the notice" "sends=[$(cat "$SENDS")]"
+fi
+rm -rf "$PENDING_RESTART_DIR"; : >"$SENDS"
+nm '_agent_is_parked(){ return 0; }' >/dev/null
+if [[ ! -s "$SENDS" ]] && [[ -f "$PENDING_RESTART_DIR/notee" ]]; then
+  ok_t "a parked agent is not told (its restart waits on an operator), and the debt is still written"
+else
+  bad_t "parked agent notice/marker wrong" "sends=[$(cat "$SENDS")] marker=$(ls "$PENDING_RESTART_DIR" 2>&1)"
+fi
+rm -rf "$PENDING_RESTART_DIR"; : >"$SENDS"
+if nm 'cmd_send(){ return 1; }' && [[ -f "$PENDING_RESTART_DIR/notee" ]]; then
+  ok_t "a failed send never fails the mark — the debt is recorded either way"
+else
+  bad_t "a failed notice dropped the owed restart" "that is the NEVER FIRES failure"
+fi
+rm -rf "$PENDING_RESTART_DIR"; : >"$SENDS"
+FIVEDIVE_RESTART_NO_NOTICE=1 nm >/dev/null
+if [[ ! -s "$SENDS" ]]; then
+  ok_t "FIVEDIVE_RESTART_NO_NOTICE=1 silences the notice"
+else
+  bad_t "the opt-out did not silence the notice" "sends=[$(cat "$SENDS")]"
+fi
+rm -rf "$PENDING_RESTART_DIR"
+
 # ------------------------------------------------------------- wiring arms ----
 # Every arm above grades a function. These grade that the SHIPPED callers use it
 # — without them the harness would pass against dead code.
