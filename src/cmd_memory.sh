@@ -78,7 +78,9 @@ _memory_usage() {
       expires / needs recheck; --supersedes = slug of the memory this replaces
       (that one is then demoted in recall instead of silently lingering);
       --confidence = how sure; --provenance = where the fact came from. Recall
-      demotes + flags expired / superseded / low-confidence facts (never hides).
+      demotes + flags expired / superseded / low-confidence facts (never hides);
+      a low-confidence or no_check fact leads its row with "UNCHECKED, treat
+      as a lead", and `memory get` prints the same line above its body.
       Evidence back-refs (DIVE-3106, idea-derived from TencentDB-Agent-Memory,
       MIT): --evidence is repeatable and STRUCTURAL, so "re-verify this claim"
       is a mechanical walk instead of re-reading prose. Kinds:
@@ -584,7 +586,7 @@ function chunk(file) {
   const fm = /^---\n([\s\S]*?)\n---\n?/.exec(text);
   let front = "";
   // DIVE-1024 lifecycle envelope, parsed once per file and carried on each chunk.
-  let meta = { name: path.basename(file).replace(/\.md$/, ""), validTo: "", confidence: "", supersedes: "", checkStatus: "", checkedAt: "" };
+  let meta = { name: path.basename(file).replace(/\.md$/, ""), validTo: "", confidence: "", supersedes: "", checkStatus: "", checkedAt: "", noCheck: "" };
   if (fm) {
     const desc = /^description:\s*["']?(.+?)["']?\s*$/m.exec(fm[1]); if (desc) front = desc[1].replace(/^>\s*/, "").trim();
     meta = {
@@ -594,6 +596,7 @@ function chunk(file) {
       supersedes: fmField(fm[1], "supersedes"),
       checkStatus: fmField(fm[1], "check_status").toLowerCase(),
       checkedAt: fmField(fm[1], "checked_at"),
+      noCheck: fmField(fm[1], "no_check"),
     };
     text = text.slice(fm[0].length);
   }
@@ -615,21 +618,26 @@ const superseded = new Set(docs.map((d) => d.m && d.m.supersedes).filter(Boolean
 const CONF_MULT = { low: 0.5, medium: 0.85, high: 1, "": 1 };
 // Multiplicative demotion (never removal): expired/superseded/low-confidence
 // facts still surface, ranked lower, with a visible flag. Absent fields = 1x.
+// DIVE-10026: a fact nobody checked (confidence: low, or a no_check: reason, which
+// is what the distiller and `memory add --no-check` write) must not read like a
+// checked one. It leads its row with the tag below, at the same rank as before.
+const UNCHECKED = "UNCHECKED, treat as a lead";
+const isUnchecked = (m) => !!m && (m.confidence === "low" || !!m.noCheck);
 function lifecycle(m) {
   let mult = 1; const flags = [];
-  if (!m) return { mult, flags };
+  if (!m) return { mult, flags, unchecked: false };
   // DIVE-5816: on a pilot seat the two flags that mean "this may no longer be
   // true" say so in words; the ranking is unchanged.
   if (m.validTo && m.validTo < TODAY) { mult *= 0.3; flags.push(TRUTH ? `⚠ may be outdated (expired ${m.validTo})` : `⚠ expired ${m.validTo}`); }
   if (superseded.has(m.name)) { mult *= 0.2; flags.push("⤴ superseded"); }
-  const cm = CONF_MULT[m.confidence] ?? 1; if (cm < 1) { mult *= cm; flags.push(`confidence:${m.confidence}`); }
+  const cm = CONF_MULT[m.confidence] ?? 1; if (cm < 1) { mult *= cm; if (m.confidence !== "low") flags.push(`confidence:${m.confidence}`); }
   // DIVE-3885: a fact whose authored check went RED. Demoted and flagged, never
   // hidden and never deleted — the check may be the thing that broke, not the
   // fact. `unknown` (the checker could not run) is flagged at full rank: an
   // instrument failure is not evidence about the claim.
   if (m.checkStatus === "stale") { mult *= 0.4; const r = `check red${m.checkedAt ? ` ${m.checkedAt}` : ""}`; flags.push(TRUTH ? `⚠ may be outdated (${r})` : `⚠ ${r}`); }
   else if (m.checkStatus === "unknown") { flags.push("? check did not run"); }
-  return { mult, flags };
+  return { mult, flags, unchecked: isUnchecked(m) };
 }
 if (!query) { console.error('usage: memory search "<query>"'); process.exit(2); }
 // DIVE-8108: a query with nothing to match on is a usage error, never a
@@ -651,7 +659,7 @@ const rank = (terms) => docs.map((d, i) => {
   let score = 0;
   for (const qt of terms) { const f = tf.get(qt) ?? 0; if (!f) continue; score += idf(qt) * (f * (k1 + 1)) / (f + k1 * (1 - b + b * (toks.length / avgdl))); }
   const lc = lifecycle(d.m);
-  return { ...d, score: score * lc.mult, flags: lc.flags };
+  return { ...d, score: score * lc.mult, flags: lc.flags, unchecked: lc.unchecked };
 }).filter((d) => d.score > 0).sort((a, b) => b.score - a.score);
 let scored = rank(qToks);
 // DIVE-8108: inflected languages. "стоянк" is a stem; the facts say
@@ -710,7 +718,7 @@ if (INDEX) {
     // actually needs from it is which STORE the fact came from — a wiki page is
     // shared, an own atom is private — so the row keeps that and drops the rest.
     const src = /community\/wiki\//.test(d.file) ? "wiki" : "mine";
-    const line = `[${d.score.toFixed(2)}] ${slug}  ·${src}${flags}\n      ${desc || "(no description)"}`;
+    const line = `[${d.score.toFixed(2)}] ${d.unchecked ? `${UNCHECKED} · ` : ""}${slug}  ·${src}${flags}\n      ${desc || "(no description)"}`;
     const cost = estTokens(line);
     if (used + cost > MAX_TOKENS && shown > 0) break;
     used += cost; shown++;
@@ -726,7 +734,7 @@ for (const d of scored) {
   const cost = estTokens(snippet);
   if (used + cost > MAX_TOKENS && shown > 0) break;
   used += cost; shown++;
-  console.log(`[${d.score.toFixed(2)}] ${rel(d.file)}  ›  ${d.heading}${d.flags && d.flags.length ? "  [" + d.flags.join(" · ") + "]" : ""}`);
+  console.log(`[${d.score.toFixed(2)}] ${d.unchecked ? `${UNCHECKED} · ` : ""}${rel(d.file)}  ›  ${d.heading}${d.flags && d.flags.length ? "  [" + d.flags.join(" · ") + "]" : ""}`);
   console.log(snippet.split("\n").map((l) => "    " + l).join("\n"));
   console.log("");
 }
@@ -2459,6 +2467,17 @@ function outdated(text) {
   const vt = f("valid_to"); if (vt && vt < TODAY) r.push(`expired ${vt}`);
   return r.join(", ");
 }
+// DIVE-10026: confidence: low or a no_check: reason. Shown on every seat, pilot or
+// not: an unchecked note relayed as a fact is the failure (2026-11-24).
+function unchecked(text) {
+  const fm = /^---\n([\s\S]*?)\n---\n?/.exec(text);
+  if (!fm) return "";
+  const f = (k) => { const m = new RegExp(`^\\s*${k}:\\s*["']?(.+?)["']?\\s*$`, "m").exec(fm[1]); return m ? m[1].trim() : ""; };
+  const r = [];
+  if (f("confidence").toLowerCase() === "low") r.push("confidence: low");
+  const nc = f("no_check"); if (nc) r.push(`no check: ${nc}`);
+  return r.join("; ");
+}
 // Slug normalisation: a row prints the frontmatter `name` when there is one and
 // the basename otherwise, and the two differ by - vs _ often enough that an
 // exact-match-only fetch would refuse slugs it had just printed.
@@ -2483,6 +2502,7 @@ for (const w of wanted) {
   if (!f) { missing.push(w); continue; }
   let body = ""; try { body = fs.readFileSync(f, "utf-8"); } catch { missing.push(w); continue; }
   const od = TRUTH ? outdated(body) : "";   // before any truncation can cut the frontmatter
+  const uc = unchecked(body);
   const home = process.env.HOME || "";
   const rel = f.replace(`${home}/.claude/projects/`, "").replace(`${home}/projects/5dive/`, "").replace(`${process.env.FIVE_PROJECTS_ROOT || "/nonexistent"}/`, "");
   let cost = estTokens(body);
@@ -2498,6 +2518,7 @@ for (const w of wanted) {
   console.log(`\n══ ${w}  ›  ${rel} ══\n`);
   // DIVE-5816: the warning goes ABOVE the body — a reader who acts on the first
   // lines of a fact must meet it before the claim, not after.
+  if (uc) console.log(`UNCHECKED, treat as a lead (${uc}) — verify it before you act on it or pass it on as a fact.\n`);
   if (od) console.log(`⚠ may be outdated (${od}) — re-verify before acting on it.\n`);
   console.log(body.trimEnd() + note);
 }
