@@ -71,4 +71,4 @@ mut="$( (source "$TMP/mut.sh"; _memory_search "archive login" --index --roots="$
 grep -q "$TAG · nocheck_fact" <<<"$mut" && bad_t "M1 mutant still tags" "$mut" || ok_t "M1 the never-tag mutant drops U2's tag (U2 is live)"
 
 echo "memory unchecked tag: $PASS pass, $FAIL fail"
-[ "$FAIL" = 0 ]
+[ "$FAIL" -eq 0 ]
