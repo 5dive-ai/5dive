@@ -1511,7 +1511,10 @@ main() {
       for _ha in "$@"; do
         case "$_ha" in --from-market|--market) _hire_market=1 ;; --dry-run) _hire_dry=1 ;; esac
       done
-      if (( _hire_market && _hire_dry )); then
+      # DIVE-10001: `--help` is a question, answered before the lock (whose
+      # ensure_state needs root) — a non-root seat was told it lacked root.
+      if _verb_help_wanted "$@"; then cmd_hire --help
+      elif (( _hire_market && _hire_dry )); then
         cmd_hire "$@"
       else
         AUDIT_CMD="hire"; AUDIT_ARGS=("$@")
@@ -1521,6 +1524,8 @@ main() {
       _agent_verb_dispatch "$@" ;;
     fire)
       # `5dive fire <name>` — top-level synonym for `agent rm` (fire an agent).
+      # DIVE-10001: `--help` gets the `agent rm` block, before the lock needs root.
+      if _verb_help_wanted "$@"; then _agent_verb_dispatch rm --help; exit $?; fi
       AUDIT_CMD="agent rm"; AUDIT_ARGS=("$@")
       with_registry_lock cmd_rm "$@" ;;
     account)
