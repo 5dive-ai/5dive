@@ -213,6 +213,9 @@ _owner_ask_text() { # <request json> <agent name>
       + [ ($p | to_entries[] | select(.value != null and .value != "")
              | "\({first_line: "first line"}[.key] // .key | c): \(.value | if type == "array" then map(tostring) | join(", ") else . end | c)") ]
       + (if ($p | length) == 0 then ["(the page did not show what it will do — see the screenshot)"] else [] end)
+      + (if ($p | length) == 0 and (.typed.fields | type) == "array" and (.typed.fields | length) > 0
+         then [ "what the agent typed (not read off the page): " + (.typed.fields | map("\(.field // "" | c) \"\(.text // "" | c)\"") | join(" · ")) ]
+         else [] end)
       + (if $routine then [] else [ "step \(.step // "?" | c): button \"\(.label // "" | c)\"" ] end)
       + [ "id: \(.id)" ]
       + (if $routine
@@ -291,12 +294,16 @@ _owner_ask_note() { # <agent name> <why there is no Telegram route>
   text=$(jq -r --arg n "$name" '
     def c: tostring | gsub("[\\p{Cc}\\p{Cf}]"; " ") | if length > 200 then .[0:200] + "…" else . end;
     (.payload // {}) as $p
+    | (.typed.fields | if type == "array" then . else [] end) as $tf
     | (if (.source // "") == "phone-routine" then "save a phone routine"
        else ({send: "send a message", pay: "pay or place an order", publish: "post or publish", delete: "delete something"}[.class // ""]
              // "do something only you can allow") end) as $verb
     | ([ $p | to_entries[] | select(.value != null and .value != "")
          | "\({first_line: "first line"}[.key] // .key | c): \(.value | if type == "array" then map(tostring) | join(", ") else . end | c)" ]
-       | if length == 0 then "the page did not show what it will do" else join("; ") end) as $what
+       | if length > 0 then join("; ")
+         elif ($tf | length) > 0
+         then "the page did not show it; what the agent typed: " + ($tf | map("\(.field // "" | c) \"\(.text // "" | c)\"") | join(" · "))
+         else "the page did not show what it will do" end) as $what
     | "\($n | c) is waiting for your OK: \($verb) on \(.site // "?" | c): \($what). Approve or decline it in Browser › Waiting for you."' \
     <<<"$body" 2>/dev/null)
   [[ -n "$text" ]] || text="${name} is waiting for your OK on a browser step. Approve or decline it in Browser › Waiting for you."

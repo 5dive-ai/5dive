@@ -249,6 +249,16 @@ jq -n '{id:"nobodyx-0f0f0f0f0f0f", seat:"nobodyx"}' > "$TMP/home/nobodyx/x/nobod
 out=$(browser "$TMP/home/nobodyx/x/nobodyx-0f0f0f0f0f0f.json"); rc=$?
 [[ $rc != 0 && "$(jq -r '.data.sent // "refused"' <<<"$out")" == refused ]] \
   && ok_t "n14 a user with no browser-approvals directory of its own is no seat: refused" || bad_t "n14 non-seat" "rc=$rc $out"
+# A page that showed nothing: the ask carries what the agent typed (browser 1.106.0 `typed`).
+: > "$TMP/app.log"
+RT=$(mkreq "$OTHER" 0b0b0b0b0b0b)
+jq '.payload = {} | .typed = {fields:[{step:2, field:"textbox/Message", text:"Hello, please quote 40 units"}], button:"Submit"}' "$RT" > "$RT.t" && mv -f "$RT.t" "$RT"
+out=$(browser "$RT"); rc=$?
+[[ $rc == 0 && "$(jq -r '.body' "$TMP/app.body")" == *'the page did not show it; what the agent typed: textbox/Message "Hello, please quote 40 units". Approve or decline'* ]] \
+  && ok_t "n15 no page payload: the app note says what the agent typed, labelled as typed" || bad_t "n15 typed note" "rc=$rc $(cat "$TMP/app.body")"
+tt=$(_owner_ask_text "$(cat "$RT")" dev)
+[[ "$tt" == *'what the agent typed (not read off the page): textbox/Message "Hello, please quote 40 units"'* && "$tt" == *"the page did not show what it will do"* ]] \
+  && ok_t "n16 the Telegram ask text carries the typed text too, never as what the page showed" || bad_t "n16 typed tg" "$tt"
 rm -f "$FIVEDIVE_CONNECTORD_ENV" "$FIVEDIVE_CHAT_ONLY_MARK"; : > "$SENDS"
 
 echo "# (c) a non-owner tap is refused, and the refusal is logged"
