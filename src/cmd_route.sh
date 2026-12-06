@@ -226,7 +226,14 @@ _route_key_handlers() {
   printf '%s@5dive_open_%s%s query %s=%s\n' "$i" "$id" "$sx" "$kp" "$k"
   printf '%shandle @5dive_open_%s%s {\n' "$i" "$id" "$sx"
   printf '%s    header Set-Cookie "5dive_app_%s=%s; Path=%s; Max-Age=31536000; HttpOnly; Secure; SameSite=Lax"\n' "$i" "$id" "$k" "$cpath"
-  [[ -n "$n" ]] && printf '%s    redir %s/app %s%s/app 303\n' "$i" "$ROUTE_PWA_PATH" "$home" "${ROUTE_PWA_PATH#/}"
+  if [[ -n "$n" ]]; then
+    local pp; pp=$(_route_pwa_path)
+    # ?lang=ru on the install link survives the hop that drops the key
+    # (a fixed value, never the request's own text).
+    printf '%s    @5dive_ru_%s%s {\n%s        path %s/app\n%s        query lang=ru\n%s    }\n' "$i" "$id" "$sx" "$i" "$pp" "$i" "$i"
+    printf '%s    redir @5dive_ru_%s%s %s%s/app?lang=ru 303\n' "$i" "$id" "$sx" "$home" "${pp#/}"
+    printf '%s    redir %s/app %s%s/app 303\n' "$i" "$pp" "$home" "${pp#/}"
+  fi
   printf '%s    redir * %s 303\n' "$i" "$home"
   printf '%s}\n' "$i"
   printf '%s@5dive_in_%s%s header Cookie *5dive_app_%s=%s*\n' "$i" "$id" "$sx" "$id" "$k"
@@ -267,6 +274,13 @@ _route_key_handlers() {
 # reads a file, {env.*} a secret): _route_pwa_text drops braces, quotes,
 # backslashes and markup before it gets there.
 ROUTE_PWA_PATH=/__5dive
+# A box set to `config unbranded-links=on` (DIVE-9823) serves the same
+# four paths under /__app, so the install link a person taps names no brand.
+# A block keeps the path it was written with until it is written again.
+ROUTE_PWA_PATH_NEUTRAL=/__app
+_route_pwa_path() {
+  if [[ "${_ROUTE_KEEP_PWA_NEUTRAL:-}" == 1 ]] || _route_unbranded; then printf '%s' "$ROUTE_PWA_PATH_NEUTRAL"; else printf '%s' "$ROUTE_PWA_PATH"; fi
+}
 _route_pwa_text() { printf '%s' "$1" | tr -d '"\\{}<>&`$' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'; }
 # «password-vault» → «Password vault»: the name My apps shows for an app with no title.
 _route_pwa_label() { local l="${1#/}"; l="${l//-/ }"; printf '%s' "${l^}"; }
@@ -278,7 +292,8 @@ _route_pwa_handlers() {
   local i="$1" name="$2" home="$3" icon="${5:-}" start="$6" t q='\"' letter
   t=$(_route_pwa_text "$4"); [[ -n "$t" ]] || t=$(_route_pwa_label "$name")
   letter=$(printf '%s' "${name#/}" | cut -c1 | tr '[:lower:]' '[:upper:]')
-  local base="${home}${ROUTE_PWA_PATH#/}/" own="" img
+  local pp; pp=$(_route_pwa_path)
+  local base="${home}${pp#/}/" own="" img
   # The app's own icon when it named one; the default favicon is rarely big enough.
   [[ -n "$icon" && "$icon" != /favicon.ico ]] && own="${home}${icon#/}"
   img="${own:-${base}icon.svg}"
@@ -295,17 +310,21 @@ _route_pwa_handlers() {
   js+="addEventListener('beforeinstallprompt',function(e){e.preventDefault();p=e;b.hidden=false;hide('m')});"
   js+="b.onclick=function(){if(!p)return;p.prompt();p.userChoice.then(function(c){if(c.outcome==='accepted'){b.hidden=true;show('ok')}});p=null};"
   js+="addEventListener('appinstalled',function(){b.hidden=true;hide('m');show('ok')});"
-  local html="<!DOCTYPE html><html><head><meta charset=${q}utf-8${q}><meta name=${q}viewport${q} content=${q}width=device-width,initial-scale=1${q}><title>${t}</title>"
+  # The page's own words in Russian: ?lang=ru|en on the link, else the phone's language.
+  # No backslash and no double quote: the script lives in a Caddyfile respond body.
+  js+="var L=(location.search.match(/[?&]lang=(ru|en)(&|$)/)||[])[1]||String((n.languages&&n.languages[0])||n.language||'').slice(0,2).toLowerCase();"
+  js+="if(L==='ru'){d.documentElement.lang='ru';var R={s:'Добавьте это приложение на главный экран.',i:'Установить',ios:'Нажмите «Поделиться», затем «На экран Домой».',ios2:'Нет «Поделиться» внизу? Она в меню ••• рядом с адресом.',m:'Откройте меню браузера ⋮ и выберите «Установить приложение» или «Добавить на главный экран».',ok:'Установлено. Откройте его с главного экрана.',o:'Открыть приложение'};for(var x in R)d.getElementById(x).textContent=R[x]}"
+  local html="<!DOCTYPE html><html lang=${q}en${q}><head><meta charset=${q}utf-8${q}><meta name=${q}viewport${q} content=${q}width=device-width,initial-scale=1${q}><title>${t}</title>"
   html+="<link rel=${q}manifest${q} href=${q}manifest.webmanifest${q} crossorigin=${q}use-credentials${q}><link rel=${q}apple-touch-icon${q} href=${q}${img}${q}>"
   html+="<meta name=${q}apple-mobile-web-app-capable${q} content=${q}yes${q}><meta name=${q}mobile-web-app-capable${q} content=${q}yes${q}><meta name=${q}apple-mobile-web-app-title${q} content=${q}${t}${q}><meta name=${q}theme-color${q} content=${q}#ffffff${q}></head>"
   html+="<body style=${q}font-family:system-ui,-apple-system,sans-serif;max-width:24rem;margin:0 auto;padding:3.5rem 1.25rem;text-align:center;color:#111;background:#fff${q}>"
   html+="<img src=${q}${img}${q} alt=${q}${q} width=${q}96${q} height=${q}96${q} style=${q}border-radius:22px;object-fit:cover${q} onerror=${q}this.onerror=null;this.src='${base}icon.svg'${q}>"
-  html+="<h1 style=${q}font-size:1.5rem;margin:1rem 0 .25rem${q}>${t}</h1><p style=${q}color:#666;margin:0 0 2rem${q}>Put this app on your home screen.</p>"
+  html+="<h1 style=${q}font-size:1.5rem;margin:1rem 0 .25rem${q}>${t}</h1><p id=${q}s${q} style=${q}color:#666;margin:0 0 2rem${q}>Put this app on your home screen.</p>"
   html+="<button id=${q}i${q} hidden style=${q}font:inherit;font-weight:600;font-size:1.0625rem;width:100%;padding:.9rem;border:0;border-radius:14px;background:#2f6fed;color:#fff${q}>Install</button>"
   html+="<p id=${q}ios${q} hidden style=${q}font-size:1.0625rem${q}>Tap Share, then Add to Home Screen.</p><p id=${q}ios2${q} hidden style=${q}color:#888;font-size:.875rem${q}>No Share at the bottom? It is under ••• next to the address.</p>"
   html+="<p id=${q}m${q} hidden style=${q}font-size:1.0625rem${q}>Open the browser menu ⋮, then Install app or Add to Home screen.</p>"
   html+="<p id=${q}ok${q} hidden style=${q}font-size:1.0625rem${q}>Installed. Open it from your home screen.</p>"
-  html+="<p style=${q}margin-top:2rem${q}><a href=${q}${home}${q} style=${q}color:#2f6fed${q}>Open the app</a></p><script>${js}</script></body></html>"
+  html+="<p style=${q}margin-top:2rem${q}><a id=${q}o${q} href=${q}${home}${q} style=${q}color:#2f6fed${q}>Open the app</a></p><script>${js}</script></body></html>"
   local path ct body
   for path in app manifest.webmanifest sw.js icon.svg; do
     case "$path" in
@@ -314,7 +333,7 @@ _route_pwa_handlers() {
       sw.js) ct="text/javascript; charset=utf-8"; body="$sw" ;;
       icon.svg) ct="image/svg+xml"; body="$svg" ;;
     esac
-    printf '%shandle %s/%s {\n' "$i" "$ROUTE_PWA_PATH" "$path"
+    printf '%shandle %s/%s {\n' "$i" "$pp" "$path"
     printf '%s    header Content-Type "%s"\n' "$i" "$ct"
     printf '%s    header Cache-Control "no-cache"\n' "$i"
     printf '%s    respond "%s" 200\n' "$i" "$body"
@@ -322,18 +341,23 @@ _route_pwa_handlers() {
   done
 }
 
-# _route_installable <name> [caddyfile] — the block answers the /__5dive/ install
-# paths (written by a CLI with DIVE-9925; an older block gets them on its next
+# _route_installable <name> [caddyfile] — the block answers the install paths
+# (written by a CLI with DIVE-9925; an older block gets them on its next
 # rewrite: `route set <name> --installable`).
-_route_installable() {
+_route_installable() { [[ -n "$(_route_pwa_path_of "$@")" ]]; }
+
+# _route_pwa_path_of <name> [caddyfile] — the path the block's install pages
+# answer under (/__5dive, or /__app on an unbranded box), or nothing for a block without them.
+_route_pwa_path_of() {
   local name="$1" cf="${2:-$ROUTE_CADDYFILE}"
-  [[ -r "$cf" ]] || return 1
-  awk -v n="$name" -v h="handle ${ROUTE_PWA_PATH}/manifest.webmanifest {" '
+  [[ -r "$cf" ]] || return 0
+  awk -v n="$name" -v a="handle ${ROUTE_PWA_PATH}/manifest.webmanifest {" -v b="handle ${ROUTE_PWA_PATH_NEUTRAL}/manifest.webmanifest {" \
+      -v pa="$ROUTE_PWA_PATH" -v pb="$ROUTE_PWA_PATH_NEUTRAL" '
     { line = $0; sub(/^[ \t]+/, "", line) }
     line ~ "^# 5dive-route:begin " && $3 == n { inb = 1; next }
-    inb && line == "# 5dive-route:end " n { exit 1 }
-    inb && line == h { f = 1; exit 0 }
-    END { exit !f }' "$cf"
+    inb && line == "# 5dive-route:end " n { exit }
+    inb && line == a { print pa; exit }
+    inb && line == b { print pb; exit }' "$cf"
 }
 
 # _route_taken <caddyfile> <name|/name> <domain> — true when the name is
@@ -507,7 +531,7 @@ _route_usage() {
     "  --public lets anyone with the address open it (a public site, a webhook)." \
     "  --title  the name My apps shows (default: from <name>)." \
     "  --icon   the app's own icon, a path it serves (default /favicon.ico); serve one." \
-    "  --installable  an app added before install pages: give it one (/__5dive/app, a phone's home screen)." \
+    "  --installable  an app added before install pages: give it one (/__5dive/app, or /__app/app with unbranded-links on)." \
     "  invite   --to=<who> makes a private app's link for one person (route ls --json .guests);" \
     "           --rm=<n> takes that link back. Your own link never changes." \
     "  Start the app first: a route is refused for a port you are not listening on."
@@ -543,7 +567,7 @@ cmd_route() {
   if [[ "$sub" == ls || "$sub" == list ]]; then
     local rows; rows=$(_route_list_lines)
     if (( ${JSON_MODE:-0} )); then
-      local out="[]" n p by u k kp ti ic gs inst
+      local out="[]" n p by u k kp ti ic gs inst pwa
       while read -r n p by; do
         [[ -n "$n" ]] || continue
         u=$(_route_url "$n"); k=$(_route_key "$n"); ti=$(_route_meta "$n" title); ic=$(_route_meta "$n" icon)
@@ -558,9 +582,9 @@ cmd_route() {
         # icon_url answers without the key (the block lets that one path through).
         # DIVE-9925: install_url, the page that puts the app on a phone's home
         # screen (null for a block written before it: route set --installable).
-        inst=false; _route_installable "$n" && inst=true
+        pwa=$(_route_pwa_path_of "$n"); inst=false; [[ -n "$pwa" ]] && inst=true
         out=$(jq -c --arg n "$n" --argjson p "$p" --arg b "$by" --arg u "$u" --arg k "$k" --arg kp "$kp" --arg t "$ti" --arg i "${ic#/}" \
-          --argjson g "$gs" --argjson inst "$inst" --arg pwa "${ROUTE_PWA_PATH#/}/app" \
+          --argjson g "$gs" --argjson inst "$inst" --arg pwa "${pwa#/}/app" \
           '. + [{name:$n, port:$p, by:$b, url:$u, private:($k != ""), guests:$g,
                  open_url:(if $k != "" then $u + "?" + $kp + "=" + $k else $u end),
                  install_url:(if $inst then $u + $pwa + (if $k != "" then "?" + $kp + "=" + $k else "" end) else null end),
@@ -796,8 +820,10 @@ _route_exec() {
     key=$(_route_key "$name" "$cf"); title=$(_route_meta "$name" title "$cf"); icon=$(_route_meta "$name" icon "$cf")
     guests=$(_route_guests "$name" "$cf")
     # DIVE-9823: an unbranded block stays unbranded on a rewrite (see _route_unbranded).
-    local _ROUTE_KEEP_UNBRANDED=""
+    local _ROUTE_KEEP_UNBRANDED="" _ROUTE_KEEP_PWA_NEUTRAL=""
     [[ -n "$key" && "$(_route_key_param "$name" "$cf")" == app_key ]] && _ROUTE_KEEP_UNBRANDED=1
+    # Install pages already under /__app stay there.
+    [[ "$(_route_pwa_path_of "$name" "$cf")" == "$ROUTE_PWA_PATH_NEUTRAL" ]] && _ROUTE_KEEP_PWA_NEUTRAL=1
     if [[ "$op" == invite ]]; then
       # DIVE-9679: a second key on the same gate, or one taken back. The owner's
       # key is never touched, so the owner's own link keeps working either way.
