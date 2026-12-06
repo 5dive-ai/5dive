@@ -77,14 +77,34 @@ _owner_ask_dir_of() {
   printf '%s/.5dive/browser-approvals' "$home"
 }
 
+# DIVE-10009: a seat is an agent-* user, or any other user but root that owns its
+# browser-approvals directory — the box's lead seat `claude` asks from
+# /home/claude/.5dive/browser-approvals/claude-<12 hex>.json, and only agent-* names
+# were read, so its asks failed with exit 3 before they could reach anyone.
+_owner_ask_seat_ok() { # <user>
+  local u="$1" uid d
+  [[ "$u" =~ ^[a-z_][a-z0-9._-]{0,31}$ ]] || return 1
+  [[ "$u" == agent-* ]] && return 0
+  uid=$(_owner_ask_user_field "$u" 3)
+  [[ "$uid" =~ ^[0-9]+$ && "$uid" != 0 ]] || return 1
+  d=$(_owner_ask_dir_of "$u") && [[ -d "$d" && ! -L "$d" && "$(stat -c %u -- "$d")" == "$uid" ]]
+}
+# A seat acts on its own asks only: sudo stamps SUDO_USER truthfully at EUID 0, and
+# the lead seat is held to it like an agent-* seat (DIVE-10009). 0 = another seat ran it.
+_owner_ask_other_seat() { # <seat the ask belongs to>
+  [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "$1" ]] && _owner_ask_seat_ok "$SUDO_USER"
+}
+
 # _owner_ask_load <request-file> — sets OA_ID / OA_SEAT / OA_HEX / OA_DIR, or fails.
 _owner_ask_load() {
   local f="$1" abs dir base want
   abs=$(realpath -e -- "$f" 2>/dev/null) || fail "$E_NOT_FOUND" "no such request file: $f"
   dir="${abs%/*}" base="${abs##*/}"
-  [[ "$base" =~ ^(agent-[a-z0-9][a-z0-9._-]*)-([0-9a-f]{12})\.json$ ]] \
+  [[ "$base" =~ ^([a-z_][a-z0-9._-]*)-([0-9a-f]{12})\.json$ ]] \
     || fail "$E_VALIDATION" "not a browser ask: $base (want <seat>-<12 hex>.json)"
   OA_SEAT="${BASH_REMATCH[1]}" OA_HEX="${BASH_REMATCH[2]}" OA_ID="${base%.json}"
+  _owner_ask_seat_ok "$OA_SEAT" \
+    || fail "$E_VALIDATION" "not a browser ask: $OA_SEAT is not a seat on this box"
   want=$(_owner_ask_dir_of "$OA_SEAT") && want=$(realpath -e -- "$want" 2>/dev/null) \
     || fail "$E_NOT_FOUND" "seat $OA_SEAT has no browser-approvals directory on this box"
   [[ "$dir" == "$want" ]] || fail "$E_VALIDATION" "$abs is not in ${OA_SEAT}'s approvals directory ($want)"
@@ -99,9 +119,10 @@ _owner_ask_load() {
 # _owner_ask_find <12 hex> — the one pending ask with that tail, on any seat. Sets
 # OA_*; 1 when there is none or more than one.
 _owner_ask_find() {
-  local hex="$1" u home f n=0 hit=""
-  while IFS=: read -r u _ _ _ _ home _; do
-    [[ "$u" == agent-* && -n "$home" ]] || continue
+  local hex="$1" u uid home f n=0 hit=""
+  while IFS=: read -r u _ uid _ _ home _; do
+    # DIVE-10009: any seat's, the lead seat `claude` included; _owner_ask_load checks it is one.
+    [[ -n "$home" && "$uid" != 0 ]] || continue
     f="$home/.5dive/browser-approvals/${u}-${hex}.json"
     [[ -f "$f" && ! -L "$f" ]] || continue
     n=$((n + 1)); hit="$f"
@@ -250,6 +271,51 @@ _owner_ask_not_sent() { # <reason>
   return 0
 }
 
+# DIVE-10009 — NO TELEGRAM IS NOT NO OWNER. A seat with no paired bot, and the
+# lead seat `claude` (which never has one), stopped here with "not sent" while the
+# owner sat in the 5dive app (box report 2201). So the ask goes out as a plain
+# note by the route `agent send owner` takes (_owner_note_send: the app chat on a
+# linked box), but never into the box inbox: the note points at an app screen, so
+# with no app it says not sent, as before. No Approve / Decline on it: the owner
+# decided a payment is answered on the Browser card itself, so the note names that
+# screen. It is sent once per ask (owner_asked_via), and only a note that went out
+# is recorded.
+_owner_ask_note() { # <agent name> <why there is no Telegram route>
+  local name="$1" why="$2" body prior text out via
+  body=$(_owner_ask_cat_as "$OA_SEAT" "$OA_DIR/$OA_ID.json" 2>/dev/null)
+  prior=$(jq -r '.owner_asked_via // ""' <<<"$body" 2>/dev/null)
+  if [[ "$prior" == app ]]; then
+    _owner_ask_note_said app "$why" "already sent to the owner in the 5dive app chat; not sent again"; return 0
+  fi
+  _owner_app_linked || { _owner_ask_not_sent "$why"; return 0; }
+  text=$(jq -r --arg n "$name" '
+    def c: tostring | gsub("[\\p{Cc}\\p{Cf}]"; " ") | if length > 200 then .[0:200] + "…" else . end;
+    (.payload // {}) as $p
+    | (if (.source // "") == "phone-routine" then "save a phone routine"
+       else ({send: "send a message", pay: "pay or place an order", publish: "post or publish", delete: "delete something"}[.class // ""]
+             // "do something only you can allow") end) as $verb
+    | ([ $p | to_entries[] | select(.value != null and .value != "")
+         | "\({first_line: "first line"}[.key] // .key | c): \(.value | if type == "array" then map(tostring) | join(", ") else . end | c)" ]
+       | if length == 0 then "the page did not show what it will do" else join("; ") end) as $what
+    | "\($n | c) is waiting for your OK: \($verb) on \(.site // "?" | c): \($what). Approve or decline it in Browser › Waiting for you."' \
+    <<<"$body" 2>/dev/null)
+  [[ -n "$text" ]] || text="${name} is waiting for your OK on a browser step. Approve or decline it in Browser › Waiting for you."
+  # A subshell: _owner_note_send `fail`s (exits) on what it cannot send.
+  out=$( JSON_MODE=1; _owner_note_send "$name" "$text" chat-only 2>/dev/null ) || out=""
+  via=$(jq -r '.data.via // ""' <<<"$out" 2>/dev/null)
+  [[ "$via" == app ]] || { _owner_ask_not_sent "${why}; the 5dive app did not take the note either"; return 0; }
+  _owner_ask_rewrite '. + {owner_asked_at: $at, owner_asked_via: $v}' --arg v "$via" --argjson at "$(date +%s)" \
+    || warn "ask ${OA_ID}: the note went out by ${via}, but could not be recorded on the ask (a re-run sends it again)"
+  _owner_ask_note_said app "$why" "sent to the owner in the 5dive app chat"
+}
+_owner_ask_note_said() { # <via> <why no Telegram> <what happened>
+  if (( JSON_MODE )); then
+    jq -cn --arg id "$OA_ID" --arg v "$1" --arg w "$2" '{ok:true, data:{sent:true, id:$id, via:$v, buttons:false, no_telegram:$w}}'
+  else
+    printf '%s (no Telegram: %s). No buttons on it: they approve or decline it in Browser › Waiting for you.\n' "$3" "$2"
+  fi
+}
+
 _owner_ask_browser() {
   local f="" a
   for a in "$@"; do
@@ -267,7 +333,7 @@ _owner_ask_browser() {
   fi
   _owner_ask_load "$f"
   # A seat asks for itself. sudo stamps SUDO_USER truthfully at EUID 0.
-  if [[ "${SUDO_USER:-}" == agent-* && "$SUDO_USER" != "$OA_SEAT" ]]; then
+  if _owner_ask_other_seat "$OA_SEAT"; then
     fail "$E_PERMISSION" "$SUDO_USER cannot send ${OA_SEAT}'s ask"
   fi
   local name="${OA_SEAT#agent-}"
@@ -283,7 +349,7 @@ _owner_ask_browser() {
       && { _owner_ask_not_sent "local-only: shown in the office chat; approve with sudo 5dive browser approve ${OA_ID}"; return 0; }
     _owner_ask_not_sent "local-only: the office chat did not take the ask (sudo 5dive local status)"; return 0
   fi
-  _owner_ask_route "$name" || { _owner_ask_not_sent "$OA_ROUTE_WHY"; return 0; }
+  _owner_ask_route "$name" || { _owner_ask_note "$name" "$OA_ROUTE_WHY"; return 0; }
 
   local nonce hash body text markup
   nonce=$(_human_nonce_mint) || { _owner_ask_not_sent "could not mint the owner's proof"; return 0; }
@@ -425,14 +491,16 @@ _owner_gate_dir() { printf '%s/owner-ask-gates' "${STATE_DIR:-/var/lib/5dive}"; 
 _owner_ask_gate_needs() {
   local ask="$1" d cls
   _owner_ask_is_root || fail "$E_PERMISSION" "--browser-ask needs root (sudo 5dive task need …)"
-  [[ "$ask" =~ ^(agent-[a-z0-9][a-z0-9._-]*)-([0-9a-f]{12})$ ]] \
+  # DIVE-10009: the lead seat `claude` (claude-<12 hex>) too; _owner_ask_load checks it is a seat.
+  [[ "$ask" =~ ^([a-z_][a-z0-9._-]*)-([0-9a-f]{12})$ ]] \
     || fail "$E_VALIDATION" "--browser-ask takes the id a browser stop printed (<seat>-<12 hex>), not '$ask'"
-  if [[ "${SUDO_USER:-}" == agent-* && "$SUDO_USER" != "${BASH_REMATCH[1]}" ]]; then
-    fail "$E_PERMISSION" "$SUDO_USER cannot put ${BASH_REMATCH[1]}'s browser ask on a gate"
+  local seat="${BASH_REMATCH[1]}"
+  if _owner_ask_other_seat "$seat"; then
+    fail "$E_PERMISSION" "$SUDO_USER cannot put ${seat}'s browser ask on a gate"
   fi
-  d=$(_owner_ask_dir_of "${BASH_REMATCH[1]}") || fail "$E_NOT_FOUND" "no seat ${BASH_REMATCH[1]} on this box"
+  d=$(_owner_ask_dir_of "$seat") || fail "$E_NOT_FOUND" "no seat ${seat} on this box"
   ( _owner_ask_load "$d/$ask.json" ) >/dev/null || fail "$E_NOT_FOUND" "no pending browser ask $ask (it was already answered, or never asked)"
-  cls=$(_owner_ask_cat_as "${BASH_REMATCH[1]}" "$d/$ask.json" 2>/dev/null | jq -r '.class // ""' 2>/dev/null)
+  cls=$(_owner_ask_cat_as "$seat" "$d/$ask.json" 2>/dev/null | jq -r '.class // ""' 2>/dev/null)
   if [[ "$cls" == pay ]]; then printf 'spend_authority'; else printf 'human_tap'; fi
 }
 
@@ -441,11 +509,11 @@ _owner_ask_gate_needs() {
 _owner_ask_gate_bind() {
   local id="$1" ident="$2" ask="$3" dir nonce hash
   _owner_ask_is_root || fail "$E_PERMISSION" "--browser-ask needs root (sudo 5dive task need …)"
-  [[ "$ask" =~ ^(agent-[a-z0-9][a-z0-9._-]*)-([0-9a-f]{12})$ ]] \
+  [[ "$ask" =~ ^([a-z_][a-z0-9._-]*)-([0-9a-f]{12})$ ]] \
     || fail "$E_VALIDATION" "--browser-ask takes the id a browser stop printed (<seat>-<12 hex>), not '$ask'"
   local seat="${BASH_REMATCH[1]}"
   # A seat binds only its own ask: sudo stamps SUDO_USER truthfully at EUID 0.
-  if [[ "${SUDO_USER:-}" == agent-* && "$SUDO_USER" != "$seat" ]]; then
+  if _owner_ask_other_seat "$seat"; then
     fail "$E_PERMISSION" "$SUDO_USER cannot put ${seat}'s browser ask on a gate"
   fi
   local d; d=$(_owner_ask_dir_of "$seat") || fail "$E_NOT_FOUND" "no seat $seat on this box"
@@ -483,11 +551,15 @@ _owner_ask_gate_bind() {
 _owner_ask_gate_card() { # <gate file> <ident> <ask id> <seat> <why the answer did not count>
   local f="$1" ident="$2" ask="$3" seat="$4" why="$5" d out msg name="${4#agent-}"
   rm -f -- "$f"
-  [[ "$ask" =~ ^agent-[a-z0-9][a-z0-9._-]*-[0-9a-f]{12}$ && "$seat" == agent-* ]] || return 0
+  [[ "$ask" == "$seat"-* && "$ask" =~ -[0-9a-f]{12}$ ]] && _owner_ask_seat_ok "$seat" || return 0   # DIVE-10009: `claude` too
   d=$(_owner_ask_dir_of "$seat") || return 0
   # A subshell: owner-ask browser `fail`s (exits) on an ask that is gone.
   out=$( JSON_MODE=0; _owner_ask_browser "$d/$ask.json" 2>&1 ) || out="not sent to the owner: ${out##*$'\n'}"
-  if [[ "$out" == "sent to the owner"* ]]; then
+  if [[ "$out" == "sent to the owner in the 5dive app chat"* || "$out" == "already sent to the owner in the 5dive app chat"* ]]; then
+    # DIVE-10009: no Telegram, so no buttons: the app note names the Browser screen.
+    step "$ident: the answer did not approve browser ask $ask ($why); the owner was told in the 5dive app chat to answer it in Browser › Waiting for you"
+    msg="The owner's answer on ${ident} did not approve browser ask ${ask} (${why}). They were told in the 5dive app chat to approve or decline it in Browser › Waiting for you. Do not re-run the act or file another gate for it before then."
+  elif [[ "$out" == "sent to the owner"* ]]; then
     step "$ident: the answer did not approve browser ask $ask ($why), so the owner was sent its Approve / Decline buttons"
     msg="The owner's answer on ${ident} did not approve browser ask ${ask} (${why}). They were just sent its Approve / Decline buttons: their tap wakes you. Do not re-run the act or file another gate for it before then."
   else
@@ -563,10 +635,11 @@ _owner_app_linked() {
   OWNER_APP_API="${api%/}" OWNER_APP_TOKEN="$tok"
 }
 
-# _owner_note_send <agent name> <text> — root. One message from <agent> to the
-# owner, by the first route that takes it. Prints where it went.
+# _owner_note_send <agent name> <text> [chat-only] — root. One message from <agent>
+# to the owner, by the first route that takes it. Prints where it went. chat-only
+# (DIVE-10009, a browser ask's note) fails rather than fall back to the box inbox.
 _owner_note_send() {
-  local name="$1" text="$2" body out code
+  local name="$1" text="$2" chat_only="${3:-}" body out code
   [[ "$name" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || fail "$E_VALIDATION" "only an agent sends to the owner (send it from the agent's seat)"
   [[ -n "${text//[[:space:]]/}" ]] || fail "$E_USAGE" "message is empty"
   (( ${#text} <= 65536 )) || fail "$E_VALIDATION" "the message is over 64 KiB"
@@ -589,6 +662,7 @@ _owner_note_send() {
       return 0
     fi
   fi
+  [[ "$chat_only" == chat-only ]] && fail "$E_GENERIC" "no chat to the owner took the message"
   # 3. The owner's inbox on this box: printed at their next login.
   local f; f=$(_owner_inbox_file)
   ( umask 077; mkdir -p -- "${f%/*}" \
