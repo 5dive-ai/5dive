@@ -511,3 +511,180 @@ _pack_app_keep_one() {
     _pack_app_kept true "" "route not moved"
   fi
 }
+
+# ── DIVE-9962: a pack update reaches the app the seat already has ─────────────
+# DIVE-9920 installed a pack app only when the seat had none, and left one it
+# had alone, so a pack fix to the app (its code, its My apps title or icon) never
+# reached a box that hired the agent before it: chill-gorge's Felix kept the old
+# "Family tree" app, still showing the example family, a week after the pack
+# changed it. A sync now refreshes it, the way skills are refreshed (DIVE-5205),
+# and keeps what is the owner's:
+#   - each file the pack ships is written when the seat's copy is still what the
+#     pack last installed (or there is no record: an app installed before this,
+#     whose old copy is saved first to ~/apps/.<name>-before-<time>/); one the
+#     agent edited since is left and reported as drift;
+#   - a path the agent made a link (Felix's site/ -> the family's own site), or
+#     anything under one, is never written: that link IS the owner's site;
+#   - a file the pack does not ship (the family's data) is never read or removed;
+#   - the My apps title and icon follow the pack when the route still carries
+#     what the pack last set (no record: what it set is unknown, so the pack's
+#     wins once); one the agent renamed ("The Hollin family") is kept;
+#   - the unit keeps its port (the owner's link) and takes the pack's new start
+#     command; an app with a start command restarts when anything changed.
+# The record (.agents[<seat>].pack.apps[<name>] = {title, icon, files:{rel:sha}})
+# is written by import and by every sync.
+
+# _pack_app_stage_record <stage> <entry-json> — {title, icon, files} of what the
+# pack ships for this app: the record import and sync keep.
+_pack_app_stage_record() {
+  local stage="$1" e="$2" name rel src files='{}' f
+  name=$(jq -r '.name // "" | tostring' <<<"$e")
+  rel=$(jq -r --arg d "apps/$name" '.dir // $d | tostring' <<<"$e"); rel="${rel%/}"
+  src="$stage/$rel"
+  if [[ -d "$src" && ! -L "$src" ]]; then
+    files=$(cd "$src" && find . -type f -printf '%P\0' | sort -z | xargs -0 -r sha256sum \
+      | jq -Rn '[inputs | capture("^(?<s>[0-9a-f]{64})  (?<p>.+)$") | {key:.p, value:.s}] | from_entries') || files='{}'
+  fi
+  jq -cn --argjson f "${files:-{\}}" --arg t "$(jq -r '.title // "" | tostring' <<<"$e")" --arg i "$(jq -r '.icon // "" | tostring' <<<"$e")" \
+    '{title:$t, icon:$i, files:$f}'
+}
+
+# _pack_app_link_in <dest> <rel> — 0 when <rel> or a folder on the way to it is a
+# link (or not a plain file/folder) in the seat's copy.
+_pack_app_link_in() {
+  local dest="$1" rel="$2" p="" seg
+  local IFS=/
+  for seg in $rel; do
+    p+="${p:+/}$seg"
+    [[ -L "$dest/$p" ]] && return 0
+    [[ ! -e "$dest/$p" || -f "$dest/$p" || -d "$dest/$p" ]] || return 0
+  done
+  return 1
+}
+
+# _pack_app_live_sha <user> <file> — the sha of the seat's file, read AS the seat.
+_pack_app_live_sha() { _pack_app_as "$1" sha256sum -- "$2" 2>/dev/null | cut -d' ' -f1; }
+
+# _pack_app_refresh <seat> <stage> <entry-json> <record-json|null> <dry:0|1> —
+# one installed app. Never exits. Prints {name, status, files, drift, links,
+# backup, title, icon, restarted, why, record}; status is updated, unchanged,
+# would-change or failed.
+_pack_app_refresh() {
+  local seat="$1" stage="$2" e="$3" rec="${4:-null}" dry="${5:-0}"
+  local name rel src user="agent-$1" dest why
+  [[ -n "$rec" ]] || rec=null
+  name=$(jq -r '.name // "" | tostring' <<<"$e")
+  _pack_app_refresh_out() { jq -cn --arg n "$name" --arg s "$1" --arg w "$2" \
+    '{name:$n, status:$s, why:(if $w == "" then null else $w end)}'; }
+  why=$(_pack_app_spec_why "$e")
+  [[ -z "$why" ]] || { _pack_app_refresh_out failed "$why"; return 0; }
+  rel=$(jq -r --arg d "apps/$name" '.dir // $d | tostring' <<<"$e"); rel="${rel%/}"
+  src="$stage/$rel"; dest="$PACK_APP_HOME_ROOT/$user/apps/$name"
+  [[ -d "$src" && ! -L "$src" ]] || { _pack_app_refresh_out failed "no folder $rel in the pack"; return 0; }
+  [[ -d "$dest" && ! -L "$dest" ]] || { _pack_app_refresh_out failed "its folder $dest is not a plain folder"; return 0; }
+
+  local new; new=$(_pack_app_stage_record "$stage" "$e")
+  local -a write=() drift=() links=() keep=()
+  local p nsha lsha osha legacy=0
+  jq -e '.files | type == "object"' <<<"$rec" >/dev/null 2>&1 || legacy=1
+  local plist; plist=$(jq -r '.files | to_entries[] | "\(.key)\t\(.value)"' <<<"$new")
+  while IFS=$'\t' read -r p nsha; do
+    [[ -n "$p" ]] || continue
+    if _pack_app_link_in "$dest" "$p"; then links+=("$p"); continue; fi
+    if [[ ! -e "$dest/$p" ]]; then write+=("$p"); continue; fi
+    lsha=$(_pack_app_live_sha "$user" "$dest/$p")
+    [[ "$lsha" == "$nsha" ]] && continue
+    if (( legacy )); then write+=("$p"); keep+=("$p"); continue; fi
+    osha=$(jq -r --arg p "$p" '.files[$p] // ""' <<<"$rec")
+    if [[ -n "$osha" && "$lsha" == "$osha" ]]; then write+=("$p")
+    else drift+=("$p"); fi
+  done <<<"$plist"
+
+  # The record keeps, for a drifted file, what the pack had installed before, so
+  # the agent's edit stays drift on the next sync too.
+  local nrec; nrec=$(jq -c --argjson o "$rec" --args '
+    . as $n | reduce $ARGS.positional[] as $p ($n; .files[$p] = (($o.files // {})[$p] // .files[$p]))' \
+    "${drift[@]+"${drift[@]}"}" <<<"$new")
+
+  # Title and icon: the route's own, when the seat still owns the route.
+  local rname by owner="" n port tcur icur tnew inew tst="kept" ist="kept"
+  rname=$(_route_norm "$name")
+  while read -r n port by; do [[ -n "$n" && "$n" == "$rname" ]] && owner="$by"; done <<<"$(_route_list_lines)"
+  tnew=$(jq -r .title <<<"$new"); inew=$(jq -r .icon <<<"$new")
+  local -a fields=()
+  if [[ "$owner" == "$seat" ]]; then
+    tcur=$(_route_meta "$rname" title); icur=$(_route_meta "$rname" icon)
+    if [[ -n "$tnew" && "$tcur" != "$tnew" ]]; then
+      if (( legacy )) || [[ "$tcur" == "$(jq -r '.title // ""' <<<"$rec")" ]]; then fields+=("title=$tnew"); tst="updated"
+      else nrec=$(jq -c --arg t "$(jq -r '.title // ""' <<<"$rec")" '.title = $t' <<<"$nrec"); fi
+    else tst="unchanged"; fi
+    if [[ -n "$inew" && "$icur" != "$inew" ]]; then
+      if (( legacy )) || [[ "$icur" == "$(jq -r '.icon // ""' <<<"$rec")" ]]; then fields+=("icon=$inew"); ist="updated"
+      else nrec=$(jq -c --arg i "$(jq -r '.icon // ""' <<<"$rec")" '.icon = $i' <<<"$nrec"); fi
+    else ist="unchanged"; fi
+  else
+    tst="no route"; ist="no route"
+  fi
+
+  # Unit: the pack's start command, the unit's own port.
+  local unit ufile uport start utext="" uchg=0
+  unit=$(_pack_app_unit_name "$seat" "$name"); ufile="$PACK_APP_UNIT_DIR/$unit"
+  start=$(jq -r '.start // "" | tostring' <<<"$e")
+  if uport=$(_pack_app_unit_port "$ufile"); then
+    utext=$(_pack_app_unit "$seat" "$name" "$dest" "$uport" "$start")
+    [[ "$utext" == "$(cat "$ufile" 2>/dev/null)" ]] || uchg=1
+  fi
+
+  local any=$(( ${#write[@]} + ${#fields[@]} + uchg ))
+  _pj() { printf '%s\n' "$@" | jq -R . | jq -cs 'map(select(. != ""))'; }
+  # _pack_app_refresh_res <status> <why> <backup> <restarted:0|1>
+  _pack_app_refresh_res() {
+    _pack_app_refresh_out "$1" "$2" | jq -c \
+      --argjson f "$(_pj "${write[@]+"${write[@]}"}")" --argjson d "$(_pj "${drift[@]+"${drift[@]}"}")" \
+      --argjson l "$(_pj "${links[@]+"${links[@]}"}")" --arg b "$3" --arg ts "$tst" --arg is "$ist" \
+      --argjson u "$uchg" --arg rs "$4" --argjson r "$nrec" \
+      '. + {files:$f, drift:$d, links:$l, backup:(if $b == "" then null else $b end), title:$ts, icon:$is,
+            unit:(if $u == 1 then "updated" else "kept" end), restarted:($rs == "1"), record:$r}'
+  }
+  if (( any == 0 )); then _pack_app_refresh_res unchanged "" "" 0; return 0; fi
+  if (( dry )); then _pack_app_refresh_res would-change "" "" 0; return 0; fi
+
+  # Files: an old copy (no record) is saved first; then root fills a fresh
+  # readable copy of only the files to write and the SEAT copies it in, so a
+  # link the agent makes meanwhile only redirects a write the agent could make.
+  local backup="" tmpd cprc=1 stamp
+  if (( ${#write[@]} )); then
+    if (( ${#keep[@]} )); then
+      stamp=$(date -u +%Y%m%dT%H%M%SZ)
+      backup="$PACK_APP_HOME_ROOT/$user/apps/.$name-before-$stamp"
+      { _pack_app_as "$user" mkdir -p "$backup" \
+        && (cd "$dest" && _pack_app_as "$user" cp --parents -P -- "${keep[@]}" "$backup/"); } 2>/dev/null \
+        || { _pack_app_refresh_res failed "could not save the old copy before updating it" "" 0; return 0; }
+    fi
+    if tmpd=$(mktemp -d 2>/dev/null); then
+      { chmod 755 "$tmpd" && (cd "$src" && cp --parents --no-preserve=ownership -- "${write[@]}" "$tmpd/") \
+        && chmod -R a+rX "$tmpd" && _pack_app_as "$user" cp -R "$tmpd/." "$dest/"; } 2>/dev/null && cprc=0
+      rm -rf "$tmpd"
+    fi
+    (( cprc == 0 )) || { _pack_app_refresh_res failed "could not copy its files to $dest" "$backup" 0; return 0; }
+  fi
+  if (( uchg )); then
+    local tmpu; tmpu=$(mktemp "${ufile}.XXXXXX" 2>/dev/null) || { _pack_app_refresh_res failed "could not write its unit" "$backup" 0; return 0; }
+    printf '%s\n' "$utext" >"$tmpu"; chmod 644 "$tmpu"; mv -f "$tmpu" "$ufile"
+    _pack_app_systemctl daemon-reload
+  fi
+  local restarted=0
+  if (( uchg )) || { [[ -n "$start" ]] && (( ${#write[@]} )); }; then
+    _pack_app_systemctl restart "$unit" && restarted=1
+  fi
+  if (( ${#fields[@]} )); then
+    local uid out rc=0
+    uid=$(id -u "$user" 2>/dev/null) || { _pack_app_refresh_res failed "no user $user" "$backup" "$restarted"; return 0; }
+    out=$( JSON_MODE=1; _route_exec "$uid" set "$rname" "${fields[@]}" 2>&1 ) || rc=$?
+    if (( rc != 0 )); then
+      _pack_app_refresh_res failed "its My apps title or icon did not update: $(grep '^{' <<<"$out" | tail -1 | jq -r '.error.message // empty' 2>/dev/null)" "$backup" "$restarted"
+      return 0
+    fi
+  fi
+  _pack_app_refresh_res updated "" "$backup" "$restarted"
+}

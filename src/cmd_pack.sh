@@ -4615,6 +4615,18 @@ cmd_import() {
   local pk_with_h
   pk_with_h=$(jq -c --argjson h "$(_helper_manifest_helpers "$stage/manifest.json")" '.helpers = $h' <<<"$pk_members" 2>/dev/null) \
     && pk_members="$pk_with_h"
+  # DIVE-9962: what the pack installed for each app, so a later sync can tell
+  # the pack's own file or title from one the agent changed.
+  if jq -e '(.apps // []) | type == "array" and length > 0' "$stage/manifest.json" >/dev/null 2>&1; then
+    local pk_apps='{}' pk_ae pk_an pk_with_a
+    while IFS= read -r pk_ae; do
+      [[ -n "$pk_ae" ]] || continue
+      pk_an=$(jq -r '.name // "" | tostring' <<<"$pk_ae" 2>/dev/null)
+      _route_name_ok "$pk_an" 2>/dev/null || continue
+      pk_apps=$(jq -c --arg a "$pk_an" --argjson r "$(_pack_app_stage_record "$stage" "$pk_ae")" '.[$a] = $r' <<<"$pk_apps") || pk_apps='{}'
+    done <<<"$(_pack_app_entries "$stage/manifest.json" 2>/dev/null)"
+    pk_with_a=$(jq -c --argjson a "$pk_apps" '.apps = $a' <<<"$pk_members" 2>/dev/null) && pk_members="$pk_with_a"
+  fi
   _pack_record_write "$as" "$pk_src" "$pk_slug" "$(_pack_skill_shas "$as" "${added[@]+"${added[@]}"}")" "$pk_members" \
     || warn "could not record the pack source for '$as' — 'agent pack-sync' will need the pack named explicitly"
 
@@ -5169,19 +5181,34 @@ _pack_sync_one() {
   fi
   # DIVE-9920: a pack app the seat does not have yet (a partner hire whose pack
   # came without its app folder, or an app the pack added later) is installed.
-  # One the seat has is left alone: its folder may hold what the agent recorded.
-  local -a apps_added=() apps_e
+  # DIVE-9962: one the seat has is refreshed (_pack_app_refresh): the pack's
+  # files, title and icon reach it; the agent's links (the owner's site), its
+  # edits and every file the pack does not ship stay.
+  local -a apps_added=() apps_updated=() apps_drift=() apps_e
+  local apps_rec; apps_rec=$(jq -c '.apps // {} | if type == "object" then . else {} end' <<<"$rec" 2>/dev/null) || apps_rec='{}'
   if jq -e '(.apps // []) | type == "array" and length > 0' "$stage/manifest.json" >/dev/null 2>&1; then
-    local ae an ar
+    local ae an ar ad a_
     mapfile -t apps_e < <(_pack_app_entries "$stage/manifest.json" 2>/dev/null)
     for ae in "${apps_e[@]+"${apps_e[@]}"}"; do
       an=$(jq -r '.name // "" | tostring' <<<"$ae" 2>/dev/null)
       _route_name_ok "$an" 2>/dev/null || continue
-      [[ -e "${PACK_APP_HOME_ROOT:-/home}/agent-${name}/apps/$an" ]] && continue
+      if [[ -e "${PACK_APP_HOME_ROOT:-/home}/agent-${name}/apps/$an" ]]; then
+        ar=$(_pack_app_refresh "$name" "$stage" "$ae" "$(jq -c --arg a "$an" '.[$a] // null' <<<"$apps_rec")" "$dry" 2>/dev/null) || ar=""
+        case "$(jq -r '.status // ""' <<<"$ar" 2>/dev/null)" in
+          updated|would-change) apps_updated+=("$an") ;;
+          unchanged) ;;
+          *) failed+=("app $an: $(jq -r '.why // "did not update"' <<<"$ar" 2>/dev/null)"); continue ;;
+        esac
+        ad=$(jq -r '(.drift // [])[]' <<<"$ar" 2>/dev/null)
+        [[ -n "$ad" ]] && while IFS= read -r a_; do apps_drift+=("app $an: $a_"); done <<<"$ad"
+        (( dry )) || apps_rec=$(jq -c --arg a "$an" --argjson r "$(jq -c '.record' <<<"$ar")" '.[$a] = $r' <<<"$apps_rec")
+        continue
+      fi
       if (( dry )); then apps_added+=("$an"); continue; fi
       ar=$(_pack_install_app "$name" "$stage" "$ae" 2>/dev/null) || ar=""
       if jq -e '.routed == true' <<<"$ar" >/dev/null 2>&1; then
         apps_added+=("$an")
+        apps_rec=$(jq -c --arg a "$an" --argjson r "$(_pack_app_stage_record "$stage" "$ae")" '.[$a] = $r' <<<"$apps_rec")
       else
         failed+=("app $an: $(jq -r '.why // "did not install"' <<<"$ar" 2>/dev/null)")
       fi
@@ -5191,6 +5218,7 @@ _pack_sync_one() {
   [[ -f "$stage/.md.diff" ]] && c_diff=$(cat "$stage/.md.diff")
   [[ -f "$stage/.md.bak" ]] && c_bak=$(cat "$stage/.md.bak")
   rm -rf "$stage"
+  [[ "$apps_rec" != '{}' ]] && members=$(jq -c --argjson v "$apps_rec" '.apps = $v' <<<"$members")
   [[ "$p_sha" != "-" ]] && members=$(jq -c --arg v "$p_sha" '.persona = $v' <<<"$members")
   [[ "$c_sha" != "-" ]] && members=$(jq -c --arg v "$c_sha" --argjson b "$c_nb" '.claudeMd = {sha:$v, bytes:$b}' <<<"$members")
   [[ "$p_st" == added || "$p_st" == updated ]] && mchanged=$((mchanged + 1))
@@ -5215,10 +5243,11 @@ _pack_sync_one() {
       --argjson c "$(_j "${unchanged[@]+"${unchanged[@]}"}")" --argjson d "$(_j "${drift[@]+"${drift[@]}"}")" \
       --argjson f "$(_j "${failed[@]+"${failed[@]}"}")" --argjson m "$(_j "${managed[@]+"${managed[@]}"}")" \
       --argjson b "$(_j "${backfilled[@]+"${backfilled[@]}"}")" --argjson ap "$(_j "${apps_added[@]+"${apps_added[@]}"}")" \
+      --argjson au "$(_j "${apps_updated[@]+"${apps_updated[@]}"}")" --argjson ad "$(_j "${apps_drift[@]+"${apps_drift[@]}"}")" \
       --arg r "$restart_note" --argjson dry "$dry" \
       --arg ps "$p_st" --arg cs "$c_st" --argjson mc "$mchanged" --arg cdiff "$c_diff" --arg cbak "$c_bak" \
-      '.status = (if ($f|length) > 0 then "partial" elif (($a|length)+($u|length)+($b|length)+($ap|length)+$mc) > 0 then (if $dry == 1 then "would-change" else "changed" end) else "unchanged" end)
-       | .added = $a | .updated = $u | .backfilled = $b | .appsAdded = $ap | .unchanged = $c | .drift = $d | .failed = $f | .managedElsewhere = $m | .restart = $r
+      '.status = (if ($f|length) > 0 then "partial" elif (($a|length)+($u|length)+($b|length)+($ap|length)+($au|length)+$mc) > 0 then (if $dry == 1 then "would-change" else "changed" end) else "unchanged" end)
+       | .added = $a | .updated = $u | .backfilled = $b | .appsAdded = $ap | .appsUpdated = $au | .unchanged = $c | .drift = ($d + $ad) | .failed = $f | .managedElsewhere = $m | .restart = $r
        | .persona = {status:$ps}
        | .claudeMd = ({status:(if $cs == "drift-unrecorded" or $cs == "drift-link" or $cs == "drift-noboundary" then "drift" else $cs end)}
            + (if $cdiff != "" then {diff:$cdiff} else {} end) + (if $cbak != "" then {backup:$cbak} else {} end)
@@ -5267,6 +5296,7 @@ cmd_pack_sync() {
       + (if (.updated|length? // 0) > 0 then "; updated \(.updated|join(","))" else "" end)
       + (if (.backfilled|length? // 0) > 0 then "; restored missing files in \(.backfilled|join(","))" else "" end)
       + (if (.appsAdded|length? // 0) > 0 then "; in My apps now: \(.appsAdded|join(","))" else "" end)
+      + (if (.appsUpdated|length? // 0) > 0 then "; app updated: \(.appsUpdated|join(","))" else "" end)
       + (if (.drift|length? // 0) > 0 then "; LEFT (edited since install) \(.drift|join(","))" else "" end)
       + (if (.persona.status // "") | test("^(added|updated|drift)$") then "; persona.yaml \(.persona.status)" else "" end)
       + (if (.claudeMd.status // "") | test("^(updated|baselined|reclaimed|drift)$") then "; CLAUDE.md section \(.claudeMd.status)" + (if .claudeMd.reason then " (\(.claudeMd.reason))" else "" end) else "" end)
