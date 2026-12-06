@@ -20,8 +20,9 @@
 #   * Fixed operations, each a fixed URL: ping (no network, says the rail and the
 #     token are there), pending, ack <id>..., event <chat_id> <text> [file]...,
 #     status <chat_id> <0|1> [label] (the live step the chat shows, DIVE-6715)
-#     and ask <chat_id> <text> <question_id> (<label> <description>){2,10} (a
-#     question with buttons, DIVE-6715; an empty description is left out).
+#     and ask <chat_id> <text> <question_id> (<label> <description>){1,10} (a
+#     question with buttons, DIVE-6715; an empty description is left out;
+#     DIVE-10004: one button is a question too, e.g. a lone "Done").
 #     The root side builds every body with jq. sudo resets the environment, so
 #     the caller cannot redirect the API base. DIVE-6816 adds `pending [wait]`
 #     (a long poll, wait clamped to 25 s) and, for a chat-only box, `fetch
@@ -415,8 +416,8 @@ cmd_dashboard_relay() {
       _dash_relay_call POST "${base}/server/messages/status" "$body" "$tok" ;;
     ask)
       local n=$(( ${#wire[@]} - 4 )) i
-      (( n >= 4 && n <= 20 && n % 2 == 0 )) \
-        || fail "$E_VALIDATION" "_dashboard_relay ask takes a chat id, the text, a question id and 2 to 10 label/description pairs."
+      (( n >= 2 && n <= 20 && n % 2 == 0 )) \
+        || fail "$E_VALIDATION" "_dashboard_relay ask takes a chat id, the text, a question id and 1 to 10 label/description pairs."
       local chat="${wire[1]}" text="${wire[2]}" qid="${wire[3]}" body
       [[ "$chat" =~ ^[A-Za-z0-9][A-Za-z0-9:_.@-]{0,127}$ ]] \
         || fail "$E_VALIDATION" "_dashboard_relay ask: invalid chat id."

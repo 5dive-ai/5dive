@@ -186,6 +186,10 @@ grep -qx 'https://cp.example.test/server/messages/event' "$CALLS" && ok 'ask hit
 token_safe tok-two && ok 'ask: bearer on stdin, not argv' || bad 'ask bearer placement'
 (( $(called) == 1 )) && ! grep -qF -e 'Ship' -e 'Merge now' "$CALLS" && ok 'ask: the text and options stay off argv' || bad 'ask: the text and options stay off argv'
 [[ "$(head -1 "$TMP/out")" == 200 ]] && ok 'ask prints the control plane status' || bad "ask output ($(cat "$TMP/out"))"
+# DIVE-10004: a one-button ask (a lone "Done") is a question; the app draws one button.
+run_root 1042 ask dashboard 'Tap when done' q-one 'Done' ''; rc=$?
+[[ $rc == 0 && "$(cat "$BODY" 2>/dev/null)" == '{"agent":"tap","body":"Tap when done","metadata":{"chat_id":"dashboard","question":{"id":"q-one","options":[{"label":"Done"}]}}}' ]] \
+  && ok 'ask with one option posts a one-button question' || bad "ask one option (rc=$rc, $(cat "$BODY" 2>/dev/null), $(cat "$TMP/err"))"
 D200=$(printf 'D%.0s' {1..200}); Q64=$(printf 'q%.0s' {1..64})
 opts=(); for i in 1 2 3 4 5 6 7 8 9; do opts+=("opt$i" "desc$i"); done; opts+=("$L120" "$D200")
 run_root 1042 ask dashboard 'Pick one' "$Q64" "${opts[@]}"; rc=$?
@@ -253,7 +257,7 @@ negm 'status with flag true'         'status: the flag is 0 or 1' run_root 1042 
 negm 'status with a 121-char label'  'status: the label is over 120' run_root 1042 status dashboard 1 "${L120}x"
 negm 'status with a newline label'   'status: the label has a control' run_root 1042 status dashboard 1 $'two\nlines'
 negm 'status with a tab label'       'status: the label has a control' run_root 1042 status dashboard 1 $'a\tb'
-negm 'ask with one option'           'ask takes a chat id' run_root 1042 ask dashboard hi q1 A ''
+negm 'ask with no option'            'ask takes a chat id' run_root 1042 ask dashboard hi q1
 negm 'ask with 11 options'           'ask takes a chat id' run_root 1042 ask dashboard hi q1 "${opts[@]}" K ''
 negm 'ask with a label and no description slot' 'ask takes a chat id' run_root 1042 ask dashboard hi q1 A '' B
 negm 'ask with no question id'       'ask takes a chat id' run_root 1042 ask dashboard hi
