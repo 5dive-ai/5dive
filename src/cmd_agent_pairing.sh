@@ -489,7 +489,7 @@ cmd_telegram_access_groups() {
 # offered, so a name the owner removed in the app never comes back. (The marker
 # is not in access.json: the plugin rewrites that file with only the keys it
 # knows.) The seat id is not a name and is never offered. No translations: the
-# plugin already matches Latin and Cyrillic spellings and Russian case forms.
+# plugin already matches Latin and Cyrillic spellings and Cyrillic case forms.
 # An everyday word ("Max", "Sage") is offered like any other name; the app
 # shows it under "Also answers to", where the owner removes it.
 _tg_call_names_marker() { printf '%s/call-names-seeded/%s' "$STATE_DIR" "$1"; }

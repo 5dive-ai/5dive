@@ -9,7 +9,7 @@ hardcoded 36 agents everywhere? what if we add or remove an agent". Say
 from the marketplace index.json, it never types it.
 
 It reads README*.md and docs/**/*.md, the copy a stranger reads, in English,
-Russian and Chinese. A hit fails the job and names the line. A line that
+ru and Chinese. A hit fails the job and names the line. A line that
 really means a fixed number that is not the catalogue's (a plan limit, "Hire 10
 agents") carries the marker `count-ok` in an HTML comment.
 

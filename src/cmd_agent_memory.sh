@@ -31,7 +31,7 @@
 # shows: at 1,000 facts the owner cannot scroll to the one to delete. A fact
 # matches when its line (the full description, before the list's 240-character
 # cut) holds every word of the search, in any order and any case (Unicode
-# casefold, so it works in Russian too). A word matches inside a longer word,
+# casefold, so it works in ru too). A word matches inside a longer word,
 # so "pay" finds "pays" and "payment": one word shows every copy of a lesson
 # saved several times in different words. Matches come newest first, at most
 # the list's cap; `matched` is the full count. Only the shown line is searched,

@@ -253,7 +253,7 @@ bindrow DIVE-11 7777777777a3
 bindrow DIVE-12 7777777777a4
 ( with_route; : > "$CARDLOG"; settle_as DIVE-12 human:owner sudo-uid "да, отправляй" )
 ! grep -q '^browser approve' "$RUNLOG" && grep -q "bap:7777777777a4:" "$CARDLOG" \
-  && ok_t "C6 an owner's answer that is neither a recognised yes nor no (Russian «да») also gets the card" \
+  && ok_t "C6 an owner's answer that is neither a recognised yes nor no (Cyrillic «да») also gets the card" \
   || bad_t "C6 unclear gets card" "run=$(cat "$RUNLOG") card=$(cat "$CARDLOG")"
 
 # MUTANT: the card call removed from the refusal — C1/C2 go red (the 1096 silence).

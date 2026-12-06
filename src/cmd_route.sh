@@ -310,7 +310,7 @@ _route_pwa_handlers() {
   js+="addEventListener('beforeinstallprompt',function(e){e.preventDefault();p=e;b.hidden=false;hide('m')});"
   js+="b.onclick=function(){if(!p)return;p.prompt();p.userChoice.then(function(c){if(c.outcome==='accepted'){b.hidden=true;show('ok')}});p=null};"
   js+="addEventListener('appinstalled',function(){b.hidden=true;hide('m');show('ok')});"
-  # The page's own words in Russian: ?lang=ru|en on the link, else the phone's language.
+  # The page's own words in ru: ?lang=ru|en on the link, else the phone's language.
   # No backslash and no double quote: the script lives in a Caddyfile respond body.
   js+="var L=(location.search.match(/[?&]lang=(ru|en)(&|$)/)||[])[1]||String((n.languages&&n.languages[0])||n.language||'').slice(0,2).toLowerCase();"
   js+="if(L==='ru'){d.documentElement.lang='ru';var R={s:'Добавьте это приложение на главный экран.',i:'Установить',ios:'Нажмите «Поделиться», затем «На экран Домой».',ios2:'Нет «Поделиться» внизу? Она в меню ••• рядом с адресом.',m:'Откройте меню браузера ⋮ и выберите «Установить приложение» или «Добавить на главный экран».',ok:'Установлено. Откройте его с главного экрана.',o:'Открыть приложение'};for(var x in R)d.getElementById(x).textContent=R[x]}"

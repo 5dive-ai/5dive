@@ -138,7 +138,7 @@ t "search: any case, inside longer words, newest first: every copy of a lesson" 
 t "search: every word, any order" '["Always send the Invoice before noon"]' \
   "$(mem sam --search='noon   invoice' --json | jq -c '[.data.items[].text]')"
 t "search: the query is tidied"    "noon invoice" "$(mem sam --search='  noon   invoice ' --json | jq -r '.data.query')"
-t "search: Unicode case (Russian)" '["Клиент платит СЧЁТ пятого числа"]' \
+t "search: Unicode case (ru)" '["Клиент платит СЧЁТ пятого числа"]' \
   "$(mem sam --search='счёт' --json | jq -c '[.data.items[].text]')"
 t "search: past the list's 240-character cut" "1" "$(mem sam --search=needle --json | jq '.data.matched')"
 t "search: no match is an empty list, not an error" "true 0 0" \
@@ -151,7 +151,7 @@ t "search: forget takes the id a search gave" "true" "$(mem sam --forget="$zid" 
 t "search: the fact is gone from the store" "0" "$(grep -rl 'zebra crossing' "$S" | wc -l | tr -d ' ')"
 t "search: and from the next search" "0" "$(mem sam --search=zebra --json | jq '.data.matched')"
 t "search: empty text refused"     "$E_VALIDATION" "$(rc_of sam --search='   ')"
-t "search: 100 Russian letters pass (bytes, not the locale's characters)" "0" "$(rc_of sam --search="$(printf 'я%.0s' $(seq 1 100))")"
+t "search: 100 Cyrillic letters pass (bytes, not the locale's characters)" "0" "$(rc_of sam --search="$(printf 'я%.0s' $(seq 1 100))")"
 t "search: over 400 bytes refused" "$E_VALIDATION" "$(rc_of sam --search="$(printf 'x%.0s' $(seq 1 401))")"
 t "search: with forget refused"    "$E_USAGE" "$(rc_of sam --search=x --forget=0123456789abcdef)"
 t "search: codex says not supported" "false codex" "$(mem cody --search=x --json | jq -r '"\(.data.supported) \(.data.harness)"')"

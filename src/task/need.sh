@@ -2624,13 +2624,13 @@ cmd_task_need() {
   fi
 
   # DIVE-6433: the gate's header and buttons follow the owner's language, but the
-  # ask and options are the filer's words. On a box whose owner writes in Russian
-  # an ask with no Cyrillic at all lands as one English sentence inside a Russian
+  # ask and options are the filer's words. On a box whose owner writes in ru
+  # an ask with no Cyrillic at all lands as one English sentence inside a ru
   # message. Warn, never refuse, for the DIVE-3661 reason above.
   if type _seat_owner_lang >/dev/null 2>&1 \
      && ! _text_has_cyrillic "${ask}${options}" \
      && [[ "$(_seat_owner_lang "$(actor_routing_agent 2>/dev/null)")" == ru ]]; then
-    warn "your owner reads Russian and this ask has no Russian in it: the gate's header and buttons will be Russian, your ask and options English. Write --ask and --options in Russian."
+    warn "your owner reads ru and this ask has no ru in it: the gate's header and buttons will be ru, your ask and options English. Write --ask and --options in ru."
   fi
 
   # DIVE-2089: --discusses is a DECISION-only appeal. approval / manual / secret /
