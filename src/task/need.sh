@@ -2824,6 +2824,28 @@ cmd_task_need() {
     done
     [[ "$connector" =~ ^[a-z0-9][a-z0-9-]{0,63}$ ]] \
       || fail "$E_VALIDATION" "invalid --connector '$connector' (^[a-z0-9][a-z0-9-]{0,63}\$)"
+    # DIVE-10041: a login for the filer's own team. A bare `team` resolves here,
+    # at filing, to team-<key> (the drop and the landed check need the key); a
+    # named team-<key> must be one the filer is in. Never another business's.
+    if [[ "$connector" == team || "$connector" == team-* ]]; then
+      local _tme _tks _tk
+      _tme=$(task_actor "")
+      _tks=$(_team_secret_keys_of "$_tme" 2>/dev/null | sed '/^$/d')
+      if [[ "$connector" == team ]]; then
+        [[ -n "$_tks" ]] || fail "$E_VALIDATION" "--connector=team: '$_tme' is in no team, so there is no team to save it for"
+        (( $(grep -c . <<<"$_tks") == 1 )) \
+          || fail "$E_VALIDATION" "--connector=team: you are in more than one team ($(paste -sd' ' <<<"$_tks")); name one: --connector=team-<team>"
+        connector="team-${_tks}"
+      else
+        _tk="${connector#team-}"
+        grep -qxF "$_tk" <<<"$_tks" \
+          || fail "$E_VALIDATION" "--connector=$connector: '$_tme' is not in team '$_tk'${_tks:+ (yours: $(paste -sd' ' <<<"$_tks"))}"
+      fi
+      for _sk1 in "${_sks[@]}"; do
+        _team_var_reserved "$_sk1" \
+          && fail "$E_VALIDATION" "--secret-key=$_sk1 is not allowed for --connector=team: the team's agents load that file, so it takes only a credential name (ending _KEY, _TOKEN, _SECRET, _PASSWORD, or _LOGIN/_USER for a login, e.g. ARCHIVE_LOGIN,ARCHIVE_PASSWORD)"
+      done
+    fi
     # DIVE-5370: refuse at filing, not only at `secret write`, so the owner is
     # never sent a link whose answer the box would then refuse.
     for _sk1 in "${_sks[@]}"; do
