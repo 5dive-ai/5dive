@@ -1711,6 +1711,8 @@ main() {
       case "${1:-}" in
         set|rm|remove) AUDIT_CMD="tool ${1}"; AUDIT_ARGS=("${@:2}") ;;
         google) case "${2:-}" in start|submit|cancel) AUDIT_CMD="tool google ${2}"; AUDIT_ARGS=("${@:3}") ;; esac ;;
+        # DIVE-9982: an agent's phone number recorded or forgotten (status is a read).
+        phone) case "${2:-}" in set|off) AUDIT_CMD="tool phone ${2}"; AUDIT_ARGS=("${@:3}") ;; esac ;;
       esac
       cmd_tool "$@" ;;
     org)

@@ -128,6 +128,15 @@ _tool_usage() {
     5dive tool rm google               sign out
   Every google verb, and rm google, is root-only.
 
+  An agent's own phone number (the app's Phone row on the agent's sheet):
+    5dive tool phone status <agent> [--json]  its number, the account it is on,
+                                     and which phone tools have a key
+    5dive tool phone set <agent> --number=+14155550134 --platform=retell|vapi|elevenlabs|twilio [--texts]
+                                     the agent records the number it was given
+    5dive tool phone off <agent>     the agent stops using it (the number stays
+                                     on your account: release it there)
+  set and off are root-only.
+
   Tailscale puts this server on your own private network:
     5dive tool set tailscale     an auth key (tskey-auth-...) on STDIN; joins with
                                  shields up, so nothing on the network can reach in
@@ -153,11 +162,13 @@ cmd_tool() {
     set) _tool_set "${rest[@]}" ;;
     rm|remove) _tool_rm "${rest[@]}" ;;
     google) _tool_google "${rest[@]}" ;;
+    # DIVE-9982: the number an agent answers and calls from (its record, never a key).
+    phone) _tool_phone "${rest[@]}" ;;
     # DIVE-9740: hidden, root. Installs the skills a just-saved tool drives
     # (TOOL_AGENT_SKILLS) on every existing employee; `tool set` starts it detached.
     _install_skills) _tool_install_skills "${rest[@]}" ;;
     -h|--help|help) _tool_usage ;;
-    *) fail "$E_USAGE" "unknown tool command: $sub (ls|set|rm|google)" ;;
+    *) fail "$E_USAGE" "unknown tool command: $sub (ls|set|rm|google|phone)" ;;
   esac
 }
 
@@ -838,4 +849,99 @@ _tool_tailscale_down() {
     _tool_tailscale_running && fail "$E_GENERIC" "could not take this server off Tailscale: it still reads connected"
   fi
   ok "this server left your Tailscale network" '{tool: $t, connected: false}' --arg t "$TOOL_TAILSCALE_ID"
+}
+
+# --- DIVE-9982: the agent's own phone number ---------------------------------
+# lodar 12-05 («do we add a phone option in [the] agent menu?»): the app's agent
+# sheet shows the number an agent answers and calls from, next to its Telegram,
+# Teams and Email. Numbers live on the OWNER's own platform account (Retell,
+# Vapi, ElevenLabs, Twilio: the phone-assistant skill); the box keeps only which
+# number each agent was given, one small JSON file per agent, so the app reads it
+# without calling any platform. Never a key: those stay in tools.sh above.
+#
+#   ${STATE_DIR}/phone/<agent>.json   644 root, {number, platform, texts, since}
+#
+# `off` forgets the record and the skill stops using the number. It never
+# releases the number on the platform: that is the owner's money and their call.
+TOOL_PHONE_DIR="${TOOL_PHONE_DIR:-${STATE_DIR}/phone}"
+TOOL_PHONE_PLATFORMS=(retell vapi elevenlabs twilio)
+TOOL_PHONE_AGENT_RE='^[a-z][a-z0-9-]{0,31}$'
+# E.164: a plus, then 8 to 15 digits, never a leading zero.
+TOOL_PHONE_NUMBER_RE='^\+[1-9][0-9]{7,14}$'
+
+_tool_phone_agent() {
+  local name="${1:-}"
+  [[ "$name" =~ $TOOL_PHONE_AGENT_RE ]] || fail "$E_USAGE" "usage: 5dive tool phone status|set|off <agent>"
+  registry_read | jq -e --arg n "$name" '.agents[$n] != null' >/dev/null 2>&1 \
+    || fail "$E_NOT_FOUND" "no agent named '$name'"
+}
+
+# The phone tools with a key on this box, as a JSON array (Twilio once it is a tool).
+_tool_phone_tools() {
+  local have id v on out=()
+  have=" $(_tool_set_vars | tr '\n' ' ') "
+  for id in "${TOOL_PHONE_PLATFORMS[@]}"; do
+    _tool_known "$id" || continue
+    on=1
+    for v in ${TOOL_ENV[$id]}; do [[ "$have" == *" $v "* ]] || on=0; done
+    (( on )) && out+=("$id")
+  done
+  (( ${#out[@]} )) || { echo '[]'; return 0; }
+  printf '%s\n' "${out[@]}" | jq -Rsc 'split("\n") | map(select(. != ""))'
+}
+
+_tool_phone() {
+  local verb="${1:-}" name="${2:-}"; shift 2 2>/dev/null || shift $#
+  case "$verb" in
+    status) _tool_phone_agent "$name"; (( $# == 0 )) || fail "$E_USAGE" "usage: 5dive tool phone status <agent> [--json]"; _tool_phone_status "$name" ;;
+    set) require_root; _tool_phone_agent "$name"; _tool_phone_set "$name" "$@" ;;
+    off) require_root; _tool_phone_agent "$name"; (( $# == 0 )) || fail "$E_USAGE" "usage: 5dive tool phone off <agent>"; _tool_phone_off "$name" ;;
+    *) fail "$E_USAGE" "usage: 5dive tool phone status|set|off <agent>" ;;
+  esac
+}
+
+_tool_phone_status() {
+  local name="$1" f="$TOOL_PHONE_DIR/$1.json" rec='null' tools
+  # A record that does not read as one (hand-edited, half-written) is no number.
+  [[ -r "$f" ]] && rec=$(jq -c 'select(type == "object" and (.number | type) == "string") // null' "$f" 2>/dev/null) && [[ -n "$rec" ]] || rec='null'
+  tools=$(_tool_phone_tools)
+  if (( JSON_MODE )); then
+    jq -cn --arg a "$name" --argjson r "$rec" --argjson t "$tools" \
+      '{ok:true, data:{agent:$a, number:($r.number // null), platform:($r.platform // null), texts:($r.texts // false), since:($r.since // null), tools:$t}}'
+  elif [[ "$rec" == null ]]; then
+    echo "$name has no phone number. Phone tools with a key: $(jq -r 'if length == 0 then "none" else join(", ") end' <<<"$tools")"
+  else
+    jq -r --arg a "$name" '"\($a): \(.number) on \(.platform)\(if .texts then ", calls and texts" else ", calls" end)"' <<<"$rec"
+  fi
+}
+
+_tool_phone_set() {
+  local name="$1" a number="" platform="" texts=false p ok_p=0 tmp; shift
+  for a in "$@"; do
+    case "$a" in
+      --number=*) number="${a#--number=}" ;;
+      --platform=*) platform="${a#--platform=}" ;;
+      --texts) texts=true ;;
+      *) fail "$E_USAGE" "unknown flag for tool phone set: ${a:0:40}" ;;
+    esac
+  done
+  # Spaces, dashes and brackets as people write a number are dropped; then it must be E.164.
+  number="${number//[ ().-]/}"
+  [[ "$number" =~ $TOOL_PHONE_NUMBER_RE ]] || fail "$E_USAGE" "--number must be the full international number, e.g. +14155550134"
+  for p in "${TOOL_PHONE_PLATFORMS[@]}"; do [[ "$platform" == "$p" ]] && ok_p=1; done
+  (( ok_p )) || fail "$E_USAGE" "--platform must be one of: ${TOOL_PHONE_PLATFORMS[*]}"
+  install -d -m 755 "$TOOL_PHONE_DIR"
+  tmp=$(mktemp "$TOOL_PHONE_DIR/.${name}.XXXXXX")
+  jq -cn --arg n "$number" --arg p "$platform" --argjson t "$texts" --arg s "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '{number:$n, platform:$p, texts:$t, since:$s}' >"$tmp"
+  chmod 644 "$tmp"
+  mv -f "$tmp" "$TOOL_PHONE_DIR/$name.json"
+  ok "$name answers and calls from $number ($platform)" '{agent:$a, number:$n, platform:$p, texts:$t}' \
+    --arg a "$name" --arg n "$number" --arg p "$platform" --argjson t "$texts"
+}
+
+_tool_phone_off() {
+  local name="$1"
+  rm -f "$TOOL_PHONE_DIR/$name.json"
+  ok "$name no longer uses a phone number (it stays on your account)" '{agent:$a, number:null}' --arg a "$name"
 }
