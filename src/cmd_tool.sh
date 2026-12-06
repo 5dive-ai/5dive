@@ -226,6 +226,14 @@ _tool_resolve() {
 # one keeps the header) is a grep no-match, exit 1, which pipefail would turn
 # into a reasonless `tool ls` failure — the Mini App's Tools screen then could
 # not list at all (divine-owl, 2026-10-03). No match means no keys, not an error.
+# DIVE-10050: the path component that keeps THIS caller from reading the tool
+# keys (a dir it cannot enter, or tools.sh itself); empty when it can read them
+# or there are none. Root reads everything, so it is only ever set for a seat.
+_tool_keys_blocker() {
+  (( EUID == 0 )) && return 0
+  connectors_reach_blocker "$TOOLS_ENV_FILE"
+}
+
 _tool_set_vars() {
   [[ -r "$TOOLS_ENV_FILE" ]] || return 0
   { grep -oE "^export [A-Z_][A-Z0-9_]*='[^']" "$TOOLS_ENV_FILE" 2>/dev/null || true; } \
@@ -244,12 +252,18 @@ _tool_ls() {
     ids+=("$id"); envs+=("$_TOOL_VARS")
   done
   have=" $(_tool_set_vars | tr '\n' ' ') "
+  # DIVE-10050: a seat that cannot read the key file does not know whether a
+  # key is saved. Saying "not connected" there sent agents to ask the owner for
+  # a key the box already had; say "unreadable" (connected: null) instead.
+  local blocker; blocker=$(_tool_keys_blocker)
   for i in "${!ids[@]}"; do
     connected=true
     for v in ${envs[$i]}; do [[ "$have" == *" $v "* ]] || connected=false; done
+    [[ -z "$blocker" ]] || connected=null
     out=$(jq -c --arg id "${ids[$i]}" --arg env "${envs[$i]}" --argjson c "$connected" \
-      '. + [{id: $id, kind: "key", env: ($env | split(" ")), connected: $c}]' <<<"$out")
+      '. + [{id: $id, kind: "key", env: ($env | split(" ")), connected: $c} + (if $c == null then {unreadable: true} else {} end)]' <<<"$out")
   done
+  [[ -z "$blocker" ]] || warn "this agent cannot read the saved tool keys ($blocker is closed to $(id -un 2>/dev/null || echo it)), so it cannot tell which tools are connected. That is a server permission problem, not a missing key: 'sudo 5dive tool ls' shows the real state, and 'sudo 5dive _secrets_posture' reopens it (DIVE-10050)"
   # Tailscale (DIVE-7996): the box itself on the owner's private network, not a
   # key in the file. Always listed, so the Mini App knows this CLI can join it.
   out=$(jq -c --argjson c "$(_tool_tailscale_running && echo true || echo false)" \
@@ -264,9 +278,9 @@ _tool_ls() {
   out=$(jq -c --arg id "$TOOL_GOOGLE_ID" --arg a "$account" --argjson c "$connected" \
     '. + [{id: $id, kind: "signin", env: [], connected: $c, account: $a}]' <<<"$out")
   if (( JSON_MODE )); then
-    jq -cn --argjson t "$out" '{ok:true, data:{tools:$t}}'
+    jq -cn --argjson t "$out" --arg b "$blocker" '{ok:true, data:({tools:$t} + (if $b == "" then {} else {keys_unreadable: $b} end))}'
   else
-    jq -r '.[] | "\(.id)\t\(if .connected then "connected" else "-" end)\t\(if .kind == "signin" then (.account // "") else (.env | join(" ")) end)"' <<<"$out"
+    jq -r '.[] | "\(.id)\t\(if .connected == null then "unreadable" elif .connected then "connected" else "-" end)\t\(if .kind == "signin" then (.account // "") else (.env | join(" ")) end)"' <<<"$out"
   fi
 }
 
@@ -291,6 +305,9 @@ _tool_rewrite() {
   chmod 640 "$tmp"
   mv -f "$tmp" "$TOOLS_ENV_FILE" || { rm -f "$tmp"; fail "$E_GENERIC" "could not save the tool keys"; }
   exec 9>&-
+  # DIVE-10050: a key saved into a dir the agents cannot enter reaches none of
+  # them. The write is the moment the owner expects it to work, so heal here.
+  connectors_reach_reconcile >/dev/null 2>&1 || true
 }
 
 # One var into the shared file, for `secret write --connector=tools` (DIVE-5370):

@@ -1151,6 +1151,110 @@ journal_seats_drop() {
   return "$rc"
 }
 
+# ── DIVE-10050: every seat can REACH tools.sh ──────────────────────────────
+# tools.sh is the one file in the connectors dir every seat reads (BASH_ENV),
+# so the dir has to stay enterable by group claude: root:claude, group r-x, no
+# world bits. On a QA box (wavy-bloom, 2026-12-06) the dir sat at 700 and every
+# agent got "Retell is not connected" while root's `tool ls` said connected:
+# the shim's `[[ -r ]]` guard is silent by design, so nothing said why. The
+# writers create the dir (install.sh, _tool_rewrite, secret write) but only
+# `secret write` ever re-set the mode of an EXISTING one, and install.sh's
+# --upgrade never reaches its `install -d -m 750`. So a wrong mode stuck. This
+# runs inside the posture reconcile (install/upgrade + every root heartbeat
+# tick) and after every tool-key write. It only ever opens group READ+ENTER on
+# the dir and group READ on tools.sh; it never widens a key file (those are
+# claude-keys and 640/600, secret_file_secure's job), never touches world bits
+# except to clear them, and never follows a symlink.
+_sp_owner()     { stat -c %U "$1" 2>/dev/null; }
+_sp_chown()     { chown "$1" "$2"; }
+# The ACL bits group claude actually gets: "group::" and, when present,
+# "mask::". Prints "<group perms> <mask perms or ->"; empty with no getfacl.
+_sp_acl_group() {
+  command -v getfacl >/dev/null 2>&1 || return 0
+  getfacl -cp "$1" 2>/dev/null | awk -F: '$1=="group" && $2=="" {g=$3} $1=="mask" {m=$3} END {if (g!="") print g, (m==""?"-":m)}'
+}
+# _sp_reach_fix <path> <want group bits: rx|r> — rc 0 changed, 1 already right, 2 failed.
+_sp_reach_fix() {
+  local f="$1" want="$2" ws mode g acl gp mp need changed=1
+  ws=$(_sp_shared_group)
+  mode=$(_sp_mode "$f") || return 2
+  if [[ "$(_sp_owner "$f")" != root ]] && (( EUID == 0 )); then
+    _sp_chown root "$f" || return 2; changed=0
+  fi
+  g=$(_sp_file_group "$f")
+  if [[ "$g" != "$ws" ]] && _sp_group_exists "$ws"; then
+    _sp_chgrp "$ws" "$f" || return 2; changed=0
+  fi
+  # g+r (and g+x on the dir), o-rwx. setgid/u bits are left as they are.
+  [[ "$want" == rx ]] && need=$((8#050)) || need=$((8#040))
+  if [[ ! "$mode" =~ ^[0-7]+$ ]] || (( (8#$mode & need) != need || (8#$mode & 8#007) )); then
+    _sp_chmod "g+${want},o-rwx" "$f" || return 2; changed=0
+  fi
+  # An ACL can hold group claude out with the mode bits looking right: a
+  # group:: entry of --- (chmod g+ only moves the mask once an ACL exists),
+  # or a mask that drops r/x. Open exactly the bits wanted, nothing more.
+  acl=$(_sp_acl_group "$f")
+  if [[ -n "$acl" ]]; then
+    gp=${acl% *}; mp=${acl#* }
+    local miss=0 c
+    for c in r x; do
+      [[ "$want" == *"$c"* ]] || continue
+      [[ "$gp" == *"$c"* ]] || miss=1
+      [[ "$mp" == - || "$mp" == *"$c"* ]] || miss=1
+    done
+    if (( miss )); then
+      local bits; [[ "$want" == rx ]] && bits=r-x || bits=r--
+      _sp_setfacl "g::${bits}" "$f" || return 2
+      [[ "$mp" == - ]] || _sp_setfacl "m::${bits}" "$f" || return 2
+      changed=0
+    fi
+  fi
+  return "$changed"
+}
+
+# connectors_reach_reconcile — root. Sets SP_REACH (paths changed); prints one
+# line naming them when it changed anything; rc 1 when a fix failed.
+connectors_reach_reconcile() {
+  local d f rc=0 r fixed=()
+  SP_REACH=0
+  d=$(_sp_connectors_dir)
+  [[ -d "$d" && ! -L "$d" ]] || return 0
+  _sp_reach_fix "$d" rx; r=$?
+  (( r == 0 )) && fixed+=("$d (now $(_sp_mode "$d") $(_sp_owner "$d"):$(_sp_file_group "$d"))")
+  (( r == 2 )) && rc=1
+  f="$d/tools.sh"
+  if [[ -f "$f" && ! -L "$f" ]]; then
+    _sp_reach_fix "$f" r; r=$?
+    (( r == 0 )) && fixed+=("$f (now $(_sp_mode "$f") $(_sp_owner "$f"):$(_sp_file_group "$f"))")
+    (( r == 2 )) && rc=1
+  fi
+  SP_REACH=${#fixed[@]}
+  (( SP_REACH == 0 )) || printf 'connectors reach (DIVE-10050): reopened to group %s so every agent can read its tool keys: %s\n' \
+    "$(_sp_shared_group)" "${fixed[*]}"
+  (( rc == 0 )) || warn "could not reopen $d to group $(_sp_shared_group); agents cannot read the tool keys in $f (DIVE-10050)"
+  return "$rc"
+}
+
+# connectors_reach_blocker <path> — as the CALLER: the first path component
+# that stops this process reading <path> (a dir it cannot enter, or the file
+# itself), with its mode and owner. Empty when <path> is readable or absent.
+connectors_reach_blocker() {
+  local f="$1" p="" part rest
+  [[ -r "$f" ]] && return 0
+  rest="${f#/}"
+  while [[ -n "$rest" ]]; do
+    part="${rest%%/*}"; [[ "$rest" == */* ]] && rest="${rest#*/}" || rest=""
+    p+="/$part"
+    if [[ -n "$rest" ]]; then
+      [[ -d "$p" ]] || return 0
+      [[ -x "$p" ]] || { printf '%s' "$p"; return 0; }
+    else
+      [[ -e "$p" ]] || return 0
+      printf '%s' "$p"; return 0
+    fi
+  done
+}
+
 # secrets_posture_reconcile [--quiet] [<registry json>] — idempotent, root.
 # Prints one summary line unless --quiet; with --quiet it prints only when it
 # changed something. Sets SP_MOVED / SP_ADDED / SP_DROPPED for callers.
@@ -1213,6 +1317,9 @@ secrets_posture_reconcile() {
     profile_creds_secure "${d##*/}"
   done
   default_creds_secure
+
+  # DIVE-10050: the dir every seat must enter to reach tools.sh (BASH_ENV).
+  connectors_reach_reconcile || true
 
   # DIVE-5805: here, so every root heartbeat tick and every install carries it
   # to every box, not only a box someone runs doctor on.

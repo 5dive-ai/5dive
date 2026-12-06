@@ -586,6 +586,10 @@ if (( EUID == 0 )) && command -v groupadd >/dev/null && command -v setpriv >/dev
   # /etc/5dive/connectors instead (the first root-arms run did exactly that and
   # read as three keys left readable). The guard refuses to reconcile unless every
   # path it would walk is inside this fixture, so T9 can never touch a real box.
+  # DIVE-10050: the wavy-bloom shape. A connectors dir left at 700 hid tools.sh
+  # from every seat; the reconcile must reopen it, so the tools.sh read below
+  # is that arm.
+  chmod 700 "$R/connectors"
   out=$(STATE_DIR="$S" AGENT_SHARED_GROUP="$WS" FIVEDIVE_SECRETS_GROUP="$KG" FIVEDIVE_CONNECTOR_DIR="$R/connectors" FIVEDIVE_CONNECTORD_ENV="$R/connectord.env" \
     FIVEDIVE_DEFAULT_CRED_HOME="$HC" \
     bash -c 'source src/header.sh; source src/lib/error_codes.sh; source src/lib/output.sh; source src/lib/validation.sh
@@ -605,7 +609,7 @@ if (( EUID == 0 )) && command -v groupadd >/dev/null && command -v setpriv >/dev
     [[ "$out" == *"Permission denied"* ]] && ok_t "T9 a workspace-group seat outside $KG: cat $f refused" || bad_t "T9 $f readable" "$out"
   done
   out=$(seat "cat '$R/connectors/tools.sh'")
-  [[ "$out" == "SECRET=tools.sh" ]] && ok_t "T9 the same seat still reads tools.sh" || bad_t "T9 tools.sh" "$out"
+  [[ "$out" == "SECRET=tools.sh" ]] && ok_t "T9 the same seat still reads tools.sh, after the reconcile reopened a 700 connectors dir (DIVE-10050)" || bad_t "T9 tools.sh" "$out"
   out=$(setpriv --reuid=65534 --regid="$wsgid" --groups="$(getent group "$KG" | cut -d: -f3)" bash -c "cat '$R/connectord.env'" 2>/dev/null)
   [[ "$out" == "CONNECTORD_TOKEN=t" ]] && ok_t "T9 a $KG member (admin seat) still reads the box identity" || bad_t "T9 member read" "$out"
   out=$(seat "cat '$S/auth-profiles/acct/combined.env'")
