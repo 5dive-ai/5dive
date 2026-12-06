@@ -1,3 +1,0 @@
-## Unreleased — feat(route): install pages under a neutral path on unbranded boxes, and in Russian
-
-On a box set to `5dive config unbranded-links=on`, an app's install page now answers at `/__app/app` instead of `/__5dive/app`, so the link a person taps carries no brand. `route ls --json` hands out whichever path the app's block answers, and `route set <name> --installable` moves an older app there. An app already on `/__app` stays there on later changes. The install page also reads in Russian on a phone set to Russian, or with `?lang=ru` on the link (kept through the step that takes the key out of the address).
