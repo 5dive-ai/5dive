@@ -1457,6 +1457,34 @@ def pack_merge_plugins($new):
 JQ
 }
 
+# DIVE-10026 — A PACK MAY SET 5DIVE'S OWN SWITCHES, AND NOTHING ELSE, IN env.
+#
+# A pack had no way to set an env switch such as FIVEDIVE_BROWSER_FINISH_CHECK=0
+# (a genealogy pack wanted the browser finish check off). manifest config.env
+# now lands in settings.json .env, filtered: FIVEDIVE_* names only, never one
+# that reads like a credential (KEY, TOKEN, SECRET, PASS, AUTH, CRED), scalar
+# values only. A key the seat already has wins, so an owner's own setting is
+# never overwritten by a pack update. Export carries the same filtered set.
+_pack_env_jq() {
+  cat <<'JQ'
+def pack_env_allowed:
+  if type != "object" then {} else
+  with_entries(select((.key | test("^FIVEDIVE_[A-Z0-9_]+$"))
+                      and ((.key | test("KEY|TOKEN|SECRET|PASS|AUTH|CRED")) | not)
+                      and ((.value | type) as $t | ["string", "number", "boolean"] | index([$t])))
+               | .value |= tostring)
+  end;
+JQ
+}
+_pack_env_merge_jq() {
+  _pack_env_jq
+  cat <<'JQ'
+($penv | pack_env_allowed) as $p
+| if ($p | length) == 0 then .
+  else .env = ($p + (if (.env | type) == "object" then .env else {} end)) end
+JQ
+}
+
 # The whole program cmd_import runs over a claude seat's settings.json, so a test
 # runs the same text the import does instead of a copy of it. Args it reads:
 # $cur $model $effort $effort_ids $hooks $plugins.
@@ -3313,6 +3341,9 @@ cmd_export() {
   # DIVE-4863: the effective level (per-model key first), not the legacy key.
   effort=$(settings_effective_effort <"$cdir/settings.json" 2>/dev/null || true)
   plugins=$(jq -c '.enabledPlugins // []' "$cdir/settings.json" 2>/dev/null || echo '[]')
+  # DIVE-10026: the seat's own 5dive switches travel as config.env (filtered).
+  local penv; penv=$(jq -c "$(_pack_env_jq) (.env // {}) | pack_env_allowed" "$cdir/settings.json" 2>/dev/null || echo '{}')
+  [[ -n "$penv" && "$penv" != "{}" ]] && cfg=$(jq -c --argjson e "$penv" '. + {env: $e}' <<<"$cfg" 2>/dev/null || echo "$cfg")
 
   # Per-agent instructions (the identity doc) — copied verbatim if present.
   if [[ -f "$cdir/CLAUDE.md" ]]; then
@@ -4430,6 +4461,14 @@ cmd_import() {
           --argjson hooks "$hooks" --argjson plugins "$plugins" \
       "$(_pack_claude_settings_jq)" \
       > "$sfile.imp.$$" 2>/dev/null; then
+      # DIVE-10026: the pack's 5dive switches (config.env, filtered) join .env.
+      local penv; penv=$(jq -c '.config.env // {}' "$stage/manifest.json" 2>/dev/null || echo '{}')
+      if [[ "$penv" != "{}" ]] && jq --argjson penv "$penv" "$(_pack_env_merge_jq)" "$sfile.imp.$$" > "$sfile.env.$$" 2>/dev/null; then
+        mv -f "$sfile.env.$$" "$sfile.imp.$$"
+        local dropped; dropped=$(jq -r --argjson penv "$penv" "$(_pack_env_jq) (\$penv | keys) - (\$penv | pack_env_allowed | keys) | join(\", \")" -n 2>/dev/null || true)
+        [[ -n "$dropped" ]] && warn "left out the pack's env key(s) $dropped — a pack may set only FIVEDIVE_* switches, never a credential"
+      fi
+      rm -f "$sfile.env.$$"
       install -o "agent-${as}" -g "agent-${as}" -m 600 "$sfile.imp.$$" "$sfile" 2>/dev/null || true
     fi
     rm -f "$sfile.imp.$$"
