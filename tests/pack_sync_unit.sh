@@ -422,7 +422,7 @@ FIX_PACK="$TMP/i2"; out=$(_pack_sync_one rana "" 0 0); unset -f dd
 is "25a the linked dir is still empty" "$(ls -A "$TMP/victim-r" | wc -l | tr -d ' ')" 0
 [[ ! -L "$LH/persona.yaml" ]] && grep -q 'audio: Puck' "$LH/persona.yaml" && ok_ "25b the new persona replaced the link itself" || bad_ "25b persona.yaml: $(ls -l "$LH/persona.yaml")"
 
-echo "== 26. DIVE-9920: a pack app the seat lacks is installed; one it has is left alone =="
+echo "== 26. DIVE-9920: a pack app the seat lacks is installed; one it has is not installed again =="
 # A partner hire made while 5dive-api's pack had no apps/ folder has no app. The
 # daily partner sync runs pack-sync with a fresh link: that is how it gets one.
 source src/cmd_route.sh; source src/cmd_pack_apps.sh
@@ -455,6 +455,27 @@ out=$(_pack_sync_one felix "https://api.example/partner/packs/partner/felix.tar.
 is "26i an app that does not install is a failure, with its reason" "$(jq -c .failed <<<"$out")" '["app family: no folder apps/family in the pack"]'
 is "26j ...and the sync says so (rc 1)" "$rc" 1
 unset -f _pack_install_app
+
+echo "== 27. DIVE-9962: an app the seat has is refreshed, recorded, and the agent is not restarted =="
+REFLOG="$TMP/app-refresh"; : >"$REFLOG"
+_pack_app_refresh() {   # the seam: answer as the real one does for an updated app
+  printf '%s %s rec=%s dry=%s\n' "$1" "$(jq -r .name <<<"$3")" "$4" "$5" >>"$REFLOG"
+  jq -cn '{name:"family", status:(if $ARGS.positional[0] == "1" then "would-change" else "updated" end), files:["index.html"], drift:["news.json"],
+           title:"updated", record:{title:"Family history", icon:"", files:{"index.html":"aa"}}}' --args "$5"
+}
+mkdir -p "$AGENT_HOME_ROOT/agent-felix/apps/family"; rm -rf "$PENDING_RESTART_DIR"
+jq '.agents.felix.pack.apps = {family:{title:"Family tree", icon:"", files:{"index.html":"00"}}}' "$REGISTRY" >"$REGISTRY.n" && mv "$REGISTRY.n" "$REGISTRY"
+out=$(_pack_sync_one felix "https://api.example/partner/packs/partner/felix.tar.gz?e=1&sig=x" 1 1)
+is "27a dry-run names the app it would update" "$(jq -c .appsUpdated <<<"$out")" '["family"]'
+is "27b ...and keeps the old record" "$(rec .apps.family.title felix)" '"Family tree"'
+: >"$REFLOG"
+out=$(_pack_sync_one felix "https://api.example/partner/packs/partner/felix.tar.gz?e=1&sig=x" 0 1); rc=$?
+is "27c the refresh got the app's last record" "$(cat "$REFLOG")" 'felix family rec={"title":"Family tree","icon":"","files":{"index.html":"00"}} dry=0'
+is "27d status changed, the app named as updated" "$(jq -c '[.status, .appsUpdated]' <<<"$out")" '["changed",["family"]]'
+is "27e an app file the agent edited is reported as drift" "$(jq -c '.drift | map(select(startswith("app ")))' <<<"$out")" '["app family: news.json"]'
+is "27f the new record is kept for the next sync" "$(rec .apps.family felix)" '{"title":"Family history","icon":"","files":{"index.html":"aa"}}'
+[[ ! -e "$PENDING_RESTART_DIR/felix" ]] && ok_ "27g an app-only update does not restart the agent" || bad_ "27g restart marker: $(cat "$PENDING_RESTART_DIR/felix")"
+unset -f _pack_app_refresh
 
 echo "RESULT: $PASS passed, $FAIL failed"
 (( FAIL == 0 ))
