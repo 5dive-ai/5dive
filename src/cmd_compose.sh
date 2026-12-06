@@ -970,7 +970,7 @@ _compose_kickoff_marker() { printf 'team kickoff: %s (5dive.yaml)' "$1"; }
 # Every lookup keys on the marker above, never the title, so a kickoff filed in
 # one language is still found by a re-run in another.
 #
-# A partner's owner who writes in Russian saw this first row in English.
+# A partner's owner who writes in ru saw this first row in English.
 # Order: --lang, the template's lang
 # (top-level or team.lang), the lead's paired channel, then English.
 _compose_kickoff_lang_norm() { # <value> -> ru|en|zh, or nothing
@@ -997,7 +997,7 @@ _compose_kickoff_title() { # <lang>
   esac
 }
 _compose_kickoff_lang_name() { # <lang>
-  case "$1" in ru) printf Russian ;; zh) printf Chinese ;; *) printf English ;; esac
+  case "$1" in ru) printf ru ;; zh) printf Chinese ;; *) printf English ;; esac
 }
 
 # Does this spec seed any work at all? No goals and no loops = nothing to hold.

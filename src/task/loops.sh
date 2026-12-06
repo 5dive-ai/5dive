@@ -584,7 +584,7 @@ _LOOP_SCORE_UNFINISHED=10
 _LOOP_SCORE_COMPLAINT=20
 _LOOP_SCORE_REWORK=40
 # The keyword floor: the fallback when the Decisions call has no answer. A reply
-# that says any of these is a complaint. English and Russian (the languages our
+# that says any of these is a complaint. English and ru (the languages our
 # owners write in). _LOOP_PRAISE_SED first strips the phrases that NEGATE a
 # keyword or read as praise ("nothing missing", "didn't expect it to be this
 # good", "без ошибок", "неплохо"), so a thank-you is not a complaint.

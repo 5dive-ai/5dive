@@ -443,6 +443,7 @@ grep -q 'release-notes.sh' <<<"$BLOCK" \
 mkdir -p "$R/scripts"
 cp "$SCRIPTS/release-notes.sh" "$R/scripts/release-notes.sh"
 cp "$SCRIPTS/release-cut-baseline.sh" "$R/scripts/release-cut-baseline.sh"
+cp "$SCRIPTS/wording-guard.py" "$R/scripts/wording-guard.py"
 # shellcheck disable=SC2034  # incumbent/sha/version/tag/note/provenance are read by `eval "$BLOCK"`
 run_block() { # <incumbent> <sha> <version>
   rm -f "$TMP/ghargs" "$TMP/ghbody"
@@ -529,6 +530,22 @@ run_block "v0.0.9" "$EMPTY" "1.3.1" >/dev/null 2>&1; rc=$?
 [[ ! -s "$TMP/ghargs" ]] \
   && ok_t "block: gh release create is never reached on refusal" \
   || bad_t "block: gh not reached on refusal" "gh was called: $(cat "$TMP/ghargs")"
+
+# DIVE-10006: notes that name a word public repos never say stop BEFORE the page is
+# created. The word is decoded at run time so this file does not carry it.
+BANNED=$(printf %s 'UnVzc2lhbg==' | base64 -d)
+git -C "$R" checkout -q main
+printf '\n## Unreleased — feat(route): pages in %s\n' "$BANNED" >> "$R/CHANGELOG.md"
+git -C "$R" add CHANGELOG.md; git -C "$R" commit -q -m "feat(route): pages in more languages"
+WORD_TO=$(git -C "$R" rev-parse HEAD)
+tag_like_a_cut v0.0.10 "$TO"
+run_block "v0.0.10" "$WORD_TO" "1.3.2" >"$TMP/wordout" 2>&1; rc=$?
+[[ $rc -ne 0 ]] && grep -q 'name a word public repos never say' "$TMP/wordout" \
+  && ok_t "block: notes naming a banned word ABORT before the page is created (DIVE-10006)" \
+  || bad_t "block: banned word in notes aborts" "rc=$rc out=$(tail -3 "$TMP/wordout")"
+[[ ! -s "$TMP/ghargs" ]] \
+  && ok_t "block: gh release create is never reached when the notes name a banned word" \
+  || bad_t "block: gh not reached on a banned word" "gh was called: $(cat "$TMP/ghargs")"
 
 # --- DIVE-8034: a Dependabot fix(deps) merges with no fragment; the notes still list it
 # Separate repo so the arms above keep their history. The author string is the one

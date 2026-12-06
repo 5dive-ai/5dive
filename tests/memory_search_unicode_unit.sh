@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # DIVE-8108 unit harness: `memory search` in the owner's language.
-# The tokenizer kept only a-z0-9, so a Russian or Chinese query tokenized to
+# The tokenizer kept only a-z0-9, so a ru or Chinese query tokenized to
 # nothing and returned a well-formed EMPTY result — which the router teaches an
 # agent to read as "the fact does not exist". Synthetic store in a tempdir; no
 # root, no network, no real agent store touched.
