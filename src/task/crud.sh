@@ -440,6 +440,27 @@ cmd_task_add() {
   # because the CHART is stale would punish the filer for someone else's data.
   # `task orphans` is what surfaces that case. See _task_require_lane (routing.sh)
   # for why `cli` is refused here and accepted two lines down.
+  # DIVE-10059: `--assignee=assistant` hands the row to the owner's own AI
+  # assistant (ChatGPT/Dot). It resolves to the registered name, is refused in
+  # plain words when none is connected (_task_require_lane), and gets no grader:
+  # the assistant answers by closing the row (`task done --from=connector`).
+  local to_assistant=0
+  if [[ -n "$assignee" ]]; then
+    assignee=$(_task_assistant_resolve "$assignee")
+    # Only the REGISTERED name is the assistant. The bare keyword survives
+    # resolution in two cases: nothing is registered (refuse in plain words),
+    # or a real seat is named `assistant` (an ordinary agent row, untouched).
+    if [[ "$assignee" == "assistant" ]] && ! _task_is_assistant "$assignee" && ! _task_roster_has assistant; then
+      _task_require_lane "$assignee" "--assignee"
+    fi
+    if _task_is_assistant "$assignee"; then
+      _task_require_lane "$assignee" "--assignee"
+      [[ "$kind" == "standard" ]] || fail "$E_VALIDATION" "the owner's AI assistant answers one question at a time; give a recurring job to an agent"
+      [[ -z "${verifier}${accept}${verify_cmd}${force_verify}${review_demand}" ]] \
+        || fail "$E_VALIDATION" "the owner's AI assistant answers without a grader; drop --verifier/--verify/--review/--accept/--verify-cmd from this task"
+      no_verify="1"; to_assistant=1
+    fi
+  fi
   _task_require_lane "$assignee" "--assignee"
   _task_require_grader_seat "$verifier" "--verifier"
   _task_require_principal "$from" "--from"
@@ -880,6 +901,17 @@ REFUSED TITLE (recorded in policy_refusals, not lost): ${title}"
       "--tell-me needs an agent seat to wake, and this shell is not one (${ACTOR_BOARD_SOURCE:-unknown}) (DIVE-5852)"
     tell_me_by="$derived_actor"
   fi
+  # DIVE-10059: a row for the owner's assistant records who asked, and wakes
+  # them when it is answered, by the ordinary --tell-me path. The seat woken is
+  # the asker when it is an agent, else the seat that ran this command.
+  local asked_by=""
+  if (( to_assistant )); then
+    asked_by="$creator"
+    if [[ -z "$tell_me_by" ]]; then
+      if _task_seat_is_known "$creator"; then tell_me_by="$creator"
+      elif _task_seat_is_known "$derived_actor"; then tell_me_by="$derived_actor"; fi
+    fi
+  fi
   # DIVE-4419: a row can be born oversized too — `task add --body-file=` reads a
   # file verbatim — so the cap belongs on the creation path as well as on the
   # append path, or the guard is one `--body-file` away from irrelevant. No
@@ -901,13 +933,13 @@ REFUSED TITLE (recorded in policy_refusals, not lost): ${title}"
            INSERT INTO tasks (title, body, priority, assignee, created_by, derived_actor, parent_id, project_key, kind, schedule, schedule_tz, fresh,
                               acceptance_criteria, verify_command, max_iterations, verifier, task_budget, verify_unavailable,
                               verify_optout, verify_forced, review_mode, mutant_command, on_overlap, overlap_bound, tell_me_by,
-                              model_pick, model_why)
+                              model_pick, model_why, asked_by)
            VALUES ($(sqlq "$title"), $(sqlq_or_null "$body"), $(sqlq "$priority"),
                    $(sqlq_or_null "$assignee"), $(sqlq "$creator"), $(sqlq_or_null "$derived_actor"), ${parent_sql}, $(sqlq "$project"),
                    $(sqlq "$kind"), ${schedule_sql}, ${sched_tz_sql}, ${fresh_sql},
                    $(sqlq_or_null "$accept"), $(sqlq_or_null "$verify_cmd"), ${max_iters:-NULL}, $(sqlq_or_null "$verifier"), $(sqlq_or_null "$task_budget"), $([[ $verify_unavailable == 1 ]] && echo 1 || echo NULL),
                    $([[ -n "$no_verify" ]] && echo 1 || echo NULL), $([[ -n "$force_verify" ]] && echo 1 || echo NULL), $(sqlq_or_null "$review_mode"), $(sqlq_or_null "$mutant_stored"), ${on_overlap_sql}, ${overlap_bound_sql}, $(sqlq_or_null "$tell_me_by"),
-                   $(sqlq_or_null "$model_pin"), $([[ -n "$model_pin" ]] && sqlq "you pinned it" || echo NULL));
+                   $(sqlq_or_null "$model_pin"), $([[ -n "$model_pin" ]] && sqlq "you pinned it" || echo NULL), $(sqlq_or_null "$asked_by"));
            SELECT last_insert_rowid();
            ${hold_sql}
            COMMIT;")
@@ -1254,7 +1286,7 @@ cmd_task_ls() {
       _ri_cols=", CASE WHEN (SELECT value FROM task_prefs WHERE key='loop.improve.'||tasks.ident)='on' THEN 1 ELSE 0 END AS self_improving, (SELECT json_extract(value,'\$.kept_score') FROM task_prefs WHERE key='loop.improve.state.'||tasks.ident AND json_valid(value)) AS score, CASE WHEN tasks.parked_at IS NOT NULL THEN (SELECT value FROM task_prefs WHERE key='loop.fails.'||tasks.ident AND json_valid(value) AND json_extract(value,'\$.paused_at') IS NOT NULL) END AS failure_pause, (SELECT value FROM task_prefs WHERE key='loop.empty.'||tasks.ident AND json_valid(value) AND json_extract(value,'\$.n') >= 2) AS found_nothing, CASE WHEN (SELECT value FROM task_prefs WHERE key='loop.heal.'||tasks.ident)='off' THEN 0 ELSE 1 END AS healing, (SELECT json_object('on', json_extract(value,'\$.on'), 'runs', json_array_length(value,'\$.trial.runs'), 'n', json_extract(value,'\$.trial.n'), 'kept', json_extract(value,'\$.history[#-1].kept'), 'a_avg', json_extract(value,'\$.history[#-1].a_avg'), 'b_avg', json_extract(value,'\$.history[#-1].b_avg')) FROM task_prefs WHERE key='loop.ab.'||tasks.ident AND json_valid(value)) AS ab_state, CASE WHEN EXISTS (SELECT 1 FROM task_prefs WHERE key='loop.outcome.'||tasks.ident) THEN 1 ELSE 0 END AS ab_scored"
       _ri_jq='map(.self_improving = (.self_improving == 1) | .score = (.score // null) | .failure_pause = (if .failure_pause then (.failure_pause | fromjson | {failed: .n, why, paused_at}) else null end) | .found_nothing = (if .found_nothing then (.found_nothing | fromjson | {runs: .n, told: (.told // false), since: .last_at}) else null end) | .healing = (.healing == 1) | .ab = ((if .ab_state then (.ab_state | fromjson) else {} end) as $a | {on: ($a.on == 1 or $a.on == true), scored: (.ab_scored == 1), testing: (if $a.n then {runs: ($a.runs // 0), of: ($a.n * 2)} else null end), last: (if $a.kept then {kept: $a.kept, a_avg: $a.a_avg, b_avg: $a.b_avg} else null end)}) | del(.ab_state, .ab_scored))'
     fi
-    rows=$(dbfmt -json "SELECT id, ident, title, status, priority, assignee, created_by, parent_id, created_at, done_at, body, result, delivery_ref, merge_owner, merge_hold_reason, need_type, ask, need_options, recommend, precedent_ref, precedent_kind, need_answer, need_answered_at, need_answered_by, need_answered_relay, need_answered_tap_uid, need_expires_at, need_quote, need_quote_file, gate_pinged_at, tier, gate_mode, kind, schedule, schedule_tz, last_fired_at, last_skipped_at, last_skip_reason, on_overlap, overlap_bound, parked_at, park_reason, wake_at, project_key, maker_agent, verifier, review_mode, model_pick, model_why, model_escalated_at,
+    rows=$(dbfmt -json "SELECT id, ident, title, status, priority, assignee, asked_by, created_by, parent_id, created_at, done_at, body, result, delivery_ref, merge_owner, merge_hold_reason, need_type, ask, need_options, recommend, precedent_ref, precedent_kind, need_answer, need_answered_at, need_answered_by, need_answered_relay, need_answered_tap_uid, need_expires_at, need_quote, need_quote_file, gate_pinged_at, tier, gate_mode, kind, schedule, schedule_tz, last_fired_at, last_skipped_at, last_skip_reason, on_overlap, overlap_bound, parked_at, park_reason, wake_at, project_key, maker_agent, verifier, review_mode, model_pick, model_why, model_escalated_at,
              CASE WHEN maker_agent IS NOT NULL AND assignee=verifier AND status NOT IN ('done','cancelled')
                   THEN CASE WHEN handoff_ack_at IS NOT NULL THEN 'reviewing' ELSE 'delivered' END
                   ELSE NULL END AS handoff_state,
@@ -1294,6 +1326,7 @@ cmd_task_ls() {
     local _dispatch_jq='map(.dispatch_reason = (.dispatch_reason // null)
                             | .model_pick = (.model_pick // null) | .model_why = (.model_why // null)
                             | .model_escalated_at = (.model_escalated_at // null)
+                            | .asked_by = (.asked_by // null)
                             | .dispatch_fix = (if .dispatch_reason == null then null
                                                else ($fix[.dispatch_reason] // "undispatchable") end))'
     if (( no_body == 1 )); then
@@ -1465,7 +1498,8 @@ cmd_task_show() {
     # DIVE-9565: the Auto model pick is always keys too (null = Manual / old CLI).
     local _show_tmq='(.[0][0] | .tell_me_by = (.tell_me_by // null) | .told_at = (.told_at // null)
                        | .model_pick = (.model_pick // null) | .model_why = (.model_why // null)
-                       | .model_escalated_at = (.model_escalated_at // null))'
+                       | .model_escalated_at = (.model_escalated_at // null)
+                       | .asked_by = (.asked_by // null))'
     local _show_filter="{ok:true, data:{task:${_show_tmq}, subtasks:.[1], blocked_by:.[2], previous_gates:.[3]}}"
     (( no_body )) && _show_filter="{ok:true, data:{task:(${_show_tmq} | del(.body, .result)), subtasks:.[1], blocked_by:.[2], previous_gates:.[3]}}"
     printf '%s\n%s\n%s\n%s\n' "$task" "$subs" "$deps" "$previous_gates" \
@@ -1892,6 +1926,21 @@ cmd_task_assign() {
   [[ $# -ge 2 ]] || fail "$E_USAGE" "usage: 5dive task assign <id|TASK-N> <agent>"
   resolve_task_id "$1"; local id="$RESOLVED_TASK_ID" ident="$RESOLVED_TASK_IDENT"
   local who="$2"
+  # DIVE-10059: `task assign <id> assistant` hands the row to the owner's AI
+  # assistant. Refused in plain words when none is connected, and refused on a
+  # row that carries a grader (see _task_require_assistant_ungraded).
+  local to_assistant=0
+  who=$(_task_assistant_resolve "$who")
+  # As in cmd_task_add: only the registered name is the assistant; a real seat
+  # named `assistant` is an ordinary reassignment.
+  if [[ "$who" == "assistant" ]] && ! _task_is_assistant "$who" && ! _task_roster_has assistant; then
+    _task_require_lane "$who" "<agent>"
+  fi
+  if _task_is_assistant "$who"; then
+    _task_require_lane "$who" "<agent>"
+    _task_require_assistant_ungraded "$id" "$ident"
+    to_assistant=1
+  fi
   # DIVE-3344: the raw reassignment verb, and the one that can move a live row
   # onto a lane that does not exist. Refused BEFORE the write — an orphaned row is
   # not recoverable by the machine, because nothing ever looks at it again.
@@ -1966,6 +2015,17 @@ cmd_task_assign() {
         started_at=CASE WHEN status='in_progress' AND assignee IS NOT $(sqlq "$who")
                         THEN datetime('now') ELSE started_at END
       WHERE id=${id};"
+  # DIVE-10059: stamp who asked, and wake them when the assistant answers (the
+  # ordinary tell-me path; an earlier --tell-me/watch is kept). review_mode
+  # 'none': the assistant answers by closing, so no grader is ever booked.
+  if (( to_assistant )); then
+    local _ab; _ab=$(task_actor)
+    local _tm=""; _task_seat_is_known "$_ab" && _tm="$_ab"
+    db "UPDATE tasks SET asked_by=$(sqlq_or_null "$_ab"),
+          tell_me_by=COALESCE(tell_me_by, $(sqlq_or_null "$_tm")), told_at=NULL,
+          review_mode='none'
+        WHERE id=${id};"
+  fi
   ok "$ident assigned to $who" '{id:($i|tonumber), ident:$id, assignee:$a}' --arg i "$id" --arg id "$ident" --arg a "$who"
   # DIVE-4866: a reassignment is a routing decision too (task-route, via=assign).
   # Additive only; see src/lib/reflex.sh.
@@ -2028,6 +2088,10 @@ cmd_task_verifier() {
   cur_vfier=$(db "SELECT COALESCE(verifier,'') FROM tasks WHERE id=${id};")
   maker=$(db "SELECT COALESCE(maker_agent,'') FROM tasks WHERE id=${id};")
   delivered=$(db "SELECT COALESCE(handoff_delivered_at,'') FROM tasks WHERE id=${id};")
+  # DIVE-10059: the owner's AI assistant answers by closing the row; nothing
+  # grades it.
+  _task_is_assistant "$asignee" \
+    && fail "$E_VALIDATION" "$ident is with the owner's AI assistant, which answers without a grader. Give the task to an agent first if it needs one."
   # A CLOSED task can't be retro-graded — `done` already happened, so a verifier
   # here would be a grade that never ran. `task reject` is the real remedy: it
   # bounces a closed task back to its maker.

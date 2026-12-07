@@ -90,6 +90,8 @@
 _task_doctor_lane_wakeable() {
   local name="${1:-}" reg="" v
   [[ -n "$name" ]] || return 2
+  # DIVE-10059: the owner's assistant is woken by the API, never by the tick.
+  declare -F _task_is_assistant >/dev/null 2>&1 && _task_is_assistant "$name" && return 0
   reg="${STATE_DIR:-/var/lib/5dive}/agents.json"
   [[ -r "$reg" ]] || return 2
   # The tick's exact population: an agent absent from the file yields "false",

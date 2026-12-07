@@ -1,0 +1,3 @@
+## Unreleased — feat(task): an agent can hand a question to the owner's AI assistant as a task (DIVE-10059)
+
+When the owner has connected their own AI assistant (ChatGPT or Dot) in the 5dive app, an agent can give it a research question with `--assignee=assistant` on a new task, or by assigning an existing task to `assistant`. With none connected, the agent is told so in plain words and nothing is filed. The asker is woken when the assistant answers, and the assistant's tasks are never picked up by agents, reaped or flagged as stuck. `5dive task assistant show` says whether one is connected; `set` and `clear` are for the 5dive app.
