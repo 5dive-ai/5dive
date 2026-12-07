@@ -250,6 +250,33 @@ SOUT="$("$WINDOW" "$SUP"/*.report --drift-strict 2>&1)"; SRC=$?
 has "still WRONG against the CURRENT claim on two jobs is still a STALE CLAIM" "$SOUT" "  STALE CLAIM"
 want "and --drift-strict still gates on it" "8" "$SRC"
 
+# DIVE-10137: A REAL JOB NAME HAS A SPACE IN IT. Every fixture above names its job
+# `job-N`; GitHub names a matrix job "full-pristine (3)". The window used to read its
+# space-joined job list back with `read -a`, so ONE such job counted as TWO and 5dive#1931
+# convicted a file on a single box. One spaced job must stay a one-box disagreement; two
+# distinct spaced jobs must still convict.
+SPC="$TMP/spc"; mkdir -p "$SPC"
+mks() { # mks <file> <run> <job>
+  { printf '# run-harnesses report\n# harvest_run_id=%s\n# harvest_job=%s\n' "$2" "$3"
+    printf '# tier=full\n# label=pristine\n# harnesses=120\n# wall_clock_s=500\n'
+    printf '# cal_status=measured\n# cal_us_per_iter=119385\n# header_drift_wrong=1\n'
+    printf '# header_drift_file=WRONG\ttests/spaced_job_probe.sh\t10.0\t20.0\t100\n'; } > "$SPC/$1"; }
+mks a.report 601 "full-pristine (3)"
+for i in 2 3; do
+  { printf '# run-harnesses report\n# harvest_run_id=60%s\n# harvest_job=full-pristine (%s)\n' "$i" "$i"
+    printf '# tier=full\n# label=pristine\n# harnesses=120\n# wall_clock_s=500\n'
+    printf '# cal_status=measured\n# cal_us_per_iter=119385\n# header_drift_wrong=0\n'; } > "$SPC/c$i.report"
+done
+POUT="$("$WINDOW" "$SPC"/*.report --drift-strict 2>&1)"; PRC=$?
+hasnt "one job named with a space is ONE box, never a STALE CLAIM" "$POUT" "  STALE CLAIM"
+has "and it is reported as the one-box disagreement it is" "$POUT" "stopwatch disagreement (1 box)"
+want "--drift-strict does not gate on one spaced job" "0" "$PRC"
+mks b.report 602 "full-installed-host (1)"
+POUT="$("$WINDOW" "$SPC"/*.report --drift-strict 2>&1)"; PRC=$?
+has "two DISTINCT spaced jobs still convict" "$POUT" "  STALE CLAIM"
+has "and the job list names both, whole" "$POUT" "601/full-pristine (3), 602/full-installed-host (1)"
+want "and --drift-strict gates on them" "8" "$PRC"
+
 # ABSENT IS EXCLUDED, NOT SCORED CLEAN — and the exclusion is NAMED. A window of
 # pre-carrier samples must refuse, not report a healthy corpus.
 OLD="$TMP/oldw"; mkdir -p "$OLD"
