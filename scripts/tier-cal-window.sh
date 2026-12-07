@@ -134,7 +134,7 @@ field() { # field <file> <key> -> value, empty if absent
 # runner, and it is exactly the evidence the removed exit 5 never had. Raising it to 3
 # would be defensible and is a flag, not a constant, for that reason.
 # ---------------------------------------------------------------------------
-declare -A DRIFT_JOBS=() DRIFT_SEEN=() DRIFT_GRADED=() DRIFT_SUPERSEDED=()
+declare -A DRIFT_JOBS=() DRIFT_NJOBS=() DRIFT_SEEN=() DRIFT_GRADED=() DRIFT_SUPERSEDED=()
 dskipped=0; dskipnames=""; dsuperseded=0
 for f in "${FILES[@]}"; do
   [[ -r "$f" ]] || continue           # already named as a skip by the cal pass below
@@ -176,7 +176,12 @@ for f in "${FILES[@]}"; do
     fi
     [[ -n "${DRIFT_SEEN["$_nm|$_jid"]:-}" ]] && continue
     DRIFT_SEEN["$_nm|$_jid"]=1
-    DRIFT_JOBS["$_nm"]="${DRIFT_JOBS["$_nm"]:-}$_jid "
+    # DIVE-10137: COUNT the job, never re-split the list. A GitHub matrix job is NAMED
+    # with a space ("full-pristine (3)"), so a space-joined list read back with
+    # `read -a` turned ONE box into two words and convicted 5dive#1931 on a single job —
+    # the exact one-box reading this verdict exists to refuse. The list is display only.
+    DRIFT_NJOBS["$_nm"]=$(( ${DRIFT_NJOBS["$_nm"]:-0} + 1 ))
+    DRIFT_JOBS["$_nm"]="${DRIFT_JOBS["$_nm"]:+${DRIFT_JOBS["$_nm"]}, }$_jid"
   done < <(grep -a '^# header_drift_file=' "$f" 2>/dev/null | sed 's/^# header_drift_file=//')
 done
 
@@ -196,13 +201,13 @@ elif (( ${#DRIFT_JOBS[@]} == 0 )); then
 else
   printf '\n%-52s %5s  %s\n' FILE JOBS VERDICT
   for _nm in "${!DRIFT_JOBS[@]}"; do
-    read -r -a _js <<<"${DRIFT_JOBS[$_nm]}"
-    if (( ${#_js[@]} >= DRIFT_MIN_JOBS )); then
+    _nj=${DRIFT_NJOBS[$_nm]}
+    if (( _nj >= DRIFT_MIN_JOBS )); then
       _v="STALE CLAIM"; DRIFT_CONFIRMED=$((DRIFT_CONFIRMED+1))
     else
       _v="stopwatch disagreement (1 box)"
     fi
-    printf '%-52s %5d  %s\n' "$_nm" "${#_js[@]}" "$_v"
+    printf '%-52s %5d  %s\n' "$_nm" "$_nj" "$_v"
     printf '%*s  on: %s\n' 52 '' "${DRIFT_JOBS[$_nm]}"
   done
   printf '\nSTALE CLAIM = the same named file overran its own header by the FAIL margin on >=%d\n' "$DRIFT_MIN_JOBS"
