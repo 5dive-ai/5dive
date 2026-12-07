@@ -510,12 +510,36 @@ nm() { ( eval "$block"; systemctl(){ return 0; }
   cmd_send(){ printf '%s\n' "$*" >>"$SENDS"; return 0; }; _agent_is_parked(){ return 1; }
   eval "${1:-:}"; _pending_restart_mark "${2:-notee}" "pack felix updated" ); }
 rm -rf "$PENDING_RESTART_DIR"; : >"$SENDS"
-if nm && [[ "$(grep -c . "$SENDS")" == 1 ]] && grep -q -- '--from=5dive-update' "$SENDS" \
+if nm && [[ "$(grep -c . "$SENDS")" == 1 ]] && grep -q -- '--from=self-update' "$SENDS" \
    && grep -q 'pack felix updated' "$SENDS" && grep -q 'background helpers' "$SENDS" \
    && grep -q 'notee' "$SENDS"; then
   ok_t "DIVE-10042: a NEW owed restart sends the agent one notice naming what is updating and when it restarts"
 else
   bad_t "no notice (or a wrong one) on a new deferral" "sends=[$(cat "$SENDS")]"
+fi
+# DIVE-10102: the stub above records ANY label, which is how "5dive-update"
+# passed here while the real cmd_send refused it on every box (a label must
+# start with a lowercase letter) and the notice never arrived. Run the label the
+# shipped code sends through the REAL validator cmd_send uses.
+_nl="$(grep -o -- '--from=[^ ]*' "$SENDS" | head -n1)"; _nl="${_nl#--from=}"
+if [[ -n "$_nl" ]] && ( . src/lib/validation.sh; valid_sender_label "$_nl" ) \
+   && grep -q "valid_sender_label \"\$sender\"" src/cmd_agent_runtime.sh; then
+  ok_t "DIVE-10102: the notice's sender '$_nl' passes cmd_send's real label check"
+else
+  bad_t "the notice's sender label is refused by cmd_send" "label='$_nl' — every notice dies with 'invalid --from label'"
+fi
+# Every literal sender label in src/, not just this one: the same digit-first
+# shape hid in `5dive bug`'s reply relay too ("5dive-support").
+_badl=""
+while IFS= read -r _l; do
+  ( . src/lib/validation.sh; valid_sender_label "$_l" ) || _badl+="$_l "
+done < <( { grep -rhoE -- '--from="[^"$]+"' src/ | sed -E 's/^--from="(.*)"$/\1/'
+            grep -rhoE '^_[A-Z_]*_SENDER="?[^"$ ]+' src/ | sed -E 's/^[^=]*="?//'; } | sort -u )
+_ctl="$( ( . src/lib/validation.sh; valid_sender_label 5dive-update ) && echo accepted || echo refused )"
+if [[ -z "$_badl" && "$_ctl" == refused ]]; then
+  ok_t "DIVE-10102: every literal --from / *_SENDER label in src/ passes the real check (control: '5dive-update' is refused)"
+else
+  bad_t "a literal sender label in src/ is refused by cmd_send" "refused: [${_badl}] control=${_ctl}"
 fi
 : >"$SENDS"; UPN=$(( $(date +%s) - 3600 ))
 nm "systemctl(){ [[ \"\${1:-}\" == show ]] && printf '@%s\n' $UPN; return 0; }" >/dev/null

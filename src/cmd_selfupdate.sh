@@ -393,7 +393,11 @@ _pending_restart_notify() {
   [[ -n "${FIVEDIVE_RESTART_NO_NOTICE:-}" ]] && return 0
   declare -F cmd_send >/dev/null 2>&1 || return 0
   declare -F _agent_is_parked >/dev/null 2>&1 && _agent_is_parked "$name" && return 0
-  ( _5DIVE_SYSTEM_NOTICE=1 cmd_send "$name" --from="5dive-update" \
+  # DIVE-10102: the label must pass valid_sender_label (a lowercase LETTER first).
+  # It was "5dive-update", which cmd_send refused on every call, and the
+  # best-effort redirect below hid that: no notice ever arrived. Not an agent
+  # name either, or the forgery guard refuses it.
+  ( _5DIVE_SYSTEM_NOTICE=1 cmd_send "$name" --from="self-update" \
       --message="$(_pending_restart_notice_text "$reason")" ) </dev/null >/dev/null 2>&1 || true
   return 0
 }

@@ -214,7 +214,9 @@ _bug_replies_save() {
 _BUG_REPLIES_EVERY_SEC="${FIVE_BUG_REPLIES_EVERY_SEC:-86400}"
 _BUG_REPLIES_RETRY_SEC="${FIVE_BUG_REPLIES_RETRY_SEC:-3600}"
 _BUG_REPLIES_MAX_AGE_SEC="${FIVE_BUG_REPLIES_MAX_AGE_SEC:-2592000}"   # 30 days
-_BUG_REPLIES_SENDER="5dive-support"
+# DIVE-10102: was "5dive-support", which cmd_send refuses (a label starts with a
+# lowercase letter), so every reply was kept and retried and never delivered.
+_BUG_REPLIES_SENDER="bug-support"
 
 # Every seat's ledger on the box, one path per line. Seats run as their own
 # users, so each keeps its own; root reads them all. DIVE-9725: a removed seat's
