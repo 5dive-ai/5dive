@@ -1,0 +1,8 @@
+{
+  "root_pubkey_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAMRxuoC2gGqOYEzADxBBu4APP8btqI6sp8Ch+5oyf1OY=\n-----END PUBLIC KEY-----\n",
+  "root_fingerprint": "6433b1b6c9117e90f24a8ec5dcdbe2bd81f09e5a6958bc8e7d01462a2fd76dda",
+  "team_key_json_b64": "eyJmb3JtYXQiOjEsImtpbmQiOiI1ZGl2ZS10ZWFtLWtleSIsImtleV9pZCI6IjUxNjAyMWM4NzJiMWFkZWNhOTA5YWE0ZjM0ZTFjMDZmZTY3YTUxZmJjOWVjZjNhY2RiMzM3ZWFmMTcxZDljZmIiLCJwdWJrZXkiOiItLS0tLUJFR0lOIFBVQkxJQyBLRVktLS0tLVxuTUNvd0JRWURLMlZ3QXlFQWdpSlpXTnRaUXBBcEFZQjc1ZzNOVnkxYkdLTklZeWlxemlDcHlNZHk2SHc9XG4tLS0tLUVORCBQVUJMSUMgS0VZLS0tLS1cbiIsIm5vdF9hZnRlciI6MTgyODE4OTY4Nn0=",
+  "team_key_sig_b64": "nSqg0mG9LKalUk9FiwiBrNsCyGvgfhSGw1ROw16KKpb9td9j2hnrNX5Rgp1Ew/9p6+ZnXPphZIcNPSaVAFH1Dw==",
+  "revoked_json_b64": "eyJmb3JtYXQiOjEsImtpbmQiOiI1ZGl2ZS1yZXZvY2F0aW9ucyIsInNlcmlhbCI6MSwicmV2b2tlZCI6W119",
+  "revoked_sig_b64": "76Vn67h0ev/urxQIby4Hkw+OJzfrQrZ3K4CxaY4AMAYKoTg8ZFCVcM2bjfBToLtuVLsXa6zYFpGz6/ZQnTh6Bw=="
+}
