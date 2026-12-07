@@ -1206,6 +1206,13 @@ JOURNALD
 # 5dive tool keys (DIVE-5366/DIVE-5373): every agent's BASH_ENV. Silent when
 # this seat cannot read the keys.
 if [ -r /etc/5dive/connectors/tools.sh ]; then . /etc/5dive/connectors/tools.sh; fi
+# DIVE-10041: the logins of the team(s) this seat is in; a file of another team
+# is unreadable here, so it is skipped without a word. After tools.sh: a team's
+# key wins over a box-wide one of the same name. Builtins only (DIVE-6021).
+for _5d_team_env in /etc/5dive/connectors/teams/*.sh; do
+  if [ -r "$_5d_team_env" ]; then . "$_5d_team_env"; fi
+done
+unset _5d_team_env
 # DIVE-5396: a seat installs its own tools with no sudo. npm -g, pip and uv tool
 # go to ~/.local (bins in ~/.local/bin). npm's default prefix is root-owned /usr,
 # and Ubuntu marks the system python externally managed, which refuses even

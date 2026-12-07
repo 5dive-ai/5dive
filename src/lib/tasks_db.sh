@@ -4641,6 +4641,13 @@ _secret_key_landed() { # <KEY>[,<KEY>...] <connector>
     grep -qE "^export ${key}='[^']" "${cdir}/tools.sh" 2>/dev/null
     return
   fi
+  # DIVE-10041: one team's logins, teams/<key>.sh, same line shape as tools.sh.
+  if [[ "$conn" == team-* ]]; then
+    local tf="${cdir}/teams/${conn#team-}.sh"
+    [[ -e "$tf" && ! -r "$tf" ]] && return 2
+    grep -qE "^export ${key}='[^']" "$tf" 2>/dev/null
+    return
+  fi
   if [[ "$conn" == project-* ]]; then
     local pf; pf=$(_secret_project_file "$conn" 2>/dev/null) || return 1
     [[ -e "$pf" && ! -r "$pf" ]] && return 2

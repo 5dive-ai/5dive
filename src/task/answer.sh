@@ -2278,7 +2278,8 @@ cmd_task_answer() {
       _ping_sk=$(db "SELECT COALESCE(secret_key,'') FROM tasks WHERE id=${id};")
       _ping_conn=$(db "SELECT COALESCE(connector,'') FROM tasks WHERE id=${id};")
       local _ping_dir="${CONNECTORS_DIR:-/etc/5dive/connectors}"
-      if [[ "$_ping_conn" == tools && -n "$_ping_sk" ]]; then
+      if [[ ( "$_ping_conn" == tools || "$_ping_conn" == team-* ) && -n "$_ping_sk" ]]; then
+        # DIVE-10041: a team's logins reach this team's agents the same way.
         # DIVE-5370: the tools store is every agent's environment (BASH_ENV).
         pingmsg="${ident} secret gate provided — \$${_ping_sk} is set in your environment from your next command. Resume the task and use it from there, NOT from the task."
         # DIVE-7184: a gate that asked for several keys.

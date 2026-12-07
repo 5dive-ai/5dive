@@ -3582,6 +3582,8 @@ _team_handoff_ensure() {
     fi
   done
   (( rc == 0 )) || warn "team '$key''s folder $dir was made, but not every teammate could be given access to it — re-run the import to retry"
+  # DIVE-10041: the team's logins have the same readers as its folder.
+  declare -F _team_secret_grant >/dev/null 2>&1 && { _team_secret_grant "$key" >&2 || true; }
   printf '%s' "$dir"
 }
 
@@ -3603,6 +3605,8 @@ _team_handoff_tell() {
   block=$'\n\n'"$(_team_handoff_marker "$key")"$'\n'
   block+="## Team folder${key:+ (team ${key})}"$'\n'
   block+="- Your team shares \`${dir}\`: every teammate can open and write it. Put any file you hand to a teammate there (an image, a video, a draft too big to paste) and name its full path in the row result or your message. Never hand over a path in your own home folder: no teammate can open it."$'\n'
+  # DIVE-10041: and where a login for the whole team goes.
+  block+="- A login the whole team needs (a site's user and password): ask the owner once with \`5dive task need <row> --type=secret --secret-key=SITE_LOGIN,SITE_PASSWORD --connector=team\`. Every teammate then has \$SITE_LOGIN and \$SITE_PASSWORD; no agent of another team on this server does."$'\n'
   block+="$(_team_handoff_marker "$key" end)"$'\n'
   persona_append_block "$name" "$type" "$block"
 }
@@ -3615,6 +3619,8 @@ _team_handoff_revoke() {
   [[ -d "$dir" ]] || return 0
   _sp_member_del "$u" "$(_team_handoff_group "$key")" || true
   command -v setfacl >/dev/null 2>&1 && setfacl -R -x "u:${u},d:u:${u}" "$dir" 2>/dev/null
+  # DIVE-10041: and he no longer reads the team's logins (rebuilt from who is left).
+  declare -F _team_secret_grant >/dev/null 2>&1 && { _team_secret_grant "$key" >&2 || true; }
   type=$(registry_read 2>/dev/null | jq -r --arg n "$name" '.agents[$n].type // "claude"' 2>/dev/null) || type=claude
   md=$(persona_target "$name" "$type" 2>/dev/null) || return 0
   old=$(sudo -u "$u" cat "$md" 2>/dev/null) || return 0
