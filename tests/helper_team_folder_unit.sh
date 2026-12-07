@@ -53,7 +53,7 @@ PERSONA="$TMP/persona"; mkdir -p "$PERSONA"
 _sp_user_exists()  { [[ "$1" == agent-* ]]; }
 _sp_group_exists() { grep -q "^$1:" "$OS/groups"; }
 _sp_groupadd()     { printf '%s:\n' "$1" >> "$OS/groups"; }
-_sp_is_member()    { grep "^$2:" "$OS/groups" | cut -d: -f2 | tr ',' '\n' | grep -qx "$1"; }
+_sp_is_member()    { local l; l=$(grep "^$2:" "$OS/groups" | cut -d: -f2 | tr ',' '\n'); grep -qx -- "$1" <<<"$l"; }
 _sp_member_add()   { sed -i "s/^$2:\(.*\)\$/$2:\1,$1/" "$OS/groups"; }
 _sp_member_del()   { sed -i "/^$2:/s/,$1\b//" "$OS/groups"; }
 _sp_file_group()   { printf 'claude'; }
