@@ -1,26 +1,20 @@
 {
-  "date": "2026-12-06",
-  "generatedAtUtc": "2026-12-06T02:01:27Z",
+  "date": "2026-12-07",
+  "generatedAtUtc": "2026-12-07T02:01:56Z",
   "window": {
     "days": 30,
-    "from": "2026-11-06",
-    "to": "2026-12-05",
+    "from": "2026-11-07",
+    "to": "2026-12-06",
     "basis": "each task counts once, on the UTC day of its last task.done; the window is the whole days before the publish date"
   },
   "totals": {
-    "shipped": 2119,
-    "reviewed": 1015,
-    "firstTry": 506,
-    "sentBack": 509,
-    "sendBacks": 801
+    "shipped": 2161,
+    "reviewed": 1020,
+    "firstTry": 505,
+    "sentBack": 515,
+    "sendBacks": 822
   },
   "days": [
-    {
-      "date": "2026-11-06",
-      "reviewed": 23,
-      "firstTry": 15,
-      "sentBack": 8
-    },
     {
       "date": "2026-11-07",
       "reviewed": 41,
@@ -149,9 +143,9 @@
     },
     {
       "date": "2026-11-28",
-      "reviewed": 14,
+      "reviewed": 13,
       "firstTry": 3,
-      "sentBack": 11
+      "sentBack": 10
     },
     {
       "date": "2026-11-29",
@@ -173,9 +167,9 @@
     },
     {
       "date": "2026-12-02",
-      "reviewed": 44,
+      "reviewed": 43,
       "firstTry": 16,
-      "sentBack": 28
+      "sentBack": 27
     },
     {
       "date": "2026-12-03",
@@ -194,16 +188,22 @@
       "reviewed": 12,
       "firstTry": 10,
       "sentBack": 2
+    },
+    {
+      "date": "2026-12-06",
+      "reviewed": 30,
+      "firstTry": 14,
+      "sentBack": 16
     }
   ],
   "reasons": {
     "basis": "one fixed category per send-back, by rule from the reviewer's finding; no match or no preserved finding = other. Sums to totals.sendBacks.",
-    "total": 801,
+    "total": 822,
     "categories": [
       {
         "key": "conflict",
         "label": "Clashes with newer work",
-        "count": 31
+        "count": 33
       },
       {
         "key": "safety",
@@ -213,12 +213,12 @@
       {
         "key": "writing",
         "label": "Unclear writing",
-        "count": 172
+        "count": 184
       },
       {
         "key": "tests",
         "label": "Failing tests",
-        "count": 362
+        "count": 368
       },
       {
         "key": "proof",
@@ -233,7 +233,7 @@
       {
         "key": "other",
         "label": "Other",
-        "count": 114
+        "count": 115
       }
     ]
   },
