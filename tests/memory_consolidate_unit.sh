@@ -596,7 +596,7 @@ echo "── atoms the live session wrote ITSELF reach the prompt (DIVE-712) ─
 # The measured defect: a live session saves a fact by hand (Claude Code's own
 # memory writer, or `cat >`/`echo >>` on the file, or `memory add`), then a
 # later pass distils that same session and writes the fact again under a new
-# slug, usually in English beside a Russian original. The lookup only knew
+# slug, usually in English beside a Cyrillic original. The lookup only knew
 # `run:<session>`, which only consolidate writes. Own HOME: exact counts.
 OLDHOME="$HOME"; export HOME="$TMP/hand"
 HPROJ="$HOME/.claude/projects/proj"; HSTORE="$HPROJ/memory"

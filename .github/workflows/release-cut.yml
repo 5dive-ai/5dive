@@ -1285,6 +1285,14 @@ jobs:
             printf '%s\n\n' "$note"
             printf "Installed by every box via install.sh's tag resolver (DIVE-2144). Previous published tag: %s.\n" "${incumbent:-none}"
           } >> "$_notes_file"
+          # DIVE-10006: the notes are public text, so they pass the same wording check
+          # a pull request does, BEFORE the page exists. A commit subject the fallback
+          # arm folds in never went through a pull request title's check.
+          if ! python3 -I scripts/wording-guard.py --text-file "$_notes_file"; then
+            echo "::error::${tag} IS PUBLISHED as a tag, but its release notes name a word public repos never say (the lines above, DIVE-10006) — refusing to create the release page. Boxes are unaffected; write the notes without it and create the release page by hand."
+            rm -f "$_notes_file"
+            exit 1
+          fi
           gh release create "$tag" --title "$tag" --target "$sha" --notes-file "$_notes_file" \
             || echo "::warning::THE TAG IS PUBLISHED and boxes will take ${tag} — only the release PAGE failed to create. Not an error in the publish; create the release by hand if you want the notes."
           rm -f "$_notes_file"

@@ -314,7 +314,7 @@ switch_carry_doc "$TMP/big.md" "$TMP/none.md" claude codex "" >"$TMP/c3"
 # C5: the budget is BYTES. Cyrillic is two bytes a character, so a character
 # count let a 49 KB CLAUDE.md + an 8 KB index carry ~37 KB and push '## Memory'
 # past codex's 32 KiB read (quinn's repro, iteration 1).
-LANG=en_US.UTF-8 python3 -c "print(('Всегда отвечай владельцу по-русски, коротко и по делу.\n')*900)" >"$TMP/cyr.md"
+LANG=en_US.UTF-8 python3 -c "print(('Всегда отвечай владельцу коротко и по делу, без лишних слов.\n')*900)" >"$TMP/cyr.md"
 python3 -c "print(('- [some-atom](some-atom.md) — a one-line hook about a fact\n')*200)" >"$TMP/idx8k.md"
 ( export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 2>/dev/null
   switch_carry_doc "$TMP/cyr.md" "$TMP/none.md" claude codex "$TMP/idx8k.md" ) >"$TMP/c5"
@@ -325,7 +325,7 @@ c5m=$(grep -bo '^## Memory' "$TMP/c5" | cut -d: -f1)
   && ok_t "C5 multibyte instructions are cut by BYTES: block ${c5b} B < 24 KiB, '## Memory' at byte ${c5m}, valid UTF-8" \
   || bad_t "C5 byte budget" "block=${c5b} memory-at=${c5m:-absent}"
 # C6-C8 (DIVE-9497): the memory INDEX is cut by bytes too, and the cut landed
-# mid-character on a Russian seat: a strict decode raised UnicodeDecodeError
+# mid-character on a ru seat: a strict decode raised UnicodeDecodeError
 # 'byte 0xd0 in position 7999: unexpected end of data', set -e killed the switch
 # after the unit was stopped and before the registry write.
 python3 - "$TMP/idxcyr.md" <<'PY'
@@ -341,7 +341,7 @@ PY
 head -c 8000 "$TMP/idxcyr.md" | python3 -c 'import sys; sys.stdin.buffer.read().decode("utf-8")' 2>/dev/null \
   && bad_t "C6 fixture: byte 8000 must split a character (a strict decode of the cut must fail)" \
   || ok_t "C6 fixture: the 8000-byte cut of the Cyrillic index splits a character (strict decode fails, as on the live seat)"
-printf 'Отвечай по-русски.\n' >"$TMP/short-ru.md"
+printf 'Отвечай коротко и по делу.\n' >"$TMP/short-ru.md"
 rc=$(run switch_carry_doc "$TMP/short-ru.md" "$TMP/none.md" claude codex "$TMP/idxcyr.md"); cp "$TMP/out" "$TMP/c6"
 [[ "$rc" == 0 ]] && grep -q '5dive:carried-instructions:end' "$TMP/c6" \
   && grep -q '(index cut at 8000 bytes; search for the rest)' "$TMP/c6" \
@@ -909,8 +909,8 @@ switch_source_ai "$P" hermes
   || bad_t "K10 symlink" "$SWITCH_SRC_KEY"
 TYPE_AUTH[claude]="$DEFAULT_CLAUDE_CRED"
 
-# =========================================================== E: a Russian seat moved by the cabinet (DIVE-9497)
-# A Russian claude seat whose key is dead (it never answers the handoff ask) and
+# =========================================================== E: a ru seat moved by the cabinet (DIVE-9497)
+# A ru claude seat whose key is dead (it never answers the handoff ask) and
 # whose CLAUDE.md (>64 KB) and memory index (>8000 bytes, byte 8000 mid-character)
 # are Cyrillic, moved by the cabinet's form: set-account --switch-harness, under
 # set -e as the CLI runs. Before the fix: the index decode crashed after the stop,
@@ -929,14 +929,14 @@ rc=$( FIVEDIVE_SELF=/bin/true                    # the ask is delivered; nobody 
 waited=$(( $(grep -c . "$TMP/sleeps") * 3 ))
 [[ "$rc" == 0 && "$(jq -r .agents.ruseat.type "$TMP/reg")" == codex && "$(jq -r .agents.ruseat.authProfile "$TMP/reg")" == chatgpt ]] \
   && ok_t "E1 a Cyrillic seat (64 KB+ CLAUDE.md, index cut mid-character) moves to ChatGPT via set-account --switch-harness under set -e" \
-  || bad_t "E1 Russian seat move" "rc=$rc reg=$(jq -c .agents.ruseat "$TMP/reg") err=$(tail -3 "$TMP/err")"
+  || bad_t "E1 ru seat move" "rc=$rc reg=$(jq -c .agents.ruseat "$TMP/reg") err=$(tail -3 "$TMP/err")"
 [[ "$waited" == 30 && "$(jq -r '.data.handoff // .handoff' "$TMP/out" 2>/dev/null)" == timeout ]] \
   && ok_t "E2 a seat that never answers costs the cabinet's move 30s of handoff wait, not 90s (handoff: timeout)" \
   || bad_t "E2 handoff wait" "waited=${waited}s out=$(head -c 300 "$TMP/out")"
 python3 -c 'import sys; open(sys.argv[1], encoding="utf-8").read()' "$NH/.codex/AGENTS.md" 2>/dev/null \
   && grep -q '(index cut at 8000 bytes; search for the rest)' "$NH/.codex/AGENTS.md" \
   && grep -q "cut at 15000 bytes for Codex's 32 KiB limit" "$NH/.codex/AGENTS.md" \
-  && ok_t "E3 the Russian seat's AGENTS.md is valid UTF-8 with both cuts noted" \
+  && ok_t "E3 the ru seat's AGENTS.md is valid UTF-8 with both cuts noted" \
   || bad_t "E3 AGENTS.md" "$(head -c 300 "$NH/.codex/AGENTS.md" 2>&1)"
 rc=$( FIVEDIVE_SWITCH_MOVE_HANDOFF_WAIT=6; cmd_agent_switch() { printf '%s\n' "$*" >"$TMP/sw-args"; }
       run agent_account_move_switch set-account theo chatgpt --switch-harness )

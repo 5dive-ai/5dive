@@ -2454,7 +2454,7 @@ _task_gate_quote_block() { # <row_id> -> the block (no leading newline) or nothi
 
 # DIVE-6433: THE GATE SPEAKS THE OWNER'S LANGUAGE.
 #
-# lodar, 2026-10-17: a partner's owners mostly write in Russian, and every human gate
+# lodar, 2026-10-17: a partner's owners mostly write in ru, and every human gate
 # reached them in English. The language comes from a source that already exists:
 # the `lite-lang` file the telegram plugin writes beside the channel's
 # access.json on every inbound message (DIVE-5306), from the sender's Telegram
@@ -2464,7 +2464,7 @@ _task_gate_quote_block() { # <row_id> -> the block (no leading newline) or nothi
 #
 # Only the CHROME is translated: the header, the Recommended line, the buttons,
 # the CTAs. callback_data, `--value`s and command lines stay English, so a tap on
-# a Russian button answers the gate exactly as the English one does. The ask and
+# a ru button answers the gate exactly as the English one does. The ask and
 # options are the filing agent's words; the dispatch tells it which language to
 # write them in (_seat_owner_lang in cmd_heartbeat.sh, `task need`'s warning).
 _gate_lang_of_dir() { # <channel state dir> -> ru|en

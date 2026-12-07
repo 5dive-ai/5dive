@@ -1334,6 +1334,70 @@ doctor_check_journal_seats() {
   doctor_add host journal-seats error "${members} in group ${JOURNAL_GROUP}: each can read the whole system journal, including every key sudo has logged; fix: sudo 5dive doctor --fix" true false
 }
 
+# doctor_check_tool_keys_reach — DIVE-10050. tools.sh is how every agent gets
+# the keys the owner saves in Settings > Tools (BASH_ENV). Root reads it no
+# matter what, so `sudo 5dive tool ls` says connected while the agents, who
+# cannot enter a 700 connectors dir, get nothing and say "not connected". This
+# check asks AS EACH non-sandboxed seat (sandboxed ones are outside group
+# claude on purpose) and names the first path part that stops it. --fix runs
+# the same reopen the root heartbeat runs, then asks again.
+_doctor_test_as() { runuser -u "$1" -- test "$2" "$3" 2>/dev/null; }
+_doctor_path_desc() { stat -c '%a %U:%G' "$1" 2>/dev/null; }
+_doctor_seat_reach_blocker() {   # <user> <file>: first unreadable part, or empty
+  local u="$1" f="$2" p="" part rest
+  rest="${f#/}"
+  while [[ -n "$rest" ]]; do
+    part="${rest%%/*}"; [[ "$rest" == */* ]] && rest="${rest#*/}" || rest=""
+    p+="/$part"
+    if [[ -n "$rest" ]]; then
+      _doctor_test_as "$u" -x "$p" || { printf '%s' "$p"; return 0; }
+    else
+      _doctor_test_as "$u" -r "$p" || printf '%s' "$p"
+    fi
+  done
+}
+_doctor_tool_keys_blocked() {    # <file> [<registry json>] — "agent-x: /path (mode o:g)" per blocked seat
+  local f="$1" reg="${2:-}" name iso u b
+  [[ -n "$reg" ]] || reg=$(registry_read 2>/dev/null) || return 0
+  while IFS=$'\t' read -r name iso; do
+    [[ -n "$name" && "$iso" != sandboxed ]] || continue
+    u="agent-${name}"
+    _sp_user_exists "$u" || continue
+    b=$(_doctor_seat_reach_blocker "$u" "$f")
+    [[ -z "$b" ]] || printf '%s: %s (%s)\n' "$u" "$b" "$(_doctor_path_desc "$b")"
+  done < <(jq -r '.agents // {} | to_entries[] | [.key, (.value.isolation // "standard")] | @tsv' <<<"$reg" 2>/dev/null)
+}
+doctor_check_tool_keys_reach() {
+  local f b list
+  f="$(_sp_connectors_dir)/tools.sh"
+  if (( EUID != 0 )); then
+    b=$(connectors_reach_blocker "$f")
+    if [[ -n "$b" ]]; then
+      doctor_add host tool-keys-reach error "this agent cannot read the tool keys saved in Settings > Tools: $b is closed to it ($(_doctor_path_desc "$b")), so it will say a connected tool is not connected; fix: sudo 5dive doctor --fix" true false
+    else
+      doctor_add host tool-keys-reach ok "this agent can read the saved tool keys (or none are saved)"
+    fi
+    return 0
+  fi
+  [[ -f "$f" ]] || { doctor_add host tool-keys-reach ok "no tool keys saved on this box"; return 0; }
+  list=$(_doctor_tool_keys_blocked "$f" "${1:-}")
+  if [[ -z "$list" ]]; then
+    doctor_add host tool-keys-reach ok "every non-sandboxed agent can read the saved tool keys"
+    return 0
+  fi
+  if (( DOCTOR_REPAIR )); then
+    connectors_reach_reconcile >/dev/null 2>&1
+    local after; after=$(_doctor_tool_keys_blocked "$f" "${1:-}")
+    if [[ -z "$after" ]]; then
+      doctor_add host tool-keys-reach ok "reopened the tool keys to every agent (was blocked: $(tr '\n' ';' <<<"$list" | sed 's/;$//')); an agent's next command picks the keys up" true true
+    else
+      doctor_add host tool-keys-reach error "still blocked after the fix: $(tr '\n' ';' <<<"$after" | sed 's/;$//')" true false
+    fi
+    return 0
+  fi
+  doctor_add host tool-keys-reach error "$(grep -c . <<<"$list") agent(s) cannot read the tool keys saved in Settings > Tools, so they say a connected tool is not connected: $(tr '\n' ';' <<<"$list" | sed 's/;$//'); fix: sudo 5dive doctor --fix" true false
+}
+
 # doctor_check_reaped_homes [dir]
 #
 # DIVE-2138 quarantines a removed agent's home under REAPED_DIR instead of
@@ -2597,6 +2661,9 @@ cmd_doctor() {
 
     # --- seats out of the system journal (DIVE-5805) ---
     doctor_check_journal_seats
+
+    # --- every agent can read the tool keys (DIVE-10050) ---
+    doctor_check_tool_keys_reach
 
     if ! command -v needrestart >/dev/null 2>&1 && [[ ! -d /etc/needrestart ]]; then
       doctor_add host needrestart ok "needrestart not installed — no auto-restart cascade risk"

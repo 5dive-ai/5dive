@@ -2,7 +2,7 @@
 # TIER: nightly — 13.2s pristine, same real compose-up rig as team_plan_first_unit.sh and demoted with it. DIVE-8393: main went red on a core shard budget overrun (s3 306s/300s, run 43445722634, no test failed); the planner rebalances by weight, so freeing ~10s per shard means ~60s off core. This is a product onboarding flow, not the merge path: a regression here is revertible and the nightly full sweep still grades it.
 # DIVE-6484 — a new team's kickoff in the owner's language.
 #
-# A partner's owner who writes in Russian saw this first row in English.
+# A partner's owner who writes in ru saw this first row in English.
 # The kickoff is the first row the OWNER
 # sees in the app's Tasks tab, so its title is in their language and written to
 # them; the body stays the lead's English instructions plus which language to
@@ -107,12 +107,12 @@ rows=$(kick_rows)
 [[ "$rows" == *"|$RU" && "$(wc -l <<<"$rows")" == 1 ]] \
   && ok_t "L1 up --lang=ru files ONE kickoff titled «$RU»" \
   || bad_t 'L1 ru title' "rows=$rows err=$(tail -3 "$TMP/up.err")"
-grep -q 'Write to your owner in Russian, the language they use.' <<<"$(kick_body)" \
-  && ok_t 'L2 the kickoff body tells the lead to write to the owner in Russian' \
-  || bad_t 'L2 body does not name Russian' "$(kick_body | sed -n 3,4p)"
-grep -q 'Write to your owner in Russian' "$TMP/persona.log" \
+grep -q 'Write to your owner in ru, the language they use.' <<<"$(kick_body)" \
+  && ok_t 'L2 the kickoff body tells the lead to write to the owner in ru' \
+  || bad_t 'L2 body does not name ru' "$(kick_body | sed -n 3,4p)"
+grep -q 'Write to your owner in ru' "$TMP/persona.log" \
   && grep -q "start none of it" "$TMP/persona.log" \
-  && ok_t "L3 the lead's First start block names Russian and arrives WHOLE (not cut at the apostrophe)" \
+  && ok_t "L3 the lead's First start block names ru and arrives WHOLE (not cut at the apostrophe)" \
   || bad_t 'L3 persona block' "$(cat "$TMP/persona.log")"
 k1="${rows%%|*}"
 run_up --lang=en >/dev/null; run_up >/dev/null
@@ -133,7 +133,7 @@ grep -q 'Write to your owner in English' <<<"$(kick_body)" \
 k1="${rows%%|*}"
 run_up --lang=ru >/dev/null
 [[ "$(kick_rows)" == "$k1|$EN" ]] \
-  && ok_t "L7 a re-run with --lang=ru finds the English kickoff $k1 — no second, Russian one" \
+  && ok_t "L7 a re-run with --lang=ru finds the English kickoff $k1 — no second, ru one" \
   || bad_t 'L7 duplicate across languages' "rows=$(kick_rows)"
 
 # --- L8-L9: the template's lang -------------------------------------------
@@ -154,7 +154,7 @@ reset_box; write_spec
   printf '%s|%s' "$(_compose_kickoff_lang '{}' lead)" "$(_COMPOSE_LANG=zh _compose_kickoff_lang '{}' lead)"
 ) > "$TMP/l10" 2>/dev/null
 [[ "$(cat "$TMP/l10")" == "ru|zh" ]] \
-  && ok_t "L10 with no flag and no template lang, a lead paired in Russian gets ru; a flag still wins" \
+  && ok_t "L10 with no flag and no template lang, a lead paired in ru gets ru; a flag still wins" \
   || bad_t 'L10 paired fallback' "$(cat "$TMP/l10")"
 
 # --- L11: an unknown language is refused before anything is made -----------

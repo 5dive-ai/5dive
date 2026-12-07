@@ -6254,10 +6254,10 @@ _hb_nudge_text() { # <agent> <task_id> <task_ident>
   local nudge="/goal ${task_ident} — your only row this turn; ${_hb_read}. TERMINAL, then stop: DONE — ${_hb_done} (on a row that carries a verifier the same verb DELIVERS instead, and delivered is terminal for you); GATED — '5dive task need ${task_ident} --type=decision|approval|secret|manual --ask=\"<one crisp question>\"' if it needs a human (decision: --options=\"<first choice>|<second choice>\"; decision/approval: --recommend=\"<answer>\"; secret: --secret-key=<KEY> --connector=tools); CANCELLED — '5dive task cancel ${task_ident} --result=\"<why>\"' only if the row is genuinely impossible. Self-audit before you close. The rest of the contract (gate vs cancel, the ask's shape, single-row scope, maker/verifier separation, the knowledge clause) is in /home/claude/projects/CLAUDE.md under \"Task lifecycle\" — read it ONCE per session, it is not repeated here. Stop after ${_hb_turns} turns."
   # DIVE-6433: the gate's chrome follows the owner's language (_gate_t), but the
   # ask and options are this agent's own words. On a box whose owner writes in
-  # Russian, say so here, where the agent reads the gate verb, rather than
+  # ru, say so here, where the agent reads the gate verb, rather than
   # machine-translating the ask at send time. An English owner adds nothing.
   declare -F _seat_owner_lang >/dev/null 2>&1 && [[ "$(_seat_owner_lang "$name")" == ru ]] \
-    && nudge+=" Your owner reads Russian: write a gate's --ask and --options in Russian (the gate's header and buttons are translated for you)."
+    && nudge+=" Your owner reads ru: write a gate's --ask and --options in ru (the gate's header and buttons are translated for you)."
   # DIVE-9565: set by _hb_model_switch for this wake only; empty on a Manual seat.
   [[ -n "${_HB_WAKE_MODEL_NOTE:-}" ]] && nudge+="${_HB_WAKE_MODEL_NOTE}"
 
