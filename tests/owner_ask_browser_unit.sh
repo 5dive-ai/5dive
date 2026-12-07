@@ -18,7 +18,10 @@
 # routes bap/bdn to `owner-ask tap`; (g) with the human registry in use only the
 # seat's owner counts; (r) DIVE-9347: a phone-routine save ask renders its own verb
 # and kept-yes footer (never "once"/"30 minutes") and its tap wakes the seat to
-# replay; CI control: no sudo, no /usr/local/bin/5dive; LIVE: a request
+# replay; (n) DIVE-10009: with no Telegram the ask reaches the owner as a plain
+# note in the 5dive app chat (no buttons, once), the lead seat `claude`'s asks are
+# accepted, another seat's are still refused, and with no app link it still says
+# not sent; CI control: no sudo, no /usr/local/bin/5dive; LIVE: a request
 # the real browser plugin wrote on this box resolves through the real passwd.
 #
 # Run: bash tests/owner_ask_browser_unit.sh (no root, no network).
@@ -35,19 +38,28 @@ set -uo pipefail
   || printf 'grading tree: UNRESOLVED (tests/lib/grading_tree.sh not reachable; no tree named)\n' >&2
 trap 'rc=$?; rm -rf "${TMP:-}"; echo "HARNESS-RC=$rc"' EXIT   # DIVE-2692: fires on every exit path (incl. SKIP/precondition-fail early-exits); folds in tempdir cleanup so the two EXIT traps don't clobber each other.
 cd "$(dirname "$0")/.."
+# DIVE-10009 it3: the arms that test the caller set SUDO_USER themselves. An
+# ambient one (a grader running under sudo, `5dive task verify`) is the CALLER of
+# this harness, not a seat in its fixture: drop it so every arm starts with none.
+unset SUDO_USER SUDO_UID SUDO_GID SUDO_COMMAND
 SRC=src
 TMP="$(mktemp -d /tmp/owner-ask-unit.XXXXXX)"
 
 for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh \
          lib/agent_setup.sh lib/state.sh lib/audit.sh lib/registry.sh \
          lib/tasks_db.sh lib/actor.sh cmd_agent_runtime.sh \
-         task/routing.sh task/notify.sh cmd_task.sh cmd_owner_ask.sh; do
+         task/routing.sh task/notify.sh cmd_task.sh cmd_dashboard_relay.sh cmd_owner_ask.sh; do
   # shellcheck source=/dev/null
   source "$SRC/$f" 2>/dev/null || source "$SRC/$f"
 done
 set +e
 
 STATE_DIR="$TMP"; TASKS_DIR="$TMP/tasks"; TASKS_DB="$TASKS_DIR/tasks.db"
+# DIVE-10009: absent = this box is not linked to the 5dive app (never the host's real one).
+export FIVEDIVE_CONNECTORD_ENV="$TMP/connectord.env" FIVEDIVE_CHAT_ONLY_MARK="$TMP/chat-only"
+export FIVE_LOCAL_ONLY_FILE="$TMP/local-only"
+: > "$TMP/app.log"
+_dash_relay_curl() { printf '%s %s\n' "$1" "$2" >> "$TMP/app.log"; local a; for a in "$@"; do [[ "$a" == @* ]] && cp -- "${a#@}" "$TMP/app.body"; done; printf '%s' "${APP_CODE:-201}"; }
 export FIVEDIVE_PROD_TASKS_DB="$TASKS_DB"
 mkdir -p "$TASKS_DIR"
 tasks_db_init; _tasks_db_migrate
@@ -61,8 +73,9 @@ OWNER=1111111111 BYSTANDER=2222222222 STRANGER=9999999999
 ME_UID=$(id -u) ME_GID=$(id -g)
 SEAT=agent-claude-annapriva-longnamex    # 32 characters, the longest a user name gets
 OTHER=agent-dev
+LEAD=claude                               # DIVE-10009: the box's lead seat, not agent-*
 : > "$TMP/passwd"
-for u in "$SEAT" "$OTHER"; do
+for u in "$SEAT" "$OTHER" "$LEAD"; do
   mkdir -p "$TMP/home/$u/.5dive/browser-approvals"
   printf '%s:x:%s:%s::%s/home/%s:/bin/bash\n' "$u" "$ME_UID" "$ME_GID" "$TMP" "$u" >> "$TMP/passwd"
 done
@@ -166,6 +179,11 @@ out=$(browser "$R2"); rc=$?
   && ok_t "a11 no owner route: nothing sent, nothing written, and it says why (rc 0)" || bad_t "a11 no route" "rc=$rc $out"
 out=$(SUDO_USER="$OTHER" browser "$R1"); rc=$?
 [[ $rc == "$E_PERMISSION" ]] && ok_t "a12 a seat cannot send another seat's ask" || bad_t "a12 cross-seat" "rc=$rc $out"
+# The same refusal with SUDO_USER exported into the environment, as a sudo caller has it.
+out=$(export SUDO_USER="$OTHER"; browser "$R1"); rc=$?
+[[ $rc == "$E_PERMISSION" && "$out" == *"$OTHER cannot send $SEAT's ask"* ]] \
+  && ok_t "a12b an ambient SUDO_USER of another seat is refused too (rc $E_PERMISSION)" || bad_t "a12b ambient SUDO_USER" "rc=$rc $out"
+[[ -z "${SUDO_USER:-}" ]] && ok_t "a12c the harness itself runs with no SUDO_USER (a caller's is dropped at the top)" || bad_t "a12c SUDO_USER leaked" "$SUDO_USER"
 cp "$R1" "$TMP/stray-$H1.json"
 out=$(browser "$TMP/stray-$H1.json"); rc=$?
 [[ $rc != 0 ]] && ok_t "a13 a file outside the seat's approvals dir is refused" || bad_t "a13 stray file" "rc=$rc $out"
@@ -182,6 +200,75 @@ grep -qx "$SEAT $SEAT-$H2.json" "$TMP/catas" \
 grep -qE "^-fT -- \.$SEAT-$H2\.owner-ask\.[0-9a-f]{32} $SEAT-$H2\.json$" "$TMP/mv" \
   && ok_t "a15 the temp name carries a fresh 32-hex nonce (the seat cannot pre-plant it)" || bad_t "a15 temp name" "$(cat "$TMP/mv")"
 unset -f mv; eval "$orig_cat_as"
+[[ ! -s "$TMP/app.log" && ! -e "$TMP/owner-inbox.jsonl" ]] && ok_t "a16 no app link: a11's ask touched neither the app nor the box inbox (no route at all is still not sent)" \
+  || bad_t "a16 no app link" "$(cat "$TMP/app.log")"
+
+echo "# (n) DIVE-10009: no Telegram -> a plain note in the 5dive app chat; the lead seat's asks"
+printf 'CONNECTORD_TOKEN=tok-fixture\n' > "$FIVEDIVE_CONNECTORD_ENV"
+printf 'API=https://api.example.test\n' > "$FIVEDIVE_CHAT_ONLY_MARK"
+: > "$TMP/app.log"; : > "$SENDS"; rm -f "$TMP/owner-inbox.jsonl"
+RN=$(mkreq "$OTHER" 0c0c0c0c0c0c)
+out=$(browser "$RN"); rc=$?
+want_note="dev is waiting for your OK: send a message on mail.google.com: to: ann@example.com, bob@example.com; subject: Q3 numbers; first line: Hi both , figures attached. Approve or decline it in Browser › Waiting for you."
+[[ $rc == 0 && "$(jq -r '.data.sent' <<<"$out")" == true && "$(jq -r '.data.via' <<<"$out")" == app \
+   && "$(cat "$TMP/app.log")" == "POST https://api.example.test/server/messages/event" ]] \
+  && ok_t "n1 a seat with no Telegram on an app-linked box: the ask reaches the app chat (sent:true via app)" \
+  || bad_t "n1 app note" "rc=$rc out=$out log=$(cat "$TMP/app.log") err=$(cat "$TMP/err")"
+[[ "$(jq -r '.agent' "$TMP/app.body" 2>/dev/null)" == dev && "$(jq -r '.body' "$TMP/app.body" 2>/dev/null)" == "$want_note" ]] \
+  && ok_t "n2 the note is dev's message, naming the step, the site, the payload and Browser › Waiting for you" \
+  || bad_t "n2 note text" "$(cat "$TMP/app.body" 2>&1)"
+[[ "$(jq -c '.metadata' "$TMP/app.body" 2>/dev/null)" == '{}' && "$(cat "$TMP/app.body")" != *bap:* && "$(cat "$TMP/app.body")" != *inline_keyboard* \
+   && ! -s "$SENDS" && "$(jq -r '.nonce_hash // "none"' "$RN")" == none ]] \
+  && ok_t "n3 no Approve / Decline on it: no buttons, no Telegram send, no proof minted" || bad_t "n3 buttons" "$(cat "$TMP/app.body") sends=$(cat "$SENDS")"
+[[ "$(jq -r '.owner_asked_via' "$RN")" == app && "$(jq -r '.owner_asked_at | type' "$RN")" == number ]] \
+  && ok_t "n4 the ask records that the note went out (owner_asked_at, owner_asked_via=app)" || bad_t "n4 recorded" "$(jq -c . "$RN")"
+out=$(browser "$RN"); rc=$?
+[[ $rc == 0 && "$(wc -l < "$TMP/app.log")" == 1 && "$(jq -r '.data.sent' <<<"$out")" == true ]] \
+  && ok_t "n5 a second run does not send it again" || bad_t "n5 re-sent" "rc=$rc out=$out log=$(cat "$TMP/app.log")"
+APP_CODE=502; : > "$TMP/app.log"
+RF=$(mkreq "$OTHER" 0d0d0d0d0d0d)
+out=$(browser "$RF"); rc=$?
+[[ $rc == 0 && "$(jq -r '.data.sent' <<<"$out")" == false && "$(jq -r '.data.reason' <<<"$out")" == *"no paired Telegram channel"*"app did not take"* \
+   && "$(jq -r '.owner_asked_via // "none"' "$RF")" == none && ! -e "$TMP/owner-inbox.jsonl" ]] \
+  && ok_t "n6 the app refusing it: not sent, nothing recorded, and never dropped into the box inbox (it names an app screen)" \
+  || bad_t "n6 app refused" "rc=$rc out=$out inbox=$(cat "$TMP/owner-inbox.jsonl" 2>&1)"
+APP_CODE=201; : > "$TMP/app.log"
+# The lead seat `claude`: claude-<12 hex>.json in /home/claude/.5dive/browser-approvals.
+HL=0e0e0e0e0e0e; RL=$(mkreq "$LEAD" "$HL")
+out=$(browser "$RL"); rc=$?
+[[ $rc == 0 && "$(jq -r '.data.via' <<<"$out")" == app && "$(jq -r '.agent' "$TMP/app.body")" == claude \
+   && "$(jq -r '.body' "$TMP/app.body")" == "claude is waiting for your OK: send a message on mail.google.com: "* ]] \
+  && ok_t "n7 a claude-<12 hex>.json ask is accepted (not exit 3) and reaches the app chat" || bad_t "n7 lead seat" "rc=$rc out=$out err=$(cat "$TMP/err")"
+( _owner_ask_find "$HL" && [[ "$OA_SEAT" == "$LEAD" && "$OA_ID" == "$LEAD-$HL" ]] ) >/dev/null 2>&1 \
+  && ok_t "n8 the tap path finds the lead seat's ask by its 12-hex tail" || bad_t "n8 find lead" "$HL"
+cls=$(_owner_ask_gate_needs "$LEAD-$HL" 2>"$TMP/err"); rc=$?
+[[ $rc == 0 && "$cls" == human_tap ]] && ok_t "n9 --browser-ask takes the lead seat's ask id" || bad_t "n9 gate_needs lead" "rc=$rc $cls $(cat "$TMP/err")"
+# Negative controls: a seat still cannot touch another seat's ask, the lead seat included.
+out=$(SUDO_USER="$LEAD" browser "$R2b"); rc=$?
+[[ $rc == "$E_PERMISSION" ]] && ok_t "n10 the lead seat cannot send another seat's ask" || bad_t "n10 lead -> seat" "rc=$rc $out"
+out=$(SUDO_USER="$OTHER" browser "$RL"); rc=$?
+[[ $rc == "$E_PERMISSION" ]] && ok_t "n11 a seat cannot send the lead seat's ask" || bad_t "n11 seat -> lead" "rc=$rc $out"
+( SUDO_USER="$OTHER"; _owner_ask_gate_needs "$LEAD-$HL" ) >/dev/null 2>&1; rc=$?
+[[ $rc == "$E_PERMISSION" ]] && ok_t "n12 a seat cannot put the lead seat's ask on its gate" || bad_t "n12 gate cross-seat" "rc=$rc"
+cp "$RL" "$TMP/home/$OTHER/.5dive/browser-approvals/$LEAD-$HL.json"
+out=$(browser "$TMP/home/$OTHER/.5dive/browser-approvals/$LEAD-$HL.json"); rc=$?
+[[ $rc == "$E_VALIDATION" ]] && ok_t "n13 a lead-seat ask in another seat's directory is refused" || bad_t "n13 wrong dir" "rc=$rc $out"
+mkdir -p "$TMP/home/nobodyx/x"; printf 'nobodyx:x:%s:%s::%s/home/nobodyx:/bin/bash\n' "$ME_UID" "$ME_GID" "$TMP" >> "$TMP/passwd"
+jq -n '{id:"nobodyx-0f0f0f0f0f0f", seat:"nobodyx"}' > "$TMP/home/nobodyx/x/nobodyx-0f0f0f0f0f0f.json"
+out=$(browser "$TMP/home/nobodyx/x/nobodyx-0f0f0f0f0f0f.json"); rc=$?
+[[ $rc != 0 && "$(jq -r '.data.sent // "refused"' <<<"$out")" == refused ]] \
+  && ok_t "n14 a user with no browser-approvals directory of its own is no seat: refused" || bad_t "n14 non-seat" "rc=$rc $out"
+# A page that showed nothing: the ask carries what the agent typed (browser 1.106.0 `typed`).
+: > "$TMP/app.log"
+RT=$(mkreq "$OTHER" 0b0b0b0b0b0b)
+jq '.payload = {} | .typed = {fields:[{step:2, field:"textbox/Message", text:"Hello, please quote 40 units"}], button:"Submit"}' "$RT" > "$RT.t" && mv -f "$RT.t" "$RT"
+out=$(browser "$RT"); rc=$?
+[[ $rc == 0 && "$(jq -r '.body' "$TMP/app.body")" == *'the page did not show it; what the agent typed: textbox/Message "Hello, please quote 40 units". Approve or decline'* ]] \
+  && ok_t "n15 no page payload: the app note says what the agent typed, labelled as typed" || bad_t "n15 typed note" "rc=$rc $(cat "$TMP/app.body")"
+tt=$(_owner_ask_text "$(cat "$RT")" dev)
+[[ "$tt" == *'what the agent typed (not read off the page): textbox/Message "Hello, please quote 40 units"'* && "$tt" == *"the page did not show what it will do"* ]] \
+  && ok_t "n16 the Telegram ask text carries the typed text too, never as what the page showed" || bad_t "n16 typed tg" "$tt"
+rm -f "$FIVEDIVE_CONNECTORD_ENV" "$FIVEDIVE_CHAT_ONLY_MARK"; : > "$SENDS"
 
 echo "# (c) a non-owner tap is refused, and the refusal is logged"
 : > "$TMP/run.log"
