@@ -73,7 +73,7 @@ MCowBQYDK2VwAyEAf9KHm4dxpSPYZDHIeDI+mA4yHuPavXzwmsw3+POZW10=
 # is empty and /etc/5dive/update-root.pem is absent, nothing below changes.
 # install.sh writes it to $OFFLINE_UPDATE_ROOT_PUBKEY_FILE (`--write-pubkey`).
 OFFLINE_UPDATE_ROOT_PUBKEY_PEM='-----BEGIN PUBLIC KEY-----
-MCowBQYDK2VwAyEA3Wk/8LF4Is9I13/i0qHDp8jtmQ6jsegmBXw0wtmpKls=
+MCowBQYDK2VwAyEAMRxuoC2gGqOYEzADxBBu4APP8btqI6sp8Ch+5oyf1OY=
 -----END PUBLIC KEY-----'
 
 # >>> DIVE-7577 offline update verifier
