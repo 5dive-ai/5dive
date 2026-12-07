@@ -23,7 +23,6 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; cd "$ROOT" || exit 1
 PASS=0; FAIL=0
 ok_t(){ PASS=$((PASS+1)); printf 'ok   - %s\n' "$1"; }
 bad_t(){ FAIL=$((FAIL+1)); printf 'FAIL - %s\n   %s\n' "$1" "${2:-}"; }
-finish(){ echo; echo "$PASS passed, $FAIL failed"; exit $(( FAIL > 0 )); }
 
 NEW_FP=6433b1b6c9117e90f24a8ec5dcdbe2bd81f09e5a6958bc8e7d01462a2fd76dda
 FX="$ROOT/tests/fixtures/dive10131"
@@ -122,4 +121,5 @@ printf '%s\n' '-----BEGIN PUBLIC KEY-----' 'MCowBQYDK2VwAyEA3Wk/8LF4Is9I13/i0qHD
   && ok_t "(g) --write-pubkey overwrites an existing update-root.pem with the new root" \
   || bad_t "(g) --write-pubkey overwrites an existing update-root.pem with the new root"
 
-finish
+echo; echo "$PASS passed, $FAIL failed"
+exit $(( FAIL > 0 ))
