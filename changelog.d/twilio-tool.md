@@ -1,3 +1,0 @@
-## Unreleased — feat(tool): Twilio for numbers abroad and sign-up text codes
-
-`5dive tool set twilio` saves the owner's own Twilio Account SID and Auth Token (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`; Settings › Tools in the app). With it, an employee can call a country where the owner's Retell or Vapi has no number: it buys a local number on the owner's Twilio (after one yes from the owner, with the monthly price), adds it to Retell or Vapi, and reuses it next time. It can also read the text code a site sends to that number at sign-up. Saving the key installs the phone-assistant skill on every employee. Numbers and texts bill on the owner's Twilio account, never through 5dive.
