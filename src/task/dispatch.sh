@@ -89,7 +89,7 @@ _task_usage() {
                                                 worktree and print the bounded grading packet
   assign <id> <agent>                           reassign
   assistant set|clear|show [--json]             the owner's own AI assistant as an assignee:
-                                                `--assignee=assistant` hands it a question
+                                                --assignee=assistant hands it a question
   verifier <id> <agent> [--accept=] [--max-iters=]   attach or re-point the verifier rail
   set-body <id> <text...>|--file=<path> [--append]   replace the body, or append to it
                                                 (--body-file=<path> is the same as --file=)

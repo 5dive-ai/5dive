@@ -195,5 +195,40 @@ CODEX_BASELINE_MARKER="${CODEX_BASELINE_MARKER:-5dive:codex-operating-baseline}"
 TEAM_CLAUDE_MD="$PWD/$TEAM" doc=$(TEAM_CLAUDE_MD="$PWD/$TEAM" _codex_operating_baseline_doc lead)
 grep -qF -- '--assignee=assistant' <<<"$doc" && ok_t "F2 the Codex baseline carries it too" || bad_t "F2"
 
+# ── X: a real seat named `assistant` is an ordinary agent ───────────────────────
+# The keyword never shadows a seat (quinn, DIVE-10059 iteration 1): with a seat
+# called `assistant`, add/assign must behave exactly as for any other agent.
+asst clear >/dev/null
+cat >"$STATE_DIR/agents.json" <<'JSON'
+{"agents":{"lead":{"type":"claude","heartbeat":{"enabled":true}},
+           "maker":{"type":"claude","heartbeat":{"enabled":true}},
+           "assistant":{"type":"claude","heartbeat":{"enabled":true}}}}
+JSON
+_TASK_ROSTER_STATE=""; _TASK_ROSTER=""
+_task_roster_has assistant && ok_t "X0 INSTRUMENT: the roster now holds a seat named assistant" \
+  || bad_t "X0 INSTRUMENT: seat 'assistant' not in roster" "$_TASK_ROSTER"
+
+j=$(asj lead cmd_task_add "seat work" --assignee=assistant --no-verify); T_X1=$(jq -r .data.ident <<<"$j")
+row=$(db "SELECT assignee||'|'||COALESCE(asked_by,'')||'|'||COALESCE(tell_me_by,'') FROM tasks WHERE ident='$T_X1';")
+[[ "$row" == "assistant||" ]] \
+  && ok_t "X1 add --assignee=assistant (a seat) files an agent row: no asked_by, no tell-me" || bad_t "X1" "$row ($j)"
+
+j=$(asj lead cmd_task_add "graded seat work" --assignee=assistant --verifier=maker); T_X2=$(jq -r .data.ident <<<"$j")
+row=$(db "SELECT assignee||'|'||COALESCE(verifier,'') FROM tasks WHERE ident='$T_X2';")
+[[ "$row" == "assistant|maker" ]] \
+  && ok_t "X2 add --assignee=assistant --verifier=maker (a seat) keeps its grader" || bad_t "X2" "$row ($j)"
+
+T_X3=$(asj lead cmd_task_add "graded work 2" --assignee=maker --verifier=lead | jq -r .data.ident)
+out=$(as lead cmd_task_assign "$T_X3" assistant); rc=$?
+row=$(db "SELECT assignee||'|'||COALESCE(verifier,'')||'|'||COALESCE(asked_by,'') FROM tasks WHERE ident='$T_X3';")
+(( rc == 0 )) && [[ "$row" == "assistant|lead|" ]] \
+  && ok_t "X3 assign <graded row> assistant (a seat) moves it, grader kept" || bad_t "X3" "rc=$rc $row $out"
+
+asst set --name=chatgpt --label=ChatGPT >/dev/null
+j=$(asj lead cmd_task_add "seat work 2" --assignee=assistant --no-verify); T_X4=$(jq -r .data.ident <<<"$j")
+[[ "$(db "SELECT assignee||'|'||COALESCE(asked_by,'') FROM tasks WHERE ident='$T_X4';")" == "assistant|" ]] \
+  && ok_t "X4 a connected assistant does not take the keyword from a seat named assistant" \
+  || bad_t "X4" "$(db "SELECT assignee, asked_by FROM tasks WHERE ident='$T_X4';") ($j)"
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

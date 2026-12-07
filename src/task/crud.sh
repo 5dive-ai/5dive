@@ -447,7 +447,13 @@ cmd_task_add() {
   local to_assistant=0
   if [[ -n "$assignee" ]]; then
     assignee=$(_task_assistant_resolve "$assignee")
-    if _task_is_assistant "$assignee" || [[ "$assignee" == "assistant" ]]; then
+    # Only the REGISTERED name is the assistant. The bare keyword survives
+    # resolution in two cases: nothing is registered (refuse in plain words),
+    # or a real seat is named `assistant` (an ordinary agent row, untouched).
+    if [[ "$assignee" == "assistant" ]] && ! _task_is_assistant "$assignee" && ! _task_roster_has assistant; then
+      _task_require_lane "$assignee" "--assignee"
+    fi
+    if _task_is_assistant "$assignee"; then
       _task_require_lane "$assignee" "--assignee"
       [[ "$kind" == "standard" ]] || fail "$E_VALIDATION" "the owner's AI assistant answers one question at a time; give a recurring job to an agent"
       [[ -z "${verifier}${accept}${verify_cmd}${force_verify}${review_demand}" ]] \
@@ -1925,7 +1931,12 @@ cmd_task_assign() {
   # row that carries a grader (see _task_require_assistant_ungraded).
   local to_assistant=0
   who=$(_task_assistant_resolve "$who")
-  if _task_is_assistant "$who" || [[ "$who" == "assistant" ]]; then
+  # As in cmd_task_add: only the registered name is the assistant; a real seat
+  # named `assistant` is an ordinary reassignment.
+  if [[ "$who" == "assistant" ]] && ! _task_is_assistant "$who" && ! _task_roster_has assistant; then
+    _task_require_lane "$who" "<agent>"
+  fi
+  if _task_is_assistant "$who"; then
     _task_require_lane "$who" "<agent>"
     _task_require_assistant_ungraded "$id" "$ident"
     to_assistant=1
