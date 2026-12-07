@@ -25,7 +25,10 @@
 # seat_refusal); tests/selfhost_head_agent_unit.sh drives both on one fixture.
 
 # The text arm is for a Claude Code that does not tag `error` yet.
-SEAT_REFUSAL_TEXT_RE='credit balance is too low|invalid api key|not logged in|please run /login|oauth token (has expired|revoked)|organization has been disabled|eligibility check failed|not eligible for antigravity'
+# DIVE-10106: "Your organization has disabled Claude subscription access for
+# Claude Code" (2.1.337 tags it `error: "oauth_org_not_allowed"`): the company's
+# admin switched the sign-in off; nothing clears it but another AI or the admin.
+SEAT_REFUSAL_TEXT_RE='credit balance is too low|invalid api key|not logged in|please run /login|oauth token (has expired|revoked)|organization has been disabled|disabled claude subscription access|eligibility check failed|not eligible for antigravity'
 
 # DIVE-7615 (live box arm, 2026-11-03, agy 1.4.12): a Google account that has not
 # passed Google's age check signs in fine (the token is real, every file check
@@ -264,7 +267,7 @@ seat_turn_trouble() {
     | if length == 0 then empty else
         .[-1] as $last
         | if $last.err and (($last.error == "billing_error") or ($last.error == "authentication_failed")
-                            or ($last.error == "unauthorized")
+                            or ($last.error == "unauthorized") or ($last.error == "oauth_org_not_allowed")
                             or ($last.text | test($re; "i")))
           then "refused\t\($last | say)"
           else
