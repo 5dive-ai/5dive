@@ -19,6 +19,9 @@
 #   O9-O11 local-only ON with the claude user's checkout: cloned from it
 #   C1     control: local-only OFF takes the GitHub path (this harness's
 #          offline git refuses it), i.e. the arms above are red on the old code
+#   G1-G5  DIVE-10184: local-only OFF on a box with no npm (an office install
+#          gone online) uses the staged dashboard packages, or names what to
+#          install; a box with npm is unchanged
 set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib/grading_tree.sh" || true
 cd "$(dirname "$0")/.."
@@ -52,13 +55,13 @@ exec "$REAL_GIT" "\$@"
 EOF
 cat >"$T/bin/npm" <<EOF
 #!/usr/bin/env bash
-echo "npm \$*" >>"$LOG"; exit 1
+echo "npm \$*" >>"$LOG"; [ -f "$T/npm-ok" ] && exit 0; exit 1
 EOF
 cat >"$T/bin/claude" <<EOF
 #!/usr/bin/env bash
 echo "claude \$*" >>"$LOG"
 case "\$1 \$2" in
-  "plugin marketplace") exit 1 ;;   # update/add dial GitHub: offline they fail
+  "plugin marketplace") [ -f "$T/online" ] && exit 0; exit 1 ;;   # update/add dial GitHub: offline they fail
   "plugin install")
     mkt="\$HOME/.claude/plugins/marketplaces/5dive-plugins"
     # DIVE-7574: what Claude Code sees when it runs bun install in the checkout.
@@ -178,6 +181,41 @@ marketplace_checkout_settled() { git clone -q --depth 1 "$1" "$2"; }   # one try
 : >"$LOG"; run_install "$T/home/c"; rc=$?
 if (( rc != 0 )) && grep -q '^git-url' "$LOG"; then ok_ 'C1 control: without local-only the install dials GitHub and fails offline (the old behaviour, on every box)'
 else bad_ 'C1 control' "rc=$rc $(cat "$LOG")"; fi
+
+# ── G: DIVE-10184 — an office/USB box gone online (local-only OFF) has no Node ──
+# The office file ships no npm, so `agent create --channels=dashboard` after
+# `config local-only off` died "failed to run command 'npm'". It still holds the
+# staged dashboard packages. Online here: the marketplace calls succeed, the
+# clone comes from the claude checkout, and PATH is the system's minus npm/node.
+touch "$T/online"
+# declare -f ships this into the seat's script, so the source path is written in, not referenced.
+eval "marketplace_checkout_settled() { git clone -q '$SRC' \"\$2\"; }"
+mkdir -p "$T/sysbin"
+for d in /usr/local/bin /usr/bin /bin; do
+  for f in "$d"/*; do n=${f##*/}
+    case "$n" in npm|npx|node|nodejs|corepack) continue ;; esac
+    [[ -e "$T/sysbin/$n" ]] || ln -s "$f" "$T/sysbin/$n"
+  done
+done
+NONPM_PATH="$T/nonpm:$T/sysbin"; mkdir -p "$T/nonpm"
+for n in git claude; do ln -sf "$T/bin/$n" "$T/nonpm/$n"; done
+run_nonpm() { ( PATH="$NONPM_PATH"; command -v npm >/dev/null && { echo "npm still on PATH: $(command -v npm)"; exit 99; }; install_channel_plugin_for_agent dashboard tap ) >"$T/out" 2>&1; }
+SEAT_HOME="$T/home/g1"; mkdir -p "$SEAT_HOME"; : >"$LOG"; run_nonpm; rc=$?
+PD="$T/home/g1/.claude/plugins/cache/5dive-plugins/dashboard/1"
+[[ $rc == 0 ]] && ok_ 'G1 online with no npm: the dashboard install succeeds (it died on npm before)' || bad_ 'G1 rc' "rc=$rc $(tail -5 "$T/out")"
+[[ -f "$PD/node_modules/dep/package.json" ]] && grep -q 'copied from .*(this box has no npm)' "$T/out" \
+  && ok_ "G2 the packages come from the box's own dashboard copy, and the output says so" || bad_ 'G2 packages' "$(ls -la "$PD" 2>&1) $(tail -3 "$T/out")"
+! grep -q '^npm' "$LOG" && ok_ 'G3 npm is never called when the box has none' || bad_ 'G3 npm ran' "$(grep npm "$LOG")"
+SAVED_DASH=$FIVEDIVE_OFFLINE_DASHBOARD_DIR; export FIVEDIVE_OFFLINE_DASHBOARD_DIR="$T/no-dashboard-copy"
+SEAT_HOME="$T/home/g4"; mkdir -p "$SEAT_HOME"; : >"$LOG"; run_nonpm; rc=$?
+(( rc != 0 )) && grep -q 'sudo apt-get install -y nodejs npm' "$T/out" && ! grep -q "failed to run command" "$T/out" \
+  && ok_ 'G4 no npm and no copy: it fails saying what to install, not "failed to run command npm"' || bad_ 'G4 message' "rc=$rc $(tail -4 "$T/out")"
+export FIVEDIVE_OFFLINE_DASHBOARD_DIR="$SAVED_DASH"
+touch "$T/npm-ok"; SEAT_HOME="$T/home/g5"; mkdir -p "$SEAT_HOME"; : >"$LOG"
+( install_channel_plugin_for_agent dashboard tap ) >"$T/out" 2>&1; rc=$?
+[[ $rc == 0 ]] && grep -q '^npm install --omit=dev' "$LOG" && ! grep -q 'this box has no npm' "$T/out" \
+  && ok_ 'G5 control: a box WITH npm still runs npm install (unchanged)' || bad_ 'G5 npm path' "rc=$rc $(cat "$LOG") $(tail -3 "$T/out")"
+rm -f "$T/online" "$T/npm-ok"
 
 # ── P1: bash 5.1 (Ubuntu 22.04) reads a heredoc body from the line right after
 # the `<<` line, so a `\`-continued pipe below it is swallowed as script text and

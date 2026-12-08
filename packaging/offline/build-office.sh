@@ -60,8 +60,13 @@ sum="$(sha256sum "$stage/payload.tar" | awk '{print $1}')"
 
 install -d "$out"
 f="$out/5dive-office-server-$cli-app-$ver.run"
-sed "s/^FIVE_USB_PAYLOAD_SHA256=\"$old_sum\"$/FIVE_USB_PAYLOAD_SHA256=\"$sum\"/" "$stage/head" > "$f.tmp"
+# DIVE-10184: and the file's own name and app in its --help (line 4 and FIVE_USB_OFFICE_APP), not the USB file's.
+sed -e "s/^FIVE_USB_PAYLOAD_SHA256=\"$old_sum\"$/FIVE_USB_PAYLOAD_SHA256=\"$sum\"/" \
+    -e "4s/5dive-usb-$cli\.run/$(basename "$f")/" \
+    -e "2s/.*/# 5dive Office server — install a fully local server and the 5dive app from this one file, with no internet./" \
+    -e "s/^FIVE_USB_OFFICE_APP=\"\"$/FIVE_USB_OFFICE_APP=\"$ver\"/" "$stage/head" > "$f.tmp"
 grep -q "^FIVE_USB_PAYLOAD_SHA256=\"$sum\"$" "$f.tmp" || die "could not write the new checksum into the starter"
+sed -n 4p "$f.tmp" | grep -qF "$(basename "$f")" || die "could not write the file's name into its --help"
 cat "$stage/payload.tar" >> "$f.tmp"
 chmod 755 "$f.tmp"; mv -f "$f.tmp" "$f"
 ( cd "$out" && sha256sum "$(basename "$f")" > "$(basename "$f").sha256" )

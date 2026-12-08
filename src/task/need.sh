@@ -5868,6 +5868,11 @@ db "BEGIN IMMEDIATE;
   elif [[ "$_nr_basis" == "recipient resolver did not run" || -z "$_nr_basis" ]]; then
     _nr_who="an UNKNOWN human: the recipient resolver did not run"
     _nr_basis="recipient resolver did not run"
+  elif declare -F _lc_unit >/dev/null 2>&1 && [[ -f "$(_lc_unit)" ]]; then
+    # DIVE-10184: an office box. Its owner reads the board in the office app's Needs-you
+    # (and, local-only, a notice in the office chat), so "no chat is connected" was false.
+    _nr_who="the office owner: it shows in the office app's Needs-you"
+    _nr_basis="office chat"
   elif _human_registry_active; then
     _nr_who="NO ONE: no human is linked up the chain (${_nr_basis}) — link one: sudo 5dive human link <id> --agent=<seat>"
   elif _task_deployment_has_channels; then
