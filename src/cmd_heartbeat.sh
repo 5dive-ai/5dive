@@ -8027,8 +8027,63 @@ _hb_gate_renag_daily_mark() { # <slot datetime>
       ON CONFLICT(key) DO UPDATE SET value=excluded.value;" 2>/dev/null || true
 }
 
+# DIVE-10193 — ONE SWEEP AT A TIME. Cron starts tick N+1 while tick N still runs
+# (one host cron, no flock — see the DIVE-3218 note above), and this sweep's only
+# throttle is gate_pinged_at, which the send stamps AFTER the Bot API answers. Two
+# overlapping ticks therefore select the same due gate, both render it, and on a
+# secret gate both mint a fresh one-time link because neither sees the other's yet.
+# Measured 2026-12-08 09:55:20/21Z on poke-two: DIVE-9812 reminded twice by main,
+# message_id 63621 and 63622, two `secret link --again` mints, two ticks logging
+# "T2 collapsed onto gate notifier main" one second apart.
+#
+# The second sweep skips: the first has already selected every row that was due,
+# and a row that came due after its select is picked up by the next tick (minutes).
+#
+# A mkdir lock carrying the holder's pid, NOT flock on a held fd: the sweep spawns
+# children (curl, `5dive secret`, cmd_send) and a bash fd is inherited by each, so
+# one that outlived the sweep would hold an flock forever and silence every
+# reminder after it. A dead holder's lock is taken over at once; a live but wedged
+# one after FIVEDIVE_GATE_RENAG_LOCK_STALE_S (default 900s), loud in the log.
+_hb_gate_renag_lock_take() { # <lockdir> -> 0 held by us, 1 another live sweep holds it, 2 cannot lock (run unlocked)
+  local d="$1" pid="" age stale="${FIVEDIVE_GATE_RENAG_LOCK_STALE_S:-900}" try
+  [[ "$stale" =~ ^[0-9]+$ ]] || stale=900
+  for try in 1 2; do
+    if mkdir "$d" 2>/dev/null; then
+      printf '%s\n' "$BASHPID" >"$d/pid" 2>/dev/null || true
+      return 0
+    fi
+    # No lock to contend for (parent missing, read-only): run unlocked. A lock we
+    # cannot create must never be read as one somebody else holds.
+    [[ -d "$d" ]] || { _hb_log "[gate-renag] cannot create sweep lock ${d}; running unlocked (DIVE-10193)"; return 2; }
+    pid=$(cat "$d/pid" 2>/dev/null || true)
+    age=$(( $(date +%s) - $(stat -c %Y "$d" 2>/dev/null || date +%s) ))
+    if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null && (( age < stale )); then
+      return 1
+    fi
+    # A holder that never wrote its pid is mid-take for a moment at most.
+    [[ -z "$pid" ]] && (( age < 5 )) && return 1
+    _hb_log "[gate-renag] taking over a stale sweep lock (holder pid=${pid:-none}, age ${age}s) (DIVE-10193)"
+    rm -rf "$d" 2>/dev/null || return 1
+  done
+  return 1
+}
+
 _hb_gate_renag_sweep() {
   [[ "${FIVEDIVE_GATE_RENAG:-1}" != "0" ]] || return 0
+  # Beside the DB it races on, so two boards (or two test harnesses) never share one.
+  local _lk="${FIVEDIVE_GATE_RENAG_LOCK:-${TASKS_DB:-${TASKS_DIR:-/tmp}/tasks.db}.renag.lock}" rc=0
+  _hb_gate_renag_lock_take "$_lk"; local _lr=$?
+  if (( _lr == 1 )); then
+    _hb_log "[gate-renag] another tick's sweep is still running (pid $(cat "$_lk/pid" 2>/dev/null || echo '?')); skipping this pass so no gate is sent twice (DIVE-10193)"
+    return 0
+  fi
+  _hb_gate_renag_sweep_locked || rc=$?
+  # Release only a lock that is still OURS: a takeover above may have handed it on.
+  (( _lr == 0 )) && [[ "$(cat "$_lk/pid" 2>/dev/null)" == "$BASHPID" ]] && rm -rf "$_lk" 2>/dev/null
+  return "$rc"
+}
+
+_hb_gate_renag_sweep_locked() {
   local owner ids
 
   # DIVE-5307: landed-after-ask rows go to their assignee first. Every lane below
