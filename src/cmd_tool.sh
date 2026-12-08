@@ -175,7 +175,7 @@ cmd_tool() {
     # (TOOL_AGENT_SKILLS) on every existing employee; `tool set` starts it detached.
     _install_skills) _tool_install_skills "${rest[@]}" ;;
     -h|--help|help) _tool_usage ;;
-    *) fail "$E_USAGE" "unknown tool command: $sub (ls|set|rm|google|phone)" ;;
+    *) fail "$E_USAGE" "unknown tool command: $sub (ls|set|rm|google|phone|live-key)" ;;
   esac
 }
 
