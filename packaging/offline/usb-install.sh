@@ -22,6 +22,8 @@ FIVE_USB_VERSION="@@VERSION@@"
 FIVE_USB_ARCH="@@ARCH@@"
 FIVE_USB_PAYLOAD_SHA256="@@PAYLOAD_SHA256@@"
 FIVE_USB_PKGS="@@PKGS@@"
+# DIVE-10184: the private Office server file (build-office.sh) writes its app's version here, and its own name on line 4.
+FIVE_USB_OFFICE_APP=""
 
 say() { echo "→ $*"; }
 installed() { [[ "$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null)" == "install ok installed" ]]; }
@@ -30,6 +32,11 @@ die() { echo "error: $*" >&2; exit 1; }
 usage() {
   sed -n '4p' "$0" | sed 's/^# *//'
   echo
+  if [[ -n "$FIVE_USB_OFFICE_APP" ]]; then
+    echo "Installs 5dive and the 5dive app $FIVE_USB_OFFICE_APP on this server, with no internet. Your team"
+    echo "opens the app in a browser at this server's address; the same file updates both later."
+    echo
+  fi
   echo "  --claude=<file>   Anthropic's Claude Code file (its manifest.json beside it)"
   echo "  --ntp=<server>    your office time server (else the clock is not synced)"
   echo "  --no-chat         do not start the office chat page"

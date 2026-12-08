@@ -332,6 +332,26 @@ OUT=$(file_gate DIVE-142 dev --type=approval --tier=1 --ask="$ASK_MISS")
   && ok_t "F2 no human, chat connected: it says legacy broadcast to the box's chat" \
   || bad_t "F2 must name the broadcast" "out=$OUT"
 
+# F2b DIVE-10184: an office box (the office chat's unit is installed), no human, no Telegram.
+#     Its owner reads the board in the office app's Needs-you, so "no chat is connected" was false.
+CONNECTORS_DIR="$CONN_EMPTY"
+# shellcheck source=/dev/null
+source "$SRC/cmd_local_chat.sh"
+export FIVE_LOCAL_CHAT_ROOT="$TMP/office-root"
+mkdir -p "$FIVE_LOCAL_CHAT_ROOT/etc/systemd/system"; : >"$FIVE_LOCAL_CHAT_ROOT/etc/systemd/system/5dive-local-chat.service"
+seed DIVE-139 'gate routing bug report'
+OUT=$(file_gate DIVE-139 dev --type=approval --tier=1 --ask="$ASK_MISS")
+[[ "$OUT" == *"sits on the office owner: it shows in the office app's Needs-you"* && "$OUT" != *"no chat is connected"* ]] \
+  && ok_t "F2b office box: the receipt names the office app's Needs-you, not 'no chat is connected'" \
+  || bad_t "F2b must name the office app" "out=$OUT"
+rm -f "$FIVE_LOCAL_CHAT_ROOT/etc/systemd/system/5dive-local-chat.service"
+seed DIVE-138 'gate routing bug report'
+OUT=$(file_gate DIVE-138 dev --type=approval --tier=1 --ask="$ASK_MISS")
+[[ "$OUT" == *"sits on NO ONE: no human is linked and no chat is connected"* ]] \
+  && ok_t "F2b control: with the office chat removed it is no one again" \
+  || bad_t "F2b control" "out=$OUT"
+unset FIVE_LOCAL_CHAT_ROOT
+
 # F3 registry active, nobody linked up the chain (two humans, so no sole-human fallback).
 CONNECTORS_DIR="$CONN_EMPTY"
 db "INSERT INTO humans(id,telegram_id) VALUES('alice','111'),('bob','222');"

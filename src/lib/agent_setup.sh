@@ -1558,8 +1558,19 @@ if [ -n "${MKT_FROM:-}" ]; then
   for d in "$PLUGIN_DIR" ${RUN_DIR:+"$RUN_DIR"}; do
     plugin_deps_complete "$d" || echo "    WARNING: ${PLUGIN} has no packages in $d and this box holds none to give it: the chat will not start" >&2
   done
-else
+elif command -v npm >/dev/null 2>&1; then
   timeout 60 npm install --omit=dev --ignore-scripts --no-audit --no-fund 2>&1 | tail -5
+# DIVE-10184: a box installed from the office/USB file ships no Node, and once it
+# goes online (`config local-only off`) this branch ran npm and died "failed to run
+# command 'npm'". It still holds the dashboard's packages from that file: use them.
+elif [ "$PLUGIN" = dashboard ] && [ -d "$DASH_NM" ]; then
+  rm -rf ./node_modules && cp -a "$DASH_NM" ./node_modules && echo "    Packages: copied from $DASH_NM (this box has no npm)"
+  plugin_deps_complete . || echo "    WARNING: the dashboard packages on this box do not cover this newer chat; install Node.js (sudo apt-get install -y nodejs npm) and run the same command again" >&2
+elif plugin_deps_complete .; then
+  echo "    Packages: already in place (this box has no npm)"
+else
+  echo "    ERROR: the ${PLUGIN} chat needs Node.js to install its packages, and this box has none. Install it once, then run the same command again: sudo apt-get install -y nodejs npm" >&2
+  exit 1
 fi
 
 # DIVE-3754: TAKE THE INSTALL OFF THE START PATH — DO NOT DECIDE WHAT LAUNCHES.

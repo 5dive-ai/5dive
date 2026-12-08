@@ -2466,6 +2466,10 @@ _agent_mail_ensure   # DIVE-9924: and its agents their <agent>@<name>.5dive.app
 # warnings that are all expected before `5dive init` (no agent binary yet, no
 # memory pass yet), and it pushed the next step off the screen. Only errors are
 # worth a newcomer's attention here; `5dive doctor` prints the whole report.
+# DIVE-10184: not from an offline file (the USB or office install, or `self-update
+# --from`): that box has no Node by design, so the check counted nvm/node/npm as
+# problems the owner cannot and need not fix. The file prints its own last lines.
+if ! offline_update; then
 say "Running health check"
 _doctor_errors=$(5dive doctor --json 2>/dev/null | jq -r '.data.summary.errors // empty' 2>/dev/null || true)
 if [[ "$_doctor_errors" =~ ^[0-9]+$ ]] && (( _doctor_errors > 0 )); then
@@ -2475,6 +2479,7 @@ elif [[ "$_doctor_errors" =~ ^[0-9]+$ ]]; then
 else
   echo "Health check did not finish. Run it with: sudo 5dive doctor"
 fi
+fi
 
 # DIVE-758: secure-by-default — new boxes get gate-proof enforcement ON (same as
 # the --upgrade path flips it for existing boxes). Best-effort; never block install.
@@ -2483,6 +2488,11 @@ fi
 # DIVE-5372: same pre-warm as the --upgrade path — the secrets.<domain> route
 # and its certificate exist before the first secret gate needs a link.
 offline_update || 5dive secret _prewarm >/dev/null 2>&1 || true
+
+# DIVE-10184: an offline file's install ends on that file's own next steps
+# (src/lib/offline_update.sh): 5dive init, self-update, the curl fallback, the
+# web docs and the phone app all need the internet the box does not have.
+if offline_update; then exit 0; fi
 
 echo
 # DIVE-7333: one step, the wizard. It installs the agent's CLI, signs it in and
