@@ -1,27 +1,39 @@
 #!/usr/bin/env bash
-# 5dive-agent-stop-notify <name> — ExecStopPost notifier for 5dive-agent@.service.
+# 5dive-agent-stop-notify <name> — stop notifier for 5dive-agent@.service, run by
+# 5dive-agent-stop-notify@.service from the seat unit's OnFailure= (DIVE-10153;
+# it was the seat's own ExecStopPost before that).
 #
 # DIVE-3965 (P06). The channel plugins can tell you a turn was interrupted, but
 # only from INSIDE a process that is still alive. The three states that matter
 # most — SIGKILL, OOM, and a permanent config failure that trips
 # RestartPreventExitStatus — kill the notifier along with everything else, so
 # the chat's last word is whatever the agent happened to be saying. systemd is
-# the only observer that outlives the unit, and ExecStopPost is where it speaks.
+# the only observer that outlives the unit. It speaks from a separate unit:
+# as an ExecStopPost it sat inside the dying cgroup, and on an oom-kill systemd
+# signals that cgroup's control processes on every further OOM event, so the
+# OOM alert never went out (DIVE-10153).
 #
 # WHY IT IS A SEPARATE SCRIPT AND NOT `5dive ...`:
-# ExecStopPost runs as User=agent-%i with no sudo, and it must survive a
+# The notifier unit runs as User=agent-%i with no sudo, and it must survive a
 # half-installed bundle (a `5dive` that is mid-self-update is exactly when an
 # agent is most likely to be dying). This file therefore depends on bash, curl
 # and coreutils only, reads no state it cannot read as the agent, and ALWAYS
 # exits 0 — a notifier must never be the reason a stop is recorded as failed.
 # The unit also prefixes it with `-` for the same reason, belt and braces.
 #
-# WHAT systemd HANDS US (see systemd.service(5), "Environment variables in
-# spawned processes"):
+# WHAT systemd HANDS US (see systemd.exec(5), "Environment Variables Set or
+# Propagated by the Service Manager"): from OnFailure=, the MONITOR_ prefixed
+# names; from an ExecStopPost (an older unit template), the bare ones. Both are
+# read, MONITOR_ first.
 #   SERVICE_RESULT  success | protocol | timeout | exit-code | signal |
 #                   core-dump | watchdog | start-limit-hit | resources | oom-kill
 #   EXIT_CODE       exited | killed | dumped
 #   EXIT_STATUS     numeric exit status, or the signal name for killed/dumped
+#
+# EXIT_CODE/EXIT_STATUS describe the MAIN process only. On an oom-kill under
+# OOMPolicy=stop the main process is the one systemd SIGTERMs on the way down,
+# so an OOM arrives as oom-kill + killed/TERM: the result, not the signal, is
+# the cause (DIVE-10153: the old order read it as a deliberate stop).
 set -uo pipefail
 
 NAME="${1:-}"
@@ -34,9 +46,9 @@ DEDUP_SECS="${STOP_NOTIFY_DEDUP_SECS:-900}"
 NOW="${STOP_NOTIFY_NOW:-$(date +%s)}"
 SEND_CMD="${STOP_NOTIFY_SEND_CMD:-}"
 
-RESULT="${SERVICE_RESULT:-unknown}"
-EXIT_KIND="${EXIT_CODE:-}"
-EXIT_VAL="${EXIT_STATUS:-}"
+RESULT="${MONITOR_SERVICE_RESULT:-${SERVICE_RESULT:-unknown}}"
+EXIT_KIND="${MONITOR_EXIT_CODE:-${EXIT_CODE:-}}"
+EXIT_VAL="${MONITOR_EXIT_STATUS:-${EXIT_STATUS:-}}"
 
 # ── the decision, kept as one function so the harness can grade it directly ──
 #
@@ -55,13 +67,17 @@ classify_stop() {   # <result> <exit-kind> <exit-val> <desired-state>
   # would page the chat.
   [[ "$desired" == "stopped" ]] && return 0
   [[ "$result" == "success" ]] && return 0
-  if [[ "$kind" == "killed" && ( "$val" == "TERM" || "$val" == "SIGTERM" || "$val" == "15" ) ]]; then
+  # A SIGTERM'd main process is only "the ordinary stop path" when systemd has
+  # no cause of its own to name. With one (oom-kill, watchdog, timeout, ...)
+  # the TERM is systemd's reaction to that cause, not an operator stop.
+  if [[ ( "$result" == "signal" || "$result" == "unknown" ) && "$kind" == "killed" \
+        && ( "$val" == "TERM" || "$val" == "SIGTERM" || "$val" == "15" ) ]]; then
     return 0
   fi
 
   case "$result" in
     oom-kill)
-      printf 'oom|ran out of memory and was killed by the kernel. It will not come back on its own if the box is still under pressure.\n' ;;
+      printf 'oom|ran out of memory and was stopped.\n' ;;
     watchdog)
       printf 'watchdog|stopped responding to its own watchdog and was killed.\n' ;;
     start-limit-hit)
@@ -73,7 +89,12 @@ classify_stop() {   # <result> <exit-kind> <exit-val> <desired-state>
     core-dump)
       printf 'core-dump|crashed hard (signal %s) and dumped core.\n' "${val:-unknown}" ;;
     signal)
-      printf 'signal-%s|was killed by signal %s.\n' "${val:-unknown}" "${val:-unknown}" ;;
+      # Under OOMPolicy=continue (DIVE-10153) an OOM kill of the seat's own
+      # main process arrives as signal/KILL, not oom-kill: name the likely cause.
+      case "$val" in
+        KILL|SIGKILL|9) printf 'signal-KILL|was killed (signal KILL), most often because the box ran out of memory.\n' ;;
+        *) printf 'signal-%s|was killed by signal %s.\n' "${val:-unknown}" "${val:-unknown}" ;;
+      esac ;;
     exit-code)
       # 2 and 3 are 5dive-agent-start's permanent conditions and the unit's
       # RestartPreventExitStatus: no retry is coming, which is the part a
@@ -94,10 +115,34 @@ desired_state() {
   jq -r --arg n "$NAME" '.agents[$n].desiredState // ""' "$REGISTRY" 2>/dev/null
 }
 
+# Is systemd about to bring the seat back? Asked, not inferred: from
+# OnFailure= the seat unit is still in `auto-restart` while RestartSec= runs
+# (measured on systemd 255), and `failed` when no restart is coming. Any other
+# answer (no systemctl, an ExecStopPost caller) says nothing either way rather
+# than guess. DIVE-10153: the old text said "will not come back on its own"
+# while Restart=on-failure brought the seat back 3s later.
+unit_substate() {
+  if [[ -n "${STOP_NOTIFY_SUBSTATE+x}" ]]; then printf '%s' "$STOP_NOTIFY_SUBSTATE"; return 0; fi
+  command -v systemctl >/dev/null 2>&1 || return 0
+  timeout 5 systemctl show -p SubState --value "${MONITOR_UNIT:-5dive-agent@${NAME}.service}" 2>/dev/null || true
+}
+
+# The second sentence: will it come back? Skipped for causes whose first
+# sentence already says it will not (systemd never restarts those).
+restart_note() {   # <cause> <substate>
+  case "$1" in permanent-*|crash-loop) return 0 ;; esac
+  case "$2" in
+    auto-restart) printf ' It is restarting on its own now.' ;;
+    start-pre|start|start-post|running) printf ' It has already restarted on its own.' ;;
+    failed)       printf ' It is down and will not restart on its own.' ;;
+  esac
+}
+
 verdict="$(classify_stop "$RESULT" "$EXIT_KIND" "$EXIT_VAL" "$(desired_state)")"
 [[ -n "$verdict" ]] || exit 0
 cause="${verdict%%|*}"
 sentence="${verdict#*|}"
+sentence="${sentence}$(restart_note "$cause" "$(unit_substate)")"
 
 # ── dedup: a crash-loop is one finding, not forty ───────────────────────────
 #
@@ -128,8 +173,9 @@ fi
 
 # ── delivery ────────────────────────────────────────────────────────────────
 #
-# The unit's own EnvironmentFile already put TELEGRAM_BOT_TOKEN in our
-# environment, and ExecStopPost inherits it. The paired chats are the
+# The notifier unit loads the seat's own telegram-<name>.env, so
+# TELEGRAM_BOT_TOKEN is in our environment (as it was when this ran as the
+# seat unit's ExecStopPost). The paired chats are the
 # allowFrom list of whichever runtime's channel state this seat has.
 token="${TELEGRAM_BOT_TOKEN:-}"
 [[ -n "$token" ]] || exit 0
