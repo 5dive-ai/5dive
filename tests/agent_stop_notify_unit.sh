@@ -221,24 +221,26 @@ env SERVICE_RESULT=oom-kill "$SUT" >/dev/null 2>&1
 SEAT="${ROOT}/systemd/5dive-agent@.service"
 NOTIFY="${ROOT}/systemd/5dive-agent-stop-notify@.service"
 section() { awk -v s="[$2]" '/^\[/{in_s=($0==s)} in_s' "$1"; }
-section "$SEAT" Service | grep -qx 'OOMPolicy=continue' \
+seat_svc=$(section "$SEAT" Service); seat_unit=$(section "$SEAT" Unit)
+grep -qx 'OOMPolicy=continue' <<<"$seat_svc" \
   && pass "the seat unit keeps running when one child is OOM-killed (OOMPolicy=continue)" \
   || fail "seat unit has no OOMPolicy=continue in [Service]"
-section "$SEAT" Unit | grep -qx 'OnFailure=5dive-agent-stop-notify@%i.service' \
+grep -qx 'OnFailure=5dive-agent-stop-notify@%i.service' <<<"$seat_unit" \
   && pass "the seat unit's failure starts the notifier unit" \
   || fail "seat unit has no OnFailure=5dive-agent-stop-notify@%i.service in [Unit]"
 grep -q '^ExecStopPost=.*stop-notify' "$SEAT" \
   && fail "the notifier is still an ExecStopPost inside the dying cgroup" \
   || pass "the notifier no longer runs inside the seat's cgroup"
 if [[ -f "$NOTIFY" ]]; then
-  section "$NOTIFY" Service | grep -qx 'ExecStart=-/usr/local/bin/5dive-agent-stop-notify %i' \
+  notify_svc=$(section "$NOTIFY" Service); notify_unit=$(section "$NOTIFY" Unit)
+  grep -qx 'ExecStart=-/usr/local/bin/5dive-agent-stop-notify %i' <<<"$notify_svc" \
     && pass "the notifier unit runs the notifier for the instance" \
     || fail "notifier unit ExecStart is not the notifier"
-  section "$NOTIFY" Service | grep -qx 'User=agent-%i' \
+  grep -qx 'User=agent-%i' <<<"$notify_svc" \
     && pass "the notifier unit runs as the seat's user" || fail "notifier unit User= is not agent-%i"
-  section "$NOTIFY" Service | grep -qx 'EnvironmentFile=-/etc/5dive/connectors/telegram-%i.env' \
+  grep -qx 'EnvironmentFile=-/etc/5dive/connectors/telegram-%i.env' <<<"$notify_svc" \
     && pass "the notifier unit loads the seat's bot token" || fail "notifier unit does not load telegram-%i.env"
-  section "$NOTIFY" Unit | grep -qx 'StartLimitIntervalSec=0' \
+  grep -qx 'StartLimitIntervalSec=0' <<<"$notify_unit" \
     && pass "a crash loop cannot rate-limit the notifier into silence" || fail "notifier unit has a start limit"
 else
   fail "systemd/5dive-agent-stop-notify@.service is missing"
