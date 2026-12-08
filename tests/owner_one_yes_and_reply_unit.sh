@@ -339,6 +339,17 @@ n0=$(wc -l < "$TMP/owner-inbox.jsonl")
 out=$( (cmd_send owner --wake --message="Woken?") 2>&1); rc=$?
 [[ $rc -ne 0 && "$out" == *"owner is not one"* && "$(wc -l < "$TMP/owner-inbox.jsonl")" == "$n0" ]] \
   && ok_t "M11 agent send owner --wake is refused out loud, nothing sent" || bad_t "M11 owner --wake" "rc=$rc out=$out"
+# DIVE-10158: past 400 lines the inbox is trimmed to the last 200. With no
+# .seen file yet (the owner never opened it), a bare failing $(cat) under
+# set -e killed every send to the owner AFTER it was written, so a seat with
+# no chat saw "exited 1 without reporting a reason" on each one.
+for i in $(seq 1 401); do printf '{"at":"x","from":"clip","text":"old %s"}\n' "$i"; done > "$TMP/owner-inbox.jsonl"
+rm -f "$TMP/owner-inbox.seen"
+out=$( (set -e; _owner_note_send clip "Past the cap.") 2>&1); rc=$?
+[[ $rc -eq 0 && "$out" == *"waits in their inbox"* && "$(wc -l < "$TMP/owner-inbox.jsonl")" == 200 \
+   && "$(tail -1 "$TMP/owner-inbox.jsonl" | jq -r .text)" == "Past the cap." ]] \
+  && ok_t "M15 a send that trims a never-opened inbox succeeds and keeps the newest 200" \
+  || bad_t "M15 inbox trim, no .seen" "rc=$rc lines=$(wc -l < "$TMP/owner-inbox.jsonl") out=$out"
 
 SUMMARY_PRINTED=1
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
