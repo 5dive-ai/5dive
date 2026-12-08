@@ -680,7 +680,7 @@ _owner_note_send() {
   local keep=200 total seen tmp
   total=$(wc -l < "$f")
   if (( total > keep * 2 )); then
-    seen=$(cat "$(_owner_inbox_seen)" 2>/dev/null); [[ "$seen" =~ ^[0-9]+$ ]] || seen=0
+    seen=$(cat "$(_owner_inbox_seen)" 2>/dev/null) || seen=0; [[ "$seen" =~ ^[0-9]+$ ]] || seen=0
     seen=$(( seen > total - keep ? seen - (total - keep) : 0 ))
     tmp=$(mktemp "${f}.XXXXXX") && tail -n "$keep" -- "$f" > "$tmp" && mv -f -- "$tmp" "$f" \
       && printf '%s\n' "$seen" > "$(_owner_inbox_seen)"
