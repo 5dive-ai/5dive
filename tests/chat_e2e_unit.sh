@@ -53,7 +53,10 @@ check 'build.sh bundles the module' 'grep -qx "  src/cmd_chat.sh" build.sh'
 check 'both verbs are builtin (no plugin may shadow them)' 'grep -q " chat _chat_e2e " "$SRC/cmd_plugin.sh"'
 # dashboard@5dive-plugins 0.5.16 plugins/dashboard/e2e.ts (DIVE-6876): one envelope, two copies.
 check 'the envelope is byte-identical to the plugin e2e.ts' \
-  '[[ "$(_chat_e2e_envelope_ts | sha256sum | cut -d" " -f1)" == f16852df7ab1bacc0186b8cc3680ff2b95f0e4b6186fe6e4ca7a3f97377af720 ]]'
+  '[[ "$(_chat_e2e_envelope_ts | sha256sum | cut -d" " -f1)" == d5e083a624b549e5ba70985e3b1382884ed72b885f18ddf442c1869f97173e21 ]]'
+# DIVE-10188: @noble/post-quantum 0.7.1's ml_kem768, vendored (rebuild recipe in its header).
+check 'the vendored ML-KEM is the pinned build' \
+  '[[ "$(_chat_e2e_mlkem_js | sha256sum | cut -d" " -f1)" == cc0796d24cfc1f5fb4c68265b5f7e8e55edd8e36ba9a9b87ac6a3614021297f1 ]]'
 
 # ── the fake world ───────────────────────────────────────────────────────────
 SECRET=$("$REAL_BUN" -e 'const b=crypto.getRandomValues(new Uint8Array(32));process.stdout.write(Buffer.from(b).toString("base64url"))')
@@ -99,6 +102,10 @@ _gate_is_root(){ [[ -z "${NOT_ROOT:-}" ]]; }
 cat >"$TMP/dev.ts" <<'TS'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 const E = await import(process.env.ENV_TS!)
+// DIVE-10188: the vendored ML-KEM root stages beside the envelope.
+const KEM = (await import(process.env.MLKEM_JS!)).ml_kem768
+const kemFile = (n: string) => `${process.env.DEVDIR}/${n}.kem`
+const myKem = (n: string) => existsSync(kemFile(n)) ? E.kemKey(KEM, E.unb64u(readFileSync(kemFile(n), 'utf8'))) : undefined
 const [cmd, name, ...rest] = process.argv.slice(2)
 const file = `${process.env.DEVDIR}/${name}.jwk`
 const P = { name: 'ECDH', namedCurve: 'P-256' } as const
@@ -112,21 +119,33 @@ if (cmd === 'new') {
   writeFileSync(`${file}.pub`, JSON.stringify(pub))
   const s = process.env.DEV_SECRET
   console.log(JSON.stringify({ device: name, pub, proof: s ? await E.pairProof(s, 'device', 'box', pub) : null, approvedAt: null, createdAt: '2026-10-31T00:00:00.000Z' }))
+} else if (cmd === 'kem') {
+  if (!existsSync(kemFile(name))) writeFileSync(kemFile(name), E.b64u(E.newKemSeed()))
+  console.log(E.b64u(myKem(name)!.publicKey))
+} else if (cmd === 'kat') {
+  // NIST ACVP ML-KEM-768 answers against the staged chat-e2e-mlkem.js.
+  const v = JSON.parse(readFileSync(rest[0] ?? name, 'utf8'))
+  const hex = (h: string) => Uint8Array.from(Buffer.from(h, 'hex')), toh = (u: Uint8Array) => Buffer.from(u).toString('hex')
+  const kg = KEM.keygen(hex(v.keyGen.d + v.keyGen.z))
+  const en = KEM.encapsulate(hex(v.encapDecap.ek), hex(v.encapDecap.m))
+  const de = KEM.decapsulate(hex(v.encapDecap.c), hex(v.encapDecap.dk))
+  console.log([toh(kg.publicKey) === v.keyGen.ek, toh(kg.secretKey) === v.keyGen.dk, toh(en.cipherText) === v.encapDecap.c, toh(en.sharedSecret) === v.encapDecap.k, toh(de) === v.encapDecap.k].join(' '))
 } else if (cmd === 'pub') console.log(pubOf())
 else if (cmd === 'fp') console.log(await E.fingerprint(pubOf()))
 else if (cmd === 'seal') {
-  const [conv, m, boxPub] = rest
-  console.log(JSON.stringify(await E.seal({ senderId: name, senderPriv: await me(), recipients: [{ id: 'box', pub: await E.importPublic(boxPub) }], conv, msgId: m, dir: 'in', plaintext: await stdin() })))
+  const [conv, m, boxPub, boxKem] = rest
+  const kem = boxKem ? E.kemPublic(boxKem) : null
+  console.log(JSON.stringify(await E.seal({ senderId: name, senderPriv: await me(), recipients: [{ id: 'box', pub: await E.importPublic(boxPub), ...(kem ? { kem } : {}) }], conv, msgId: m, dir: 'in', plaintext: await stdin(), kem: KEM })))
 } else if (cmd === 'open') {
   const [conv, boxPub] = rest
   const env = JSON.parse(await stdin())
-  console.log(await E.openText({ env, myId: name, myPriv: await me(), senderPub: await E.importPublic(boxPub), expect: { conv, dir: 'out' } }))
+  console.log(await E.openText({ env, myId: name, myPriv: await me(), senderPub: await E.importPublic(boxPub), expect: { conv, dir: 'out' }, myKem: myKem(name) }))
 } else if (cmd === 'verify-box') {
   const [pub, proof] = rest
   console.log(await E.pairVerify(process.env.DEV_SECRET!, 'box', 'box', pub, proof))
 }
 TS
-export DEVDIR="$TMP/devs" ENV_TS="$FIVEDIVE_CHAT_E2E_LIB/chat-e2e-envelope.ts"; mkdir -p "$DEVDIR"
+export DEVDIR="$TMP/devs" ENV_TS="$FIVEDIVE_CHAT_E2E_LIB/chat-e2e-envelope.ts" MLKEM_JS="$FIVEDIVE_CHAT_E2E_LIB/chat-e2e-mlkem.js"; mkdir -p "$DEVDIR"
 dev(){ "$REAL_BUN" "$TMP/dev.ts" "$@"; }
 run(){ ( "$@" ) >"$TMP/out" 2>"$TMP/err"; }
 calls(){ cat "$LOGS/calls" 2>/dev/null; }
@@ -359,6 +378,53 @@ jq -s '.' "$TMP/laptop.json" >"$DEVICES"
 run _chat_cmd_devices sync
 check 'sync drops a device the API no longer lists (revoked in the app)' \
   '! _chat_e2e_admin "$LIVE" "{\"op\":\"roster\"}" | jq -e "any(.devices[]; .id == \"dev-phone001\")" >/dev/null'
+
+# ── DIVE-10188: envelope v2 (P-256 + ML-KEM-768 into every wrap) ─────────────
+check 'v2: the staged ML-KEM gives NIST ACVP ML-KEM-768 answers (keygen ek, dk; encaps c, k; decaps k)' \
+  '[[ "$(dev kat x tests/fixtures/mlkem768-acvp.json)" == "true true true true true" ]]'
+check 'v2: three files are staged root-owned (envelope, ML-KEM, root script)' \
+  '[[ -f "$FIVEDIVE_CHAT_E2E_LIB/chat-e2e-mlkem.js" && -f "$FIVEDIVE_CHAT_E2E_LIB/chat-e2e-envelope.ts" && -f "$FIVEDIVE_CHAT_E2E_LIB/chat-e2e.ts" ]]'
+hv(){ jq -r .env "$TMP/out" | jq -r .h.v; }
+rail '{"op":"seal","conv":"dashboard","m":"q-1","msg":{"text":"before"}}'
+check 'v2: until the device sent its ML-KEM key the box seals v1' '[[ $? == 0 && "$(hv)" == 1 ]]'
+check 'v2: the box made its ML-KEM seed, 0600' '[[ "$(stat -c %a "$LIVE/box.kem")" == 600 ]]'
+LAPKEM=$(dev kem dev-laptop1); N0=$(rev); : >"$LOGS/calls"
+KSYNC=$(jq -nc --arg k "$LAPKEM" '{t:"sync", kem:$k}' | dev seal dev-laptop1 dashboard k-1 "$BOXPUB")
+check 'v2: a sync carrying a key is itself sealed v1 (the box key comes later)' '[[ "$(jq -r .h.v <<<"$KSYNC")" == 1 ]]'
+rail "$(openreq "$KSYNC")"; rc=$?
+KLIST=$(jq -c .roster "$TMP/out" | dev open dev-laptop1 dashboard "$BOXPUB")
+BOXKEM=$(jq -r .boxKem <<<"$KLIST")
+check 'v2: the sync records the key: a new list revision carrying it and the box ML-KEM key' \
+  '[[ $rc == 0 && "$(jq -r .n <<<"$KLIST")" == $((N0 + 1)) && "$(jq -r ".devices[]|select(.id==\"dev-laptop1\")|.kem" <<<"$KLIST")" == "$LAPKEM" && ${#BOXKEM} == 1579 ]]'
+check 'v2: the new list is announced to the devices' 'grep -q "POST /server/messages/event" "$LOGS/calls"'
+rail "$(openreq "$KSYNC")"
+check 'v2: the same key again changes nothing' '[[ $? == 0 && "$(rev)" == $((N0 + 1)) ]]'
+BADK=$(jq -nc '{t:"sync", kem:"AAAA"}' | dev seal dev-laptop1 dashboard k-2 "$BOXPUB")
+rail "$(openreq "$BADK")"
+check 'v2: a key that is not ML-KEM-768 is not taken' '[[ $? == 0 && "$(rev)" == $((N0 + 1)) && "$(jq -r ".kem[\"dev-laptop1\"]" "$LIVE/roster.json")" == "$LAPKEM" ]]'
+rail '{"op":"seal","conv":"dashboard","m":"q-2","msg":{"text":"after, box to app"}}'; rc=$?
+OUT2=$(jq -c .env "$TMP/out")
+check 'v2: box -> device: every recipient has a key, so the box seals v2 with an ML-KEM ciphertext per wrap' \
+  '[[ $rc == 0 && "$(jq -r .h.v <<<"$OUT2")" == 2 && "$(jq -r ".k[\"dev-laptop1\"].e|length" <<<"$OUT2")" == 1451 ]]'
+check 'v2: box -> device: the device opens it' '[[ "$(dev open dev-laptop1 dashboard "$BOXPUB" <<<"$OUT2" | jq -r .text)" == "after, box to app" ]]'
+rail "$(openreq "$KSYNC")"
+check 'v2: the box ML-KEM key is stable across calls' '[[ "$(jq -c .roster "$TMP/out" | dev open dev-laptop1 dashboard "$BOXPUB" | jq -r .boxKem)" == "$BOXKEM" ]]'
+ENV2=$(printf '{"t":"msg","text":"app to box, v2","to":["tap"]}' | dev seal dev-laptop1 dashboard c-v2 "$BOXPUB" "$BOXKEM")
+ptext(){ jq -r .pt "$TMP/out" | "$REAL_BUN" -e "process.stdout.write(Buffer.from(await Bun.stdin.text(),\"base64url\").toString())" | jq -r .text; }
+rail "$(openreq "$ENV2")"; rc=$?
+check 'v2: device -> box: the device seals v2 to the box ML-KEM key and the box reads it' \
+  '[[ "$(jq -r .h.v <<<"$ENV2")" == 2 && $rc == 0 && "$(ptext)" == "app to box, v2" ]]'
+rail "$(openreq "$ENV1")"; rc=$?
+check 'v2: a v1 envelope from before still opens' '[[ $rc == 0 && "$(ptext)" == "hello box" ]]'
+TAMPER=$(jq -c '.k.box.e |= (.[0:100] + (if .[100:101] == "A" then "B" else "A" end) + .[101:])' <<<"$ENV2")
+rail "$(openreq "$TAMPER")"
+check 'v2: a tampered ML-KEM ciphertext fails closed' '[[ $? != 0 ]] && grep -q "does not open" "$TMP/err"'
+rail "$(openreq "$(jq -c 'del(.k.box.e)' <<<"$ENV2")")"
+check 'v2: a v2 wrap stripped of its ML-KEM ciphertext fails' '[[ $? != 0 ]]'
+rail "$(openreq "$(jq -c '.h.v = 1 | del(.k.box.e)' <<<"$ENV2")")"
+check 'v2: relabelled as v1 it fails (the version is in the sealed header)' '[[ $? != 0 ]]'
+rail "$(openreq "$(jq -c --arg e "$(jq -r '.k["dev-laptop1"].e' <<<"$OUT2")" '.k.box.e = $e' <<<"$ENV2")")"
+check 'v2: an ML-KEM ciphertext moved from another wrap fails' '[[ $? != 0 ]]'
 
 # ── DIVE-7595: ls with every device approved exits 0, no hint, no backstop ───
 run _chat_cmd_devices ls; rc=$?
