@@ -403,5 +403,43 @@ _hb_gate_renag_sweep
   && ok_t "DIVE-5307: mixed batch — landed row to the assignee, the other alone to the human" \
   || bad_t "DIVE-5307: mixed batch mis-split" "agent=$(nagent) human=$(nsends) human_ids=$(tail -1 "$SEND_LOG")"
 
+# DIVE-10193: two overlapping ticks on one due gate send ONE reminder. The send
+# stub is slowed so the second sweep starts while the first is still mid-send —
+# the shape measured on prod (two ticks, 1s apart, two messages).
+renag_race() { # <lock path> -> leaves the send log
+  reset
+  mk_gate DIVE-35 2 approval '-2 hours' '-119 minutes' '' approved '' >/dev/null
+  eval "$(declare -f _task_send_owner | sed '1,2s/{/{ sleep 1;/')"
+  FIVEDIVE_GATE_RENAG_LOCK="$1" _hb_gate_renag_sweep & local p1=$!
+  sleep 0.3
+  FIVEDIVE_GATE_RENAG_LOCK="$1" _hb_gate_renag_sweep & local p2=$!
+  wait "$p1" "$p2"
+  eval "$(declare -f _task_send_owner | sed 's/{ sleep 1;/{/')"
+}
+renag_race "$TMP/renag.lock"
+[[ "$(nsends)" == "1" && ! -e "$TMP/renag.lock" ]] \
+  && ok_t "DIVE-10193: two concurrent sweeps on one due gate send exactly one reminder, lock released" \
+  || bad_t "DIVE-10193: concurrent sweeps double-sent" "sends=$(nsends) lock_left=$([[ -e $TMP/renag.lock ]] && echo yes || echo no)"
+# Control: with no lock possible (parent missing) the sweep runs unlocked — and
+# the same race double-sends, so the arm above can go red.
+renag_race "$TMP/no-such-dir/renag.lock"
+[[ "$(nsends)" == "2" ]] \
+  && ok_t "DIVE-10193 control: an unlockable path runs unlocked (never silent) and the race reproduces" \
+  || bad_t "DIVE-10193 control: race did not reproduce unlocked" "sends=$(nsends)"
+# A lock left by a dead tick is taken over; one held by a live sweep is respected.
+reset
+mk_gate DIVE-36 2 approval '-2 hours' '-119 minutes' '' approved '' >/dev/null
+mkdir "$TMP/renag.lock"; ( exit 0 ) & deadpid=$!; wait "$deadpid"; echo "$deadpid" >"$TMP/renag.lock/pid"
+FIVEDIVE_GATE_RENAG_LOCK="$TMP/renag.lock" _hb_gate_renag_sweep
+s_dead=$(nsends)
+reset
+mk_gate DIVE-37 2 approval '-2 hours' '-119 minutes' '' approved '' >/dev/null
+mkdir "$TMP/renag.lock"; echo "$$" >"$TMP/renag.lock/pid"
+FIVEDIVE_GATE_RENAG_LOCK="$TMP/renag.lock" _hb_gate_renag_sweep
+s_live=$(nsends); rm -rf "$TMP/renag.lock"
+[[ "$s_dead" == "1" && "$s_live" == "0" ]] \
+  && ok_t "DIVE-10193: a dead holder's lock is taken over, a live holder's is respected" \
+  || bad_t "DIVE-10193: stale/live lock handling" "dead_holder_sends=$s_dead live_holder_sends=$s_live"
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]
