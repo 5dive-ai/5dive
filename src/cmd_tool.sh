@@ -169,15 +169,40 @@ cmd_tool() {
     google) _tool_google "${rest[@]}" ;;
     # DIVE-9982: the number an agent answers and calls from (its record, never a key).
     phone) _tool_phone "${rest[@]}" ;;
+    # DIVE-10121: hidden, root. The owner's live-call Google key, for 5dive's API.
+    live-key) _tool_live_key "${rest[@]}" ;;
     # DIVE-9740: hidden, root. Installs the skills a just-saved tool drives
     # (TOOL_AGENT_SKILLS) on every existing employee; `tool set` starts it detached.
     _install_skills) _tool_install_skills "${rest[@]}" ;;
     -h|--help|help) _tool_usage ;;
-    *) fail "$E_USAGE" "unknown tool command: $sub (ls|set|rm|google|phone)" ;;
+    *) fail "$E_USAGE" "unknown tool command: $sub (ls|set|rm|google|phone|live-key)" ;;
   esac
 }
 
 _tool_known() { [[ -n "${1:-}" && -n "${TOOL_ENV[$1]+x}" ]]; }
+
+# DIVE-10121: the owner's own Google AI key for the app's live calls. The Mini
+# App saves it as a custom tool (`tool set gemini-live --env=LIVE_CALL_GEMINI_KEY`,
+# 5dive-api MINIAPP_TOOL_ENV); not GEMINI_API_KEY, which a Gemini agent's own
+# sign-in reads (_tools_var_reserved refuses GEMINI_*). 5dive's API reads it back
+# over the box's exec rail for one call's token mint (5dive-api live-call.ts) and
+# never stores it. Root only, since it prints a secret; the Mini App's exec
+# passthrough never forwards this verb. Answers {ok, data:{key}}, key null when
+# none is saved; the key goes to jq on stdin, never in argv.
+TOOL_LIVE_KEY_VAR="LIVE_CALL_GEMINI_KEY"
+_tool_live_key() {
+  require_root tool live-key
+  (( $# == 0 )) || fail "$E_USAGE" "usage: 5dive tool live-key --json"
+  local key=""
+  [[ -r "$TOOLS_ENV_FILE" ]] && key=$(sed -nE "s/^export ${TOOL_LIVE_KEY_VAR}='([^']*)'\$/\1/p" "$TOOLS_ENV_FILE" | tail -n 1)
+  if (( JSON_MODE )); then
+    printf '%s' "$key" | jq -Rsc '{ok: true, data: {key: (if . == "" then null else . end)}}'
+  elif [[ -n "$key" ]]; then
+    printf '%s\n' "$key"
+  else
+    fail "$E_NOT_FOUND" "no live-call Google key saved (the app: Settings, Connect tools, Google AI for calls)"
+  fi
+}
 
 # A custom tool's variable (see TOOL_CUSTOM_ID_RE above). Returns 0 when usable.
 _tool_custom_var_ok() {

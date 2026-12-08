@@ -292,5 +292,20 @@ out=$(run rm acme-cal --env=ACME_LOGIN,ACME_CALDAV_PASSWORD); rc=$?
 [[ $rc -eq 0 && -z "$(seen ACME_LOGIN)" && -z "$(seen ACME_CALDAV_PASSWORD)" && "$(seen ACME_STOCK_TOKEN)" == stockFAKEtoken ]] \
   && ok_t "T12 rm acme-cal --env=A,B (commas) drops both lines, acme-stock kept" || bad_t "T12 custom rm" "rc=$rc $(cat "$F")"
 
+# --- T14: DIVE-10121 live-key reads back the owner's live-call Google key only --
+out=$(run live-key); rc=$?
+[[ $rc -eq 0 && "$(jq -c '.data' <<<"$out")" == '{"key":null}' ]] && ok_t "T14 live-key with none saved: key null" || bad_t "T14 none" "rc=$rc $out"
+out=$(printf 'AIzaLIVEfake_0123456789-abc\n' | run set gemini-live --env=LIVE_CALL_GEMINI_KEY); rc=$?
+[[ $rc -eq 0 && "$(seen LIVE_CALL_GEMINI_KEY)" == AIzaLIVEfake_0123456789-abc ]] && ok_t "T14 the Mini App's save lands as LIVE_CALL_GEMINI_KEY" || bad_t "T14 save" "rc=$rc $out"
+out=$(run live-key); rc=$?
+[[ $rc -eq 0 && "$(jq -r '.data.key' <<<"$out")" == AIzaLIVEfake_0123456789-abc ]] && ok_t "T14 live-key answers the saved key" || bad_t "T14 read" "rc=$rc $out"
+[[ "$out" != *ghp_* && "$out" != *stockFAKE* ]] && ok_t "T14 live-key prints no other tool's key" || bad_t "T14 leaks another key" "$out"
+out=$(run live-key extra); rc=$?
+[[ $rc -ne 0 ]] && ok_t "T14 live-key takes no arguments" || bad_t "T14 args" "$out"
+out=$( ( require_root() { fail "$E_PERMISSION" "must run as root (5dive $*)"; }; cmd_tool live-key ) 2>&1 ); rc=$?
+[[ $rc -ne 0 && "$out" != *AIzaLIVE* ]] && ok_t "T14 live-key is root only" || bad_t "T14 root" "rc=$rc $out"
+out=$(run rm gemini-live --env=LIVE_CALL_GEMINI_KEY); rc=$?
+[[ $rc -eq 0 && "$(jq -c '.data' <<<"$(run live-key)")" == '{"key":null}' ]] && ok_t "T14 removed: key null again" || bad_t "T14 rm" "rc=$rc $out"
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))
