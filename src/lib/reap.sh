@@ -46,8 +46,12 @@
 #     Iteration 2 checked the command line only, so the escape documented to
 #     agents was inert and an opted-out job was killed anyway (measured by quinn
 #     on this host, DIVE-3503 it.2). Environ is readable on both call paths: the
-#     task-boundary reaper runs as the seat over its own pids, the heartbeat as
-#     root. Children inherit the variable, so a protected job protects its tree.
+#     heartbeat runs as root, and the task-boundary reaper reads it in the
+#     seat's own creds — on a locked board that read happens BEFORE the board
+#     hop changes group, because inside the hop the kernel refuses it (DIVE-10088,
+#     see _reap_keep_alive_env). Children inherit the variable, so a protected
+#     job protects its tree. The argv form, `bash -c ': FIVEDIVE_KEEP_ALIVE; …'`,
+#     is visible to every reader with no /proc read at all.
 #
 #     The name changed here too, and that is the load-bearing half of the fix:
 #     `5DIVE_KEEP_ALIVE` is not a valid shell identifier (it begins with a
@@ -74,7 +78,11 @@ _REAP_MIN_AGE_DEFAULT="${FIVEDIVE_REAP_MIN_AGE:-900}"
 
 # Set FIVEDIVE_REAP=0 to disable the automatic (task-boundary and heartbeat)
 # reapers entirely without touching an explicit `5dive agent reap` invocation.
-_reap_enabled() { [[ "${FIVEDIVE_REAP:-1}" != "0" ]]; }
+#
+# DIVE-10088: on a locked board the reaper runs inside the board hop, and sudo's
+# env_reset drops FIVEDIVE_REAP there. The seat's own value is read BEFORE the
+# hop and arrives as FIVE_REAP_KEEP_PIDS=off (see src/lib/board_hop.sh).
+_reap_enabled() { [[ "${FIVEDIVE_REAP:-1}" != "0" && "${FIVE_REAP_KEEP_PIDS:-}" != "off" ]]; }
 
 # The last acting pass's victims, `<pid>:<cmdline>` joined by `; `, for the
 # audit row. Set by `_reap_stale_shells`; read by `_reap_at_task_boundary`.
@@ -233,7 +241,7 @@ _reap_is_agent_shell() {
 
 # ---- the opt-out, read from the process ENVIRONMENT ----
 #
-# _reap_keep_alive_env <pid> -> 0 if this process opted out, 1 otherwise.
+# _reap_keep_alive_env <pid> -> 0 opted out, 1 not opted out, 2 UNVERIFIABLE.
 #
 # `FIVEDIVE_KEEP_ALIVE=1 nohup ./long-build.sh &` puts the variable in the
 # child's environment and NOWHERE in its argv, so the string predicate above
@@ -245,15 +253,51 @@ _reap_is_agent_shell() {
 # is NOT treated as an opt-out: sparing on failure-to-read would silently
 # disable the whole reaper on any host where the file is missing, which is the
 # "remedy that reports success while doing nothing" this row exists to punish.
+#
+# DIVE-10088 — a REFUSED open is a different thing, and it is not rare: it was
+# every `task done` on every locked box. DIVE-9001 (v0.150.0) re-runs board
+# verbs through `sudo -g 5dive-board`, which keeps the seat's uid and changes
+# its primary group. `-r` is access() (owner uid + mode 0400: passes) and `kill`
+# checks the uid only (allowed), but the open goes through the kernel's ptrace
+# READ check, which also compares gid/egid/sgid — and the seat's jobs carry the
+# seat's own group, not 5dive-board. So the environ arm read NOTHING inside the
+# hop, every opted-out job looked opted in, and DIVE-9184 then silenced the one
+# "Permission denied" line that showed it. Measured on poke-two (6.8): a
+# FIVEDIVE_KEEP_ALIVE=1 job spared under the seat's creds (rc 0), and under
+# uid=seat gid=5dive-board `-r` passed, the open was refused, rc 1, reapable,
+# `kill -0` allowed. Customer box report 2419 lost a 2.5 h job this way, twice.
+#
+# Two answers to it:
+#   * The hop reads the opt-out BEFORE it changes group, in the seat's own
+#     creds, and hands the result in as FIVE_REAP_KEEP_PIDS (comma list; a
+#     `?<pid>` entry is an own process the seat itself could not read). When
+#     that list is present it is authoritative for a refused open: absent from
+#     it means the seat read the environ and found no token.
+#   * With no list (any caller that is not the hop), a refused open returns 2:
+#     the file exists, so this is not the no-/proc case above, and the
+#     documented opt-out could not be checked. The caller SPARES it and says so.
+#     The root heartbeat pass reads environ with CAP_SYS_PTRACE, so a real
+#     runaway this spares is still collected there; an opted-out job killed is
+#     not recoverable.
+#
+# The match is pure bash on purpose: no here-string (bash writes a large one to
+# a temp file under $TMPDIR, which can fail) and no fork for grep.
 _reap_keep_alive_env() {
   local p="$1" env_raw
+  if [[ -n "${FIVE_REAP_KEEP_PIDS+x}" ]]; then
+    [[ ",${FIVE_REAP_KEEP_PIDS}," == *",${p},"* ]] && return 0
+    [[ ",${FIVE_REAP_KEEP_PIDS}," == *",?${p},"* ]] && return 2
+  fi
   [[ -r "/proc/$p/environ" ]] || return 1
   # DIVE-9184: stderr redirect FIRST. Bash applies redirects left to right, so with
-  # `<file 2>/dev/null` a refused open() (access() can pass `-r` above while the
-  # kernel's ptrace check still refuses the open) printed "Permission denied" to the
+  # `<file 2>/dev/null` a refused open() printed "Permission denied" to the
   # caller of every successful `task done`.
-  env_raw=$(tr '\0' '\n' 2>/dev/null <"/proc/$p/environ") || return 1
-  grep -qE '^(FIVEDIVE|5DIVE)_KEEP_ALIVE=' <<<"$env_raw"
+  if ! env_raw=$(tr '\0' '\n' 2>/dev/null <"/proc/$p/environ"); then
+    [[ -n "${FIVE_REAP_KEEP_PIDS+x}" ]] && return 1
+    return 2
+  fi
+  env_raw=$'\n'"$env_raw"
+  [[ "$env_raw" == *$'\n'FIVEDIVE_KEEP_ALIVE=* || "$env_raw" == *$'\n'5DIVE_KEEP_ALIVE=* ]]
 }
 
 # The composition the class loop actually applies: the pure command-line class
@@ -261,9 +305,17 @@ _reap_keep_alive_env() {
 # grades THIS, driven by a real staged pid and its real /proc/<pid>/cmdline,
 # rather than re-typing the loop's two conditions and grading its own copy —
 # which is exactly how iteration 2 stayed green while the opt-out was dead.
+#
+# Returns 0 reapable, 1 not, 2 reapable class whose opt-out could not be read
+# (DIVE-10088). 2 is non-zero, so an `if _reap_is_reapable` caller spares it.
 _reap_is_reapable() {   # <pid> <cmdline>
   _reap_is_agent_shell "$2" || return 1
-  ! _reap_keep_alive_env "$1"
+  _reap_keep_alive_env "$1"
+  case $? in
+    0) return 1 ;;
+    2) return 2 ;;
+  esac
+  return 0
 }
 
 # ---- pure selector ----
@@ -307,6 +359,29 @@ _reap_select() {
       }
     }
   '
+}
+
+# ---- the caller's REAL ancestor chain, through processes of any owner ----
+# `_reap_select` walks the caller up through the seat's own table, and that
+# table is `ps -u <seat>`: it holds no root-owned process. On a locked board
+# `task done` runs INSIDE the hop, under a root-owned `sudo`, so the walk from
+# $$ stopped at sudo and the shell that ran `5dive task done` was never marked
+# as the caller. It was reaped like any other stale `bash -c`, and the verb
+# killed its own caller (DIVE-10088 it.2, CI root arm R7b: rc 143). The same
+# holds for any other root-owned link (setpriv, a sudo monitor).
+# /proc/<pid>/stat is world-readable and its ppid field is never masked, so the
+# hop's other primary group does not matter here (unlike environ). Prints the
+# chain above <pid>, space-separated, stopping at 1 or at the first unreadable
+# link; bounded so a malformed read cannot spin. _REAP_PROC is the harness seam.
+_reap_proc_ancestors() {  # <pid>
+  local p="$1" raw guard=0 out=""
+  while [[ "$p" =~ ^[0-9]+$ ]] && (( p > 1 && guard++ < 200 )); do
+    raw=$(<"${_REAP_PROC:-/proc}/$p/stat") 2>/dev/null || break
+    raw="${raw##*) }"; raw="${raw#* }"; p="${raw%% *}"
+    [[ "$p" =~ ^[0-9]+$ ]] && (( p > 1 )) || break
+    out+="${out:+ }$p"
+  done
+  printf '%s' "$out"
 }
 
 # ---- descendants of a PID, from a table on stdin (pure) ----
@@ -370,7 +445,7 @@ _reap_pid_ended() {
 # attached to would make `task done` refusable for a reason the agent cannot fix.
 _reap_stale_shells() {
   local seat="$1"; shift
-  local min_age="$_REAP_MIN_AGE_DEFAULT" dry=0 reason="" victims_file=""
+  local min_age="$_REAP_MIN_AGE_DEFAULT" dry=0 reason="" victims_file="" unv_file=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --min-age=*) min_age="${1#*=}" ;;
@@ -381,6 +456,8 @@ _reap_stale_shells() {
       # invokes this function inside `$( )` — a global set here dies with the
       # subshell, which is exactly the way the first attempt at this was wrong.
       --victims-file=*) victims_file="${1#*=}" ;;
+      # DIVE-10088: where to leave the spared-because-unverifiable pids.
+      --unverifiable-file=*) unv_file="${1#*=}" ;;
     esac
     shift
   done
@@ -400,7 +477,7 @@ _reap_stale_shells() {
   # this function inside $( ), so an undeclared `cmd`/`ppid` would die with the
   # subshell today — but `cmd` is a heavily reused name in this codebase and a
   # future direct call would clobber the caller's.
-  local class_table="" pid ppid etimes cmd
+  local class_table="" unv_table="" pid ppid etimes cmd rr
   # DIVE-584: the seat NAME, which is what the unit is instantiated on — the
   # table above was collected by UID, and `seat` may arrive either spelling.
   local seat_name="${seat#agent-}"
@@ -410,12 +487,18 @@ _reap_stale_shells() {
   local ref_cgroup; ref_cgroup=$(_reap_seat_ref_cgroup "$seat_name")
   local foreign=0
   while IFS=$'\t' read -r pid ppid etimes cmd; do
-    if _reap_is_reapable "$pid" "$cmd"; then
+    rr=0; _reap_is_reapable "$pid" "$cmd" || rr=$?
+    if (( rr == 0 || rr == 2 )); then
       # A uid is not a membership. A reapable-CLASS command line that is not in
       # this seat's cgroup belongs to some other service that merely runs as
       # this user, and is not ours to end.
       if ! _reap_in_cgroup "$pid" "$ref_cgroup"; then
         foreign=$((foreign + 1)); continue
+      fi
+      # DIVE-10088: the opt-out could not be read — spared, and named below if
+      # it would otherwise have been selected.
+      if (( rr == 2 )); then
+        unv_table+="${pid}"$'\t'"${ppid}"$'\t'"${etimes}"$'\t'"${cmd}"$'\n'; continue
       fi
       class_table+="${pid}"$'\t'"${ppid}"$'\t'"${etimes}"$'\t'"${cmd}"$'\n'
     fi
@@ -430,13 +513,34 @@ _reap_stale_shells() {
         "$foreign" "$seat_user" "$ref_cgroup" >&2
     fi
   fi
-  [[ -n "$class_table" ]] || { printf '0'; return 0; }
+  [[ -n "$class_table" || -n "$unv_table" ]] || { printf '0'; return 0; }
 
   # The ancestor walk must see the FULL table (the caller's parents are mostly
   # not themselves reapable-class), so selection reads $table and intersects.
   local selected n=0
-  selected=$(printf '%s' "$table" | _reap_select "$$" "$min_age" | cut -f1)
+  # DIVE-10088 it.2: plus the caller's real chain across root-owned links (the
+  # board hop's sudo), which the seat's table cannot see.
+  local anc; anc=$(_reap_proc_ancestors "$$")
+  # shellcheck disable=SC2086  # a space-separated pid list, one argument each
+  selected=$(printf '%s' "$table" | _reap_select "$$" "$min_age" $anc | cut -f1)
   [[ -n "$selected" ]] || { printf '0'; return 0; }
+
+  # DIVE-10088: a shell this pass WOULD have reaped but could not check for the
+  # opt-out is spared and NAMED. Before this, "no opt-out" and "could not read
+  # the opt-out" printed the same thing: a reap line.
+  if [[ -n "$unv_table" ]]; then
+    local unv_line="" unv_short
+    while IFS= read -r pid; do
+      [[ -n "$pid" ]] || continue
+      unv_short=$(grep -E "^${pid}"$'\t' <<<"$unv_table" | cut -f4 | cut -c1-80) || continue
+      unv_line+="${unv_line:+; }${pid}:${unv_short}"
+    done <<<"$selected"
+    if [[ -n "$unv_line" ]]; then
+      printf '5dive: reap: spared, keep-alive unverifiable (environ refused): %s\n' "$unv_line" >&2
+      [[ -z "$unv_file" ]] || printf '%s' "$unv_line" > "$unv_file" 2>/dev/null || true
+    fi
+  fi
+  [[ -n "$class_table" ]] || { printf '0'; return 0; }
 
   local victims=""
   while IFS= read -r pid; do
@@ -522,11 +626,18 @@ _reap_at_task_boundary() {
   # DIVE-4777: `mktemp`, not a predictable `$$` name — /tmp is shared with 15
   # other seats here, so a fixed name is a file another seat may own.
   local vf; vf=$(mktemp "${TMPDIR:-/tmp}/5dive-reap.XXXXXX" 2>/dev/null) || return 0
-  local n; n=$(_reap_stale_shells "$seat" --reason="task ${ident} ${verb}" --victims-file="$vf") || { rm -f "$vf" 2>/dev/null || true; return 0; }
-  [[ "${n:-0}" =~ ^[0-9]+$ ]] && (( n > 0 )) || { rm -f "$vf" 2>/dev/null || true; return 0; }
-  local victims=""; victims=$(cat "$vf" 2>/dev/null) || victims=""
-  rm -f "$vf" 2>/dev/null || true
-  printf 'note: reaped %s stale background shell(s) left over past this task boundary (DIVE-3503). A wait loop with no deadline is a leak; bound the next one.\n' "$n" >&2
-  audit_log "task ${verb}" ok 0 -- "$ident" "reaped=$n" "victims=${victims:-none}" 2>/dev/null || true
+  # DIVE-10088: a second drop file for the shells spared because their opt-out
+  # could not be read, so the audit row can tell them from "nothing stale".
+  local uf; uf=$(mktemp "${TMPDIR:-/tmp}/5dive-reap.XXXXXX" 2>/dev/null) || { rm -f "$vf" 2>/dev/null || true; return 0; }
+  local n; n=$(_reap_stale_shells "$seat" --reason="task ${ident} ${verb}" --victims-file="$vf" --unverifiable-file="$uf") || n=0
+  local victims="" unverifiable=""
+  victims=$(cat "$vf" 2>/dev/null) || victims=""
+  unverifiable=$(cat "$uf" 2>/dev/null) || unverifiable=""
+  rm -f "$vf" "$uf" 2>/dev/null || true
+  [[ "${n:-0}" =~ ^[0-9]+$ ]] || n=0
+  (( n > 0 )) || [[ -n "$unverifiable" ]] || return 0
+  (( n == 0 )) || printf 'note: reaped %s stale background shell(s) left over past this task boundary (DIVE-3503). A wait loop with no deadline is a leak; bound the next one.\n' "$n" >&2
+  audit_log "task ${verb}" ok 0 -- "$ident" "reaped=$n" "victims=${victims:-none}" \
+    ${unverifiable:+"unverifiable=keep-alive unverifiable: environ refused: ${unverifiable}"} 2>/dev/null || true
   return 0
 }

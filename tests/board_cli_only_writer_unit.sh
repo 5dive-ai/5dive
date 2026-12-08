@@ -221,6 +221,35 @@ else
   [[ "$pw" == 0 ]] && ok "R8 a seat's ~/.sqliterc does not run inside the hop" \
     || bad "R8 ~/.sqliterc ran inside the hop: $pw rows retitled"
   as "rm -f ~/.sqliterc"
+  # 5b. DIVE-10088: a job started with FIVEDIVE_KEEP_ALIVE=1 survives `task done`
+  # through the REAL hop, twice; its unopted twin is reaped (the positive control
+  # that proves the reaper fired inside the hop at all). Inside the hop the
+  # kernel refuses the job's environ (other primary group), so before the fix
+  # the opted-out job read as "no opt-out" and died (box report 2419).
+  # FIVEDIVE_REAP_MIN_AGE=0 crosses the hop as --reap-min-age (sudo drops env).
+  as "FIVEDIVE_KEEP_ALIVE=1 setsid nohup bash -c 'sleep 900; :' >/dev/null 2>&1 & setsid nohup bash -c 'sleep 901; :' >/dev/null 2>&1 &"
+  kv=""; tv=""
+  for _i in $(seq 1 50); do
+    kv=$(pgrep -u "$U" -xf 'bash -c sleep 900; :' | head -1); tv=$(pgrep -u "$U" -xf 'bash -c sleep 901; :' | head -1)
+    [[ -n "$kv" && -n "$tv" ]] && break; sleep 0.1
+  done
+  r10088=""; e1=""
+  for n in 1 2; do
+    idk=$(as "5dive task add 'bd keep-alive $n' --assignee=bdt1 --json" 2>/dev/null | jq -r '.data.ident // .data.id // empty')
+    as "5dive task start $idk >/dev/null 2>&1"
+    e=$(as "FIVEDIVE_REAP_MIN_AGE=0 5dive task done $idk --result='bd keep-alive fixture $n' 2>&1 >/dev/null"); rdk=$?
+    sleep 1.5
+    kill -0 "$kv" 2>/dev/null && ka=alive || ka=dead
+    kill -0 "$tv" 2>/dev/null && ta=alive || ta=dead
+    r10088+="[done$n rc=$rdk keep=$ka twin=$ta] "
+    (( n == 1 )) && e1="$e"
+    [[ $rdk -eq 0 && "$ka" == alive ]] || break
+  done
+  [[ -n "$kv" && -n "$tv" && "$r10088" == "[done1 rc=0 keep=alive twin=dead] [done2 rc=0 keep=alive twin=dead] " ]] \
+    && has "reaping stale agent shell pid=$tv" "$e1" && ! has "pid=$kv " "$e1" \
+    && ok "R7b DIVE-10088: an opted-out job survives two task done calls through the hop; the unopted twin is reaped on the first" \
+    || bad "R7b DIVE-10088 keep-alive through the hop: keep=$kv twin=$tv $r10088 first done stderr: ${e1//$'\n'/ | }"
+  kill "$kv" "$tv" 2>/dev/null || true
   # 6. cost of the hop, reported (not asserted: runners vary).
   t0=$(date +%s%N); as "5dive task ls >/dev/null 2>&1"; t1=$(date +%s%N)
   echo "info - R hopped 'task ls' took $(( (t1 - t0) / 1000000 ))ms end to end"
