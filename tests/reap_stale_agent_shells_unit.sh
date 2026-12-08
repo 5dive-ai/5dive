@@ -529,9 +529,14 @@ python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' 
 _U="..$_da/u"; _K="..$_da/k"
 _seat_tab() { printf '%s\t1\t5000\tbash -c sleep 900; :\n%s\t1\t5000\tbash -c sleep 901; :\n' "$_U" "$_K"; }
 _cg() { printf '0::/seat.slice\n'; }
-_me=$(id -un)
+# A FIXED seat, never the runner's own name: on CI the runner is `runner`, the
+# reaper resolves that to `agent-runner`, `id -u` finds no such user and it
+# returns 0 before reading the table (DIVE-10088 it.1: green on every seat, red
+# on CI). `id` is stubbed for this one name only; the seat's own cgroup is _cg.
+_me=agent-reapfixture
 _act() {   # <keep-list or UNSET> -> "n=<count> | <stderr> | uf=<unverifiable file>"
   ( _reap_seat_table() { _seat_tab; }
+    id() { [[ "$*" == "-u $_me" ]] && { echo 64999; return 0; }; command id "$@"; }
     _REAP_CGROUP_CMD=_cg _REAP_SELF_CGROUP_CMD=_cg USER="$_me"
     [[ "$1" == UNSET ]] && unset FIVE_REAP_KEEP_PIDS || FIVE_REAP_KEEP_PIDS="$1"
     uf=$(mktemp); n=$(_reap_stale_shells "$_me" --dry-run --min-age=0 --unverifiable-file="$uf" 2>"$uf.err")
@@ -546,6 +551,39 @@ _o=$(_act "$_K")
   && ok "DIVE-10088 with the hop's list: the listed (opted-out) shell is spared, the unlisted one is reaped, nothing called unverifiable" \
   || bad "DIVE-10088 with the hop's list: got [$_o]"
 rm -rf "$_da"
+
+echo "== DIVE-10088 it.2: the caller's own shell is spared across a root-owned link =="
+# The board hop runs `task done` under a root-owned sudo, which `ps -u <seat>`
+# does not list, so the table-only ancestor walk stopped there and the seat's
+# `bash -c '... 5dive task done'` was reaped by the verb it ran (CI R7b, rc 143).
+# Fake /proc: $$ -> 700001 (root sudo, NOT in the table) -> 700002 (the seat's
+# stale wrapper, IN the table) -> 1. Comm carries ") " to pin the stat parse.
+_dp=$(mktemp -d); mkdir -p "$_dp/$$" "$_dp/700001" "$_dp/700002"
+printf '%s (bash) S 700001 1 1 0\n' "$$" >"$_dp/$$/stat"
+printf '700001 (sudo) x) S 700002 1 1 0\n' >"$_dp/700001/stat"
+printf '700002 (bash) S 1 1 1 0\n' >"$_dp/700002/stat"
+is "DIVE-10088 it.2 _reap_proc_ancestors walks through a pid the seat table lacks, stops at 1" \
+  "$(_REAP_PROC="$_dp" _reap_proc_ancestors "$$")" "700001 700002"
+is "DIVE-10088 it.2 _reap_proc_ancestors stops at the first unreadable link" \
+  "$(_REAP_PROC="$_dp" _reap_proc_ancestors 700009)" ""
+_anc_act() {   # <proc dir> -> "n=<count> | <stderr>"
+  ( _reap_seat_table() { printf '700002\t1\t5000\tbash -c cd /tmp && 5dive task done X\n700003\t1\t5000\tbash -c sleep 902; :\n'; }
+    id() { [[ "$*" == "-u $_me" ]] && { echo 64999; return 0; }; command id "$@"; }
+    _reap_keep_alive_env() { return 1; }
+    _REAP_CGROUP_CMD=_cg _REAP_SELF_CGROUP_CMD=_cg USER="$_me" _REAP_PROC="$1"
+    n=$(_reap_stale_shells "$_me" --dry-run --min-age=0 2>"$_dp/err")
+    printf 'n=%s | %s' "$n" "$(tr '\n' ' ' <"$_dp/err")" )
+}
+_o=$(_anc_act "$_dp")
+[[ "$_o" == "n=1 | "*"pid=700003 "* && "$_o" != *"pid=700002 "* ]] \
+  && ok "DIVE-10088 it.2 the caller's wrapper above a root-owned sudo is spared; a stale sibling is still reaped" \
+  || bad "DIVE-10088 it.2 ancestor across sudo: got [$_o]"
+# Mutant: the pre-it.2 walk (no /proc chain) reaps the caller's own wrapper.
+_o=$(_anc_act "$_dp/none")
+[[ "$_o" == "n=2 | "*"pid=700002 "* ]] \
+  && ok "DIVE-10088 it.2 MUTANT: without the /proc chain the verb's own wrapper is reaped — the R7b rc 143" \
+  || bad "DIVE-10088 it.2 mutant did not reproduce the self-reap: got [$_o]"
+rm -rf "$_dp"
 
 # REAL /proc, the reported shape: a FIVEDIVE_KEEP_ALIVE=1 job of this user, read
 # with this uid and ANOTHER primary group (what `sudo -g 5dive-board` does).

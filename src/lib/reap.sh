@@ -361,6 +361,29 @@ _reap_select() {
   '
 }
 
+# ---- the caller's REAL ancestor chain, through processes of any owner ----
+# `_reap_select` walks the caller up through the seat's own table, and that
+# table is `ps -u <seat>`: it holds no root-owned process. On a locked board
+# `task done` runs INSIDE the hop, under a root-owned `sudo`, so the walk from
+# $$ stopped at sudo and the shell that ran `5dive task done` was never marked
+# as the caller. It was reaped like any other stale `bash -c`, and the verb
+# killed its own caller (DIVE-10088 it.2, CI root arm R7b: rc 143). The same
+# holds for any other root-owned link (setpriv, a sudo monitor).
+# /proc/<pid>/stat is world-readable and its ppid field is never masked, so the
+# hop's other primary group does not matter here (unlike environ). Prints the
+# chain above <pid>, space-separated, stopping at 1 or at the first unreadable
+# link; bounded so a malformed read cannot spin. _REAP_PROC is the harness seam.
+_reap_proc_ancestors() {  # <pid>
+  local p="$1" raw guard=0 out=""
+  while [[ "$p" =~ ^[0-9]+$ ]] && (( p > 1 && guard++ < 200 )); do
+    raw=$(<"${_REAP_PROC:-/proc}/$p/stat") 2>/dev/null || break
+    raw="${raw##*) }"; raw="${raw#* }"; p="${raw%% *}"
+    [[ "$p" =~ ^[0-9]+$ ]] && (( p > 1 )) || break
+    out+="${out:+ }$p"
+  done
+  printf '%s' "$out"
+}
+
 # ---- descendants of a PID, from a table on stdin (pure) ----
 # Emits pid then every transitive child, deepest last. Bounded so a cycle in a
 # malformed table cannot spin — which would be this very bug, in the fix for it.
@@ -495,7 +518,11 @@ _reap_stale_shells() {
   # The ancestor walk must see the FULL table (the caller's parents are mostly
   # not themselves reapable-class), so selection reads $table and intersects.
   local selected n=0
-  selected=$(printf '%s' "$table" | _reap_select "$$" "$min_age" | cut -f1)
+  # DIVE-10088 it.2: plus the caller's real chain across root-owned links (the
+  # board hop's sudo), which the seat's table cannot see.
+  local anc; anc=$(_reap_proc_ancestors "$$")
+  # shellcheck disable=SC2086  # a space-separated pid list, one argument each
+  selected=$(printf '%s' "$table" | _reap_select "$$" "$min_age" $anc | cut -f1)
   [[ -n "$selected" ]] || { printf '0'; return 0; }
 
   # DIVE-10088: a shell this pass WOULD have reaped but could not check for the
