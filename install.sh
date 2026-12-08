@@ -1236,6 +1236,17 @@ TOOLENV
 
   curl -fsSL "$REPO/systemd/5dive-agent%40.service" -o "$SYSTEMD_DIR/5dive-agent@.service"
   ok "systemd template installed"
+  # DIVE-10153: the seat template's OnFailure= target, which runs the stop
+  # notifier outside the failing seat's cgroup. Optional at the pin for the
+  # same reason as the notifier script above: it is additive, and a pin that
+  # predates it also ships a seat template that does not name it. Absent at the
+  # pin, a copy from a newer install is removed so nothing stale is left.
+  if fetch_optional_at_pin "systemd/5dive-agent-stop-notify%40.service" "$SYSTEMD_DIR/5dive-agent-stop-notify@.service"; then
+    chmod 644 "$SYSTEMD_DIR/5dive-agent-stop-notify@.service"
+    ok "stop-notify unit installed"
+  else
+    rm -f "$SYSTEMD_DIR/5dive-agent-stop-notify@.service"
+  fi
 
   # hermes-perms watchdog — hermes resets /home/claude/.hermes to 0700 on
   # every auth.json/config.yaml write, blocking agent-<name> users (in the
@@ -1949,6 +1960,7 @@ if [[ "${1:-}" == "--uninstall" ]]; then
     rm -f "$SYSTEMD_DIR/5dive-agent@.service"
     ok "removed systemd template"
   fi
+  rm -f "$SYSTEMD_DIR/5dive-agent-stop-notify@.service"   # DIVE-10153
   # DIVE-6799: the opt-in nightly update (`5dive self-update --on`).
   if [[ -f "$SYSTEMD_DIR/5dive-self-update.timer" ]]; then
     systemctl disable --now 5dive-self-update.timer >/dev/null 2>&1 || true

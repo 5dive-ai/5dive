@@ -10,6 +10,18 @@ After=network.target
 # it with `systemctl reset-failed 5dive-agent@<name>` after fixing the cause.
 StartLimitIntervalSec=120
 StartLimitBurst=10
+# DIVE-10153: the stop notifier runs as its OWN unit, outside this one's cgroup.
+# As an ExecStopPost it was a control process of the dying cgroup, and on an
+# oom-kill systemd answers every further OOM event of that cgroup by signalling
+# its control processes (systemd 255 service_notify_cgroup_oom_event: STOP ->
+# SIGTERM, STOP_POST -> SIGKILL), so the one case it was built for reached no
+# one. OnFailure= also fires when Restart= is about to bring the seat back
+# (SubState=auto-restart, measured on systemd 255), and hands the notifier
+# MONITOR_SERVICE_RESULT/EXIT_CODE/EXIT_STATUS instead of SERVICE_RESULT/...
+# A clean or deliberate stop leaves this unit `inactive`, never `failed`, so it
+# triggers nothing. If the notifier unit is absent (a bundle pinned before it)
+# systemd only logs that the OnFailure= job could not be queued.
+OnFailure=5dive-agent-stop-notify@%i.service
 
 [Service]
 Type=simple
@@ -70,11 +82,8 @@ ExecStart=/usr/local/bin/5dive-agent-start %i
 # when agy exits and then also gets the graceful cgroup SIGTERM, so its poll is
 # still aborted cleanly. Stop drops from 15s to ~0.05s for agy.
 ExecStop=/bin/bash -c '/usr/bin/tmux kill-session -t agent-%i 2>/dev/null; /usr/bin/pkill -HUP -u agent-%i -x agy 2>/dev/null; true'
-# DIVE-3965: the only observer that outlives a SIGKILL, an OOM, or a permanent
-# start failure. `-` so a notifier fault can never turn a clean stop into a
-# failed one; the script exits 0 unconditionally for the same reason, and stays
-# silent for a deliberate `5dive agent stop` and for a clean exit.
-ExecStopPost=-/usr/local/bin/5dive-agent-stop-notify %i
+# DIVE-3965's stop notifier is no longer an ExecStopPost here: see OnFailure=
+# in [Unit] (DIVE-10153) for why it moved out of this unit's cgroup.
 Restart=on-failure
 RestartSec=3
 # A missing binary or an unknown agent type is a PERMANENT condition — no amount
@@ -91,6 +100,14 @@ RestartPreventExitStatus=2 3
 # instead of stalling a restart for a full minute (see codex bun SIGTERM bug,
 # fixed plugin-side grok 0.1.25 / codex 0.2.26 / agy 0.1.15).
 TimeoutStopSec=15
+# DIVE-10153: when the kernel OOM-kills ONE process in the seat (a browser, a
+# 4.8G grep), that process is already gone and the memory already freed. The
+# default (DefaultOOMPolicy=stop) then stopped the WHOLE seat on top of it, and
+# the turn in flight was lost with no redelivery. `continue` lets the tool call
+# just return 137 and the seat keep running. If the seat's own main process is
+# the one killed, the unit still fails and Restart= still brings it back.
+# Not MemoryMax=: a cap still kills, only sooner.
+OOMPolicy=continue
 
 [Install]
 WantedBy=multi-user.target

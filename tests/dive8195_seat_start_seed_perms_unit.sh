@@ -34,7 +34,7 @@ ok()  { echo "ok: $1"; }
 bad() { echo "FAIL: $1${2:+ ($2)}"; fail=1; }
 check() { if [[ "$2" == "$3" ]]; then ok "$1"; else bad "$1" "want=$3 got=$2"; fi; }
 
-UNIT=$(ls systemd/5dive-agent*.service | head -1)
+UNIT=systemd/5dive-agent@.service  # by name: the notifier unit sorts first under LC_ALL=C (DIVE-10153)
 STEP='ExecStartPre=-+/usr/bin/timeout 30 /usr/local/bin/5dive agent _seed_perms %i'
 
 # ---------- U: the template ----------
