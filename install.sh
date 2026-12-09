@@ -2082,12 +2082,28 @@ _hosted_push_notify_stage() {
 # >>> DIVE-9924 agent mail (extracted verbatim by tests/agent_mail_install_unit.sh)
 # Every agent on a box 5dive built gets <agent>@<name>.5dive.app with no owner
 # step (lodar, DIVE-9864). 5dive's API decides which boxes: asked as the box, it
-# answers a 5dive.app name only for a 5dive cloud box (never a partner's box, a
-# test box or a self-hosted one), and names such a box that has none. Then the
+# answers a 5dive.app name only for a 5dive cloud box (never a test box or a
+# self-hosted one), and names such a box that has none. A box sold under a
+# partner's offer gets its name under that partner's mail domain instead
+# (<name>.<partner domain>, DIVE-10295): the API says so, and the email plugin
+# takes the same rule (one label under a real domain, never one of 5dive's own,
+# never a bare domain). Then the
 # email plugin is added once, and `email server setup --5dive-app --if-needed`
 # gives every agent that has no address its own. It runs at install and on every
 # nightly upgrade, so a box that missed it catches up. A plugin the owner
 # disabled stays disabled. Best-effort: it never blocks an install or upgrade.
+# The name the API gives is one label under 5dive.app, or one label under a partner's mail
+# domain (at least two labels, e.g. <name>.mail.example). Refused: empty, a bare domain, and
+# any other 5dive domain (5dive.com, 5dive.ai, and any name under them): those publish DMARC
+# p=reject and no box may send from them. Same rule as the email plugin's setup --5dive-app.
+_agent_mail_name_ok() {
+  local d="$1"
+  [[ "$d" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.5dive\.app$ ]] && return 0
+  [[ "${#d}" -le 253 && "$d" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*\.[a-z]{2,63}$ ]] || return 1
+  [[ "$d" =~ ^[^.]+\.[^.]+\.[^.]+ ]] || return 1        # one label under a domain of two or more labels
+  [[ "$d" =~ (^|\.)5dive\.(com|ai|app)$ ]] && return 1  # 5dive's own: only <name>.5dive.app, checked above
+  return 0
+}
 _agent_mail_ensure() {
   local prov="${FIVEDIVE_PROVISIONING_ENV:-/etc/5dive/provisioning.env}"
   local tok_file="${FIVEDIVE_CONNECTORD_ENV:-/etc/5dive/connectord.env}"
@@ -2098,7 +2114,7 @@ _agent_mail_ensure() {
   [[ -n "$tok" ]] || return 0
   domain=$(curl -fsS -m 20 -H "authorization: Bearer $tok" "${api%/}/server/mail" 2>/dev/null | jq -r '.domain // empty' 2>/dev/null) || domain=""
   unset tok
-  [[ "$domain" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.5dive\.app$ ]] || return 0
+  _agent_mail_name_ok "$domain" || return 0
   if [[ ! -e "$STATE_DIR/plugins/enabled/email@5dive-email" ]]; then
     jq -e '.["email@5dive-email"]' "$STATE_DIR/plugins/installed.json" >/dev/null 2>&1 && return 0
     say "Adding email: every agent gets its own address at $domain"

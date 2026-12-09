@@ -10,6 +10,8 @@
 #   M1  built box, token, API names it -> plugin add 5dive-ai/5dive-email --yes, then setup --5dive-app --if-needed
 #   M2  the API asks with the box token, at the default https://api.5dive.com/server/mail
 #   M3  API answers no name (a partner's box, a test box) -> nothing added, nothing set up
+#   P1  a box sold under a partner's offer: API names it <name>.<partner mail domain> -> plugin add + setup (DIVE-10295)
+#   P2  refused names: bare domain, 5dive.com/5dive.ai and names under them, two labels under 5dive.app, junk -> nothing
 #   M4  self-hosted (no provisioning.env)                  -> no call at all, not even the API
 #   M5  no box token                                       -> no call at all
 #   M6  offline update                                     -> no call at all
@@ -91,6 +93,18 @@ disable; STUB_API=$NAMED case_run 1 1
   && ok_t "M2 the API is asked as the box, at https://api.5dive.com/server/mail" || bad_t "M2 api call" "$CURLS"
 disable; STUB_API='{"domain":null,"sending":"no_name"}' case_run 1 1
 [[ -z "$CALLS" && $RC -eq 0 ]] && ok_t "M3 5dive gives no name (a partner's or a test box): nothing added, nothing set up" || bad_t "M3 no name" "calls=$CALLS"
+# P1-P2 — DIVE-10295: a box sold under a partner's offer is named under the partner's mail domain.
+disable; STUB_API='{"domain":"quiet-oak.mail-partner.example","sending":"ok"}' case_run 1 1
+[[ "$CALLS" == "$ADD"$'\n'"$SETUP" && $RC -eq 0 && "$OUT" == *"every agent gets its own address at quiet-oak.mail-partner.example"* ]] \
+  && ok_t "P1 a partner-offer box the API names <name>.<partner domain>: the plugin is added, then setup" || bad_t "P1 partner name" "rc=$RC calls=$CALLS out=$OUT"
+p2=""
+for bad in mail-partner.example example 5dive.com quiet-oak.5dive.com quiet-oak.5dive.ai 5dive.app a.b.5dive.app \
+           quiet-oak.5dive.com.  -quiet.mail-partner.example 'quiet oak.mail-partner.example' QUIET.mail-partner.example \
+           'quiet-oak.mail-partner.example;id' quiet-oak.mail-partner.e1; do
+  disable; STUB_API="{\"domain\":\"$bad\",\"sending\":\"ok\"}" case_run 1 1
+  [[ -z "$CALLS" && $RC -eq 0 ]] || p2+=" [$bad] calls=$CALLS"
+done
+[[ -z "$p2" ]] && ok_t "P2 a bare domain, 5dive's own domains, two labels under 5dive.app and malformed names: nothing added" || bad_t "P2 refusals" "$p2"
 STUB_API=$NAMED case_run 0 1
 [[ -z "$CALLS" && -z "$CURLS" && $RC -eq 0 ]] && ok_t "M4 a self-hosted box (no provisioning.env): not even the API is asked" || bad_t "M4 self-hosted" "calls=$CALLS curl=$CURLS"
 STUB_API=$NAMED case_run 1 0
