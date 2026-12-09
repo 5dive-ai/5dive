@@ -1,7 +1,7 @@
 name: init-smoke
 
-# DIVE-7337 — what a new customer does, every night: a FRESH Ubuntu 22.04 and
-# 24.04, install.sh, `5dive init` answered on a real terminal, then one real
+# DIVE-7337 — what a new customer does, every night: a FRESH Ubuntu 22.04,
+# 24.04 and 26.04 (DIVE-10282: the most common self-host release), install.sh, `5dive init` answered on a real terminal, then one real
 # question to the new agent, graded on the agent's own answer.
 #
 # Why this exists: harness-smoke.yml stops just before sign-in and makes no AI
@@ -61,9 +61,9 @@ on:
         required: false
         default: ''
       os:
-        description: 'Ubuntu versions: both, 22.04 or 24.04.'
+        description: 'Ubuntu versions: all, 22.04, 24.04 or 26.04 (both = all, the old name).'
         required: false
-        default: 'both'
+        default: 'all'
       cli_ref:
         description: 'Install the CLI from this ref instead of the run ref (negative control). A run with this set never posts to main.'
         required: false
@@ -94,7 +94,7 @@ jobs:
       - id: plan
         env:
           WANT_CELLS: ${{ inputs.cells }}
-          WANT_OS: ${{ inputs.os || 'both' }}
+          WANT_OS: ${{ inputs.os || 'all' }}
         run: |
           all=$(bash scripts/init-smoke.sh list-cells)
           cells="$all"
@@ -106,9 +106,9 @@ jobs:
             done
           fi
           case "$WANT_OS" in
-            both) oses='["22.04","24.04"]' ;;
-            22.04|24.04) oses="[\"$WANT_OS\"]" ;;
-            *) echo "::error::os must be both, 22.04 or 24.04 (got '$WANT_OS')"; exit 1 ;;
+            all|both) oses='["22.04","24.04","26.04"]' ;;
+            22.04|24.04|26.04) oses="[\"$WANT_OS\"]" ;;
+            *) echo "::error::os must be all, 22.04, 24.04 or 26.04 (got '$WANT_OS')"; exit 1 ;;
           esac
           # shellcheck disable=SC2086 # one cell per word, split on purpose
           m=$(printf '%s\n' $cells | jq -Rnc --argjson o "$oses" \
