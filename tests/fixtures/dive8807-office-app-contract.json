@@ -1,7 +1,7 @@
 {
   "_about": "DIVE-8807: what the 5dive app reads from each path the office server answers under /api/proxy. Field -> allowed JSON types ('a|b'); [x] = an array of x; {..} = an object with those fields. Taken from the app's own types at lodar/5dive-frontend 69686de31: lib/team-login.ts (TeamView, TeamPerson), types/dashboard.ts (ServerState), app/dashboard/_components/resource-pressure.ts (HealthUsage), lib/chat-unread.ts (UnreadConversation), app/dashboard/agents/_components/agent-chat.tsx (ChatMessage), lib/chat-e2e/chat-e2e.ts (Directory), app/dashboard/agents/_components/agent-exec.ts + agent-exec-envelope.ts (exec), agent-shell.ts (ServerAgent), tasks/_components/lead-hold.ts (InboxPayload). /me is the slices' shared contract (DIVE-8807 row). 'envelope' = the {ok,data} the app parses out of exec stdout.",
   "paths": {
-    "GET /me": { "response": { "id": "string", "name": "string", "role": "string", "office": "boolean" } },
+    "GET /me": { "response": { "id": "string", "name": "string", "role": "string", "office": "boolean", "localOnly": "boolean" } },
     "GET /team": { "response": { "role": "string", "me": "string|null", "ownerEmail": "string|null", "max": "number",
       "members": [ { "id": "string|number", "email": "string|null", "invitedEmail": "string|null", "state": "string", "invitedAt": "string|null", "joinedAt": "string|null", "agents": "array|null", "perms": "array" } ],
       "cabinets": { "current": "number|null", "teams": "array", "max": "number" } } },

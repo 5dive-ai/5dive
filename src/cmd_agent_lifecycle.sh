@@ -319,6 +319,12 @@ cmd_rm() {
   # Its Proactive level and log go with it, so a new seat of the same name
   # starts at the box default instead of a stranger's.
   db "DELETE FROM task_prefs WHERE key IN ($(sqlq "proactive.agent.${name}"), $(sqlq "proactive.log.${name}"));" 2>/dev/null || true
+  # DIVE-10262: on an office, its chat is archived too: a new agent of the same
+  # name showed the old one's messages in the office app.
+  if declare -F _lc_chat_archive >/dev/null 2>&1; then
+    step "Archiving its office chat"
+    _lc_chat_archive "$name" >/dev/null
+  fi
   # Drop any paperclip-shared symlinks pointing into this agent's profile
   # and re-seed from another agent of the same type if one remains. Best-
   # effort — never fails the remove.

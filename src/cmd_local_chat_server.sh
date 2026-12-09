@@ -22,6 +22,7 @@ _local_chat_server_ts() {
 //
 //   bun local_chat_server.ts serve
 //   bun local_chat_server.ts admin pair-add <sha256-hex> <expires-epoch-s> [chat|owner] [<name>]
+//   bun local_chat_server.ts admin chat-archive <agent>
 //   bun local_chat_server.ts admin devices-ls
 //   bun local_chat_server.ts admin devices-revoke <id>
 import { Database } from "bun:sqlite";
@@ -47,6 +48,9 @@ const CERT = env.LC_CERT || cred("cert");
 const KEY = env.LC_KEY || cred("key");
 const TOKEN_FILE = env.LC_TOKEN_FILE || cred("token");
 const AGENTS_FILE = env.LC_AGENTS_FILE || "/etc/5dive/local-chat/agents.json";
+// DIVE-10262: the local-only switch (src/lib/local_only.sh: the file EXISTS = on).
+// /me says it, so the app hides what needs the internet (work-account sign-in).
+const LOCAL_ONLY_FILE = env.LC_LOCAL_ONLY_FILE || "/etc/5dive/local-only";
 const UPLOADS = (env.LC_UPLOADS || "/home/claude/chat-uploads").replace(/\/+$/, "");
 const FILE_MAX = Number(env.LC_FILE_MAX || 20 * 1024 * 1024);
 const WAIT_MAX = 25;
@@ -128,6 +132,9 @@ db.transaction(() => {
 // Two live people never share an email; a removed row keeps its email (a leaver stays known).
 db.exec("CREATE UNIQUE INDEX IF NOT EXISTS people_email ON people (email) WHERE email != '' AND removed = 0");
 db.exec("CREATE TABLE IF NOT EXISTS signin_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+// DIVE-10262: agents `agent rm` removed (admin chat-archive). Hidden from every list
+// until an agent of that name asks for its messages again (a new hire).
+db.exec("CREATE TABLE IF NOT EXISTS removed_agents (name TEXT PRIMARY KEY, at INTEGER NOT NULL)");
 
 const now = () => Math.floor(Date.now() / 1000);
 const sha256 = (s: string | Uint8Array) => createHash("sha256").update(s).digest("hex");
@@ -144,6 +151,24 @@ if (process.argv[2] === "admin") {
     db.query("DELETE FROM pair_codes WHERE expires < ? OR used = 1").run(now());
     db.query("INSERT OR REPLACE INTO pair_codes (hash, expires, role, name) VALUES (?, ?, ?, ?)").run(a, Number(b), role, who);
     console.log(JSON.stringify({ ok: true }));
+  } else if (op === "chat-archive" && AGENT_RE.test(a || "")) {
+    // DIVE-10262: `agent rm` archives the removed agent's chat, so a new agent of
+    // the same name starts empty. The rows stay on the box under "<name>~<epoch>",
+    // a name AGENT_RE never matches, so no screen or agent reads them again.
+    const archived = db.transaction(() => {
+      const n = db.query("UPDATE messages SET agent = ? WHERE agent = ?").run(`${a}~${now()}`, a).changes;
+      try {
+        const conv = db.query("SELECT id FROM conversations WHERE agent = ?").get(a) as { id: number } | null;
+        if (conv) {
+          db.query("DELETE FROM reads WHERE conversation = ?").run(conv.id);
+          db.query("DELETE FROM conversations WHERE id = ?").run(conv.id);
+        }
+      } catch {} // a db the app never used has no conversations table yet
+      db.query("DELETE FROM grants WHERE agent = ?").run(a); // a staff login's access was to that agent, not the name
+      db.query("INSERT OR REPLACE INTO removed_agents (name, at) VALUES (?, ?)").run(a, now());
+      return n;
+    })();
+    console.log(JSON.stringify({ ok: true, archived }));
   } else if (op === "devices-ls") {
     console.log(JSON.stringify(db.query("SELECT id, name, role, created, last_seen, revoked FROM devices ORDER BY created").all()));
   } else if (op === "devices-revoke" && /^[a-f0-9]{8,32}$/.test(a || "")) {
@@ -151,7 +176,7 @@ if (process.argv[2] === "admin") {
     console.log(JSON.stringify({ ok: r.changes > 0 }));
     process.exit(r.changes > 0 ? 0 : 3);
   } else {
-    console.error("usage: admin pair-add <sha256> <expires> [chat|owner] [<name>] | devices-ls | devices-revoke <id>");
+    console.error("usage: admin pair-add <sha256> <expires> [chat|owner] [<name>] | chat-archive <agent> | devices-ls | devices-revoke <id>");
     process.exit(2);
   }
   process.exit(0);
@@ -208,6 +233,8 @@ function agents(): string[] {
     if (Array.isArray(raw)) list = raw.filter((n) => typeof n === "string" && AGENT_RE.test(n));
   } catch {}
   for (const n of seen) if (!list.includes(n)) list.push(n);
+  const removed = new Set((db.query("SELECT name FROM removed_agents").all() as { name: string }[]).map((r) => r.name));
+  if (removed.size) list = list.filter((n) => !removed.has(n));
   const notices = db.query("SELECT 1 FROM messages WHERE agent = ? LIMIT 1").get(NOTICE_AGENT);
   if (notices && !list.includes(NOTICE_AGENT)) list.push(NOTICE_AGENT);
   return list;
@@ -290,6 +317,8 @@ async function boxSide(req: Request, url: URL): Promise<Response> {
     const agent = url.searchParams.get("agent") ?? "";
     if (!AGENT_RE.test(agent)) return json({ error: "invalid agent" }, 400);
     seen.add(agent);
+    // DIVE-10262: an agent asking for its messages is on the team, even under a removed name.
+    if (db.query("SELECT 1 FROM removed_agents WHERE name = ?").get(agent)) db.query("DELETE FROM removed_agents WHERE name = ?").run(agent);
     const read = () =>
       db.query("SELECT * FROM messages WHERE agent = ? AND dir = 'in' AND collected_at IS NULL ORDER BY id LIMIT 50")
         .all(agent) as Row[];
@@ -1378,7 +1407,7 @@ function removePerson(id: string): boolean {
 const ownerCount = () => (db.query("SELECT COUNT(*) AS n FROM people WHERE role = 'owner' AND removed = 0").get() as { n: number }).n;
 
 const teamRoutes: [string, RegExp, Handler][] = [
-  ["GET", /^\/me$/, (_r, _u, c) => json({ id: c.me.id, name: c.me.name, role: c.me.role, office: true })],
+  ["GET", /^\/me$/, (_r, _u, c) => json({ id: c.me.id, name: c.me.name, role: c.me.role, office: true, localOnly: existsSync(LOCAL_ONLY_FILE) })],
   // DIVE-8809 (contract addition from DIVE-8806): the app's "Sign out" — this device only.
   ["DELETE", /^\/me$/, (_r, _u, c) => {
     db.query("UPDATE devices SET revoked = 1 WHERE id = ?").run(c.dev.id);

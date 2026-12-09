@@ -689,6 +689,22 @@ _lc_admin() {
   runuser -u "$(_lc_user)" -- env LC_STATE="$(_lc_state)" "$bun" "$(_lc_lib)/server.ts" admin "$@"
 }
 
+# DIVE-10262: `agent rm` on an office: archive the agent's chat on the office
+# server, so a new agent of the same name starts with an empty chat (and no
+# staff login's access). Best-effort and silent where there is no office chat:
+# it never fails the remove. A subshell keeps _lc_admin's fail() from exiting it.
+_lc_chat_archive() {
+  local name="$1" out
+  (( EUID == 0 )) || return 0
+  [[ -s "$(_lc_lib)/server.ts" ]] || return 0
+  if out=$( (_lc_admin chat-archive "$name") 2>&1 ); then
+    printf '%s' "$out"
+    return 0
+  fi
+  warn "office chat: could not archive ${name}'s chat (${out:0:200}). A new agent named ${name} would see it."
+  return 0
+}
+
 # 8 characters from the 31-letter alphabet, unbiased: a byte is kept only
 # below 248 (8 x 31) and maps to b % 31. Reads bounded chunks, no pipe.
 _lc_pair_code() {
