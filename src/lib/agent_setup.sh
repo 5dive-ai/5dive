@@ -215,7 +215,7 @@ DEFAULT_AGENT_SKILLS=(
 # so the owner who just connected the tool does not wait for the night.
 # Removing the key leaves the skill: it starts by checking `5dive tool ls`.
 TOOL_AGENT_SKILLS=(
-  "VAPI_API_KEY RETELL_API_KEY TWILIO_ACCOUNT_SID|@org/skills:phone-assistant"  # place and answer phone calls; Twilio: numbers abroad, text codes (DIVE-9883)
+  "VAPI_API_KEY RETELL_API_KEY TWILIO_ACCOUNT_SID TELNYX_API_KEY|@org/skills:phone-assistant"  # place and answer phone calls; Twilio: numbers abroad, text codes (DIVE-9883); Telnyx: DIVE-9959
 )
 
 # tool_agent_skill_specs [<VAR>...] -> the TOOL_AGENT_SKILLS specs whose tool is
