@@ -67,7 +67,7 @@ printf '%s' '{"text":"Book a table for two at 8pm\nname: Vasily"}' > "$TMP/el-to
 recv phone "$TMP/el-tool.json" el-1 "$TOKEN" > "$TMP/el.out" 2>"$TMP/el.err"
 chk "right token accepted" accepted "$(jq -r '.data.outcome' "$TMP/el.out")"
 EL_TASK="$(jq -r '.data.task // empty' "$TMP/el.out")"
-chk "task titled by the request" "Webhook: Book a table for two at 8pm" "$(sq "SELECT title FROM tasks WHERE ident='$EL_TASK';")"
+chk "task titled by the request" "Book a table for two at 8pm" "$(sq "SELECT title FROM tasks WHERE ident='$EL_TASK';")"
 chk "caller words under the untrusted label" 1 "$(sq "SELECT instr(body,'Event text (untrusted):
 Book a table for two at 8pm')>0 FROM tasks WHERE ident='$EL_TASK';")"
 
@@ -105,27 +105,27 @@ body_of(){ sq "SELECT body FROM tasks WHERE ident='$(jq -r '.data.task // empty'
 title_of(){ sq "SELECT title FROM tasks WHERE ident='$(jq -r '.data.task // empty' "$1")';"; }
 printf '%s' '{"message":{"type":"tool-calls","toolCallList":[{"id":"c1","function":{"name":"file_task","arguments":{"text":"Call Anna back about the visa"}}}],"call":{"customer":{"number":"+79001234567"}}}}' > "$TMP/vapi-tool.json"
 recv phone "$TMP/vapi-tool.json" vapi-1 "$TOKEN" > "$TMP/vapi1.out" 2>/dev/null
-chk "Vapi tool call: title is the argument" "Webhook: Call Anna back about the visa" "$(title_of "$TMP/vapi1.out")"
+chk "Vapi tool call: title is the argument" "Call Anna back about the visa" "$(title_of "$TMP/vapi1.out")"
 chk "Vapi tool call: caller number kept" 1 "$([[ "$(body_of "$TMP/vapi1.out")" == *$'Call Anna back about the visa\nCaller: +79001234567'* ]] && echo 1 || echo 0)"
 printf '%s' '{"message":{"type":"tool-calls","toolCallList":[{"function":{"name":"file_task","arguments":"{\"request\":\"Send the price list\"}"}}]}}' > "$TMP/vapi-str.json"
 recv phone "$TMP/vapi-str.json" vapi-2 "$TOKEN" > "$TMP/vapi2.out" 2>/dev/null
-chk "Vapi tool call with string arguments" "Webhook: Send the price list" "$(title_of "$TMP/vapi2.out")"
+chk "Vapi tool call with string arguments" "Send the price list" "$(title_of "$TMP/vapi2.out")"
 printf '%s' '{"message":{"type":"end-of-call-report","analysis":{"summary":"Client asked for a Dubai tour quote."},"transcript":"long...","call":{"customer":{"number":"+79007654321"}}}}' > "$TMP/vapi-eoc.json"
 recv phone "$TMP/vapi-eoc.json" vapi-3 "$TOKEN" > "$TMP/vapi3.out" 2>/dev/null
-chk "Vapi end-of-call report: the summary" "Webhook: Client asked for a Dubai tour quote." "$(title_of "$TMP/vapi3.out")"
+chk "Vapi end-of-call report: the summary" "Client asked for a Dubai tour quote." "$(title_of "$TMP/vapi3.out")"
 printf '%s' '{"type":"post_call_transcription","data":{"analysis":{"transcript_summary":"Caller wants a refund."},"metadata":{"phone_call":{"external_number":"+15550001111"}}}}' > "$TMP/el-post.json"
 recv phone "$TMP/el-post.json" el-post "$TOKEN" > "$TMP/elp.out" 2>/dev/null
-chk "ElevenLabs post-call: the summary" "Webhook: Caller wants a refund." "$(title_of "$TMP/elp.out")"
+chk "ElevenLabs post-call: the summary" "Caller wants a refund." "$(title_of "$TMP/elp.out")"
 printf '%s' '{"call":{"from_number":"+4930123"},"name":"file_task","args":{"task":"Reschedule Friday"}}' > "$TMP/retell.json"
 recv phone "$TMP/retell.json" retell-1 "$TOKEN" > "$TMP/retell.out" 2>/dev/null
-chk "Retell function call: the argument" "Webhook: Reschedule Friday" "$(title_of "$TMP/retell.out")"
+chk "Retell function call: the argument" "Reschedule Friday" "$(title_of "$TMP/retell.out")"
 # the shape Retell sent in the live test (DIVE-9570): a chat-wrapped tool call
 printf '%s' '{"chat":{"chat_id":"chat_x","chat_type":"api_chat","transcript":"User: hi"},"name":"file_task","args":{"text":"Call Vasily back at 10"}}' > "$TMP/retell-chat.json"
 recv phone "$TMP/retell-chat.json" retell-chat-1 "$TOKEN" > "$TMP/retell-chat.out" 2>/dev/null
-chk "Retell chat-wrapped function call: the argument" "Webhook: Call Vasily back at 10" "$(title_of "$TMP/retell-chat.out")"
+chk "Retell chat-wrapped function call: the argument" "Call Vasily back at 10" "$(title_of "$TMP/retell-chat.out")"
 printf '%s' '{"message":{"note":"no type here"},"text":"plain generic"}' > "$TMP/generic.json"
 recv phone "$TMP/generic.json" gen-1 "$TOKEN" > "$TMP/gen.out" 2>/dev/null
-chk "a non-platform body keeps the generic rule" "Webhook: plain generic" "$(title_of "$TMP/gen.out")"
+chk "a non-platform body: titled by its text, no Webhook: prefix" "plain generic" "$(title_of "$TMP/gen.out")"
 
 # --- the CLI's HTTP receiver hands the Authorization header over ------------------
 PORT="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')"

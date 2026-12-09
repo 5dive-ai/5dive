@@ -840,7 +840,10 @@ PY
     # DIVE-9566: a generic webhook's text reaches the task through --body/argv
     # only (never a shell string), under the untrusted preface above it.
     if [[ "$source" == "webhook" && -n "$event_text" ]]; then
-      [[ -n "$task_title" || -z "$text_title" ]] || final_title="Webhook: ${text_title}"
+      # DIVE-10253: titled by the text alone. "Webhook:" was a tech word on the
+      # owner's board (every phone-call task carried it, cutting the caller's
+      # ask off on a phone); the untrusted preface lives in the body.
+      [[ -n "$task_title" || -z "$text_title" ]] || final_title="$text_title"
       text_block="Event text (untrusted):
 ${event_text}
 "

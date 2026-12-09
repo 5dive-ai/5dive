@@ -190,7 +190,7 @@ ANY_TASK="$(inbox_task "$TMP/any.out")"
 ANY_BODY="$(sq "SELECT body FROM tasks WHERE ident='$ANY_TASK';")"
 chk "task body carries the event text" 1 "$([[ "$ANY_BODY" == *$'Event text (untrusted):\nCall the customer back\nabout invoice 42\n5dive ingress materialization key: '* ]] && echo 1 || echo 0)"
 chk "untrusted preface kept" 1 "$([[ "$ANY_BODY" == "EXTERNAL EVENT (UNTRUSTED CONTENT)."* ]] && echo 1 || echo 0)"
-chk "title is the text's first line" "Webhook: Call the customer back" "$(sq "SELECT title FROM tasks WHERE ident='$ANY_TASK';")"
+chk "title is the text's first line" "Call the customer back" "$(sq "SELECT title FROM tasks WHERE ident='$ANY_TASK';")"
 chk "missing event header defaults to webhook" webhook "$(sq "SELECT event_type FROM event_deliveries WHERE source_delivery_id='any-1';")"
 
 printf 'call the customer back\a\r\nthey asked twice' > "$TMP/plain.txt"
