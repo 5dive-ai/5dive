@@ -120,6 +120,14 @@ ok "the confirm's question line is matched" \
   "Do you want to proceed?" "$(printf '%s\n' "$CONFIRM_PANE" | _sup_confirm_match)"
 ok "POSITIVE CONTROL: the incident capture WITH real pane chrome still matches" \
   "Do you want to proceed?" "$(printf '%s\n' "$CONFIRM_PANE_CHROME" | _sup_confirm_match)"
+# DIVE-10297: Claude Code 2.1.341 lower-cased every dialog key hint (measured on
+# the checksum-verified binary: the trust dialog's footer went from the
+# capitalised form to "enter to confirm · esc to cancel"). A case-sensitive
+# footer pattern goes blind on every seat that rolls to it.
+CONFIRM_PANE_341=$(sed 's/Esc to cancel · Tab to amend/esc to cancel · tab to amend/' <<<"$CONFIRM_PANE_CHROME")
+has "fixture carries the 2.1.341 lower-case footer" "esc to cancel" "$CONFIRM_PANE_341"
+ok "2.1.341: the confirm with the lower-case footer still matches" \
+  "Do you want to proceed?" "$(printf '%s\n' "$CONFIRM_PANE_341" | _sup_confirm_match)"
 ok "FALSE-POSITIVE (population): \`task show DIVE-4536\` is NOT a confirm" \
   "" "$(_sup_confirm_match < "$FIX_ROW_BODY")"
 ok "FALSE-POSITIVE (population): the bypass-mode wiki page is NOT a confirm" \
