@@ -626,7 +626,7 @@ network, DNS included. Only what we saw work is listed.
 |---|---|---|---|
 | Claude Code | qwen3:8b | yes | none in 51 min, nor after a reboot |
 | Codex 0.166 | qwen3:8b | yes | none in 30 min, nor after a restart |
-| Hermes 0.21.5 | qwen3:4b-instruct-2507 | yes (first reply in 38 min) | none in 30 min, nor after a restart |
+| Hermes 0.21.5 | qwen3:4b | yes (first reply in 38 min) | none in 30 min, nor after a restart |
 | OpenClaw 2026.10.10 | qwen3:8b | not on this hardware | none in 30 min, nor after a restart |
 | OpenCode 1.19, pi 1.5 | qwen3:8b | no office chat yet | none in 30 min, nor after a restart |
 
@@ -634,9 +634,14 @@ Model server: Ollama 0.40 on a 4-core cloud server with 8 GB and no graphics car
 reply took minutes. OpenClaw's opening instructions (about 12,800 tokens) took longer than its
 30-minute limit to read there. Use a graphics card or a Mac Studio for real work.
 
-- **Give Ollama a bigger window.** Its default (4096 tokens) cuts off an agent's instructions.
-  Start it with `OLLAMA_CONTEXT_LENGTH=16384`. Hermes needs 65536 and a model that supports
-  it (qwen3:8b stops at 40960); on 8 GB add `OLLAMA_KV_CACHE_TYPE=q4_0`.
+- **Give Ollama a bigger window.** Its default (4096 tokens) cuts off an agent's instructions,
+  and a Claude Code agent's first request is about 20,300 tokens. Start it with
+  `OLLAMA_CONTEXT_LENGTH=32768`, `OLLAMA_KV_CACHE_TYPE=q4_0` and `OLLAMA_FLASH_ATTENTION=1`,
+  for every agent type (`sudo systemctl edit ollama`, one `Environment=` line each, then restart
+  it). Hermes needs 65536 and a model that supports it (qwen3:8b stops at 40960).
+- **Your AI server may call out on its own.** Ollama looks up ollama.com by itself (model
+  recommendations). 5dive's check counts only this box; block it on the AI server or at your
+  firewall.
 - **A small model is weak at tools.** Codex on qwen3:8b ran a command to read an attached file,
   but asked for a permission it does not need and gave up. Use a larger model for file work.
 
