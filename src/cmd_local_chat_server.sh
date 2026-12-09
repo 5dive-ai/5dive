@@ -48,6 +48,9 @@ const CERT = env.LC_CERT || cred("cert");
 const KEY = env.LC_KEY || cred("key");
 const TOKEN_FILE = env.LC_TOKEN_FILE || cred("token");
 const AGENTS_FILE = env.LC_AGENTS_FILE || "/etc/5dive/local-chat/agents.json";
+// DIVE-10262: the local-only switch (src/lib/local_only.sh: the file EXISTS = on).
+// /me says it, so the app hides what needs the internet (work-account sign-in).
+const LOCAL_ONLY_FILE = env.LC_LOCAL_ONLY_FILE || "/etc/5dive/local-only";
 const UPLOADS = (env.LC_UPLOADS || "/home/claude/chat-uploads").replace(/\/+$/, "");
 const FILE_MAX = Number(env.LC_FILE_MAX || 20 * 1024 * 1024);
 const WAIT_MAX = 25;
@@ -1404,7 +1407,7 @@ function removePerson(id: string): boolean {
 const ownerCount = () => (db.query("SELECT COUNT(*) AS n FROM people WHERE role = 'owner' AND removed = 0").get() as { n: number }).n;
 
 const teamRoutes: [string, RegExp, Handler][] = [
-  ["GET", /^\/me$/, (_r, _u, c) => json({ id: c.me.id, name: c.me.name, role: c.me.role, office: true })],
+  ["GET", /^\/me$/, (_r, _u, c) => json({ id: c.me.id, name: c.me.name, role: c.me.role, office: true, localOnly: existsSync(LOCAL_ONLY_FILE) })],
   // DIVE-8809 (contract addition from DIVE-8806): the app's "Sign out" — this device only.
   ["DELETE", /^\/me$/, (_r, _u, c) => {
     db.query("UPDATE devices SET revoked = 1 WHERE id = ?").run(c.dev.id);

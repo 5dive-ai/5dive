@@ -7,6 +7,8 @@
 #      db while the server serves (as `agent rm` does). Then bob is off every
 #      list, his chat is empty, the grant is gone, the rows are kept under a name
 #      no screen reads, and a new bob (its first poll) is back with an empty chat.
+#   L. /me says whether the office is local-only (the app hides work-account
+#      sign-in then: it needs Microsoft's or Google's servers).
 #   W. the wiring: `agent rm` calls it, and it is a no-op off an office / not root.
 #
 # Needs bun, openssl, curl, jq.
@@ -38,7 +40,7 @@ STATE="$TMPD/state"; mkdir -p "$STATE"
 LAN=$((20000 + RANDOM % 20000)); LOOP=$((LAN + 1))
 LC_STATE="$STATE" LC_LAN_ADDR=127.0.0.1 LC_LAN_PORT=$LAN LC_LOOP_PORT=$LOOP LC_CERT="$TMPD/cert.pem" LC_KEY="$TMPD/key.pem" \
   LC_TOKEN_FILE="$TMPD/connectord.env" LC_AGENTS_FILE="$TMPD/agents.json" LC_UPLOADS="$TMPD/uploads" LC_PANEL_SOCK="$TMPD/none.sock" \
-  "$BUN" "$TMPD/server.ts" serve >"$TMPD/server.log" 2>&1 & SRV_PID=$!
+  LC_LOCAL_ONLY_FILE="$TMPD/local-only" "$BUN" "$TMPD/server.ts" serve >"$TMPD/server.log" 2>&1 & SRV_PID=$!
 for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$LOOP/" && break; sleep 0.1; done
 
 B="http://127.0.0.1:$LOOP"; W="https://127.0.0.1:$LAN"; X="$W/api/proxy"
@@ -85,6 +87,11 @@ check 'R9 ...and its chat starts empty' '[[ "$(as_ boss "$X/server/messages?agen
 check 'R10 ...and Dana does not inherit it (the owner grants it again)' '[[ "$(convs_ dana)" == "[]" ]]'
 box -d '{"agent":"bob","body":"hi, I am the new bob"}' "$B/server/messages/event" >/dev/null
 check 'R11 the new bob'"'"'s messages show, only them' '[[ "$(as_ boss "$X/server/messages?agent=bob" | jq -c "[.messages[].body]")" == "[\"hi, I am the new bob\"]" ]]'
+
+# ── L. local-only on /me ──────────────────────────────────────────────────────
+check 'L1 /me says localOnly false while the switch file is absent' '[[ "$(as_ boss "$X/me" | jq -c .localOnly)" == false ]]'
+touch "$TMPD/local-only"
+check 'L2 ...and true once it exists, no restart' '[[ "$(as_ boss "$X/me" | jq -c .localOnly)" == true ]]'
 
 # ── W. the wiring ─────────────────────────────────────────────────────────────
 RM_BODY=$(awk '/^cmd_rm\(\)/,/^}/' src/cmd_agent_lifecycle.sh); ARCH_BODY=$(declare -f _lc_chat_archive)
