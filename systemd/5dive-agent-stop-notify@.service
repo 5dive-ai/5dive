@@ -1,0 +1,21 @@
+# DIVE-10153: the stop notifier for 5dive-agent@%i.service, started by that
+# unit's OnFailure=. It lives in its own unit so it runs outside the failing
+# seat's cgroup: as that seat's ExecStopPost it was signalled along with the
+# cgroup on an oom-kill and never spoke (DIVE-3965's notifier, same script).
+# Nothing else starts this unit, and it is never enabled.
+[Unit]
+Description=5dive agent %i stop notifier
+# A seat in a crash loop fails every few seconds; this unit must never hit its
+# own start limit and go quiet. The script dedups repeats itself.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+User=agent-%i
+Group=claude
+# The bot token the alert is sent with: the same file the seat itself loads.
+EnvironmentFile=-/etc/5dive/connectors/telegram-%i.env
+EnvironmentFile=-/var/lib/5dive/agents.d/%i.env
+# `-`: a notifier fault is never itself a failure worth a unit state.
+ExecStart=-/usr/local/bin/5dive-agent-stop-notify %i
+TimeoutStartSec=60

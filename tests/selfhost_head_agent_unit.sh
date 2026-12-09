@@ -124,6 +124,11 @@ eq_t "R3 control: a rate limit is not an account refusal (it rolls back on its o
 eq_t "R4 control: a later turn that got through clears it" none "$(refusal)"
 { err_rec 2026-10-27T10:18:33Z authentication_failed "Invalid API key · Fix external API key"; } > "$T/s1.jsonl"
 eq_t "R5 an authentication refusal counts too" "Invalid API key · Fix external API key" "$(refusal)"
+ORG403="Your organization has disabled Claude subscription access for Claude Code · Use an Anthropic API key instead, or ask your admin to enable access"
+{ user_rec 2026-10-27T10:18:32Z; err_rec 2026-10-27T10:18:33Z oauth_org_not_allowed "$ORG403"; } > "$T/s1.jsonl"
+eq_t "R5b DIVE-10106: the company switching the sign-in off is a refusal on the first turn" "$ORG403" "$(refusal)"
+{ user_rec 2026-10-27T10:18:32Z; err_rec 2026-10-27T10:18:33Z "" "$ORG403"; } > "$T/s1.jsonl"
+eq_t "R5c ...read by its words too, when the turn carries no error tag" "$ORG403" "$(refusal)"
 rm -f "$T"/*.jsonl
 eq_t "R6 control: no transcript is no reading, not a refusal" none "$(refusal)"
 
@@ -146,6 +151,8 @@ snap() { python3 "$PY" "$TMP/agents.json" "$TMP/profiles" "$TMP/connectors" "$TM
 OUT=$(snap)
 eq_t "R9 agent list (the snapshot) shows AUTH refused, with what the account said" "refused|Credit balance is too low" \
   "$(jq -r '.[0].health.auth | "\(.state)|\(.refusal)"' <<<"$OUT")"
+{ err_rec 2026-10-27T10:18:33Z oauth_org_not_allowed "$ORG403"; } > "$T/s1.jsonl"
+eq_t "R9a DIVE-10106: the snapshot shows the company's refusal as AUTH refused" refused "$(snap | jq -r '.[0].health.auth.state')"
 { err_rec 2026-10-27T10:18:33Z rate_limit "You've hit your session limit"; } > "$T/s1.jsonl"
 eq_t "R9b control: the snapshot leaves a rate-limited seat's auth ok" ok "$(snap | jq -r '.[0].health.auth.state')"
 { err_rec 2026-10-27T10:18:33Z billing_error "Credit balance is too low"; } > "$T/s1.jsonl"

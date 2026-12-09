@@ -3,6 +3,7 @@
 #   5dive helpers hire <pack> [--as=<name>] [--model=<id|alias>]
 #   5dive helpers model <name> <model>
 #   5dive helpers list
+#   5dive helpers folder        (DIVE-10041: the team folder a helper shares)
 #
 # A listed pack (Felix) names the helpers it may bring in (Ada, a researcher on
 # the cheaper AI). Before this verb a standard seat could not hire at all:
@@ -171,6 +172,84 @@ _helper_hire_locked() {
     || warn "could not set '$name' to report to '$by' in the org chart"
 }
 
+# ---- DIVE-10041: a helper shares the folder of the seat that hired it ----------
+# Felix's researcher could not open a file his chronicler wrote: a team import
+# gives its members one folder (DIVE-6991), but a helper a seat hires itself
+# never went through the import. Now the hire does it, and never wider than the
+# seat (the same rule as the tier): the helper joins every team the hiring seat
+# is in, reporting to that seat inside it. A seat in no team (a pack imported on
+# its own) gets a team of its own family instead: itself and its helpers, key
+# pack-<seat>. Never a box-wide folder: a box can host more than one business.
+HELPER_FAMILY_PREFIX="pack-"
+
+# The team keys <lead>'s helpers share, one per line: the lead's own teams, else
+# its family key.
+_helper_team_keys() {
+  local lead="$1" teams=""
+  declare -F _team_member_teams >/dev/null 2>&1 && teams=$(_team_member_teams "$lead" 2>/dev/null)
+  if [[ -n "$teams" ]]; then printf '%s\n' "$teams"; else printf '%s%s\n' "$HELPER_FAMILY_PREFIX" "$lead"; fi
+}
+
+# Who is in team <key>, one name per line: a family key is its lead plus the
+# lead's helpers; any other key is its recorded members.
+_helper_team_members() {
+  local key="$1" lead
+  if [[ "$key" == "$HELPER_FAMILY_PREFIX"* ]]; then
+    lead="${key#"$HELPER_FAMILY_PREFIX"}"
+    if [[ "$(registry_read 2>/dev/null | jq -r --arg n "$lead" '.agents[$n] != null' 2>/dev/null)" == true ]]; then
+      printf '%s\n' "$lead"; _helper_mine "$lead"
+      return 0
+    fi
+  fi
+  db "SELECT agent FROM team_members WHERE team=$(sqlq "$key") ORDER BY rowid;" 2>/dev/null
+}
+
+# _helper_share <lead> — give <lead>, every helper it hired and the rest of its
+# team(s) the team folder, and name it in each one's instructions. Idempotent:
+# a re-run re-grants, so `helpers folder` repairs a helper hired before this.
+# Best-effort: a hire never fails on it; prints the folder path(s).
+_helper_share() {
+  local lead="$1" key h dir m rc=0
+  declare -F _team_handoff_ensure >/dev/null 2>&1 || return 1
+  local -a keys=() hs=() members=()
+  mapfile -t keys < <(_helper_team_keys "$lead")
+  mapfile -t hs < <(_helper_mine "$lead")
+  for key in "${keys[@]}"; do
+    [[ -n "$key" ]] || continue
+    if [[ "$key" != "$HELPER_FAMILY_PREFIX"* ]]; then
+      for h in "${hs[@]+"${hs[@]}"}"; do
+        [[ -n "$h" ]] || continue
+        db "INSERT OR IGNORE INTO team_members (team, agent, reports_to) VALUES ($(sqlq "$key"), $(sqlq "$h"), $(sqlq "$lead"));" >/dev/null 2>&1 \
+          || warn "could not record '$h' as a member of team '$key'"
+      done
+    fi
+    mapfile -t members < <(_helper_team_members "$key")
+    if dir=$(_team_handoff_ensure "$key" "${members[@]+"${members[@]}"}"); then
+      for m in "${members[@]+"${members[@]}"}"; do
+        [[ -n "$m" ]] && _sp_user_exists "agent-${m}" && { _team_handoff_tell "$key" "$m" "$dir" >&2 || rc=1; }
+      done
+      printf '%s\n' "$dir"
+    else
+      warn "could not create team '$key''s shared folder $(_team_handoff_path "$key") — run: 5dive helpers folder"
+      rc=1
+    fi
+  done
+  return "$rc"
+}
+
+# `helpers folder` — the caller's team folder(s), made and granted now. A helper
+# asks for its lead's.
+_helper_do_folder() {
+  local by="$1" lead dirs
+  lead=$(registry_read 2>/dev/null | jq -r --arg n "$by" '.agents[$n].helperOf // $n' 2>/dev/null)
+  [[ -n "$lead" ]] || lead="$by"
+  dirs=$(_helper_share "$lead") || true
+  [[ -n "$dirs" ]] || fail "$E_GENERIC" "no team folder could be made for '$lead' (see the lines above)"
+  audit_log "helpers folder" ok 0 -- "by=$by" "lead=$lead"
+  ok "Team folder: $(paste -sd' ' <<<"$dirs") (you and your teammates read and write it)" \
+     '{lead:$l, folders:($d | split("\n") | map(select(length > 0)))}' --arg l "$lead" --arg d "$dirs"
+}
+
 _helper_do_hire() {
   local by="$1"; shift
   local verb="helpers hire" pack="" as="" model="" a
@@ -222,10 +301,14 @@ _helper_do_hire() {
   local rc=0
   with_registry_lock _helper_hire_locked "$by" "$pack" "$name" "$iso" "$model" || rc=$?
   (( rc == 0 )) || exit "$rc"
+  # DIVE-10041: the helper gets the team folder now, not on the next team import.
+  local folders="" fmsg=""
+  folders=$(_helper_share "$by") || true
+  [[ -n "$folders" ]] && fmsg=" You share $(paste -sd' ' <<<"$folders") with it: put a file for it there."
   audit_log "$verb" ok 0 -- "by=$by" "pack=$pack" "as=$name" "isolation=${iso:-import}" "model=${model:-pack}"
-  ok "'$name' joined your team and reports to you. Give a skill with: 5dive agent skill $name give <skill>" \
-     '{name:$n, pack:$p, hiredBy:$b, model:$m, isolation:$i}' \
-     --arg n "$name" --arg p "$pack" --arg b "$by" --arg m "$model" --arg i "${iso:-import}"
+  ok "'$name' joined your team and reports to you.${fmsg} Give a skill with: 5dive agent skill $name give <skill>" \
+     '{name:$n, pack:$p, hiredBy:$b, model:$m, isolation:$i, folders:($f | split("\n") | map(select(length > 0)))}' \
+     --arg n "$name" --arg p "$pack" --arg b "$by" --arg m "$model" --arg i "${iso:-import}" --arg f "$folders"
 }
 
 _helper_do_model() {
@@ -281,7 +364,8 @@ cmd_pack_helpers_do() {
     hire)  _helper_do_hire  "$by" "${rest[@]+"${rest[@]}"}" ;;
     model) _helper_do_model "$by" "${rest[@]+"${rest[@]}"}" ;;
     list|ls) _helper_do_list "$by" ;;
-    *) fail "$E_USAGE" "usage: 5dive helpers hire <pack> [--as=<name>] [--model=<id|alias>] | helpers model <name> <model> | helpers list" ;;
+    folder) _helper_do_folder "$by" ;;
+    *) fail "$E_USAGE" "usage: 5dive helpers hire <pack> [--as=<name>] [--model=<id|alias>] | helpers model <name> <model> | helpers list | helpers folder" ;;
   esac
 }
 
@@ -289,7 +373,7 @@ cmd_pack_helpers_do() {
 # one sudoers line.
 cmd_pack_helpers() {
   case "${1:-}" in
-    hire|model|list|ls) ;;
+    hire|model|list|ls|folder) ;;
     ""|-h|--help|help)
       cat <<'EOF'
 usage: 5dive helpers hire <pack> [--as=<name>] [--model=<id|alias>]
@@ -298,6 +382,8 @@ usage: 5dive helpers hire <pack> [--as=<name>] [--model=<id|alias>]
          switch the AI of a helper you hired (e.g. sonnet)
        5dive helpers list
          the helpers your pack lists, and the ones you hired
+       5dive helpers folder
+         the folder you, your helpers and your team share (made now if missing)
 Ask the owner in chat first: the hire adds an agent to their team.
 An admin hires for a seat from a root shell (sudo -i) with --by=<agent>;
 'sudo 5dive helpers ... --by=' from a login is refused: sudo names you, not a seat.

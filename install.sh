@@ -1206,6 +1206,13 @@ JOURNALD
 # 5dive tool keys (DIVE-5366/DIVE-5373): every agent's BASH_ENV. Silent when
 # this seat cannot read the keys.
 if [ -r /etc/5dive/connectors/tools.sh ]; then . /etc/5dive/connectors/tools.sh; fi
+# DIVE-10041: the logins of the team(s) this seat is in; a file of another team
+# is unreadable here, so it is skipped without a word. After tools.sh: a team's
+# key wins over a box-wide one of the same name. Builtins only (DIVE-6021).
+for _5d_team_env in /etc/5dive/connectors/teams/*.sh; do
+  if [ -r "$_5d_team_env" ]; then . "$_5d_team_env"; fi
+done
+unset _5d_team_env
 # DIVE-5396: a seat installs its own tools with no sudo. npm -g, pip and uv tool
 # go to ~/.local (bins in ~/.local/bin). npm's default prefix is root-owned /usr,
 # and Ubuntu marks the system python externally managed, which refuses even
@@ -1229,6 +1236,17 @@ TOOLENV
 
   curl -fsSL "$REPO/systemd/5dive-agent%40.service" -o "$SYSTEMD_DIR/5dive-agent@.service"
   ok "systemd template installed"
+  # DIVE-10153: the seat template's OnFailure= target, which runs the stop
+  # notifier outside the failing seat's cgroup. Optional at the pin for the
+  # same reason as the notifier script above: it is additive, and a pin that
+  # predates it also ships a seat template that does not name it. Absent at the
+  # pin, a copy from a newer install is removed so nothing stale is left.
+  if fetch_optional_at_pin "systemd/5dive-agent-stop-notify%40.service" "$SYSTEMD_DIR/5dive-agent-stop-notify@.service"; then
+    chmod 644 "$SYSTEMD_DIR/5dive-agent-stop-notify@.service"
+    ok "stop-notify unit installed"
+  else
+    rm -f "$SYSTEMD_DIR/5dive-agent-stop-notify@.service"
+  fi
 
   # hermes-perms watchdog — hermes resets /home/claude/.hermes to 0700 on
   # every auth.json/config.yaml write, blocking agent-<name> users (in the
@@ -1942,6 +1960,7 @@ if [[ "${1:-}" == "--uninstall" ]]; then
     rm -f "$SYSTEMD_DIR/5dive-agent@.service"
     ok "removed systemd template"
   fi
+  rm -f "$SYSTEMD_DIR/5dive-agent-stop-notify@.service"   # DIVE-10153
   # DIVE-6799: the opt-in nightly update (`5dive self-update --on`).
   if [[ -f "$SYSTEMD_DIR/5dive-self-update.timer" ]]; then
     systemctl disable --now 5dive-self-update.timer >/dev/null 2>&1 || true
@@ -2459,6 +2478,10 @@ _agent_mail_ensure   # DIVE-9924: and its agents their <agent>@<name>.5dive.app
 # warnings that are all expected before `5dive init` (no agent binary yet, no
 # memory pass yet), and it pushed the next step off the screen. Only errors are
 # worth a newcomer's attention here; `5dive doctor` prints the whole report.
+# DIVE-10184: not from an offline file (the USB or office install, or `self-update
+# --from`): that box has no Node by design, so the check counted nvm/node/npm as
+# problems the owner cannot and need not fix. The file prints its own last lines.
+if ! offline_update; then
 say "Running health check"
 _doctor_errors=$(5dive doctor --json 2>/dev/null | jq -r '.data.summary.errors // empty' 2>/dev/null || true)
 if [[ "$_doctor_errors" =~ ^[0-9]+$ ]] && (( _doctor_errors > 0 )); then
@@ -2468,6 +2491,7 @@ elif [[ "$_doctor_errors" =~ ^[0-9]+$ ]]; then
 else
   echo "Health check did not finish. Run it with: sudo 5dive doctor"
 fi
+fi
 
 # DIVE-758: secure-by-default — new boxes get gate-proof enforcement ON (same as
 # the --upgrade path flips it for existing boxes). Best-effort; never block install.
@@ -2476,6 +2500,11 @@ fi
 # DIVE-5372: same pre-warm as the --upgrade path — the secrets.<domain> route
 # and its certificate exist before the first secret gate needs a link.
 offline_update || 5dive secret _prewarm >/dev/null 2>&1 || true
+
+# DIVE-10184: an offline file's install ends on that file's own next steps
+# (src/lib/offline_update.sh): 5dive init, self-update, the curl fallback, the
+# web docs and the phone app all need the internet the box does not have.
+if offline_update; then exit 0; fi
 
 echo
 # DIVE-7333: one step, the wizard. It installs the agent's CLI, signs it in and

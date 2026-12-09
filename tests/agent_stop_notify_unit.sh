@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# DIVE-3965 — `5dive-agent-stop-notify` is the ExecStopPost half of Codex channel
+# DIVE-3965 — `5dive-agent-stop-notify` is the systemd half of Codex channel
 # crash parity: the notification that has to survive the death of every process
 # that could otherwise have sent it.
 #
@@ -53,6 +53,7 @@ run() {
       STOP_NOTIFY_REGISTRY="${TMP}/agents.json" \
       STOP_NOTIFY_STATE_DIR="${TMP}/state" \
       STOP_NOTIFY_SEND_CMD="${TMP}/send-stub" \
+      STOP_NOTIFY_SUBSTATE="" \
       SENT="$SENT" \
       "$@" \
       "$SUT" tester
@@ -96,7 +97,7 @@ sent_matching "a start-limit trip says systemd gave up" 'gave up'
 
 rm -rf "${TMP}/state"
 run "sigkill" signal killed KILL
-sent_matching "a SIGKILL is reported as a kill by signal" 'killed by signal KILL'
+sent_matching "a SIGKILL is reported as a kill, naming memory as the likely cause" 'killed \(signal KILL\).*ran out of memory'
 
 # The causes above must not be the same sentence — the whole point of the row.
 rm -rf "${TMP}/state"
@@ -106,6 +107,65 @@ run "exit text" exit-code exited 9; exit_text="$OUT"
 [[ "$oom_text" != "$exit_text" ]] \
   && pass "two different causes produce two different sentences" \
   || fail "OOM and a bare non-zero exit produced identical text"
+
+# DIVE-10153: what systemd REALLY hands over on an oom-kill under the default
+# OOMPolicy=stop. systemd SIGTERMs the main process on the way down, so the
+# main process reads killed/TERM, and the old order took that for an operator
+# stop and said nothing: the exact case the notifier was built for.
+rm -rf "${TMP}/state"
+run "oom as systemd reports it" oom-kill killed TERM
+sent_matching "an oom-kill whose main process got systemd's SIGTERM is still reported" 'ran out of memory'
+for r in watchdog timeout; do
+  rm -rf "${TMP}/state"
+  run "$r with TERM" "$r" killed TERM
+  [[ -n "$OUT" ]] && pass "a $r whose main process got SIGTERM is still reported" \
+                  || fail "a $r with killed/TERM was taken for an operator stop"
+done
+
+# DIVE-10153: from OnFailure= systemd hands MONITOR_-prefixed names, not the
+# ExecStopPost ones. Only the MONITOR_ set is given here.
+rm -rf "${TMP}/state"
+: > "$SENT"
+env -u SERVICE_RESULT -u EXIT_CODE -u EXIT_STATUS \
+    MONITOR_SERVICE_RESULT=oom-kill MONITOR_EXIT_CODE=killed MONITOR_EXIT_STATUS=TERM \
+    TELEGRAM_BOT_TOKEN="stub-token" STOP_NOTIFY_HOME="$HOME_DIR" \
+    STOP_NOTIFY_REGISTRY="${TMP}/agents.json" STOP_NOTIFY_STATE_DIR="${TMP}/state" \
+    STOP_NOTIFY_SEND_CMD="${TMP}/send-stub" STOP_NOTIFY_SUBSTATE="auto-restart" \
+    SENT="$SENT" "$SUT" tester
+rc=$?; OUT="$(cat "$SENT")"
+[[ $rc -eq 0 ]] || fail "MONITOR_ run exited $rc"
+sent_matching "the OnFailure= (MONITOR_) variables are read" 'ran out of memory'
+
+# ── 2b. will it come back? (DIVE-10153) ─────────────────────────────────────
+# The old text said "will not come back on its own" while Restart=on-failure
+# brought the seat back 3s later. The note follows the seat unit's SubState.
+rm -rf "${TMP}/state"
+run "restart queued" oom-kill killed TERM STOP_NOTIFY_SUBSTATE=auto-restart
+sent_matching "a queued restart says it is restarting" 'restarting on its own'
+grep -q 'will not' <<<"$OUT" && fail "a queued restart still says 'will not'"
+
+rm -rf "${TMP}/state"
+run "already back" oom-kill killed TERM STOP_NOTIFY_SUBSTATE=running
+sent_matching "a seat already back up says it restarted" 'already restarted'
+
+rm -rf "${TMP}/state"
+run "no restart" oom-kill killed TERM STOP_NOTIFY_SUBSTATE=failed
+sent_matching "a failed unit with no restart coming says so" 'will not restart on its own'
+grep -q 'restarting' <<<"$OUT" && fail "a failed unit claims it is restarting"
+
+rm -rf "${TMP}/state"
+run "unknown state" oom-kill killed TERM
+if grep -qE 'restart|will not' <<<"$OUT"; then
+  fail "with no SubState the text guessed: '$OUT'"
+else
+  pass "with no SubState the text makes no claim about a restart"
+fi
+
+rm -rf "${TMP}/state"
+run "permanent, failed" exit-code exited 3 STOP_NOTIFY_SUBSTATE=failed
+grep -q 'will not restart' <<<"$OUT" \
+  && fail "a permanent failure got a second 'will not restart' on top of its own" \
+  || pass "a permanent failure keeps its own sentence, no doubled note"
 
 # ── 3. dedup, and what it must NOT swallow ──────────────────────────────────
 rm -rf "${TMP}/state"
@@ -152,6 +212,42 @@ silent "an agent with no paired channel state is silent"
 env SERVICE_RESULT=oom-kill "$SUT" >/dev/null 2>&1
 [[ $? -eq 0 ]] && pass "a missing agent name exits 0 instead of erroring" \
                || fail "a missing agent name did not exit 0"
+
+# ── 5. the unit wiring (DIVE-10153) ─────────────────────────────────────────
+# Text checks on the shipped units: the behaviour they configure is systemd's,
+# measured on systemd 255 when this was written (OnFailure= fires in
+# auto-restart with MONITOR_ set; OOMPolicy=continue keeps the unit running when
+# a child is OOM-killed). What can regress here is the wiring, so pin that.
+SEAT="${ROOT}/systemd/5dive-agent@.service"
+NOTIFY="${ROOT}/systemd/5dive-agent-stop-notify@.service"
+section() { awk -v s="[$2]" '/^\[/{in_s=($0==s)} in_s' "$1"; }
+seat_svc=$(section "$SEAT" Service); seat_unit=$(section "$SEAT" Unit)
+grep -qx 'OOMPolicy=continue' <<<"$seat_svc" \
+  && pass "the seat unit keeps running when one child is OOM-killed (OOMPolicy=continue)" \
+  || fail "seat unit has no OOMPolicy=continue in [Service]"
+grep -qx 'OnFailure=5dive-agent-stop-notify@%i.service' <<<"$seat_unit" \
+  && pass "the seat unit's failure starts the notifier unit" \
+  || fail "seat unit has no OnFailure=5dive-agent-stop-notify@%i.service in [Unit]"
+grep -q '^ExecStopPost=.*stop-notify' "$SEAT" \
+  && fail "the notifier is still an ExecStopPost inside the dying cgroup" \
+  || pass "the notifier no longer runs inside the seat's cgroup"
+if [[ -f "$NOTIFY" ]]; then
+  notify_svc=$(section "$NOTIFY" Service); notify_unit=$(section "$NOTIFY" Unit)
+  grep -qx 'ExecStart=-/usr/local/bin/5dive-agent-stop-notify %i' <<<"$notify_svc" \
+    && pass "the notifier unit runs the notifier for the instance" \
+    || fail "notifier unit ExecStart is not the notifier"
+  grep -qx 'User=agent-%i' <<<"$notify_svc" \
+    && pass "the notifier unit runs as the seat's user" || fail "notifier unit User= is not agent-%i"
+  grep -qx 'EnvironmentFile=-/etc/5dive/connectors/telegram-%i.env' <<<"$notify_svc" \
+    && pass "the notifier unit loads the seat's bot token" || fail "notifier unit does not load telegram-%i.env"
+  grep -qx 'StartLimitIntervalSec=0' <<<"$notify_unit" \
+    && pass "a crash loop cannot rate-limit the notifier into silence" || fail "notifier unit has a start limit"
+else
+  fail "systemd/5dive-agent-stop-notify@.service is missing"
+fi
+grep -q 'fetch_optional_at_pin "systemd/5dive-agent-stop-notify%40.service"' "${ROOT}/install.sh" \
+  && pass "install.sh installs the notifier unit (tolerant at an older pin)" \
+  || fail "install.sh never installs the notifier unit"
 
 echo "--- $fails failure(s)"
 [[ $fails -eq 0 ]]

@@ -313,6 +313,96 @@ _pending_restart_dir() {
 # silent, which is the only part of it we can honestly fix here.
 _PENDING_RESTART_MAX_DEFER_SECS=$((24 * 3600))
 
+# >>> DIVE-10042 background helpers hold the restart, and the agent is told first
+#
+# A Claude Code session can start BACKGROUND HELPERS (the Agent tool, workflows)
+# that keep working after the turn that started them has ended. They run inside
+# the seat's claude process, so a restart kills them with nothing saved. Felix's
+# pack review (2026-12-06) measured it: a pack update restarted the seat with no
+# warning and its helpers died with it. None of the busy signals saw them: the
+# board shows no row, `claude agents --json` lists only sessions (measured on
+# Claude Code 2.1.337 with a background helper running: one entry, the parent),
+# and the pane may show a finished turn.
+#
+# THE SIGNAL IS THE HELPER'S OWN TRANSCRIPT. Each helper writes
+# <home>/.claude/projects/<project>/<session>/subagents/agent-<id>.jsonl, one JSON
+# record per line. A helper that FINISHED ends on an assistant record with
+# stop_reason end_turn (measured: every finished helper on dev2, and the probe
+# for this row before and after it finished). Anything else on the last line (a
+# tool call waiting on its result, a tool result waiting on the model) is a helper
+# still working.
+#
+# Two filters keep a dead helper from holding the seat forever:
+#   * the file changed AFTER the seat's claude process started. A helper killed by
+#     an earlier restart stops mid-record; its file predates the new process.
+#     No claude process at all means no live helper: they live inside it.
+#   * the file changed within _BG_HELPER_STALE_SECS. A helper stopped by hand also
+#     stops mid-record, in a session that is still alive. A working helper writes
+#     at least once per tool call, and one tool call is capped well under this.
+#
+# Unreadable (a non-root caller, no ~/.claude) counts ZERO. This is an ADDED busy
+# reason checked after the board; it does not replace the native/pane readings
+# below, so a zero here changes nothing about how they decide.
+_BG_HELPER_STALE_SECS=$((60 * 60))
+
+# _agent_bg_helpers <name> -> how many background helpers are still working.
+_agent_bg_helpers() {
+  local name="${1:-}" home floor now f last n=0
+  [[ -n "$name" ]] || { printf '0\n'; return 0; }
+  if declare -F _agent_home >/dev/null 2>&1; then home="$(_agent_home "$name")"
+  else home="/home/agent-$name"; fi
+  [[ -d "$home/.claude/projects" ]] || { printf '0\n'; return 0; }
+  now=$(date +%s)
+  floor=""
+  if declare -F _hb_claude_pid >/dev/null 2>&1; then
+    [[ -n "$(_hb_claude_pid "$name" 2>/dev/null)" ]] || { printf '0\n'; return 0; }
+    declare -F _hb_claude_started >/dev/null 2>&1 && floor=$(_hb_claude_started "$name" 2>/dev/null)
+  fi
+  [[ "$floor" =~ ^[0-9]+$ ]] || floor="$(_unit_active_enter_epoch "5dive-agent@${name}.service")"
+  [[ "$floor" =~ ^[0-9]+$ ]] || floor=0
+  (( floor < now - _BG_HELPER_STALE_SECS )) && floor=$(( now - _BG_HELPER_STALE_SECS ))
+  while IFS= read -r -d '' f; do
+    last=$(tail -n 1 "$f" 2>/dev/null) || continue
+    [[ -n "$last" ]] || continue
+    if grep -qE '"type": ?"assistant"' <<<"$last" && grep -qE '"stop_reason": ?"end_turn"' <<<"$last"; then
+      continue
+    fi
+    n=$((n + 1))
+  done < <(find "$home/.claude/projects" -path '*/subagents/*' -name 'agent-*.jsonl' \
+             -newermt "@$floor" -print0 2>/dev/null)
+  printf '%s\n' "$n"
+}
+
+# The agent's notice. Plain words: the agent reads it as a message, and it must
+# be able to act on it without knowing how the restart ledger works.
+_pending_restart_notice_text() {
+  local reason="${1:-payload changed}" h=$(( _PENDING_RESTART_MAX_DEFER_SECS / 3600 ))
+  printf '%s' "Heads-up from 5dive: an update is waiting to restart you (${reason}). It will NOT restart you while you hold an in-progress task or while your background helpers are still running. It restarts you at your next quiet moment: no task in progress, no helper running, turn finished. If you are still busy after ${h}h it is flagged, not forced. Anything that only lives in this session is lost at the restart, so put unfinished work on the board first (5dive task add) and let your helpers finish."
+}
+
+# Send it once per owed restart. `_pending_restart_mark` calls this only for a
+# NEW debt, not for the nightly re-mark of one already owed (DIVE-5547), so a
+# seat busy for days gets one notice, not one a night. A parked agent is not
+# told: its restart waits on an operator, not on anything the agent can do.
+# Best-effort: a failed send never fails the mark. A busy seat gets it queued
+# for its next idle (DIVE-4214), which the heartbeat drains BEFORE the restart
+# sweep runs, so the notice reaches the agent ahead of the restart it announces.
+_pending_restart_notify() {
+  local name="${1:-}" reason="${2:-payload changed}"
+  [[ -n "$name" ]] || return 0
+  [[ -n "${FIVEDIVE_RESTART_NO_NOTICE:-}" ]] && return 0
+  declare -F cmd_send >/dev/null 2>&1 || return 0
+  declare -F _agent_is_parked >/dev/null 2>&1 && _agent_is_parked "$name" && return 0
+  # DIVE-10102: the label must pass valid_sender_label (a lowercase LETTER first).
+  # It was "5dive-update", which cmd_send refused on every call, and the
+  # best-effort redirect below hid that: no notice ever arrived. Not an agent
+  # name either, or the forgery guard refuses it.
+  ( _5DIVE_SYSTEM_NOTICE=1 cmd_send "$name" --from="self-update" \
+      --message="$(_pending_restart_notice_text "$reason")" ) </dev/null >/dev/null 2>&1 || true
+  return 0
+}
+# <<< DIVE-10042 background helpers hold the restart, and the agent is told first
+
 # _agent_busy_state <name> -> busy | idle | unknown
 # `unknown` is a THIRD value on purpose and is never folded into `idle`: a board
 # we could not read must take the same branch as a board that said busy.
@@ -365,6 +455,11 @@ _agent_busy_state() {
   n=$(db "SELECT COUNT(*) FROM tasks WHERE assignee=$(sqlq "$name") AND status='in_progress';" 2>/dev/null) || n=""
   if [[ "$n" =~ ^[0-9]+$ ]]; then
     if (( n > 0 )); then printf 'busy\n'; return 0; fi
+    # DIVE-10042: background helpers still working outlive the turn and die with
+    # the restart. Asked before the session probes: a file read, no sudo.
+    local helpers=""
+    declare -F _agent_bg_helpers >/dev/null 2>&1 && helpers="$(_agent_bg_helpers "$name")"
+    if [[ "$helpers" =~ ^[0-9]+$ ]] && (( helpers > 0 )); then printf 'busy\n'; return 0; fi
     # Board idle. The session may still be mid-turn with nothing claimed.
     # DIVE-5608: a dispatcher seat (codex with telegram/dashboard) answers for
     # itself. It has no Claude session and its pane is a log stream, so the two
@@ -407,7 +502,7 @@ _agent_busy_state() {
 # arriving after that restart gets a fresh stamp. An unreadable start reads 0
 # and keeps the old stamp: no evidence of a restart means the debt is still owed.
 _pending_restart_mark() {
-  local name="${1:-}" reason="${2:-payload changed}" dir at old started
+  local name="${1:-}" reason="${2:-payload changed}" dir at old started fresh=1
   [[ -n "$name" ]] || return 1
   dir="$(_pending_restart_dir)"
   mkdir -p "$dir" 2>/dev/null || return 1
@@ -416,9 +511,12 @@ _pending_restart_mark() {
      && started="$(_unit_active_enter_epoch "5dive-agent@${name}.service")" \
      && [[ "$old" =~ ^[0-9]+$ && "$started" =~ ^[0-9]+$ ]] && (( started <= old && old <= at )); then
     at="$old"
+    fresh=0
   fi
   printf 'marked_at=%s\nreason=%s\n' "$at" "$reason" > "$dir/$name" 2>/dev/null || return 1
   chmod 0644 "$dir/$name" 2>/dev/null || true
+  # DIVE-10042: a NEW debt tells the agent; a re-mark of one still owed does not.
+  (( fresh )) && declare -F _pending_restart_notify >/dev/null 2>&1 && _pending_restart_notify "$name" "$reason"
   return 0
 }
 
@@ -1404,7 +1502,7 @@ cmd_self_update() {
     busy="$(_agent_busy_state "$name")"
     if [[ "$busy" != "idle" ]]; then
       if _pending_restart_mark "$name" "$why"; then
-        step "deferred $name ($why; holds an in_progress row — bounces at its next task boundary)"
+        step "deferred $name ($why; busy: a row in progress, a turn running or background helpers working — bounces at its next quiet moment, and the agent was told)"
         deferred+=("$name")
         continue
       fi

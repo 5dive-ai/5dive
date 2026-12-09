@@ -62,6 +62,10 @@ declare -gA TOOL_ENV=(
   # (above) doubles as one. Each is the variable the platform's docs name.
   [vapi]="VAPI_API_KEY"
   [retell]="RETELL_API_KEY"
+  # DIVE-9883: Twilio, the owner's own account. Local numbers in other countries
+  # (bought there, then imported into the owner's Retell or Vapi) and the text
+  # codes sites send at sign-up. The two names Twilio's CLI and SDKs read.
+  [twilio]="TWILIO_ACCOUNT_SID TWILIO_AUTH_TOKEN"
   # DIVE-9959: Telnyx, the owner's own account: numbers and its own voice AI
   # from one vendor, so an employee answers and places calls with no second
   # platform. The variable Telnyx's docs and SDKs read.
@@ -69,7 +73,7 @@ declare -gA TOOL_ENV=(
 )
 TOOL_IDS=(github vercel stripe cloudflare meta elevenlabs fal higgsfield aws
   bitrix24 amocrm hubspot pipedrive notion asana calendly lexoffice sevdesk
-  holded vapi retell telnyx)
+  holded vapi retell twilio telnyx)
 
 # Any other app (DIVE-5627): the CALLER names its variables, so a partner keeps
 # its own app list in its own code and this catalog stays the shared one.
@@ -115,6 +119,7 @@ _tool_usage() {
 
   Phone calls (your own account; calls bill there):
     vapi VAPI_API_KEY · retell RETELL_API_KEY · elevenlabs ELEVENLABS_API_KEY
+    twilio TWILIO_ACCOUNT_SID TWILIO_AUTH_TOKEN   (numbers abroad, text codes)
     telnyx TELNYX_API_KEY   (numbers and voice AI from one vendor)
 
   Any other app: name its variables (credential names, or *_LOGIN/_USER/_DOMAIN)
@@ -169,15 +174,40 @@ cmd_tool() {
     google) _tool_google "${rest[@]}" ;;
     # DIVE-9982: the number an agent answers and calls from (its record, never a key).
     phone) _tool_phone "${rest[@]}" ;;
+    # DIVE-10121: hidden, root. The owner's live-call Google key, for 5dive's API.
+    live-key) _tool_live_key "${rest[@]}" ;;
     # DIVE-9740: hidden, root. Installs the skills a just-saved tool drives
     # (TOOL_AGENT_SKILLS) on every existing employee; `tool set` starts it detached.
     _install_skills) _tool_install_skills "${rest[@]}" ;;
     -h|--help|help) _tool_usage ;;
-    *) fail "$E_USAGE" "unknown tool command: $sub (ls|set|rm|google|phone)" ;;
+    *) fail "$E_USAGE" "unknown tool command: $sub (ls|set|rm|google|phone|live-key)" ;;
   esac
 }
 
 _tool_known() { [[ -n "${1:-}" && -n "${TOOL_ENV[$1]+x}" ]]; }
+
+# DIVE-10121: the owner's own Google AI key for the app's live calls. The Mini
+# App saves it as a custom tool (`tool set gemini-live --env=LIVE_CALL_GEMINI_KEY`,
+# 5dive-api MINIAPP_TOOL_ENV); not GEMINI_API_KEY, which a Gemini agent's own
+# sign-in reads (_tools_var_reserved refuses GEMINI_*). 5dive's API reads it back
+# over the box's exec rail for one call's token mint (5dive-api live-call.ts) and
+# never stores it. Root only, since it prints a secret; the Mini App's exec
+# passthrough never forwards this verb. Answers {ok, data:{key}}, key null when
+# none is saved; the key goes to jq on stdin, never in argv.
+TOOL_LIVE_KEY_VAR="LIVE_CALL_GEMINI_KEY"
+_tool_live_key() {
+  require_root tool live-key
+  (( $# == 0 )) || fail "$E_USAGE" "usage: 5dive tool live-key --json"
+  local key=""
+  [[ -r "$TOOLS_ENV_FILE" ]] && key=$(sed -nE "s/^export ${TOOL_LIVE_KEY_VAR}='([^']*)'\$/\1/p" "$TOOLS_ENV_FILE" | tail -n 1)
+  if (( JSON_MODE )); then
+    printf '%s' "$key" | jq -Rsc '{ok: true, data: {key: (if . == "" then null else . end)}}'
+  elif [[ -n "$key" ]]; then
+    printf '%s\n' "$key"
+  else
+    fail "$E_NOT_FOUND" "no live-call Google key saved (the app: Settings, Connect tools, Google AI for calls)"
+  fi
+}
 
 # A custom tool's variable (see TOOL_CUSTOM_ID_RE above). Returns 0 when usable.
 _tool_custom_var_ok() {
@@ -226,6 +256,14 @@ _tool_resolve() {
 # one keeps the header) is a grep no-match, exit 1, which pipefail would turn
 # into a reasonless `tool ls` failure — the Mini App's Tools screen then could
 # not list at all (divine-owl, 2026-10-03). No match means no keys, not an error.
+# DIVE-10050: the path component that keeps THIS caller from reading the tool
+# keys (a dir it cannot enter, or tools.sh itself); empty when it can read them
+# or there are none. Root reads everything, so it is only ever set for a seat.
+_tool_keys_blocker() {
+  (( EUID == 0 )) && return 0
+  connectors_reach_blocker "$TOOLS_ENV_FILE"
+}
+
 _tool_set_vars() {
   [[ -r "$TOOLS_ENV_FILE" ]] || return 0
   { grep -oE "^export [A-Z_][A-Z0-9_]*='[^']" "$TOOLS_ENV_FILE" 2>/dev/null || true; } \
@@ -244,12 +282,18 @@ _tool_ls() {
     ids+=("$id"); envs+=("$_TOOL_VARS")
   done
   have=" $(_tool_set_vars | tr '\n' ' ') "
+  # DIVE-10050: a seat that cannot read the key file does not know whether a
+  # key is saved. Saying "not connected" there sent agents to ask the owner for
+  # a key the box already had; say "unreadable" (connected: null) instead.
+  local blocker; blocker=$(_tool_keys_blocker)
   for i in "${!ids[@]}"; do
     connected=true
     for v in ${envs[$i]}; do [[ "$have" == *" $v "* ]] || connected=false; done
+    [[ -z "$blocker" ]] || connected=null
     out=$(jq -c --arg id "${ids[$i]}" --arg env "${envs[$i]}" --argjson c "$connected" \
-      '. + [{id: $id, kind: "key", env: ($env | split(" ")), connected: $c}]' <<<"$out")
+      '. + [{id: $id, kind: "key", env: ($env | split(" ")), connected: $c} + (if $c == null then {unreadable: true} else {} end)]' <<<"$out")
   done
+  [[ -z "$blocker" ]] || warn "this agent cannot read the saved tool keys ($blocker is closed to $(id -un 2>/dev/null || echo it)), so it cannot tell which tools are connected. That is a server permission problem, not a missing key: 'sudo 5dive tool ls' shows the real state, and 'sudo 5dive _secrets_posture' reopens it (DIVE-10050)"
   # Tailscale (DIVE-7996): the box itself on the owner's private network, not a
   # key in the file. Always listed, so the Mini App knows this CLI can join it.
   out=$(jq -c --argjson c "$(_tool_tailscale_running && echo true || echo false)" \
@@ -264,9 +308,9 @@ _tool_ls() {
   out=$(jq -c --arg id "$TOOL_GOOGLE_ID" --arg a "$account" --argjson c "$connected" \
     '. + [{id: $id, kind: "signin", env: [], connected: $c, account: $a}]' <<<"$out")
   if (( JSON_MODE )); then
-    jq -cn --argjson t "$out" '{ok:true, data:{tools:$t}}'
+    jq -cn --argjson t "$out" --arg b "$blocker" '{ok:true, data:({tools:$t} + (if $b == "" then {} else {keys_unreadable: $b} end))}'
   else
-    jq -r '.[] | "\(.id)\t\(if .connected then "connected" else "-" end)\t\(if .kind == "signin" then (.account // "") else (.env | join(" ")) end)"' <<<"$out"
+    jq -r '.[] | "\(.id)\t\(if .connected == null then "unreadable" elif .connected then "connected" else "-" end)\t\(if .kind == "signin" then (.account // "") else (.env | join(" ")) end)"' <<<"$out"
   fi
 }
 
@@ -291,6 +335,9 @@ _tool_rewrite() {
   chmod 640 "$tmp"
   mv -f "$tmp" "$TOOLS_ENV_FILE" || { rm -f "$tmp"; fail "$E_GENERIC" "could not save the tool keys"; }
   exec 9>&-
+  # DIVE-10050: a key saved into a dir the agents cannot enter reaches none of
+  # them. The write is the moment the owner expects it to work, so heal here.
+  connectors_reach_reconcile >/dev/null 2>&1 || true
 }
 
 # One var into the shared file, for `secret write --connector=tools` (DIVE-5370):
@@ -334,7 +381,7 @@ _tool_set() {
 }
 
 # DIVE-9740: a tool some skill drives (TOOL_AGENT_SKILLS in lib/agent_setup.sh,
-# today vapi/retell/telnyx -> phone-assistant) is useless to an employee without that
+# today vapi/retell/twilio/telnyx -> phone-assistant) is useless to an employee without that
 # skill. The provisioner and the nightly refresh read the same list, so a new
 # hire and the next night are covered; this installs it on today's employees
 # now. Detached in a transient unit, like `agent install --detach`: the Mini

@@ -168,7 +168,7 @@ KEYS="$FIVEDIVE_CONNECTOR_DIR/tools.sh"
 phone="5dive-ai/skills:phone-assistant"
 printf "export GH_TOKEN='ghp_FAKE'\nexport RETELL_API_KEY=''\n" >"$KEYS"
 t_eq "an empty retell value is not connected" "$(default_agent_skill_specs)" "$list_now"
-for var in RETELL_API_KEY VAPI_API_KEY TELNYX_API_KEY; do
+for var in RETELL_API_KEY VAPI_API_KEY TWILIO_ACCOUNT_SID TELNYX_API_KEY; do
   printf "export GH_TOKEN='ghp_FAKE'\nexport %s='key_FAKE_1'\n" "$var" >"$KEYS"
   t_eq "$var saved: the list gains phone-assistant" "$(default_agent_skill_specs)" \
     "$(printf '%s\n%s' "$list_now" "$phone")"

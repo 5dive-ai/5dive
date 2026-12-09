@@ -6254,10 +6254,10 @@ _hb_nudge_text() { # <agent> <task_id> <task_ident>
   local nudge="/goal ${task_ident} — your only row this turn; ${_hb_read}. TERMINAL, then stop: DONE — ${_hb_done} (on a row that carries a verifier the same verb DELIVERS instead, and delivered is terminal for you); GATED — '5dive task need ${task_ident} --type=decision|approval|secret|manual --ask=\"<one crisp question>\"' if it needs a human (decision: --options=\"<first choice>|<second choice>\"; decision/approval: --recommend=\"<answer>\"; secret: --secret-key=<KEY> --connector=tools); CANCELLED — '5dive task cancel ${task_ident} --result=\"<why>\"' only if the row is genuinely impossible. Self-audit before you close. The rest of the contract (gate vs cancel, the ask's shape, single-row scope, maker/verifier separation, the knowledge clause) is in /home/claude/projects/CLAUDE.md under \"Task lifecycle\" — read it ONCE per session, it is not repeated here. Stop after ${_hb_turns} turns."
   # DIVE-6433: the gate's chrome follows the owner's language (_gate_t), but the
   # ask and options are this agent's own words. On a box whose owner writes in
-  # Russian, say so here, where the agent reads the gate verb, rather than
+  # ru, say so here, where the agent reads the gate verb, rather than
   # machine-translating the ask at send time. An English owner adds nothing.
   declare -F _seat_owner_lang >/dev/null 2>&1 && [[ "$(_seat_owner_lang "$name")" == ru ]] \
-    && nudge+=" Your owner reads Russian: write a gate's --ask and --options in Russian (the gate's header and buttons are translated for you)."
+    && nudge+=" Your owner reads ru: write a gate's --ask and --options in ru (the gate's header and buttons are translated for you)."
   # DIVE-9565: set by _hb_model_switch for this wake only; empty on a Manual seat.
   [[ -n "${_HB_WAKE_MODEL_NOTE:-}" ]] && nudge+="${_HB_WAKE_MODEL_NOTE}"
 
@@ -8027,8 +8027,63 @@ _hb_gate_renag_daily_mark() { # <slot datetime>
       ON CONFLICT(key) DO UPDATE SET value=excluded.value;" 2>/dev/null || true
 }
 
+# DIVE-10193 — ONE SWEEP AT A TIME. Cron starts tick N+1 while tick N still runs
+# (one host cron, no flock — see the DIVE-3218 note above), and this sweep's only
+# throttle is gate_pinged_at, which the send stamps AFTER the Bot API answers. Two
+# overlapping ticks therefore select the same due gate, both render it, and on a
+# secret gate both mint a fresh one-time link because neither sees the other's yet.
+# Measured 2026-12-08 09:55:20/21Z on poke-two: DIVE-9812 reminded twice by main,
+# message_id 63621 and 63622, two `secret link --again` mints, two ticks logging
+# "T2 collapsed onto gate notifier main" one second apart.
+#
+# The second sweep skips: the first has already selected every row that was due,
+# and a row that came due after its select is picked up by the next tick (minutes).
+#
+# A mkdir lock carrying the holder's pid, NOT flock on a held fd: the sweep spawns
+# children (curl, `5dive secret`, cmd_send) and a bash fd is inherited by each, so
+# one that outlived the sweep would hold an flock forever and silence every
+# reminder after it. A dead holder's lock is taken over at once; a live but wedged
+# one after FIVEDIVE_GATE_RENAG_LOCK_STALE_S (default 900s), loud in the log.
+_hb_gate_renag_lock_take() { # <lockdir> -> 0 held by us, 1 another live sweep holds it, 2 cannot lock (run unlocked)
+  local d="$1" pid="" age stale="${FIVEDIVE_GATE_RENAG_LOCK_STALE_S:-900}" try
+  [[ "$stale" =~ ^[0-9]+$ ]] || stale=900
+  for try in 1 2; do
+    if mkdir "$d" 2>/dev/null; then
+      printf '%s\n' "$BASHPID" >"$d/pid" 2>/dev/null || true
+      return 0
+    fi
+    # No lock to contend for (parent missing, read-only): run unlocked. A lock we
+    # cannot create must never be read as one somebody else holds.
+    [[ -d "$d" ]] || { _hb_log "[gate-renag] cannot create sweep lock ${d}; running unlocked (DIVE-10193)"; return 2; }
+    pid=$(cat "$d/pid" 2>/dev/null || true)
+    age=$(( $(date +%s) - $(stat -c %Y "$d" 2>/dev/null || date +%s) ))
+    if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null && (( age < stale )); then
+      return 1
+    fi
+    # A holder that never wrote its pid is mid-take for a moment at most.
+    [[ -z "$pid" ]] && (( age < 5 )) && return 1
+    _hb_log "[gate-renag] taking over a stale sweep lock (holder pid=${pid:-none}, age ${age}s) (DIVE-10193)"
+    rm -rf "$d" 2>/dev/null || return 1
+  done
+  return 1
+}
+
 _hb_gate_renag_sweep() {
   [[ "${FIVEDIVE_GATE_RENAG:-1}" != "0" ]] || return 0
+  # Beside the DB it races on, so two boards (or two test harnesses) never share one.
+  local _lk="${FIVEDIVE_GATE_RENAG_LOCK:-${TASKS_DB:-${TASKS_DIR:-/tmp}/tasks.db}.renag.lock}" rc=0
+  _hb_gate_renag_lock_take "$_lk"; local _lr=$?
+  if (( _lr == 1 )); then
+    _hb_log "[gate-renag] another tick's sweep is still running (pid $(cat "$_lk/pid" 2>/dev/null || echo '?')); skipping this pass so no gate is sent twice (DIVE-10193)"
+    return 0
+  fi
+  _hb_gate_renag_sweep_locked || rc=$?
+  # Release only a lock that is still OURS: a takeover above may have handed it on.
+  (( _lr == 0 )) && [[ "$(cat "$_lk/pid" 2>/dev/null)" == "$BASHPID" ]] && rm -rf "$_lk" 2>/dev/null
+  return "$rc"
+}
+
+_hb_gate_renag_sweep_locked() {
   local owner ids
 
   # DIVE-5307: landed-after-ask rows go to their assignee first. Every lane below

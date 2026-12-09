@@ -1136,7 +1136,7 @@ def startup_health(name):
 # (the last turn was refused by the account), "failing" (a run of turns that
 # stopped on an API error), "content-refused" (such a run whose last error is
 # the model's safety filter, DIVE-7527), or (None, None).
-SEAT_REFUSAL_TEXT_RE = re.compile(r"credit balance is too low|invalid api key|not logged in|please run /login|oauth token (has expired|revoked)|organization has been disabled|eligibility check failed|not eligible for antigravity", re.I)
+SEAT_REFUSAL_TEXT_RE = re.compile(r"credit balance is too low|invalid api key|not logged in|please run /login|oauth token (has expired|revoked)|organization has been disabled|disabled claude subscription access|eligibility check failed|not eligible for antigravity", re.I)
 # DIVE-7615: an Antigravity seat whose Google account failed Google's age check.
 # agy keeps no transcript we read, so its screen is the reading. Same reading,
 # same words as src/lib/seat_refusal.sh (seat_pane_refusal).
@@ -1321,7 +1321,7 @@ def seat_refusal(name, since=0):
         return None, None
     say = lambda o: (o["text"] or o["error"]).replace("\n", " ")
     last = outs[-1]
-    if last["err"] and (last["error"] in ("billing_error", "authentication_failed") or SEAT_REFUSAL_TEXT_RE.search(last["text"])):
+    if last["err"] and (last["error"] in ("billing_error", "authentication_failed", "oauth_org_not_allowed") or SEAT_REFUSAL_TEXT_RE.search(last["text"])):
         return "refused", say(last)[:200]
     n = 0
     for o in reversed(outs):

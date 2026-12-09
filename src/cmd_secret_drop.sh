@@ -377,14 +377,14 @@ _secret_drop_rule() { # <connector> [<pair: 1 | card>] [<several keys: 1>]
   # DIVE-7184: one box per key, each one line; all are checked before any is saved.
   if [[ "${3:-0}" == 1 ]]; then
     case "$1" in
-      tools) printf '%s' "Every box must be filled, each with one line: no spaces and no ' mark, only plain keyboard letters, digits and symbols. Nothing is saved until all of them fit." ;;
+      tools|team-*) printf '%s' "Every box must be filled, each with one line: no spaces and no ' mark, only plain keyboard letters, digits and symbols. Nothing is saved until all of them fit." ;;
       project-*) printf '%s' 'Every box must be filled, each with only letters, digits and these marks: _ . / : + = @ , ~ - (no spaces, quotes, $, # or line breaks). Nothing is saved until all of them fit.' ;;
       *) printf '%s' "Every box must be filled, each with one line. Nothing is saved until all of them are." ;;
     esac
     return
   fi
   case "$1" in
-    tools) printf '%s' "It must be one line, with no spaces and no ' mark: only plain keyboard letters, digits and symbols, at most 4096 of them." ;;
+    tools|team-*) printf '%s' "It must be one line, with no spaces and no ' mark: only plain keyboard letters, digits and symbols, at most 4096 of them." ;;
     saved) printf '%s' "It must be one line: it is typed into one field of a page." ;;
     project-*) printf '%s' 'It may hold only letters, digits and these marks: _ . / : + = @ , ~ - (no spaces, quotes, $, # or line breaks).' ;;
     *) printf '%s' 'This one takes any value, line breaks included, so the value was not the problem. Try again in a minute.' ;;
@@ -410,6 +410,7 @@ _secret_drop_log() {
 _secret_drop_where() {
   case "$2" in
     tools) printf 'every agent'"'"'s environment, as $%s' "$1" ;;
+    team-*) printf 'the environment of team %s'"'"'s agents, as $%s' "${2#team-}" "$1" ;;
     project-*) printf 'the %s app'"'"'s env file' "${2#project-}" ;;
     *) printf '%s/%s.env' "${CONNECTORS_DIR:-/etc/5dive/connectors}" "$2" ;;
   esac

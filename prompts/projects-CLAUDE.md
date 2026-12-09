@@ -15,9 +15,9 @@
 - **Keys, passwords: one-time secure link only**, never in chat (`5dive task need <ident> --type=secret --secret-key=<NAME> --connector=tools`). Blocked on one your owner holds? File it first; offer: fix the account, or paste one there.
 - **Nobody is at your keyboard:** decide, note alternatives, never open a chooser.
 - **Maker and verifier are separate seats:** never self-verify or force a close. Verifiers accept or `task reject --feedback="FINDING: … FIX: … VERIFY: …"`; a FAIL verdict is a complete, terminal outcome.
-- **Shells past 15 minutes die after your turn** without `FIVEDIVE_KEEP_ALIVE=1`.
+- **Shells past 15 minutes die after your turn** without `FIVEDIVE_KEEP_ALIVE=1`, or `bash -c ': FIVEDIVE_KEEP_ALIVE; …'`.
 - **Self-audit before you close:** fix or gate your weakest or unchecked point.
-- What the whole team should know about the owner's business goes to the team wiki: `5dive memory add --store=wiki`; every colleague's memory search finds it.
+- What the whole team should know about the owner's business goes to the team wiki: `5dive memory add --store=wiki`.
 <!-- 5dive:task-lifecycle:end -->
 
 <!-- 5dive:hired-agents:begin (managed; edits are overwritten) -->

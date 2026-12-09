@@ -315,8 +315,8 @@ _bug_replies_sweep "$NOW" 2>/dev/null
 chk "9b one GET to the report's replies" "/bug-reports/42/replies" "$(jq -r .path "$TMP/gets/000.json")"
 chk "9b the token rides in X-Reply-Token, not the URL" "$TOK" "$(jq -r .token "$TMP/gets/000.json")"
 chk "9b DIVE-9725: the pull says it reads owner_told notices" "owner-told" "$(jq -r .notices "$TMP/gets/000.json")"
-chk "9b the lead got it once, in plain words, from 5dive-support" \
-  "lead|--from=5dive-support|5dive replied to your bug report 42: We found it: the spool path was wrong." "$(cat "$SENDS")"
+chk "9b the lead got it once, in plain words, from bug-support" \
+  "lead|--from=bug-support|5dive replied to your bug report 42: We found it: the spool path was wrong." "$(cat "$SENDS")"
 chk "9b an update keeps the entry open" 1 "$(wc -l < "$L1")"
 [[ "$(cat "$TMP/lastmsg")" == *"Tell your owner"* ]] && ok_t "9b DIVE-9725 negative control: a self-installed notice still says tell your owner" || fail_t "9b msg: $(cat "$TMP/lastmsg")"
 
@@ -335,8 +335,17 @@ printf '{"notices":[{"kind":"update","text":"Looking.","at":"2026-11-23T10:00:00
 SEND_OK=0; _bug_replies_sweep "$((NOW + 2*86400))" 2>/dev/null
 chk "9e the failed send is kept in the pending file" 1 "$(wc -l < "$TMP/sd/bug-replies-pending.jsonl")"
 SEND_OK=1; _bug_replies_sweep "$((NOW + 2*86400 + 300))" 2>/dev/null
-chk "9e the next tick delivers it" "lead|--from=5dive-support|5dive replied to your bug report 43: Looking." "$(cat "$SENDS")"
+chk "9e the next tick delivers it" "lead|--from=bug-support|5dive replied to your bug report 43: Looking." "$(cat "$SENDS")"
 chk "9e ...and the pending file is empty" 0 "$(cat "$TMP/sd/bug-replies-pending.jsonl" 2>/dev/null | grep -c .)"
+# DIVE-10102: the cmd_send stub above records any label, which is how a refused
+# one ("5dive-support") passed here while every real reply was refused and kept.
+# Grade the label with the REAL validator cmd_send runs on it.
+_lbl="$(sed -n 's/^_BUG_REPLIES_SENDER="\(.*\)"$/\1/p' src/cmd_bug.sh)"
+if ( . src/lib/validation.sh; valid_sender_label "$_lbl" ) && ! ( . src/lib/validation.sh; valid_sender_label 5dive-support ); then
+  ok_t "9e2 DIVE-10102: the reply sender '$_lbl' passes cmd_send's real label check (control: '5dive-support' is refused)"
+else
+  fail_t "9e2 DIVE-10102: reply sender '$_lbl' is refused by valid_sender_label, so no reply is ever delivered"
+fi
 
 # 9f. 30 days old: dropped unasked. A 404: dropped. A 503: kept, retried within the hour.
 D=$((NOW + 3*86400)); rm -f "$TMP"/gets/*
@@ -373,7 +382,7 @@ CUR="$FIVE_VERSION"; NEXT=$(awk -F. '{printf "%d.%d.0", $1, $2 + 1}' <<<"$CUR");
 printf '50\t%s\t%s\tagent-filer\timport swapped my hooks\n' "$TOKC" "$T" > "$L2"
 printf '{"notices":[{"kind":"update","text":"We found it.","at":"x","owner_told":true}]}' > "$TMP/replies/50"
 _bug_replies_sweep "$T" 2>/dev/null
-chk "10b an owner_told update goes to the filing seat, not the lead" "filer|--from=5dive-support|5dive is working on a bug. This is 5dive's answer to bug report 50 (\"import swapped my hooks\"), which you reported." "$(cat "$SENDS")"
+chk "10b an owner_told update goes to the filing seat, not the lead" "filer|--from=bug-support|5dive is working on a bug. This is 5dive's answer to bug report 50 (\"import swapped my hooks\"), which you reported." "$(cat "$SENDS")"
 M=$(cat "$TMP/lastmsg")
 [[ "$M" == *"Keep any workaround for now"* && "$M" == *"do not message them"* && "$M" != *"Tell your owner"* ]] && ok_t "10b ...keep the workaround, never tell the owner again" || fail_t "10b msg: $M"
 chk "10b an update keeps the entry" 1 "$(grep -c . "$L2")"

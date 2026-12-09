@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# TIER: nightly — 38.0s measured on the 5dive host, worktree 5dive-cli-wt-4244 (DIVE-4244 re-claimed it;
-# was 20.3s from DIVE-2525, and 12.4s before DIVE-2207 added 14 arms — the (a3) post-gate-answer rail
+# TIER: nightly — 91.8s measured on the 5dive host, agent-dev worktree, 2026-12-07 (DIVE-10137, one
+# sample, load 1.1, 110 arms). CI read 58.1s on full-pristine(3) of run 47824264150 the same day, so
+# the host figure again keeps every runner under the claim. Was 38.0s from DIVE-4244 (which
+# re-claimed it; was 20.3s from DIVE-2525, and 12.4s before DIVE-2207 added 14 arms — the (a3) post-gate-answer rail
 # and the gap#3 label/parked-term arms — each of which drives a full _hb_stall_sweep). Three serial
 # host samples: 39.4 / 39.0 / 37.3s. The CI runner reads it lower (26.7s and 28.8s on
 # full-pristine(1) and full-installed-host(1) of run 34491480280), so the host number is the one that

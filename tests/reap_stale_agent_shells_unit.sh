@@ -404,8 +404,10 @@ _d9184=$(mktemp -d)
 mkdir -p "$_d9184/sock" "$_d9184/keep"
 if python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$_d9184/sock/environ" 2>/dev/null \
    && [[ -r "/proc/..$_d9184/sock/environ" ]]; then
-  is "DIVE-9184: an environ -r passes and open() refuses returns 1 with EMPTY stderr" \
-     "$(_9184_run _reap_keep_alive_env "..$_d9184/sock")" " rc=1"
+  # DIVE-10088 changed the rc from 1 (reap) to 2 (unverifiable: spared and named);
+  # the DIVE-9184 property graded here — EMPTY stderr — is unchanged.
+  is "DIVE-9184: an environ -r passes and open() refuses returns 2 (unverifiable) with EMPTY stderr" \
+     "$(_9184_run _reap_keep_alive_env "..$_d9184/sock")" " rc=2"
   _m=$(_9184_run _mut9184 "..$_d9184/sock")
   if [[ "$_m" == *"No such device or address"*" rc=1" ]]; then
     ok "DIVE-9184 MUTANT: the pre-fix redirect order prints the open error on the same input"
@@ -441,8 +443,8 @@ if sudo -n true 2>/dev/null && command -v setpriv >/dev/null 2>&1; then
   if [[ "$_r9184" != *R=pass* || "$_r9184" != *OPEN=refused* ]]; then
     printf '  SKIP DIVE-9184 real-/proc arm: this kernel does not refuse the staged open (%s)\n' "${_r9184//$'\n'/ | }"
   else
-    is "DIVE-9184 real /proc: open-refused environ returns 1 with EMPTY stderr" \
-       "$(sed -n 's/^FIX://p' <<<"$_r9184")" " rc=1"
+    is "DIVE-9184 real /proc: open-refused environ returns 2 (unverifiable, DIVE-10088) with EMPTY stderr" \
+       "$(sed -n 's/^FIX://p' <<<"$_r9184")" " rc=2"
     _m=$(sed -n 's/^MUT://p' <<<"$_r9184")
     [[ "$_m" == *"Permission denied"*" rc=1" ]] \
       && ok "DIVE-9184 real /proc MUTANT: the pre-fix order prints Permission denied on the same pid" \
@@ -450,6 +452,175 @@ if sudo -n true 2>/dev/null && command -v setpriv >/dev/null 2>&1; then
   fi
 else
   printf '  SKIP DIVE-9184 real-/proc arm: needs passwordless sudo and setpriv\n'
+fi
+
+# --- DIVE-10088: the opt-out survives the board hop ---------------------------
+# `task done` reaps INSIDE `sudo -g 5dive-board` (DIVE-9001): same uid, other
+# primary group. The kernel's ptrace READ check compares gids, so the open of a
+# seat job's environ is refused there while `-r` and `kill` both pass — and the
+# pre-fix function read that as "no opt-out" (box report 2419). The hop now
+# reads the opt-out first, in the seat's creds (_board_reap_hop_args), and the
+# reaper takes that list as authoritative; with no list, a refused open is 2.
+. src/lib/board_hop.sh
+_mut10088() {   # the pre-fix function, literally (origin/main before this row)
+  local p="$1" env_raw
+  [[ -r "/proc/$p/environ" ]] || return 1
+  env_raw=$(tr '\0' '\n' 2>/dev/null <"/proc/$p/environ") || return 1
+  grep -qE '^(FIVEDIVE|5DIVE)_KEEP_ALIVE=' <<<"$env_raw"
+}
+_rc() { local r=0; "$@" 2>/dev/null || r=$?; printf '%s' "$r"; }
+
+echo "== DIVE-10088: the list the hop carries =="
+_dh=$(mktemp -d)
+mkdir -p "$_dh/proc/101" "$_dh/proc/102" "$_dh/proc/103" "$_dh/proc/104"
+printf 'PATH=/usr/bin\0FIVEDIVE_KEEP_ALIVE=1\0' >"$_dh/proc/101/environ"
+printf 'PATH=/usr/bin\0NOT_FIVEDIVE_KEEP_ALIVE=1\0X=a FIVEDIVE_KEEP_ALIVE=1\0' >"$_dh/proc/102/environ"
+printf 'PATH=/usr/bin\0005DIVE_KEEP_ALIVE=1\0' >"$_dh/proc/104/environ"
+if python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$_dh/proc/103/environ" 2>/dev/null; then
+  _BOARD_PROC="$_dh/proc" FIVEDIVE_REAP_MIN_AGE='' _board_reap_hop_args
+  is "DIVE-10088 scan: token at a record start is kept, a token inside another record is not, an unreadable own environ is ?<pid>, the legacy spelling counts" \
+     "${_BOARD_REAP_ARGS[*]}" "--reap-keep=101,?103,104"
+else
+  bad "DIVE-10088 STAGING: no socket file for the unreadable-environ entry"
+fi
+rm -f "$_dh/proc/103/environ"; printf 'PATH=/usr/bin\0' >"$_dh/proc/103/environ"
+_BOARD_PROC="$_dh/proc" FIVEDIVE_REAP_MIN_AGE=0 _board_reap_hop_args
+is "DIVE-10088 scan: FIVEDIVE_REAP_MIN_AGE rides along, and the list is still there" \
+   "${_BOARD_REAP_ARGS[*]}" "--reap-min-age=0 --reap-keep=101,104"
+_BOARD_PROC="$_dh/proc" FIVEDIVE_REAP=0 FIVEDIVE_REAP_MIN_AGE='' _board_reap_hop_args
+is "DIVE-10088 scan: FIVEDIVE_REAP=0 becomes --reap-keep=off" "${_BOARD_REAP_ARGS[*]}" "--reap-keep=off"
+_hr() { _board_hop_reaps "$@" && echo yes || echo no; }
+is "DIVE-10088 the reaping verbs scan, nothing else does" \
+   "$(_hr task done X) $(_hr task close X) $(_hr task cancel X) $(_hr task deliver X) $(_hr --json task done X) $(_hr task ls) $(_hr task show X) $(_hr goal done X) $(_hr done)" \
+   "yes yes yes yes yes no no no no"
+_ha() { ( unset FIVE_REAP_KEEP_PIDS FIVEDIVE_REAP_MIN_AGE; _board_reap_arg "$1"; printf '%s|%s' "${FIVE_REAP_KEEP_PIDS-UNSET}" "${FIVEDIVE_REAP_MIN_AGE-UNSET}" ); }
+is "DIVE-10088 hopped side accepts its own shapes only" \
+   "$(_ha --reap-keep=1,?2,3) $(_ha --reap-keep=) $(_ha --reap-keep=off) $(_ha '--reap-keep=1;rm') $(_ha --reap-keep=all) $(_ha --reap-min-age=60) $(_ha --reap-min-age=x)" \
+   "1,?2,3|UNSET |UNSET off|UNSET UNSET|UNSET UNSET|UNSET UNSET|60 UNSET|UNSET"
+
+echo "== DIVE-10088: the reaper reads the list =="
+mkdir -p "$_dh/sock" "$_dh/keep" "$_dh/plain"
+python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$_dh/sock/environ" 2>/dev/null
+printf 'PATH=/usr/bin\0FIVEDIVE_KEEP_ALIVE=1\0' >"$_dh/keep/environ"
+printf 'PATH=/usr/bin\0' >"$_dh/plain/environ"
+S="..$_dh/sock"
+is "DIVE-10088 refused open, no list: 2 (unverifiable)"            "$(unset FIVE_REAP_KEEP_PIDS; _rc _reap_keep_alive_env "$S")" 2
+is "DIVE-10088 refused open, the hop's list names it: 0 (opted out)" "$(FIVE_REAP_KEEP_PIDS="7,$S" _rc _reap_keep_alive_env "$S")" 0
+is "DIVE-10088 refused open, absent from the hop's list: 1 (the seat read it, no token)" "$(FIVE_REAP_KEEP_PIDS="7" _rc _reap_keep_alive_env "$S")" 1
+is "DIVE-10088 refused open, EMPTY hop list: 1"                     "$(FIVE_REAP_KEEP_PIDS="" _rc _reap_keep_alive_env "$S")" 1
+is "DIVE-10088 refused open, the seat could not read it either: 2" "$(FIVE_REAP_KEEP_PIDS="?$S" _rc _reap_keep_alive_env "$S")" 2
+is "DIVE-10088 readable token still 0 with an unrelated list"      "$(FIVE_REAP_KEEP_PIDS="7" _rc _reap_keep_alive_env "..$_dh/keep")" 0
+is "DIVE-10088 readable, no token, no list: 1"                     "$(unset FIVE_REAP_KEEP_PIDS; _rc _reap_keep_alive_env "..$_dh/plain")" 1
+is "DIVE-10088 the list matches whole pids only (12 is not 123)"   "$(FIVE_REAP_KEEP_PIDS="123,?99" _rc _reap_keep_alive_env 12)" 1
+is "DIVE-10088 _reap_is_reapable passes 2 through for the shell class" \
+   "$(unset FIVE_REAP_KEEP_PIDS; _rc _reap_is_reapable "$S" 'bash -c sleep 9')" 2
+is "DIVE-10088 ...and a non-shell is still plain 1"                "$(unset FIVE_REAP_KEEP_PIDS; _rc _reap_is_reapable "$S" '/usr/bin/node x.js')" 1
+is "DIVE-10088 --reap-keep=off turns the task-boundary reaper off" "$(FIVE_REAP_KEEP_PIDS=off _rc _reap_enabled)" 1
+is "DIVE-10088 ...and an ordinary list does not"                   "$(FIVE_REAP_KEEP_PIDS=1 _rc _reap_enabled)" 0
+rm -rf "$_dh"
+
+echo "== DIVE-10088: the acting reaper spares and NAMES an unverifiable opt-out =="
+# A fabricated table for the caller's own seat; the "pid" is a path segment that
+# reaches a socket file (-r passes, open refused), so no real process is staged
+# and nothing can be signalled: --dry-run, and the kill loop is never reached.
+_da=$(mktemp -d); mkdir -p "$_da/u" "$_da/k"
+python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$_da/u/environ" 2>/dev/null
+python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$_da/k/environ" 2>/dev/null
+_U="..$_da/u"; _K="..$_da/k"
+_seat_tab() { printf '%s\t1\t5000\tbash -c sleep 900; :\n%s\t1\t5000\tbash -c sleep 901; :\n' "$_U" "$_K"; }
+_cg() { printf '0::/seat.slice\n'; }
+# A FIXED seat, never the runner's own name: on CI the runner is `runner`, the
+# reaper resolves that to `agent-runner`, `id -u` finds no such user and it
+# returns 0 before reading the table (DIVE-10088 it.1: green on every seat, red
+# on CI). `id` is stubbed for this one name only; the seat's own cgroup is _cg.
+_me=agent-reapfixture
+_act() {   # <keep-list or UNSET> -> "n=<count> | <stderr> | uf=<unverifiable file>"
+  ( _reap_seat_table() { _seat_tab; }
+    id() { [[ "$*" == "-u $_me" ]] && { echo 64999; return 0; }; command id "$@"; }
+    _REAP_CGROUP_CMD=_cg _REAP_SELF_CGROUP_CMD=_cg USER="$_me"
+    [[ "$1" == UNSET ]] && unset FIVE_REAP_KEEP_PIDS || FIVE_REAP_KEEP_PIDS="$1"
+    uf=$(mktemp); n=$(_reap_stale_shells "$_me" --dry-run --min-age=0 --unverifiable-file="$uf" 2>"$uf.err")
+    printf 'n=%s | %s | uf=%s' "$n" "$(tr '\n' ' ' <"$uf.err")" "$(cat "$uf")"; rm -f "$uf" "$uf.err" )
+}
+_o=$(_act UNSET)
+[[ "$_o" == "n=0 | "*"spared, keep-alive unverifiable (environ refused): "*"$_U:bash -c sleep 900"*"$_K:bash -c sleep 901"*"| uf=$_U:"* && "$_o" != *"reaping stale"* ]] \
+  && ok "DIVE-10088 no hop list: both refused shells are spared, named on stderr and in the audit drop file, none reaped" \
+  || bad "DIVE-10088 no hop list: got [$_o]"
+_o=$(_act "$_K")
+[[ "$_o" == "n=1 | "*"reaping stale agent shell pid=$_U "* && "$_o" != *"pid=$_K "* && "$_o" != *unverifiable* ]] \
+  && ok "DIVE-10088 with the hop's list: the listed (opted-out) shell is spared, the unlisted one is reaped, nothing called unverifiable" \
+  || bad "DIVE-10088 with the hop's list: got [$_o]"
+rm -rf "$_da"
+
+echo "== DIVE-10088 it.2: the caller's own shell is spared across a root-owned link =="
+# The board hop runs `task done` under a root-owned sudo, which `ps -u <seat>`
+# does not list, so the table-only ancestor walk stopped there and the seat's
+# `bash -c '... 5dive task done'` was reaped by the verb it ran (CI R7b, rc 143).
+# Fake /proc: $$ -> 700001 (root sudo, NOT in the table) -> 700002 (the seat's
+# stale wrapper, IN the table) -> 1. Comm carries ") " to pin the stat parse.
+_dp=$(mktemp -d); mkdir -p "$_dp/$$" "$_dp/700001" "$_dp/700002"
+printf '%s (bash) S 700001 1 1 0\n' "$$" >"$_dp/$$/stat"
+printf '700001 (sudo) x) S 700002 1 1 0\n' >"$_dp/700001/stat"
+printf '700002 (bash) S 1 1 1 0\n' >"$_dp/700002/stat"
+is "DIVE-10088 it.2 _reap_proc_ancestors walks through a pid the seat table lacks, stops at 1" \
+  "$(_REAP_PROC="$_dp" _reap_proc_ancestors "$$")" "700001 700002"
+is "DIVE-10088 it.2 _reap_proc_ancestors stops at the first unreadable link" \
+  "$(_REAP_PROC="$_dp" _reap_proc_ancestors 700009)" ""
+_anc_act() {   # <proc dir> -> "n=<count> | <stderr>"
+  ( _reap_seat_table() { printf '700002\t1\t5000\tbash -c cd /tmp && 5dive task done X\n700003\t1\t5000\tbash -c sleep 902; :\n'; }
+    id() { [[ "$*" == "-u $_me" ]] && { echo 64999; return 0; }; command id "$@"; }
+    _reap_keep_alive_env() { return 1; }
+    _REAP_CGROUP_CMD=_cg _REAP_SELF_CGROUP_CMD=_cg USER="$_me" _REAP_PROC="$1"
+    n=$(_reap_stale_shells "$_me" --dry-run --min-age=0 2>"$_dp/err")
+    printf 'n=%s | %s' "$n" "$(tr '\n' ' ' <"$_dp/err")" )
+}
+_o=$(_anc_act "$_dp")
+[[ "$_o" == "n=1 | "*"pid=700003 "* && "$_o" != *"pid=700002 "* ]] \
+  && ok "DIVE-10088 it.2 the caller's wrapper above a root-owned sudo is spared; a stale sibling is still reaped" \
+  || bad "DIVE-10088 it.2 ancestor across sudo: got [$_o]"
+# Mutant: the pre-it.2 walk (no /proc chain) reaps the caller's own wrapper.
+_o=$(_anc_act "$_dp/none")
+[[ "$_o" == "n=2 | "*"pid=700002 "* ]] \
+  && ok "DIVE-10088 it.2 MUTANT: without the /proc chain the verb's own wrapper is reaped — the R7b rc 143" \
+  || bad "DIVE-10088 it.2 mutant did not reproduce the self-reap: got [$_o]"
+rm -rf "$_dp"
+
+# REAL /proc, the reported shape: a FIVEDIVE_KEEP_ALIVE=1 job of this user, read
+# with this uid and ANOTHER primary group (what `sudo -g 5dive-board` does).
+# Needs root to stage the creds; elsewhere a named SKIP. The mutant is the
+# pre-fix function on the same pid: it must say "reap", or the arm is vacuous.
+if sudo -n true 2>/dev/null && command -v setpriv >/dev/null 2>&1; then
+  _me=$(id -u); _og=$(getent group nogroup 2>/dev/null | cut -d: -f3); _og=${_og:-65534}
+  FIVEDIVE_KEEP_ALIVE=1 nohup bash -c 'sleep 60; :' >/dev/null 2>&1 & _kv=$!
+  nohup bash -c 'sleep 61; :' >/dev/null 2>&1 & _tv=$!
+  for _i in $(seq 1 50); do [[ "$(tr '\0' ' ' </proc/$_kv/cmdline 2>/dev/null)" == "bash -c sleep 60; : " ]] && break; sleep 0.1; done
+  _BOARD_PROC=/proc _board_reap_hop_args   # in OUR creds, as the hop does before sudo
+  _list="${_BOARD_REAP_ARGS[-1]#--reap-keep=}"
+  # shellcheck disable=SC2016
+  _rh=$(sudo -n setpriv --reuid="$_me" --regid="$_og" --init-groups bash --norc -c "$(declare -f _mut10088 _rc)"'
+    . src/lib/reap.sh
+    k=$1 t=$2 list=$3
+    ( : <"/proc/$k/environ" ) 2>/dev/null && echo "OPEN=ok" || echo "OPEN=refused"
+    [[ -r /proc/$k/environ ]] && echo "R=pass"
+    echo "MUT=$(_rc _mut10088 "$k")"
+    echo "NOLIST=$(unset FIVE_REAP_KEEP_PIDS; _rc _reap_is_reapable "$k" "bash -c sleep 60; :")"
+    echo "KEEP=$(FIVE_REAP_KEEP_PIDS=$list _rc _reap_is_reapable "$k" "bash -c sleep 60; :")"
+    echo "TWIN=$(FIVE_REAP_KEEP_PIDS=$list _rc _reap_is_reapable "$t" "bash -c sleep 61; :")"
+    kill -0 "$k" 2>/dev/null && echo "KILL=allowed"
+  ' _ "$_kv" "$_tv" "$_list" 2>&1)
+  kill "$_kv" "$_tv" 2>/dev/null
+  if [[ "$_rh" != *OPEN=refused* || "$_rh" != *R=pass* ]]; then
+    printf '  SKIP DIVE-10088 real-/proc arm: this kernel did not refuse the other-group open (%s)\n' "${_rh//$'\n'/ | }"
+  else
+    [[ "$_rh" == *"MUT=1"* && "$_rh" == *KILL=allowed* ]] \
+      && ok "DIVE-10088 real /proc MUTANT: the pre-fix read says 'no opt-out' for an opted-out job, and kill is allowed — the reported kill" \
+      || bad "DIVE-10088 real /proc MUTANT did not show the defect — the arms below are vacuous (${_rh//$'\n'/ | })"
+    is "DIVE-10088 real /proc: the hop's list (read before the group change) spares the opted-out job" "$(sed -n 's/^KEEP=//p' <<<"$_rh")" 1
+    is "DIVE-10088 real /proc: the unopted twin is still reapable" "$(sed -n 's/^TWIN=//p' <<<"$_rh")" 0
+    is "DIVE-10088 real /proc: with no list the refused open is unverifiable (spared, named)" "$(sed -n 's/^NOLIST=//p' <<<"$_rh")" 2
+  fi
+else
+  printf '  SKIP DIVE-10088 real-/proc arm: needs passwordless sudo and setpriv\n'
 fi
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"

@@ -78,16 +78,28 @@ run rm vapi >/dev/null; run rm retell >/dev/null
 [[ -z "$(seen VAPI_API_KEY)" && -z "$(seen RETELL_API_KEY)" && "$(seen GH_TOKEN)" == ghp_SECOND12345678 ]] \
   && ok_t "T3b rm drops the phone keys, github kept" || bad_t "T3b rm" "$(cat "$F")"
 
-# --- T3c (DIVE-9959): Telnyx, one key, saves and drops like the others ---------
+# --- T3c (DIVE-9883): Twilio is two lines, SID then token, both or nothing ----
+printf 'ACFAKESIDFIXTURE00000000000000000\nFAKE_TOKEN_FIXTURE_NOT_REAL\n' | run set twilio >/dev/null
+[[ "$(seen TWILIO_ACCOUNT_SID)" == ACFAKESIDFIXTURE00000000000000000 && "$(seen TWILIO_AUTH_TOKEN)" == FAKE_TOKEN_FIXTURE_NOT_REAL ]] \
+  && ok_t "T3c twilio saves its SID and token in stdin order" || bad_t "T3c twilio" "$(cat "$F")"
+out=$(run ls --json)
+[[ "$(jq -r '.data.tools[] | select(.id=="twilio") | "\(.connected) \(.env | join(","))"' <<<"$out")" == "true TWILIO_ACCOUNT_SID,TWILIO_AUTH_TOKEN" ]] \
+  && ok_t "T3c tool ls lists twilio connected with both variables" || bad_t "T3c ls" "$out"
+run rm twilio >/dev/null
+before=$(cat "$F")
+printf 'ACFAKESIDFIXTURE00000000000000000\n' | run set twilio >/dev/null 2>&1 && rc=0 || rc=$?
+[[ $rc != 0 && "$(cat "$F")" == "$before" && -z "$(seen TWILIO_ACCOUNT_SID)" ]] \
+  && ok_t "T3c a SID without its token is refused, nothing saved" || bad_t "T3c half" "rc=$rc $(cat "$F")"
+# --- T3d (DIVE-9959): Telnyx, one key, saves and drops like the others ---------
 printf 'KEY_FAKE_telnyx_0123456789\n' | run set telnyx >/dev/null
 [[ "$(seen TELNYX_API_KEY)" == KEY_FAKE_telnyx_0123456789 ]] \
-  && ok_t "T3c telnyx saved under TELNYX_API_KEY" || bad_t "T3c telnyx key" "$(cat "$F")"
+  && ok_t "T3d telnyx saved under TELNYX_API_KEY" || bad_t "T3d telnyx key" "$(cat "$F")"
 out=$(run ls --json)
 [[ "$(jq -r '.data.tools[] | select(.id=="telnyx") | .connected' <<<"$out")" == true ]] \
-  && ok_t "T3c tool ls lists telnyx as connected" || bad_t "T3c ls" "$out"
+  && ok_t "T3d tool ls lists telnyx as connected" || bad_t "T3d ls" "$out"
 run rm telnyx >/dev/null
 [[ -z "$(seen TELNYX_API_KEY)" && "$(seen GH_TOKEN)" == ghp_SECOND12345678 ]] \
-  && ok_t "T3c rm drops the telnyx key, github kept" || bad_t "T3c rm" "$(cat "$F")"
+  && ok_t "T3d rm drops the telnyx key, github kept" || bad_t "T3d rm" "$(cat "$F")"
 
 # --- T4: a value that could leave its quotes is refused, nothing written -------
 before=$(cat "$F")
@@ -291,6 +303,21 @@ out=$(printf 'ghp_THIRD123456789\n' | run set github --env=GH_TOKEN); rc=$?
 out=$(run rm acme-cal --env=ACME_LOGIN,ACME_CALDAV_PASSWORD); rc=$?
 [[ $rc -eq 0 && -z "$(seen ACME_LOGIN)" && -z "$(seen ACME_CALDAV_PASSWORD)" && "$(seen ACME_STOCK_TOKEN)" == stockFAKEtoken ]] \
   && ok_t "T12 rm acme-cal --env=A,B (commas) drops both lines, acme-stock kept" || bad_t "T12 custom rm" "rc=$rc $(cat "$F")"
+
+# --- T14: DIVE-10121 live-key reads back the owner's live-call Google key only --
+out=$(run live-key); rc=$?
+[[ $rc -eq 0 && "$(jq -c '.data' <<<"$out")" == '{"key":null}' ]] && ok_t "T14 live-key with none saved: key null" || bad_t "T14 none" "rc=$rc $out"
+out=$(printf 'AIzaLIVEfake_0123456789-abc\n' | run set gemini-live --env=LIVE_CALL_GEMINI_KEY); rc=$?
+[[ $rc -eq 0 && "$(seen LIVE_CALL_GEMINI_KEY)" == AIzaLIVEfake_0123456789-abc ]] && ok_t "T14 the Mini App's save lands as LIVE_CALL_GEMINI_KEY" || bad_t "T14 save" "rc=$rc $out"
+out=$(run live-key); rc=$?
+[[ $rc -eq 0 && "$(jq -r '.data.key' <<<"$out")" == AIzaLIVEfake_0123456789-abc ]] && ok_t "T14 live-key answers the saved key" || bad_t "T14 read" "rc=$rc $out"
+[[ "$out" != *ghp_* && "$out" != *stockFAKE* ]] && ok_t "T14 live-key prints no other tool's key" || bad_t "T14 leaks another key" "$out"
+out=$(run live-key extra); rc=$?
+[[ $rc -ne 0 ]] && ok_t "T14 live-key takes no arguments" || bad_t "T14 args" "$out"
+out=$( ( require_root() { fail "$E_PERMISSION" "must run as root (5dive $*)"; }; cmd_tool live-key ) 2>&1 ); rc=$?
+[[ $rc -ne 0 && "$out" != *AIzaLIVE* ]] && ok_t "T14 live-key is root only" || bad_t "T14 root" "rc=$rc $out"
+out=$(run rm gemini-live --env=LIVE_CALL_GEMINI_KEY); rc=$?
+[[ $rc -eq 0 && "$(jq -c '.data' <<<"$(run live-key)")" == '{"key":null}' ]] && ok_t "T14 removed: key null again" || bad_t "T14 rm" "rc=$rc $out"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

@@ -73,7 +73,7 @@ MCowBQYDK2VwAyEAf9KHm4dxpSPYZDHIeDI+mA4yHuPavXzwmsw3+POZW10=
 # is empty and /etc/5dive/update-root.pem is absent, nothing below changes.
 # install.sh writes it to $OFFLINE_UPDATE_ROOT_PUBKEY_FILE (`--write-pubkey`).
 OFFLINE_UPDATE_ROOT_PUBKEY_PEM='-----BEGIN PUBLIC KEY-----
-MCowBQYDK2VwAyEA3Wk/8LF4Is9I13/i0qHDp8jtmQ6jsegmBXw0wtmpKls=
+MCowBQYDK2VwAyEAMRxuoC2gGqOYEzADxBBu4APP8btqI6sp8Ch+5oyf1OY=
 -----END PUBLIC KEY-----'
 
 # >>> DIVE-7577 offline update verifier
@@ -612,8 +612,10 @@ cmd_usb_install() {
   "$cli" config local-only on "${lo[@]}" || lrc=$?
   printf '\n%s\n' "5dive $_OU_VERSION is installed and local-only: nothing on this server connects outside your network."
   [[ -n "$claude" ]] || printf '%s\n' "Claude Code is not installed: put Anthropic's Claude Code file and its manifest.json on the stick and run the file again (see the guide, \"No internet at all\")."
-  printf '%s\n' "Next: add an agent that uses your office AI server:" \
-    "  sudo 5dive agent create <name> --type=claude --base-url=http://<AI server on your network>:<port> --model=<model>" \
+  # DIVE-10184: the guide's two lines. `agent create --base-url --model` alone is refused ("requires --auth-profile").
+  printf '%s\n' "Next: save your office AI server once, then add an agent on it:" \
+    "  sudo 5dive account add office-ai --provider=custom --base-url=http://<AI server on your network>:<port> --model=<model> --harness=claude" \
+    "  sudo 5dive agent create <name> --type=claude --auth-profile=office-ai --channels=dashboard" \
     "Going online later (for a Claude subscription): sudo 5dive config local-only off"
   return "$lrc"
 }

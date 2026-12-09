@@ -129,6 +129,87 @@ _board_hop_needed() {
   _board_is_board_cmd "$@"
 }
 
+# -------- DIVE-10088: read the reaper's opt-outs BEFORE the group changes --------
+#
+# `task done|cancel|deliver` reap stale agent shells (src/lib/reap.sh), and on a
+# locked box they do it INSIDE this hop. Two of the reaper's inputs do not
+# survive it:
+#   * FIVEDIVE_KEEP_ALIVE in a job's environment. The kernel refuses the open of
+#     /proc/<pid>/environ when the reader's gid differs from the job's, and the
+#     hop's whole point is a different primary group. So every opted-out job read
+#     as opted in and was killed (box report 2419: a 2.5 h job, twice).
+#   * FIVEDIVE_REAP=0 and FIVEDIVE_REAP_MIN_AGE in the caller. sudo's
+#     env_reset drops both.
+# So the seat reads them here, in its own creds, and passes them in argv right
+# after --board-hopped (the sudoers rule already allows any arguments there, so
+# no sudoers change and nothing to re-render on boxes):
+#   --reap-keep=off            the caller set FIVEDIVE_REAP=0
+#   --reap-keep=<pid>,<pid>    own processes whose environ carries the token
+#                              (`?<pid>`: an own process the seat could not read;
+#                              empty: the seat read them all, none opted out)
+#   --reap-min-age=<sec>       the caller's FIVEDIVE_REAP_MIN_AGE, when set
+# A seat that forges this can only spare more of its own shells, which it can
+# already do with the token itself. The root heartbeat pass does not hop.
+#
+# Cost: one pass over /proc in pure bash, no fork, and only for the three
+# reaping verbs. Measured on poke-two: 13 ms with 18 own processes of 349.
+
+# 0 = this command is a task verb that reaps at its boundary. Pure, no forks.
+_board_hop_reaps() {
+  local a seen=0
+  for a in "$@"; do
+    [[ "$a" == "--json" ]] && continue
+    if (( seen )); then
+      case "$a" in done|close|cancel|deliver) return 0 ;; esac
+      return 1
+    fi
+    [[ "$a" == "task" ]] || return 1
+    seen=1
+  done
+  return 1
+}
+
+# Fills _BOARD_REAP_ARGS with the arguments above for this seat. A global, not
+# stdout, so the hop costs no subshell. _BOARD_PROC is a seam for the harness.
+_BOARD_REAP_ARGS=()
+_board_reap_hop_args() {
+  local f p kv out="" _e=()
+  _BOARD_REAP_ARGS=()
+  if [[ "${FIVEDIVE_REAP_MIN_AGE:-}" =~ ^[0-9]+$ ]]; then
+    _BOARD_REAP_ARGS+=("--reap-min-age=${FIVEDIVE_REAP_MIN_AGE}")
+  fi
+  if [[ "${FIVEDIVE_REAP:-1}" == "0" ]]; then _BOARD_REAP_ARGS+=("--reap-keep=off"); return 0; fi
+  for f in "${_BOARD_PROC:-/proc}"/[0-9]*/environ; do
+    [[ -O "$f" ]] || continue
+    p="${f%/environ}"; p="${p##*/}"
+    _e=()
+    if ! mapfile -d '' -t _e 2>/dev/null <"$f"; then
+      out+="${out:+,}?${p}"; continue
+    fi
+    for kv in "${_e[@]}"; do
+      [[ "$kv" == FIVEDIVE_KEEP_ALIVE=* || "$kv" == 5DIVE_KEEP_ALIVE=* ]] || continue
+      out+="${out:+,}${p}"; break
+    done
+  done
+  _BOARD_REAP_ARGS+=("--reap-keep=${out}")
+}
+
+# The hopped side, one argument at a time: accept a value only in its own
+# shape, else drop it (the reaper then reads environ itself and names what it
+# cannot read). Sets plain, unexported shell variables, so nothing a board verb
+# starts inherits them; reap.sh is sourced after this file, so it sees them.
+_board_reap_arg() {
+  local v="${1#*=}"
+  case "$1" in
+    --reap-keep=*)
+      # shellcheck disable=SC2034  # read by _reap_keep_alive_env (src/lib/reap.sh)
+      [[ "$v" == "off" || "$v" =~ ^(\??[0-9]+)?(,\??[0-9]+)*$ ]] && FIVE_REAP_KEEP_PIDS="$v" ;;
+    --reap-min-age=*)
+      [[ "$v" =~ ^[0-9]+$ ]] && FIVEDIVE_REAP_MIN_AGE="$v" ;;
+  esac
+  return 0
+}
+
 # The seat's own config for the tools a board-group process starts.
 #   sqlite3 reads ~/.sqliterc from the PASSWD home, not $HOME, so one file the
 #   seat writes would run arbitrary SQL on its next `task ls`. `-init /dev/null`
@@ -259,13 +340,21 @@ board_lockdown() {
 # Top level of the built bundle only (a harness that sources this file has
 # BASH_SOURCE != $0 and gets the functions without the side effects).
 if [[ "${BASH_SOURCE[0]-}" == "$0" ]]; then
+  # DIVE-10088: never inherited — only the hop's own argv sets it.
+  unset FIVE_REAP_KEEP_PIDS
   if [[ "${1:-}" == "--board-hopped" ]]; then
     shift
+    while [[ "${1:-}" == --reap-* ]]; do _board_reap_arg "$1"; shift; done
     _board_hopped_enter "$@"
   elif (( EUID != 0 )) && [[ -d "$_BOARD_PROD_DIR" ]]; then
     _board_neutralise_seat_config
   fi
   if (( FIVE_BOARD_HOPPED == 0 )) && _board_hop_needed "$0" "$@"; then
+    if _board_hop_reaps "$@"; then
+      _board_reap_hop_args
+      exec sudo -n -g "$FIVEDIVE_BOARD_GROUP" -- "$FIVEDIVE_BOARD_HOP_PATH" --board-hopped \
+        "${_BOARD_REAP_ARGS[@]}" "$@"
+    fi
     exec sudo -n -g "$FIVEDIVE_BOARD_GROUP" -- "$FIVEDIVE_BOARD_HOP_PATH" --board-hopped "$@"
   fi
 fi

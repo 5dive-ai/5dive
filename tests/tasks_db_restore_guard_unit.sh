@@ -403,12 +403,13 @@ column_count=$(sqlite3 "$TASKS_DB" "SELECT count(*) FROM pragma_table_info('task
 # 123 -> 125 on DIVE-5852 (+tasks.tell_me_by/told_at, the filer's opt-in wake);
 # 125 -> 126 on DIVE-5913 (+tasks.schedule_tz, a recurring template's zone);
 # 126 -> 129 on DIVE-9565 (+model_pick/model_why/model_escalated_at, the Auto
-# model pick recorded on the row).
+# model pick recorded on the row); 129 -> 130 on DIVE-10059 (+asked_by, who
+# handed a row to the owner's AI assistant).
 # Anyone adding a column lands here, which is the point — the
 # schema and its migration twin are two writes, and this arm is what proves the
 # fresh-store half actually produced them.
-[[ $rc -eq 0 && "$actual" == "$required" && "$column_count" == "129" ]] \
-  && ok "fresh schema: all 129 columns, including the eight former holes and schedule_tz, are present" \
+[[ $rc -eq 0 && "$actual" == "$required" && "$column_count" == "130" ]] \
+  && ok "fresh schema: all 130 columns, including the eight former holes and schedule_tz, are present" \
   || bad "fresh schema: init returned a partial tasks table" "rc=$rc count=$column_count got=[$actual] want=[$required] out=$out"
 
 # --- Case 10 (DIVE-2197): migrate arm still rejects a failed ALTER ------------

@@ -283,6 +283,7 @@ _task_status_cmd() {
   local _TASK_CLOSE_EMPTY=0   # DIVE-9171 --empty
   local result="" want_result=0 notify=0 no_preflight=0 force_merge_gate=0 keep_wt=0 no_graded_sha=0
   local no_pr=0                          # DIVE-2096: "this close REPORTS ON a PR, it delivers none"
+  local from_connector=0 _TASK_CLOSE_VIA_CONNECTOR=0   # DIVE-10059
   local append_result=0 force_result=0   # DIVE-2464
   # DIVE-1955 (review, Marcus): every reason the merge-gate could NOT reach an answer,
   # accumulated so the close can be stamped UNVERIFIED in the DURABLE RECORD. A stderr
@@ -355,6 +356,9 @@ _task_status_cmd() {
       # refusal would otherwise hit.
       --force-unevidenced=*) _TASK_EVIDENCE_WAIVER="${1#*=}" ;;
       --force-unevidenced)   fail "$E_USAGE" "--force-unevidenced needs a reason: --force-unevidenced=\"<why this delivery has no such evidence to give>\" (DIVE-4576)" ;;
+      # DIVE-10059: the owner's AI assistant answering through the hosted tools
+      # (the API runs this). Only `connector` is a valid value.
+      --from=connector) from_connector=1 ;;
       --)         shift; positional+=("$@"); break ;;
       -*)         fail "$E_USAGE" "unknown flag: $1" ;;
       *)          positional+=("$1") ;;
@@ -363,6 +367,23 @@ _task_status_cmd() {
   done
   [[ ${#positional[@]} -gt 0 ]] || fail "$E_USAGE" "usage: 5dive task $verb <id|TASK-N> [--result=<text>] [--notify]"
   resolve_task_id "${positional[0]}"; local id="$RESOLVED_TASK_ID" ident="$RESOLVED_TASK_IDENT"
+  # DIVE-10059: `--from=connector` closes ONLY a row assigned to the owner's AI
+  # assistant. The API checks this too; this is the second wall. Without it a
+  # connector could close an agent's own work as done past its grader
+  # (community/wiki/a-remote-agent-may-see-and-steer-the-team-but-never-clear-its-gates.md).
+  if (( from_connector )); then
+    [[ "$verb" == "done" ]] || fail "$E_USAGE" "--from=connector goes with task done"
+    local _fc_asg; _fc_asg=$(db "SELECT COALESCE(assignee,'') FROM tasks WHERE id=${id};" 2>/dev/null || true)
+    if ! declare -F _task_is_assistant >/dev/null 2>&1 || ! _task_is_assistant "$_fc_asg"; then
+      policy_refuse "$E_CONFLICT" done-from-connector-not-assistant DIVE-10059 "$ident" \
+        "$ident is not assigned to the owner's AI assistant (assignee: ${_fc_asg:-nobody}), so the assistant cannot close it. It can add a note instead."
+    fi
+    (( want_result )) || fail "$E_USAGE" "--from=connector needs the answer: --result=<text>"
+    # The answer reports on the question; it delivers no pull request, so the
+    # PR/branch merge gates have nothing to measure (DIVE-2096's --no-pr).
+    no_pr=1
+    _TASK_CLOSE_VIA_CONNECTOR=1
+  fi
   if [[ "${_TASK_CLOSE_EMPTY:-0}" == "1" ]]; then
     [[ "$verb" == "done" ]] || fail "$E_USAGE" "--empty goes with task done: a run that ran and found nothing for your owner"
     [[ "$(db "SELECT COUNT(*) FROM tasks WHERE id=${id} AND from_template_id IS NOT NULL;")" == "1" ]] \

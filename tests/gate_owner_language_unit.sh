@@ -1,24 +1,24 @@
 #!/usr/bin/env bash
 # DIVE-6433 — A HUMAN GATE SPEAKS ITS OWNER'S LANGUAGE.
 #
-# lodar, 2026-10-17: a partner's owners mostly write in Russian, and every gate reached
+# lodar, 2026-10-17: a partner's owners mostly write in ru, and every gate reached
 # them in English. The gate's chrome (header, Recommended line, buttons, CTAs)
 # now follows the `lite-lang` file the telegram plugin writes beside the
 # channel's access.json from the owner's Telegram language_code. The ask and the
 # options stay the filing agent's words, so the agent is told which language to
 # write them in: the dispatch line says so, and `task need` warns on an ask with
-# no Russian in it.
+# no ru in it.
 #
 # Properties, each against a control:
 #   1. en (no lite-lang, or lite-lang=en) renders the pre-DIVE-6433 literals, and
 #      the two en sources render byte-identically.
-#   2. ru renders a Russian header, Recommended line and buttons.
-#   3. callback_data is byte-identical across languages, so a tap on the Russian
+#   2. ru renders a ru header, Recommended line and buttons.
+#   3. callback_data is byte-identical across languages, so a tap on the ru
 #      button answers the gate the same way (the plugin half is pinned in
 #      5dive-plugins test/dive6433-gate-language.test.ts).
 #   4. every _gate_t key has a ru arm AND an en arm.
 #   5. `task need` warns on a ru box when the ask has no Cyrillic; not otherwise.
-#   6. the dispatch line tells a ru seat to write the ask in Russian; an en seat's
+#   6. the dispatch line tells a ru seat to write the ask in ru; an en seat's
 #      line is unchanged.
 # Run: bash tests/gate_owner_language_unit.sh   (no root, no network)
 . "$(dirname "${BASH_SOURCE[0]}")/lib/grading_tree.sh" \
@@ -94,7 +94,7 @@ check "1d: any other language falls back to en" '[[ "$DE_A" == "$EN0_A" ]]'
 # ---------------------------------------------------------------------------
 set_lang ru-RU; RU_D=$(alert_of DIVE-9101 decision "Какой тариф включить?" "Базовый|Плюс" "Плюс"); RU_A=$(alert_of DIVE-9102 approval "Отправить письмо клиенту?" "" approved)
 check "2a: ru header" '[[ "$RU_D" == "🙋 [DIVE-9101] ждёт вашего ответа"* ]]' "$RU_D"
-check "2b: ru approval: the Recommended line (fallback text) names the choice in Russian" '[[ "$RU_A" == *"✅ Рекомендую: одобрить"* ]]' "$RU_A"
+check "2b: ru approval: the Recommended line (fallback text) names the choice in ru" '[[ "$RU_A" == *"✅ Рекомендую: одобрить"* ]]' "$RU_A"
 check "2c: ru approval buttons" '[[ "$RU_A" == *"⭐ ✅ Одобрить"* && "$RU_A" == *"🚫 Отклонить"* ]]' "$RU_A"
 check "2d: ru decision ⭐ button carries the recommended option" '[[ "$RU_D" == *"⭐ Плюс"* ]]' "$RU_D"
 check "2e: ru message carries none of the en chrome" \
@@ -123,14 +123,14 @@ lone=$(awk '$1 != 2 {print $2}' <<<"$keys" | tr '\n' ' ')
 check "4: every _gate_t key has a ru and an en arm ($(wc -l <<<"$keys") keys)" '[[ -z "$lone" && $(wc -l <<<"$keys") -ge 30 ]]' "one-armed: $lone"
 
 # ---------------------------------------------------------------------------
-# 5. task need warns on an English ask when the owner writes in Russian, and only then.
+# 5. task need warns on an English ask when the owner writes in ru, and only then.
 # ---------------------------------------------------------------------------
 actor_routing_agent() { printf marketing; }
-need_warn() { seed "$1"; cmd_task_need "$1" --type=approval --from=marketing --ask="$2" 2>&1 >/dev/null | grep -c 'owner reads Russian'; }
+need_warn() { seed "$1"; cmd_task_need "$1" --type=approval --from=marketing --ask="$2" 2>&1 >/dev/null | grep -c 'owner reads ru'; }
 set_lang ru; w1=$(need_warn DIVE-9111 "Send the reply to the customer?"); w2=$(need_warn DIVE-9112 "Отправить ответ клиенту?")
 set_lang en; w3=$(need_warn DIVE-9113 "Send the reply to the customer?")
 check "5a: ru owner + English ask -> warned" '[[ "$w1" == 1 ]]' "count=$w1"
-check "5b: ru owner + Russian ask -> silent" '[[ "$w2" == 0 ]]' "count=$w2"
+check "5b: ru owner + ru ask -> silent" '[[ "$w2" == 0 ]]' "count=$w2"
 check "5c: en owner + English ask -> silent" '[[ "$w3" == 0 ]]' "count=$w3"
 
 # ---------------------------------------------------------------------------
@@ -139,8 +139,8 @@ check "5c: en owner + English ask -> silent" '[[ "$w3" == 0 ]]' "count=$w3"
 set_lang en; n_en=$(_hb_nudge_text marketing "$id1" DIVE-9101 2>/dev/null)
 set_lang ru; n_ru=$(_hb_nudge_text marketing "$id1" DIVE-9101 2>/dev/null)
 rm -f "$CH/lite-lang"; n_none=$(_hb_nudge_text marketing "$id1" DIVE-9101 2>/dev/null)
-check "6a: a ru seat's dispatch says to write the ask in Russian" '[[ "$n_ru" == *"Your owner reads Russian"* ]]' "$n_ru"
-check "6b: an en seat's dispatch is unchanged" '[[ -n "$n_en" && "$n_en" == "$n_none" && "$n_en" != *"Russian"* ]]'
+check "6a: a ru seat's dispatch says to write the ask in ru" '[[ "$n_ru" == *"Your owner reads ru"* ]]' "$n_ru"
+check "6b: an en seat's dispatch is unchanged" '[[ -n "$n_en" && "$n_en" == "$n_none" && "$n_en" != *"reads ru"* ]]'
 
 # ---------------------------------------------------------------------------
 # 7. DIVE-6856: a partner box (TELEGRAM_ACCOUNT_URL in the channel .env). The

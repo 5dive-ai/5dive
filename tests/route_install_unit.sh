@@ -195,7 +195,7 @@ else
   jq -e '.start_url == "/" and .name == "Pub" and (.icons | length) == 1' <<<"$PM" >/dev/null && jq -e '.start_url == "/pubp/"' <<<"$PPM" >/dev/null \
      && [[ "$(get pub.box.example.com /)" == THE-AGENT-APP ]] \
     && pass 'live: public apps answer the manifest to anyone; no own icon means the letter icon only' || bad "live public ($PM / $PPM)"
-  # unbranded: /__app, the Russian words, and ?lang=ru kept through the key hop
+  # unbranded: /__app, the Cyrillic words, and ?lang=ru kept through the key hop
   U=neat.box.example.com
   HD=$(curl -s -D - -o /dev/null --max-time 5 -H "Host: $U" "http://127.0.0.1:$CPORT/__app/app?app_key=$KU&lang=ru")
   HD2=$(curl -s -D - -o /dev/null --max-time 5 -H "Host: $U" "http://127.0.0.1:$CPORT/__app/app?app_key=$KU")
@@ -203,7 +203,7 @@ else
     && pass 'live unbranded: the link lands on /__app/app, ?lang=ru kept, the key gone' || bad "live unbranded open ($HD / $HD2)"
   UH=$(get $U '/__app/app?lang=ru' -H "Cookie: 5dive_app_neat=$KU")
   [[ "$UH" == *'Установить'* && "$UH" == *'«На экран Домой»'* && "$UH" == *"<html lang=\"en\">"* && "$UH" == *"d.getElementById(x).textContent=R[x]"* && "$UH" != *5dive* ]] \
-    && pass 'live unbranded: the page carries its Russian words and names no brand' || bad "live unbranded html ($UH)"
+    && pass 'live unbranded: the page carries its Cyrillic words and names no brand' || bad "live unbranded html ($UH)"
   # The page's own script, run against a stub page: which words a person reads.
   if command -v node >/dev/null 2>&1; then
     words(){ printf '%s' "$UH" | node -e '
@@ -218,7 +218,7 @@ else
       process.stdout.write(document.documentElement.lang+"|"+el.i.textContent+"|"+el.o.textContent);' "$1" "$2"; }
     [[ "$(words ru-RU '')" == 'ru|Установить|Открыть приложение' && "$(words en-US '?lang=ru')" == 'ru|Установить|Открыть приложение' \
        && "$(words en-US '')" == 'en||' && "$(words ru '?lang=en')" == 'en||' ]] \
-      && pass 'live unbranded: the page reads Russian on a Russian phone or with ?lang=ru, English otherwise' \
+      && pass 'live unbranded: the page reads ru on a ru phone or with ?lang=ru, English otherwise' \
       || bad "live unbranded words ($(words ru-RU '') / $(words en-US '?lang=ru') / $(words en-US ''))"
   else echo 'SKIP the page-script arm: no node'; fi
   UM=$(get $U /__app/manifest.webmanifest -H "Cookie: 5dive_app_neat=$KU")

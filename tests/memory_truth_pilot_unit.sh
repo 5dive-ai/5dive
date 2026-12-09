@@ -190,7 +190,12 @@ BASE=a0b0c2fb
 if git cat-file -e "$BASE:src/cmd_memory.sh" 2>/dev/null; then
   git show "$BASE:src/cmd_memory.sh" > "$TMP/base_memory.sh"
   base() { ( export HOME="$OTHER"; source "$TMP/base_memory.sh"; "$@" ) 2>/dev/null; }
-  check "other search --index == pre-change tree" "$OS" "$(base _memory_search --roots="$OSTORE" depot south yard --index)"
+  # DIVE-10026 tags an unchecked atom (the distilled depot-moved-north carries
+  # no_check:) on EVERY seat, by design. Compare with that tag and the token
+  # count it moves taken out: everything else stays byte-identical.
+  untag() { sed -e 's/^\(\[[0-9.]*\] \)UNCHECKED, treat as a lead · /\1/' -e 's/rows, ~[0-9]* tokens/rows, ~N tokens/' <<<"$1"; }
+  check "other search --index == pre-change tree (bar the DIVE-10026 tag)" "$(untag "$OS")" "$(untag "$(base _memory_search --roots="$OSTORE" depot south yard --index)")"
+  has "other search --index: the distilled atom is tagged (DIVE-10026)" "UNCHECKED, treat as a lead · depot-moved-north" "$OS"
   check "other search == pre-change tree" "$(as "$OTHER" _memory_search --roots="$OSTORE" gates marker file 2>/dev/null)" "$(base _memory_search --roots="$OSTORE" gates marker file)"
   check "other get == pre-change tree" "$OG" "$(base _memory_get --roots="$OSTORE" old-depot red-check)"
   check "other router == pre-change tree" "$OR" "$(base _memory_router --root="$OSTORE")"

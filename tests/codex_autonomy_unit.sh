@@ -107,11 +107,11 @@ boot "$h" claude full >/dev/null
 check "claude seat: no block written" "$(grep -c '5dive:autonomy' "$(A "$h")")" "0"
 
 # 8. with the owner's rules too: both blocks, both kept, baseline last
-h=$(home both); printf '%s\n' "$ORIG" >"$(A "$h")"; echo 'answer in Russian' >"$h/.claude/owner-rules.md"
+h=$(home both); printf '%s\n' "$ORIG" >"$(A "$h")"; echo 'answer in ru' >"$h/.claude/owner-rules.md"
 boot "$h" codex full "$ORBLOCK
 $BLOCK" >/dev/null
 check "owner rules kept beside autonomy" \
-  "$(grep -c 'answer in Russian' "$(A "$h")"):$(grep -c '^AUTONOMY MODE: full' "$(A "$h")")" "1:1"
+  "$(grep -c 'answer in ru' "$(A "$h")"):$(grep -c '^AUTONOMY MODE: full' "$(A "$h")")" "1:1"
 check "baseline still last" "$(tail -1 "$(A "$h")")" "<!-- 5dive:codex-operating-baseline:end -->"
 
 # M1 mutant: drop the directive lookup — the block must then write nothing,
