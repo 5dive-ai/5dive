@@ -46,7 +46,7 @@ A webhook trigger made with `--event='*'` takes any event (GitHub triggers still
 - any other JSON value: its compact JSON;
 - anything else: the bytes as UTF-8 text.
 
-Control characters other than newline and tab are removed and a very long text is cut short. Without `--task-title`, the task is titled `Webhook: <first line of the text>`, shortened if long. The signature is still checked on the exact bytes before anything is read.
+Control characters other than newline and tab are removed and a very long text is cut short. Without `--task-title`, the task is titled by the first line of the text, shortened if long (no `Webhook:` prefix: the body still opens with the untrusted-content warning). The signature is still checked on the exact bytes before anything is read.
 
 ### A token instead of a signature (phone platforms)
 
