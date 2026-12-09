@@ -719,7 +719,8 @@ _SUP_CONFIRM_PAT="${SUPERVISOR_CONFIRM_PAT:-}"
 _SUP_CONFIRM_YES_PAT="${SUPERVISOR_CONFIRM_YES_PAT:-}"
 [[ -n "$_SUP_CONFIRM_YES_PAT" ]] || _SUP_CONFIRM_YES_PAT='^[[:space:]]*(❯|>)?[[:space:]]*1\.[[:space:]]*Yes'
 _SUP_CONFIRM_FOOTER_PAT="${SUPERVISOR_CONFIRM_FOOTER_PAT:-}"
-[[ -n "$_SUP_CONFIRM_FOOTER_PAT" ]] || _SUP_CONFIRM_FOOTER_PAT='Esc to cancel'
+# DIVE-10297: [Ee] — Claude Code 2.1.341 renders every dialog key hint in lower case.
+[[ -n "$_SUP_CONFIRM_FOOTER_PAT" ]] || _SUP_CONFIRM_FOOTER_PAT='[Ee]sc to cancel'
 
 # The position anchors. All three count NON-EMPTY lines, because a capture is
 # padded to the pane height with blanks and a modal is not the last ROW of the
