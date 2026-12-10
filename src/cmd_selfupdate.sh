@@ -1672,6 +1672,12 @@ cmd_self_update() {
   if (( EUID == 0 )) && [[ -x "${HEALTH_GATE_BIN_DIR:-/usr/local/bin}/5dive" ]]; then
     timeout 60 "${HEALTH_GATE_BIN_DIR:-/usr/local/bin}/5dive" task init >/dev/null 2>&1 \
       || warn "task board lockdown did not finish (re-run: sudo 5dive task init)"
+    # DIVE-10326: a worker under a lead now starts every task clean, chat or not.
+    # Seats whose mode came from the org-chart default move to the new rule here
+    # (one line per seat changed); an explicit --fresh/--no-fresh is kept. Local
+    # only, so it runs on an update from a file too.
+    timeout 60 "${HEALTH_GATE_BIN_DIR:-/usr/local/bin}/5dive" heartbeat fresh-sync >&2 \
+      || warn "heartbeat mode re-check did not finish (re-run: sudo 5dive heartbeat fresh-sync)"
   fi
   if [[ -n "$stage" ]] && (( EUID == 0 )) && [[ -x "${HEALTH_GATE_BIN_DIR:-/usr/local/bin}/5dive" ]]; then
     timeout 30 "${HEALTH_GATE_BIN_DIR:-/usr/local/bin}/5dive" chat e2e heal >/dev/null 2>&1 || true

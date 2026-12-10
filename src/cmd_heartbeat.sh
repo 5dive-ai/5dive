@@ -1035,7 +1035,9 @@ _hb_usage() {
 
   5dive heartbeat on  <name> [--every=<dur>] [--fresh|--no-fresh]
                                           # enrol agent; default every=${_HB_DEFAULT_EVERY}m; fresh ON for a seat that
-                                          # reports to an agent with no human chat, or a pinned reviewer
+                                          # reports to an agent (a worker, chat or not), or a pinned reviewer
+  5dive heartbeat fresh-sync              # root: re-apply that default to every seat whose mode came
+                                          # from it (self-update runs this; explicit modes are kept)
   5dive heartbeat off <name>              # stop waking the agent (keeps its settings)
   5dive heartbeat set <name> --max-task=<dur>|default
                                           # runaway backstop: longest a task that is still producing
@@ -1067,9 +1069,11 @@ _hb_usage() {
         (systemctl stop) after --sleep-after minutes (default ${_HB_SLEEP_AFTER_MIN}m) and is
         woken again by the next trigger. 'always_on' (default) is unchanged;
         main + marketing are pinned always-on and refuse 'cold'.
-  fresh (DIVE-8189: ON by default for a seat that reports to an agent and
-        holds no human chat, and for a pinned reviewer; off otherwise, Codex
-        seats included; an existing enrolment keeps its mode; --fresh /
+  fresh (DIVE-8189/10326: ON by default for a seat that reports to an agent
+        (a worker; a chat it holds keeps working, the model's memory of it
+        restarts each task) and for a pinned reviewer; off for a lead (reports
+        to no agent), Codex seats included; an existing enrolment keeps its
+        mode unless it came from this default; --fresh /
         --no-fresh always win): --fresh sends /clear before each task so
         context starts clean, at the cost of a full CLAUDE.md/project re-prime
         on every wake (up to ~48x/day on the default 30m cadence). Off keeps
@@ -1096,6 +1100,7 @@ cmd_heartbeat() {
     on|enable)       with_registry_lock cmd_heartbeat_on "$@" ;;
     off|disable)     with_registry_lock cmd_heartbeat_off "$@" ;;
     set)             with_registry_lock cmd_heartbeat_set "$@" ;;
+    fresh-sync)      cmd_heartbeat_fresh_sync "$@" ;;
     ls|list|status)  cmd_heartbeat_ls "$@" ;;
     tick)            cmd_heartbeat_tick "$@" ;;
     wake-task)       cmd_heartbeat_wake_task "$@" ;;
@@ -1458,14 +1463,20 @@ _hb_parse_every() {
 # KNOW to run `heartbeat on <seat> --fresh` by hand. So enrolment now picks the
 # mode from the org chart, and says which and why:
 #
-#   on  — the seat reports to an AGENT and holds no human channel (channels=none):
-#         it only works rows a lead hands it, so nothing is lost by a clean window
-#         and one verdict no longer carries the last row's reasoning;
+#   on  — the seat reports to an AGENT (a worker under a lead), whatever its
+#         channels (DIVE-10326): one verdict no longer carries the last row's
+#         reasoning, and a worker that chats with a human starts each board task
+#         clean too (its chat keeps working; the model's memory of it restarts);
 #   on  — the seat is a PINNED REVIEWER (a row names it with --review=<seat>, so
 #         tasks.review_mode = 'seat:<name>');
-#   off — everything else: an org root, a seat reporting to a human or to nobody,
-#         and any seat that holds a human chat (telegram, discord, dashboard…) —
-#         a fresh wake would wipe that live conversation;
+#   off — everything else: a LEAD — an org root, a seat reporting to a human or
+#         to nobody. Leads keep memory between tasks: they hold the owner's
+#         thread and hand out the work.
+#
+# DIVE-10326 (lodar, 2026-12-10, after a teal-fox customer saw the agents he
+# chats with get dumber when one session mixed several tasks): «каждая задача с
+# чистого листа … только тим-лидов оставляем». Until then a worker that held a
+# human chat stayed off; that carve-out is gone.
 #
 # A Codex seat follows the same chart (DIVE-9648). It used to be off whatever
 # the chart said, until a fresh wake on Codex worked. Both paths now do: a pane
@@ -1474,16 +1485,15 @@ _hb_parse_every() {
 # telegram, --fresh) 2026-11-30 07:09Z: the wake on DIVE-9608 opened a new
 # rollout at 07:09:42 whose first user message was that row's /goal.
 #
-# REJECTED: fresh for every subordinate (on the proposer's box 7 of 8 such seats
-# hold a human chat) and a print-only hint (the hint was the status quo).
+# REJECTED: a print-only hint (the hint was the status quo). DIVE-8189 also
+# rejected "fresh for every subordinate" because 7 of 8 such seats on the
+# proposer's box held a human chat; DIVE-10326 adopted it — lodar: that IS the
+# intent, and the chat-window reset is the accepted cost.
 #
 # Output is "on|<why>" or "off|<why>". Read-only: never writes the registry.
 _hb_fresh_default() { # <name> [<registry-json>]
   local name="$1" reg="${2:-}"
   [[ -n "$reg" ]] || reg=$(registry_read)
-  local type channels
-  type=$(jq -r --arg n "$name" '.agents[$n].type // ""' <<<"$reg" 2>/dev/null) || type=""
-  channels=$(jq -r --arg n "$name" '.agents[$n].channels // "none" | if . == "" then "none" else . end' <<<"$reg" 2>/dev/null) || channels="none"
   local pinned="0" mgr=""
   if [[ -n "${TASKS_DB:-}" && -f "$TASKS_DB" ]]; then
     pinned=$(db "SELECT COUNT(*) FROM tasks WHERE review_mode=$(sqlq "seat:$name");" 2>/dev/null) || pinned="0"
@@ -1500,11 +1510,7 @@ _hb_fresh_default() { # <name> [<registry-json>]
     printf 'off|reports to no agent'
     return 0
   fi
-  if [[ "$channels" == none ]]; then
-    printf 'on|reports to %s, no human channel' "$mgr"
-  else
-    printf 'off|reports to %s but holds a human chat (%s)' "$mgr" "$channels"
-  fi
+  printf 'on|reports to %s: a worker starts every task clean' "$mgr"
 }
 
 # DIVE-8189: re-derive the default for a seat whose CURRENT mode came from that
@@ -1524,6 +1530,28 @@ _hb_fresh_rederive() { # <name>
   jq --arg n "$name" --argjson f "$want" --arg w "$why" \
     '.agents[$n].heartbeat += {fresh: $f, freshWhy: $w}' <<<"$reg" | registry_write
   step "heartbeat for '$name': fresh=${pick%%|*} (${why})"
+}
+
+# DIVE-10326: re-derive every DEFAULT-sourced seat at once — `self-update` runs
+# it from the fresh binary, so a box that took the old rule moves to the new one
+# on its next update. Same guard as the org-set hook: an explicit --fresh /
+# --no-fresh, a team import's choice and a pre-DIVE-8189 enrolment are never
+# touched. Prints one line per seat that changed, then a count.
+cmd_heartbeat_fresh_sync() {
+  require_root "heartbeat fresh-sync"
+  local -a seats=()
+  local n changed=0 line
+  mapfile -t seats < <(registry_read | jq -r '(.agents // {}) | to_entries[]
+      | select(.value.heartbeat.freshSource == "default") | .key' 2>/dev/null)
+  for n in "${seats[@]}"; do
+    [[ -n "$n" ]] || continue
+    line=$( with_registry_lock _hb_fresh_rederive "$n" 2>&1 ) || true
+    [[ -n "$line" ]] || continue
+    printf '%s\n' "$line" >&2
+    changed=$((changed + 1))
+  done
+  ok "heartbeat fresh-sync: ${changed} of ${#seats[@]} default-mode seat(s) changed" \
+     '{checked:($c|tonumber), changed:($d|tonumber)}' --arg c "${#seats[@]}" --arg d "$changed"
 }
 
 cmd_heartbeat_on() {
