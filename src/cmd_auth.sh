@@ -49,6 +49,9 @@ auth_creds_present() {
           val=$(grep -Ev '^\s*#' "$path" 2>/dev/null \
             | grep -E '^(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN)=.+' \
             | head -n1 || true)
+        elif [[ "$type" == "kimi" ]]; then
+          # DIVE-10325: KHA_BASE_URL alone (an address, no key) is not a sign-in.
+          val=$(grep -E '^KIMI_API_KEY=.+' "$path" 2>/dev/null | head -n1 || true)
         else
           val=$(grep -Ev '^\s*#' "$path" 2>/dev/null | grep -E '^[A-Z_]+=.+' | head -n1 || true)
         fi
@@ -1833,6 +1836,35 @@ codex_apply_provider_key() {
     step "Writing ${var} to auth profile '${profile}'"
     printf '%s' "$api_key" | profile_set_var "$profile" "$var"
   fi
+}
+
+# kimi_apply_key <api_key|""> [profile] [base_url] — DIVE-10325. A Kimi Hosted
+# Agents seat's key goes where `agent auth set kimi --api-key=-` puts it:
+# KIMI_API_KEY in the kimi connector (loaded by every seat's unit, and unset by
+# the launcher on every other type) or in the auth profile's combined.env. A
+# base URL, when given, goes beside it as KHA_BASE_URL (kha's own variable),
+# for a key made on the other Kimi platform than kha's default. Either may be
+# empty; the key never reaches argv.
+kimi_apply_key() {
+  local api_key="$1" profile="${2:-}" base_url="${3:-}" fname="${TYPE_API_FILE[kimi]:-kimi.env}"
+  require_root
+  if [[ -n "$profile" ]]; then
+    valid_profile_name "$profile" \
+      || fail "$E_VALIDATION" "invalid --auth-profile (lowercase letters/digits/_-, start letter, <=32 chars)"
+    ensure_profile_dir "$profile" >/dev/null
+  fi
+  local var value
+  for var in KIMI_API_KEY KHA_BASE_URL; do
+    if [[ "$var" == KIMI_API_KEY ]]; then value="$api_key"; else value="$base_url"; fi
+    [[ -n "$value" ]] || continue
+    if [[ -z "$profile" ]]; then
+      step "Writing ${var} to /etc/5dive/connectors/${fname}"
+      printf '%s' "$value" | write_default_connector "$fname" "$var"
+    else
+      step "Writing ${var} to auth profile '${profile}'"
+      printf '%s' "$value" | profile_set_var "$profile" "$var"
+    fi
+  done
 }
 
 # DIVE-9656: codex_apply_account_provider <provider> <api_key> <profile> [model]

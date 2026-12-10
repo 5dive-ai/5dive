@@ -48,6 +48,10 @@ EnvironmentFile=-/etc/5dive/connectors/gemini.env
 # provider and the TUI boots to "No models available" (DIVE-1396 regression:
 # the pi connector was added in DIVE-1200 but this template was never updated).
 EnvironmentFile=-/etc/5dive/connectors/pi.env
+# DIVE-10325: a Kimi Hosted Agents seat's key (`agent auth set kimi --api-key=-`,
+# TYPE_API_FILE[kimi]). The connector is root:claude-keys 0640, so the seat
+# cannot read the file itself: it gets KIMI_API_KEY only through this line.
+EnvironmentFile=-/etc/5dive/connectors/kimi.env
 EnvironmentFile=-/etc/5dive/connectors/telegram-%i.env
 EnvironmentFile=-/etc/5dive/connectors/discord-%i.env
 EnvironmentFile=-/var/lib/5dive/agents.d/%i.env

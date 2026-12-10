@@ -4069,19 +4069,33 @@ cmd_create() {
   # guard it already applies (auth-profile required, --defer-auth exclusive,
   # stdin-sentinel accounting, key-shape check). Without --provider the id is a
   # label only; nothing downstream resolves a vendor from it.
-  if [[ -n "$byo_base_url" ]]; then
+  # DIVE-10325: a kimi seat takes --base-url too: the Kimi API address its kha
+  # calls use (KHA_BASE_URL), for a key made on the mainland or the international
+  # platform. Unlike claude it needs no provider label and no model.
+  if [[ -n "$byo_base_url" && "$type" == "kimi" ]]; then
+    valid_base_url "$byo_base_url" \
+      || fail "$E_VALIDATION" "invalid --base-url '$byo_base_url' (https:// required — http:// only for localhost/127.0.0.1/[::1]; no whitespace or quotes)"
+  elif [[ -n "$byo_base_url" ]]; then
     [[ "$type" == "claude" ]] \
-      || fail "$E_VALIDATION" "--base-url is only supported for --type=claude (got: $type). hermes/openclaw resolve endpoints from their own provider catalogs."
+      || fail "$E_VALIDATION" "--base-url is only supported for --type=claude or kimi (got: $type). hermes/openclaw resolve endpoints from their own provider catalogs."
     valid_base_url "$byo_base_url" \
       || fail "$E_VALIDATION" "invalid --base-url '$byo_base_url' (https:// required — http:// only for localhost/127.0.0.1/[::1]; no whitespace or quotes)"
     [[ -n "$byo_provider" ]] || byo_provider="$CLAUDE_CUSTOM_PROVIDER_ID"
+  fi
+  # DIVE-10325: a kimi seat has one vendor, so --api-key alone is the whole
+  # sign-in; --provider is accepted only when it names that vendor.
+  if [[ "$type" == "kimi" ]]; then
+    case "${byo_provider:-kimi}" in
+      kimi|moonshot) if [[ -n "$byo_api_key" ]]; then byo_provider="kimi"; fi ;;
+      *) fail "$E_VALIDATION" "a kimi agent runs on Kimi only (got --provider=$byo_provider): pass --api-key=- with a Kimi Open Platform key" ;;
+    esac
   fi
   if [[ -n "$byo_provider" || -n "$byo_api_key" ]]; then
     # pi, opencode and codex (DIVE-7417) are API-key types here: --provider
     # names the vendor and the key is injected as its native environment
     # variable, so they skip the hermes/openclaw/claude BYO catalog checks below.
-    [[ "$type" == "hermes" || "$type" == "openclaw" || "$type" == "claude" || "$type" == "pi" || "$type" == "opencode" || "$type" == "codex" ]] \
-      || fail "$E_VALIDATION" "--provider/--api-key only supported for hermes/openclaw/claude/pi/opencode/codex (got: $type)"
+    [[ "$type" == "hermes" || "$type" == "openclaw" || "$type" == "claude" || "$type" == "pi" || "$type" == "opencode" || "$type" == "codex" || "$type" == "kimi" ]] \
+      || fail "$E_VALIDATION" "--provider/--api-key only supported for hermes/openclaw/claude/pi/opencode/codex/kimi (got: $type)"
     # claude BYO points the harness at an Anthropic-compatible third-party
     # endpoint and stores the override env vars in the auth-profile's
     # combined.env — so it requires a profile to scope the creds to this agent
@@ -4104,6 +4118,8 @@ cmd_create() {
       # is the third-party route (Codex on any OpenRouter model).
       codex_provider_var "$byo_provider" >/dev/null \
         || fail "$E_VALIDATION" "codex provider '$byo_provider' not supported (known: ${!CODEX_PROVIDER_VAR[*]})"
+    elif [[ "$type" == "kimi" ]]; then
+      :   # one vendor, checked above (DIVE-10325)
     elif [[ -n "$byo_base_url" ]]; then
       # The endpoint came from argv, so there is no catalog row to validate the
       # provider id against — it is a label. Still constrain its SHAPE: it names
@@ -4150,7 +4166,7 @@ cmd_create() {
   # DIVE-5503: codex takes --model without --provider (the OpenAI and ChatGPT
   # paths need none), so the shape check above may not have run for it. Refuse before anything is created:
   # the id is written into the seat's config.toml on first start.
-  if [[ "$type" == "codex" && -n "$byo_model" ]]; then
+  if [[ ( "$type" == "codex" || "$type" == "kimi" ) && -n "$byo_model" ]]; then
     valid_model "$byo_model" \
       || fail "$E_VALIDATION" "invalid --model '$byo_model' (allowed chars: letters/digits/._:/-)"
   fi
@@ -4395,9 +4411,16 @@ cmd_create() {
       # DIVE-7417: the key goes to the env var the provider table names; the
       # table itself is seeded below and written on first start.
       codex_apply_provider_key "$byo_provider" "$byo_api_key" "$profile"
+    elif [[ "$type" == "kimi" ]]; then
+      # DIVE-10325: the same write `agent auth set kimi --api-key=-` does, so
+      # the unit's EnvironmentFile hands KIMI_API_KEY to the worker.
+      kimi_apply_key "$byo_api_key" "$profile" "$byo_base_url"
     else
       apply_byo_provider "$type" "$byo_provider" "$byo_api_key" "$profile" "$byo_model" "$byo_base_url"
     fi
+  elif [[ "$type" == "kimi" && -n "$byo_base_url" ]]; then
+    # DIVE-10325: only the address changed (the key is already on the box).
+    kimi_apply_key "" "$profile" "$byo_base_url"
   fi
 
   # Don't create an agent that can't log in. When an auth-profile is named,
@@ -4425,6 +4448,10 @@ cmd_create() {
   else
     local auth
     auth=$(auth_status_one "$type" --no-probe)
+    # DIVE-10325: Kimi has no sign-in flow to point at, only a key.
+    if [[ "$auth" != "ok" && "$type" == "kimi" ]]; then
+      fail "$E_AUTH_REQUIRED" "kimi needs a Kimi Open Platform API key ($auth): pass --api-key=- (the key on stdin), or run: sudo 5dive agent auth set kimi --api-key=-"
+    fi
     if [[ "$auth" != "ok" ]]; then
       fail "$E_AUTH_REQUIRED" "$type is not authenticated ($auth) — run: sudo 5dive agent auth login $type"
     fi
@@ -4508,6 +4535,16 @@ cmd_create() {
     # Only pi's built-in providers reach this branch (validated above via
     # PI_PROVIDER_VAR), so pi already knows the base_url; we just name the model.
     pi_apply_model_default "$name" "$byo_provider" "$byo_model" "$byo_api_key"
+  elif [[ "$type" == "kimi" ]]; then
+    # DIVE-10325: the worker's home and its model pin. The worker reads
+    # ~/.kha/config (model=<id>) when it makes the seat's Kimi agent; no pin
+    # means its default (KIMI_DEFAULT_MODEL in src/cmd_kimi.sh).
+    install -d -m 700 -o "agent-${name}" -g "agent-${name}" "/home/agent-${name}/.kha"
+    if [[ -n "$byo_model" ]]; then
+      printf 'model=%s\n' "$byo_model" \
+        | install -m 600 -o "agent-${name}" -g "agent-${name}" /dev/stdin "/home/agent-${name}/.kha/config"
+      step "Kimi model for agent-${name}: ${byo_model}"
+    fi
   elif [[ "$type" == "opencode" && -n "$byo_model" ]]; then
     # OpenCode's persisted model uses provider_id/model_id. This lets an
     # OpenRouter-backed agent boot straight onto DeepSeek/GLM/Kimi/Qwen rather

@@ -251,6 +251,11 @@ case "$TYPE" in
   # without it, inter-agent traffic stalls on the permission dialog (e.g. a
   # reuters.com fetch parked an agent for 30+ min until yolo was toggled).
   grok)     BIN="/home/claude/.local/bin/grok"; ARGS=(--always-approve) ;;
+  # kimi (DIVE-10325): no chat, no TUI. The pane runs the 5dive CLI's own job
+  # loop, which drains ~/.kha/inbox and runs each job in Kimi's cloud through
+  # kha. It waits (and says so in the pane) while kha is not installed, so the
+  # binary check below is on the CLI, not on kha.
+  kimi)     BIN="$(command -v 5dive 2>/dev/null || printf '%s' /usr/local/bin/5dive)"; ARGS=(kimi worker "$NAME") ;;
   *) echo "unknown AGENT_TYPE: $TYPE" >&2; exit 2 ;;
 esac
 
@@ -2510,6 +2515,9 @@ case "$TYPE" in
   devin)
     # OAuth via credentials.toml — no provider env vars belong here.
     UNSET_CREDS="CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY" ;;
+  kimi)
+    # Only KIMI_API_KEY (kimi.env) belongs to this seat (DIVE-10325).
+    UNSET_CREDS="CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY" ;;
   *)
     UNSET_CREDS="" ;;
 esac
@@ -3187,6 +3195,8 @@ write_delivery_declaration() {
   local mode="pane"
   if [[ "$TYPE" == "codex" ]] && codex_dispatcher_enabled "$CHANNELS"; then
     mode="dispatcher-inbox"
+  elif [[ "$TYPE" == "kimi" ]]; then
+    mode="kha-inbox"   # DIVE-10325: the worker's inbox, on every channel setting
   fi
   # Three statements, not one: `local` is a builtin, so bash expands ALL of its
   # arguments before performing ANY of the assignments. In a single `local a=X b="$a"`

@@ -197,6 +197,12 @@ declare -A TYPE_BIN=(
   # symlinks ~/.local/bin/devin — TYPE_BIN points at the symlink, same
   # convention as grok/opencode.
   [devin]="/home/claude/.local/bin/devin"
+  # kimi (DIVE-10325) is a Kimi Hosted Agents teammate: Moonshot's `kha` CLI
+  # (Apache-2.0, github.com/MoonshotAI/kha) is only a client, inference and the
+  # sandbox run in Kimi's cloud. TYPE_BIN is the kha binary (what install and
+  # the auth status check look for); the seat's pane runs `5dive kimi worker`
+  # (src/cmd_kimi.sh), which has no chat and takes work from an inbox.
+  [kimi]="/home/claude/.local/bin/kha"
 )
 # Which types accept --channels=telegram|discord. Each type wires the channel
 # differently (see install_channel_for_<type>_agent below):
@@ -257,6 +263,9 @@ declare -A TYPE_CHANNELS=(
   # the task queue, and sibling agents. Explicit 0 (not omission) to declare
   # the no-channel intent, per the DIVE-2076 note above this map.
   [devin]=0
+  # kimi has no chat at all: teammates and the board reach it through its
+  # inbox (src/cmd_kimi.sh), never a channel.
+  [kimi]=0
 )
 # DIVE-3537: the SINGLE source of truth for the 5dive-fork channel plugins that
 # must appear in /etc/claude-code/managed-settings.json .allowedChannelPlugins.
@@ -401,6 +410,9 @@ declare -A TYPE_AUTH=(
   # (browser OAuth against the user's Devin account — no API key). Verified
   # empirically against devin 3000.2.17.
   [devin]="/home/claude/.local/share/devin/credentials.toml"
+  # kimi: an API key from the Kimi Open Platform, kept where `agent auth set
+  # kimi --api-key=-` writes it and the unit loads it (EnvironmentFile).
+  [kimi]="/etc/5dive/connectors/kimi.env:KIMI_API_KEY"
 )
 
 # DIVE-7101: openclaw 2026.10.x keeps the key in its app-wide state db,
@@ -477,6 +489,12 @@ HERMES_SDK_STEP="{ (cd /home/claude/.hermes/hermes-agent && ./venv/bin/python -c
 # $_cc (still unset there) before the inner bash assigns it. `{` is escaped, so
 # ${_cc} reaches the inner shell intact. Live on box 640 the bare form ran npm
 # and then linked nothing (main, DIVE-8669 iteration 1).
+# DIVE-10325: kha from its GitHub release, PINNED and checksum-verified. Not the
+# vendor's curl|sh (it fetches from a CDN by default and its GitHub mode expects
+# raw binaries the release does not carry: the assets are tar.gz archives).
+KIMI_KHA_VERSION="0.6.0"
+KIMI_KHA_INSTALL="{ _v=${KIMI_KHA_VERSION}; case \"\$(uname -m)\" in x86_64|amd64) _a=amd64 ;; aarch64|arm64) _a=arm64 ;; *) echo \"kha: unsupported CPU \$(uname -m)\" >&2; false ;; esac && _t=\"\$(mktemp -d)\" && _u=\"https://github.com/MoonshotAI/kha/releases/download/v\${_v}\" && _f=\"kha_\${_v}_linux_\${_a}.tar.gz\" && curl -fsSL -o \"\$_t/\$_f\" \"\$_u/\$_f\" && curl -fsSL -o \"\$_t/sums\" \"\$_u/checksums.txt\" && ( cd \"\$_t\" && grep \" \$_f\\\$\" sums | sha256sum -c --status - ) && tar -xzf \"\$_t/\$_f\" -C \"\$_t\" kha && mkdir -p /home/claude/.local/bin && install -m 755 \"\$_t/kha\" /home/claude/.local/bin/kha; _rc=\$?; rm -rf \"\${_t:-/nonexistent}\"; [[ \$_rc == 0 && -x /home/claude/.local/bin/kha ]]; }"
+
 CLAUDE_NPM_FALLBACK="{ echo 'claude: the native installer left no /home/claude/.local/bin/claude; installing it from npm instead' >&2; . /home/claude/.nvm/nvm.sh; { command -v npm >/dev/null 2>&1 || nvm install 24 >/dev/null; } && npm install -g @anthropic-ai/claude-code && _cc=\"\$(npm prefix -g)/bin/claude\" && [[ -x \"\${_cc}\" ]] && mkdir -p /home/claude/.local/bin && ln -sfn \"\${_cc}\" /home/claude/.local/bin/claude; }"
 
 # DIVE-9173: `npm install -g <pkg>` that rides out an npm publish race. npm makes
@@ -528,6 +546,7 @@ declare -A TYPE_INSTALL=(
   # exits 1 AFTER the binary landed, so every fresh-box devin install failed.
   # Sign-in is ours to run later, so the recipe's verdict is the binary itself.
   [devin]="[[ -x /home/claude/.local/bin/devin ]] || { curl -fsSL https://cli.devin.ai/install.sh | bash; [[ -x /home/claude/.local/bin/devin ]]; }"
+  [kimi]="[[ -x /home/claude/.local/bin/kha ]] || ${KIMI_KHA_INSTALL}"
   # Verify the EXACT TYPE_BIN path (not `command -v codex`): a stray
   # /usr/bin/codex from apt or a codex left over under a non-v24 nvm major
   # would short-circuit the install and surface as "install reported success
@@ -856,12 +875,16 @@ declare -A TYPE_API_FILE=(
   # recognizes a pi key written to this file; cmd_auth_set resolves the var
   # itself rather than reading a single TYPE_API_VAR entry. DIVE-1200.
   [pi]="pi.env"
+  # kimi: the unit loads this connector (systemd/5dive-agent@.service), so the
+  # worker's kha calls see KIMI_API_KEY. DIVE-10325.
+  [kimi]="kimi.env"
 )
 declare -A TYPE_API_VAR=(
   [claude]="ANTHROPIC_API_KEY"
   [codex]="OPENAI_API_KEY"
   [opencode]="OPENAI_API_KEY"
   [grok]="XAI_API_KEY"
+  [kimi]="KIMI_API_KEY"
   # pi is deliberately absent: it's multi-provider (no single native var).
   # cmd_auth_set resolves pi's target var from --provider via PI_PROVIDER_VAR.
 )
@@ -912,6 +935,9 @@ declare -A TYPE_PERSONA_FILE=(
   # "my job title on this team is Ledger Steward". openclaw's first-run bootstrap
   # writes all of these during create, so this is an occupied slot too.
   [openclaw]=".openclaw/workspace/AGENTS.md"
+  # kimi: the worker sends this file as the Kimi agent's system prompt, after
+  # its own fixed preamble (src/cmd_kimi.sh _kimi_system_prompt). DIVE-10325.
+  [kimi]=".kha/persona.md"
 )
 
 # OpenCode reads provider API keys directly from standard environment variables.
@@ -1523,6 +1549,8 @@ declare -A TYPE_PROBE=(
   # devin -p spins up a full agent session — too slow for a 5s probe.
   # File-presence via the TYPE_AUTH sentinel.
   [devin]=''
+  # kimi: a probe would be a paid cloud call. File presence (TYPE_AUTH).
+  [kimi]=''
 )
 
 # require_loaded <context> <fn>... — INST-5: fail-closed dependency assertion.

@@ -1181,11 +1181,19 @@ _agent_credential_refusal_msg() {
 # declaration carries a MODE keyword and nothing else; the agent forging that
 # keyword can only redirect its OWN inbound into its own home, which is the
 # capability it already has.
+#
+# DIVE-10325: a Kimi Hosted Agents seat (`--type=kimi`) has no chat at all and
+# takes the same JSON messages from its own inbox (`kha-inbox`), drained by
+# `5dive kimi worker` (src/cmd_kimi.sh). Same derivation rule: the MODE comes
+# from the declaration, the path is fixed here.
 _agent_delivery_inbox() {
   local name="$1" mode=""
   mode="$(_agent_delivery_mode "$name")"
-  [[ "$mode" == "dispatcher-inbox" ]] || return 1
-  printf '%s\n' "/home/agent-${name}/.codex/channels/dispatcher/inbox"
+  case "$mode" in
+    dispatcher-inbox) printf '%s\n' "/home/agent-${name}/.codex/channels/dispatcher/inbox" ;;
+    kha-inbox)        printf '%s\n' "/home/agent-${name}/.kha/inbox" ;;
+    *) return 1 ;;
+  esac
 }
 
 # `pane` | `dispatcher-inbox`. Prefers the boot declaration. FALLBACK, and it is
@@ -1201,7 +1209,7 @@ _agent_delivery_mode() {
   if [[ -n "$raw" ]]; then
     mode="$(printf '%s\n' "$raw" | sed -n 's/^AGENT_DELIVERY=\([a-z-]\{1,32\}\)$/\1/p' | head -1)"
     case "$mode" in
-      pane|dispatcher-inbox) printf '%s\n' "$mode"; return 0 ;;
+      pane|dispatcher-inbox|kha-inbox) printf '%s\n' "$mode"; return 0 ;;
     esac
   fi
   # No declaration: re-derive from the per-agent systemd env file.
@@ -1213,6 +1221,9 @@ _agent_delivery_mode() {
   channels="$(sed -n 's/^AGENT_CHANNELS=//p' "$envf" | tail -1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/")"
   if [[ "$type" == "codex" ]] && _codex_dispatcher_enabled "${channels:-none}"; then
     printf 'dispatcher-inbox\n'
+  elif [[ "$type" == "kimi" ]]; then
+    # A kimi seat has no pane to type into on any channel setting (DIVE-10325).
+    printf 'kha-inbox\n'
   else
     printf 'pane\n'
   fi

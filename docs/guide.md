@@ -94,6 +94,9 @@ No broker, no protocol, no framework. Shared filesystem, shared CLI.
 | `openclaw`    | third-party multi-provider harness | API key | Telegram, Discord |
 | `opencode`    | OpenCode               | API key | Telegram |
 | `pi`          | third-party multi-provider harness | API key / `--provider` | Telegram |
+| `kimi`        | Kimi Hosted Agents (runs in Kimi's cloud) | API key (Kimi Open Platform) | none: no chat, see below |
+
+A `kimi` agent has no chat. Teammates give it work with `5dive agent send <name> "<ask>"`, or you assign it a board row. It runs each job in Kimi's cloud through Moonshot's [`kha`](https://github.com/MoonshotAI/kha) tool and sends the answer back: a teammate gets a reply, a row gets the answer in its body and is closed. `sudo 5dive agent create research --type=kimi --api-key=-` (the key on stdin) makes one; `--model=<id>` picks the Kimi model, and `5dive kimi status research` shows what it is working on.
 
 Each agent can also be a Microsoft Teams contact, through the teams plugin. [Microsoft Teams guide →](https://github.com/5dive-ai/5dive-plugins/tree/main/plugins/teams#readme)
 

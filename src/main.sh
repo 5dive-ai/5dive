@@ -637,6 +637,7 @@ Health:
     --note tells Claude Code seats when to use it (DIVE-6143).
 
   5dive grok enable | disable | status
+  5dive kimi status <name>                            # what a --type=kimi agent (Kimi Hosted Agents, no chat) is working on
     Grok agents are on by default (DIVE-7802). disable stops new Grok
     agents here (existing ones keep running); enable undoes it.
 
@@ -1583,6 +1584,10 @@ main() {
       # (cmd_machine checks); ls is a read. Audited: who attached which machine.
       AUDIT_CMD="machine"; AUDIT_ARGS=("$@")
       cmd_machine "$@" ;;
+    kimi)
+      # DIVE-10325: a Kimi Hosted Agents seat's job loop (src/cmd_kimi.sh).
+      # `worker` runs as the seat itself under its unit; `status` is a read.
+      cmd_kimi "$@" ;;
     grok)
       # DIVE-7066/7802: the server owner's own Grok off switch (src/cmd_grok.sh).
       # disable/enable write or remove the root-owned off marker, so cmd_grok
