@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# DIVE-8189 — a worker seat with no human chat starts each task fresh by
-# default: heartbeat enrolment picks fresh=on from the org chart.
+# DIVE-8189 — a worker seat starts each task fresh by default: heartbeat
+# enrolment picks fresh=on from the org chart. DIVE-10326 widened it to every
+# worker under a lead, chat or not; only leads keep their context.
 #
 # lodar, 2026-11-11 (forwarded from his other box): his worker and reviewer
 # seats were not fresh, because only a hand-typed `heartbeat on <seat> --fresh`
@@ -10,14 +11,19 @@
 #
 # Arms:
 #   F1 reports to an agent + channels=none          -> fresh on, reason printed
-#   F2 reports to an agent + telegram               -> fresh off
+#   F2 reports to an agent + telegram               -> fresh ON (DIVE-10326)
 #   F3 pinned reviewer (review_mode='seat:<name>')   -> fresh on
 #   F4 explicit --no-fresh wins over F1's default   -> fresh off
 #   F5 an existing enrolment keeps its mode on a re-run with no flag
 #   F6 org set re-derives a DEFAULT-sourced mode, never an explicit one
 #   F7 codex seat follows the chart like any seat (DIVE-9648): on here;
-#   F7b a codex seat with a human chat           -> fresh off
+#   F7b a codex seat with a human chat under a lead -> fresh on (DIVE-10326)
 #   F8 org root (reports to no agent)               -> fresh off
+#   R1-R6 DIVE-10326 `heartbeat fresh-sync` (what self-update runs): a seat that
+#         took the OLD default (worker + telegram, off) flips on and is named; an
+#         org root with telegram stays off; a seat reporting to nobody stays off;
+#         explicit --no-fresh, a team import's choice and a pre-DIVE-8189
+#         enrolment are kept; a second run changes nothing; self-update calls it
 #   C1-C3 `agent create`: the enrolment passes --fresh/--no-fresh through, and
 #         the line create prints after it names the mode and the reason
 #   F9  DIVE-9757: a Codex seat enrolled before 0.148.0 stored the retired
@@ -82,14 +88,14 @@ on() { ( with_registry_lock cmd_heartbeat_on "$@" ) 2>&1; }
 
 # F1
 out=$(on worker-x)
-[[ "$(fresh_of worker-x)" == true && "$out" == *"fresh=on (reports to lead-x, no human channel)"* ]] \
+[[ "$(fresh_of worker-x)" == true && "$out" == *"fresh=on (reports to lead-x: a worker starts every task clean)"* ]] \
   && ok_t 'F1 reports to an agent, no human channel -> fresh=on, and says why' \
   || bad_t 'F1' "fresh=$(fresh_of worker-x) out=$out"
 
 # F2
 out=$(on chatty-x)
-[[ "$(fresh_of chatty-x)" == false && "$out" == *"fresh=off (reports to lead-x but holds a human chat (telegram))"* ]] \
-  && ok_t 'F2 reports to an agent but holds a telegram chat -> fresh=off' \
+[[ "$(fresh_of chatty-x)" == true && "$out" == *"fresh=on (reports to lead-x: a worker starts every task clean)"* ]] \
+  && ok_t 'F2 reports to an agent and holds a telegram chat -> fresh=on (DIVE-10326: chat or not)' \
   || bad_t 'F2' "fresh=$(fresh_of chatty-x) out=$out"
 
 # F3
@@ -122,7 +128,7 @@ on manual-x >/dev/null
 on moved-x >/dev/null
 [[ "$(fresh_of moved-x)" == false ]] || bad_t 'F6 precondition: unparented seat should start off' "$(fresh_of moved-x)"
 out=$(cmd_org_set moved-x --manager=lead-x 2>&1)
-[[ "$(fresh_of moved-x)" == true && "$out" == *"fresh=on (reports to lead-x, no human channel)"* ]] \
+[[ "$(fresh_of moved-x)" == true && "$out" == *"fresh=on (reports to lead-x: a worker starts every task clean)"* ]] \
   && ok_t 'F6 org set under an agent flips a default-sourced seat to fresh=on and says so' \
   || bad_t 'F6' "fresh=$(fresh_of moved-x) out=$out"
 cmd_org_set pinned-x --manager=none >/dev/null 2>&1; cmd_org_set pinned-x --manager=lead-x >/dev/null 2>&1
@@ -132,12 +138,12 @@ cmd_org_set pinned-x --manager=none >/dev/null 2>&1; cmd_org_set pinned-x --mana
 
 # F7
 out=$(on codex-x)
-[[ "$(fresh_of codex-x)" == true && "$out" == *"no human channel"* && "$out" != *"codex seat"* ]] \
+[[ "$(fresh_of codex-x)" == true && "$out" == *"a worker starts every task clean"* && "$out" != *"codex seat"* ]] \
   && ok_t 'F7 codex seat reporting to an agent with no chat starts each task fresh (DIVE-9648)' \
   || bad_t 'F7' "fresh=$(fresh_of codex-x) out=$out"
 out=$(on codexchat-x)
-[[ "$(fresh_of codexchat-x)" == false ]] \
-  && ok_t 'F7b codex seat holding a human chat keeps its context: fresh=off' \
+[[ "$(fresh_of codexchat-x)" == true ]] \
+  && ok_t 'F7b codex seat holding a human chat under a lead: fresh=on (DIVE-10326)' \
   || bad_t 'F7b' "fresh=$(fresh_of codexchat-x) out=$out"
 
 # F8
@@ -148,8 +154,8 @@ out=$(on lead-x)
 
 # C1: the line create prints, for the F1 seat (the body's exact wording)
 out=$(_create_heartbeat_fresh_line worker-x 2>&1)
-[[ "$out" == *"heartbeat fresh=on (reports to lead-x, no human channel)"* && "$out" == *"heartbeat on worker-x --no-fresh"* ]] \
-  && ok_t 'C1 create prints "fresh=on (reports to lead-x, no human channel)" and the opt-out' \
+[[ "$out" == *"heartbeat fresh=on (reports to lead-x: a worker starts every task clean)"* && "$out" == *"heartbeat on worker-x --no-fresh"* ]] \
+  && ok_t 'C1 create prints "fresh=on (reports to lead-x: a worker starts every task clean)" and the opt-out' \
   || bad_t 'C1' "out=$out"
 out=$(_create_heartbeat_fresh_line lead-x 2>&1)
 [[ "$out" == *"heartbeat fresh=off (reports to no agent)"* && "$out" == *"heartbeat on lead-x --fresh"* ]] \
@@ -188,7 +194,7 @@ why=$(jq -r '.freshWhy // "<none>"' <<<"$hb" 2>/dev/null)
   && ok_t 'F9 agent list --json: a pre-0.148.0 codex enrolment reads a true reason, fresh stays off, registry unwritten' \
   || bad_t 'F9' "hb=$hb err=$(head -c 300 "$TMP/list.err")"
 # F9b: every other reason is passed through untouched
-[[ "$(list_hb chatty-x | jq -r .freshWhy)" == "reports to lead-x but holds a human chat (telegram)" ]] \
+[[ "$(list_hb chatty-x | jq -r .freshWhy)" == "reports to lead-x: a worker starts every task clean" ]] \
   && ok_t 'F9b a current reason is listed verbatim' \
   || bad_t 'F9b' "hb=$(list_hb chatty-x)"
 # F9c: negative control — neutralise the rewrite and the old text is back
@@ -202,6 +208,55 @@ _AGENT_HB_FRESH_WHY_DEF="$saved_def"
 [[ "$(declare -f cmd_info)" == *'hb_fresh_why_fix($n)'* && "$(declare -f _cmd_list_legacy)" == *'hb_fresh_why_fix($k)'* ]] \
   && ok_t 'F9d agent show --json and the legacy lister apply the same rewrite' \
   || bad_t 'F9d' "$(grep -n 'hb_fresh_why_fix' src/cmd_agent.sh)"
+
+# R: DIVE-10326 `heartbeat fresh-sync` — what self-update runs from the fresh
+# binary. Each fixture is written in the shape the OLD (DIVE-8189) rule left on
+# disk, then the sweep runs once.
+old_enrol() { # <name> <fresh> <source> <why>  (source "" = pre-DIVE-8189)
+  jq --arg n "$1" --argjson f "$2" --arg s "$3" --arg w "$4" \
+    '.agents[$n].heartbeat = ({enabled:true, everyMin:30, fresh:$f, lastRunAt:0}
+       + (if $s == "" then {} else {freshSource:$s, freshWhy:$w} end))' \
+    "$REGISTRY" > "$TMP/r" && mv "$TMP/r" "$REGISTRY"
+}
+jq '.agents += {"oldchat-x":{"type":"claude","channels":"telegram"},
+                "roottg-x":{"type":"claude","channels":"telegram"},
+                "lone-x":{"type":"claude","channels":"none"},
+                "keepoff-x":{"type":"claude","channels":"telegram"},
+                "teamimp-x":{"type":"claude","channels":"telegram"},
+                "legacy-x":{"type":"claude","channels":"telegram"}}' "$REGISTRY" > "$TMP/r" && mv "$TMP/r" "$REGISTRY"
+for s in oldchat-x keepoff-x teamimp-x legacy-x; do
+  cmd_org_set "$s" --manager=lead-x >/dev/null 2>&1   # no heartbeat yet: the hook is a no-op
+done
+# lead-x is now a TELEGRAM org root enrolled by the old default (off): stays off.
+old_enrol oldchat-x false default 'reports to lead-x but holds a human chat (telegram)'
+old_enrol roottg-x  false default 'reports to no agent'
+old_enrol lone-x    false default 'reports to no agent'
+old_enrol keepoff-x false explicit '--no-fresh'
+old_enrol teamimp-x false team-import 'team lead'
+old_enrol legacy-x  false '' ''
+out=$( ( cmd_heartbeat_fresh_sync ) 2>&1 )
+[[ "$(fresh_of oldchat-x)" == true && "$out" == *"heartbeat for 'oldchat-x': fresh=on (reports to lead-x: a worker starts every task clean)"* ]] \
+  && ok_t 'R1 a worker with telegram that took the old default (off) flips to fresh=on and is named' \
+  || bad_t 'R1' "fresh=$(fresh_of oldchat-x) out=$out"
+[[ "$(fresh_of roottg-x)" == false && "$(fresh_of lead-x)" == false && "$out" != *"roottg-x"* ]] \
+  && ok_t 'R2 an org root holding telegram stays fresh=off' \
+  || bad_t 'R2' "roottg=$(fresh_of roottg-x) lead=$(fresh_of lead-x) out=$out"
+[[ "$(fresh_of lone-x)" == false && "$out" != *"lone-x"* ]] \
+  && ok_t 'R3 a seat reporting to nobody stays fresh=off' \
+  || bad_t 'R3' "fresh=$(fresh_of lone-x)"
+[[ "$(fresh_of keepoff-x)" == false && "$(src_of keepoff-x)" == explicit \
+   && "$(fresh_of teamimp-x)" == false && "$(fresh_of legacy-x)" == false && "$out" != *"keepoff-x"* ]] \
+  && ok_t 'R4 explicit --no-fresh, a team import and a pre-DIVE-8189 enrolment are kept across the re-derive' \
+  || bad_t 'R4' "keepoff=$(fresh_of keepoff-x)/$(src_of keepoff-x) teamimp=$(fresh_of teamimp-x) legacy=$(fresh_of legacy-x)"
+before=$(sha256sum < "$REGISTRY")
+out2=$( ( cmd_heartbeat_fresh_sync ) 2>&1 )
+[[ "$(sha256sum < "$REGISTRY")" == "$before" && "$out2" == *"0 of "* ]] \
+  && ok_t 'R5 a second fresh-sync changes nothing and says 0 changed' \
+  || bad_t 'R5' "out2=$out2"
+[[ "$(declare -f cmd_heartbeat)" == *'fresh-sync)'*'cmd_heartbeat_fresh_sync'* ]] \
+   && grep -q '5dive" heartbeat fresh-sync' src/cmd_selfupdate.sh \
+  && ok_t 'R6 `heartbeat fresh-sync` is a verb and self-update runs it from the fresh binary' \
+  || bad_t 'R6' "$(grep -n 'fresh-sync' src/cmd_selfupdate.sh src/cmd_heartbeat.sh)"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 (( fail == 0 ))
