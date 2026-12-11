@@ -9756,7 +9756,7 @@ _hb_agent_key_cap_usd() {  # <agent> -> the key's cap in USD on stdout; rc 0 onl
   # Only an account that really points the agent at OpenRouter: a stray sk-or-
   # key beside a Claude login is not what the agent spends on.
   grep -qE '^(ANTHROPIC_BASE_URL|OPENAI_BASE_URL|FIVEDIVE_CUSTOM_BASE_URL)=.?https://openrouter\.ai/' "$f" 2>/dev/null || return 1
-  k=$(grep -oE 'sk-or-[A-Za-z0-9_-]{8,200}' "$f" 2>/dev/null | head -n1)
+  k=$(grep -oE 'sk-or-[A-Za-z0-9_-]{8,200}' "$f" 2>/dev/null | head -n1) || k=""
   [[ -n "$k" ]] || return 1
   # The key rides curl's stdin as a --config header, never argv (/proc is
   # readable by every seat on the box) — same as voice's _va_or_short.
