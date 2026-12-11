@@ -177,6 +177,8 @@ printf '%s' "$REG0" >"$TMP/reg"
 
 # =========================================================== W: switch to codex
 : >"$TMP/active"; : >"$TMP/calls"
+# DIVE-10390: the claude seat left a sign-in failure note in its home.
+printf 'claude credential absent after 45s wait — launched DEGRADED\n' >"$H/.5dive-cred-seed-failed"
 rc=$(run agent_account_move_switch set-account theo chatgpt --switch-harness)
 if [[ "$rc" != 0 ]]; then
   bad_t "W0 set-account --switch-harness must succeed" "rc=$rc err=$(tail -5 "$TMP/err") out=$(<"$TMP/out")"
@@ -187,6 +189,9 @@ fi
 grep -q '^AGENT_TYPE=codex$' "$ENV_DIR/theo.env" && grep -q '^AGENT_AUTH_PROFILE=chatgpt$' "$ENV_DIR/theo.env" \
   && ok_t "W2 the unit's env names codex and the account (what 5dive-agent-start launches from)" \
   || bad_t "W2 env" "$(cat "$ENV_DIR/theo.env" 2>/dev/null)"
+[[ ! -e "$H/.5dive-cred-seed-failed" ]] \
+  && ok_t "W2b the old harness's sign-in failure note does not follow the seat to codex (DIVE-10390)" \
+  || bad_t "W2b stale breadcrumb kept" "$(cat "$H/.5dive-cred-seed-failed" 2>/dev/null)"
 grep -q "^channel codex telegram theo $TOKEN_B  1234567890$" "$TMP/calls" \
   && [[ "$(sed -n 's/^TELEGRAM_BOT_TOKEN=//p' "$H/.codex/channels/telegram/.env")" == "$TOKEN_B" ]] \
   && ok_t "W3 the codex bridge is installed with the SAME bot token B and the allowlist" \

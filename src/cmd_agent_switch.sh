@@ -1418,6 +1418,10 @@ _agent_switch_apply() {
   fi
   write_agent_env "$name" "$to" "$channels" "$workdir" "$account" "$isolation"
   link_agent_profile "$name" "$account"
+  # DIVE-10390: the sign-in verdict the old harness left belongs to it, not
+  # to the new one. The new harness's start writes its own if it fails; left
+  # here, a claude "credential absent" note kept a healthy codex seat degraded.
+  rm -f "$home/.5dive-cred-seed-failed" 2>/dev/null || true
 
   # ---- 7. start and check ----
   # An operator park (desiredState=stopped, written only by `5dive agent stop`)

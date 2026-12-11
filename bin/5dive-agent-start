@@ -744,9 +744,26 @@ if [[ "$TYPE" == "codex" ]]; then
       cred_seed_ok
     else
       rm -f "$TMP"
+      _CODEX_SEED_FAILED=1
       cred_seed_failed "could not seed codex auth.json from $SHARED_AUTH ($(cred_seed_why "$SHARED_AUTH")) — agent will boot UNAUTHENTICATED"
     fi
   fi
+  # DIVE-10390: the clean verdict for codex. The copy above clears the
+  # breadcrumb only when it re-copies, and a seat on your own AI or the
+  # included AI has no ChatGPT login to copy, so a breadcrumb another family
+  # wrote (a claude seat switched to codex keeps its home) stood forever. Clear
+  # it when this start wrote no failure and the seat either runs on a provider
+  # route or holds a local auth.json current against a readable shared one.
+  if (( ! ${_CODEX_SEED_FAILED:-0} )); then
+    if [[ -n "${FIVEDIVE_CUSTOM_BASE_URL:-}" && "${FIVEDIVE_CUSTOM_HARNESS:-}" == codex ]] \
+       || [[ -n "${FIVEDIVE_CODEX_PROVIDER:-}" && -n "${FIVEDIVE_CODEX_BASE_URL:-}" ]] \
+       || { [[ -s "$LOCAL_AUTH" ]] && cred_src_readable "$SHARED_AUTH" \
+            && ! { [[ "$SHARED_AUTH" -nt "$LOCAL_AUTH" ]] \
+                   || sudo -n test "$SHARED_AUTH" -nt "$LOCAL_AUTH" 2>/dev/null; }; }; then
+      cred_seed_ok
+    fi
+  fi
+  unset _CODEX_SEED_FAILED
   # Set <key> = true under [features] in a codex config.toml, TOML-safely and
   # idempotently: an explicit `<key> = …` there (true OR false) is the user's and
   # is left alone; an existing [features] table gets the key under its header;
