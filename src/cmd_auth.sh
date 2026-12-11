@@ -3161,6 +3161,14 @@ cmd_auth_poll() {
   case "$state" in
     ok|expired|error) : ;;
     *)
+      # DIVE-10411: a live session can only advance if this caller can rewrite
+      # its meta.json (via meta.json.tmp in the same dir). Run as an agent seat
+      # against a root-owned session, every write failed silently and poll
+      # still printed {ok:true, state:pending_url} forever, so any
+      # unprivileged-first caller (the Telegram /login bridge) never escalated
+      # to sudo and timed out. Say no instead of lying.
+      [[ -w "$dir" ]] \
+        || fail "$E_PERMISSION" "auth poll needs root: this session (state $state) is not writable by $(id -un 2>/dev/null || echo this user) — run: sudo 5dive agent auth poll $sid"
       # Still running? If the tmux session is gone and we never reached ok,
       # mark expired so the dashboard stops polling.
       local alive=1
