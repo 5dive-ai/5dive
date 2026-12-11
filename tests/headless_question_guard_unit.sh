@@ -312,6 +312,8 @@ t "arm5g: tmux fails -> deny (fail-safe)" \
   deny "$(hook5 AskUserQuestion TMUX=/tmp/s,1,0 STUB_TMUX_FAIL=1 STUB_CLIENTS="0 500 $now\n")"
 t "arm5h: the wall clients plus one real person -> allow (any one person is enough)" \
   allow "$(hook5 AskUserQuestion TMUX=/tmp/s,1,0 STUB_CLIENTS="1 500 $now\n0 700 $now\n0 500 $now\n")"
+t "arm5l: a client whose process chain cannot be read (hidepid) -> deny, never assumed a person" \
+  deny "$(hook5 AskUserQuestion TMUX=/tmp/s,1,0 STUB_CLIENTS="0 999 $now\n")"
 t "arm5i: an unrelated tool is still untouched while watched" \
   allow "$(hook5 Bash TMUX=/tmp/s,1,0 STUB_CLIENTS="0 500 $now\n")"
 # The deny now opens with one sentence the owner can read if they see it.

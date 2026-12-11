@@ -46,18 +46,22 @@ tool=$(printf "%s" "$payload" | jq -r ".tool_name // empty" 2>/dev/null)
 
 _proc="${FIVEDIVE_PROC_ROOT:-/proc}"
 
-# 0 if <pid> descends from a tmux server process (a nested client).
+# 0 if <pid> descends from a tmux server process (a nested client), OR if the
+# chain cannot be read (hidepid, a vanished pid): an unproven client is not
+# counted as a person. 1 only when the walk reaches init cleanly.
 _nested_in_tmux() {
   local p=$1 i comm stat
+  [[ "$p" =~ ^[0-9]+$ ]] || return 0
   for ((i = 0; i < 64; i++)); do
-    [[ "$p" =~ ^[0-9]+$ ]] && (( p > 1 )) || return 1
-    comm=$(cat "$_proc/$p/comm" 2>/dev/null) || return 1
+    (( p > 1 )) || return 1
+    comm=$(cat "$_proc/$p/comm" 2>/dev/null) || return 0
     [[ "$comm" == "tmux: server" ]] && return 0
-    stat=$(cat "$_proc/$p/stat" 2>/dev/null) || return 1
+    stat=$(cat "$_proc/$p/stat" 2>/dev/null) || return 0
     stat=${stat##*) }            # drop "pid (comm) " — comm may hold spaces
     p=$(awk '{print $2}' <<<"$stat")
+    [[ "$p" =~ ^[0-9]+$ ]] || return 0
   done
-  return 1
+  return 0
 }
 
 # 0 if a person is attached to this pane's session and can answer a picker.
