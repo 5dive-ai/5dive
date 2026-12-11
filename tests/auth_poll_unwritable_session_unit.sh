@@ -44,7 +44,7 @@ else
     || bad_t "unwritable live session exits E_PERMISSION" "rc=$rc out=$out"
   [[ "$(jq -r '.ok' <<<"$out" 2>/dev/null)" == "false" ]] && ok_t "envelope is ok:false (an unprivileged-first caller escalates)" \
     || bad_t "envelope is ok:false" "$out"
-  jq -r '.error.message' <<<"$out" 2>/dev/null | grep -q "sudo 5dive agent auth poll $SID" \
+  grep -q "sudo 5dive agent auth poll $SID" <<<"$(jq -r '.error.message' <<<"$out" 2>/dev/null)" \
     && ok_t "message names the privileged command" || bad_t "message names the privileged command" "$out"
   grep -q '"ok":true' <<<"$out" && bad_t "no stale ok:true is printed" "$out" || ok_t "no stale ok:true is printed"
 fi
