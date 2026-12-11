@@ -323,5 +323,85 @@ fi
   && ok_t "the per-LOOP ceiling and its reader both survive (different claim, still enforced)" \
   || bad_t "the loop ceiling was removed as collateral" "scan=$(declare -F _spend_scan_task_ids) sweep=$(declare -F _hb_loop_ceiling_sweep)"
 
+# ── 6. DIVE-10380: A CAPPED AI KEY IS THE BUDGET — NO PARK, NO BUYER QUESTION ─
+# A Market Publishers buyer was asked «keep going / stop here (Recommended)»
+# twelve minutes after paying, on a box whose one OpenRouter key already stops
+# every agent at its weekly dollar cap. The exemption needs a DEFINITE capped
+# answer; every other read must still park, or "not parked" proves nothing.
+reset_rows() {
+  db "UPDATE tasks SET status='in_progress', parked_at=NULL, park_reason=NULL,
+         need_type=NULL, ask=NULL, need_options=NULL, recommend=NULL, gate_mode=NULL;"
+  db "DELETE FROM task_prefs WHERE key IN ('task_budget_capped_key','task_budget_default');"
+  : > "$GATELOG"
+}
+reset_rows
+ENV_DIR="$TMP/agents.d"; mkdir -p "$ENV_DIR"
+FAKEKEY="sk-or-v1-FAKEKEY0123456789abcdef"
+acct_or()   { printf 'ANTHROPIC_BASE_URL=https://openrouter.ai/api\nANTHROPIC_AUTH_TOKEN=%s\n' "$FAKEKEY" > "$ENV_DIR/$AG-auth.env"; }
+acct_claude(){ printf 'ANTHROPIC_API_KEY=sk-ant-FAKE\nOPENROUTER_API_KEY=%s\n' "$FAKEKEY" > "$ENV_DIR/$AG-auth.env"; }
+CURLLOG="$TMP/curl.txt"; : > "$CURLLOG"
+KEY_REPLY='{"data":{"limit":6,"limit_remaining":4.2}}'; KEY_RC=0
+curl() { printf 'ARGV %s\nSTDIN %s\n' "$*" "$(cat)" >> "$CURLLOG"; (( KEY_RC == 0 )) || return "$KEY_RC"; printf '%s' "$KEY_REPLY"; }
+LOGF="$TMP/hblog.txt"; : > "$LOGF"
+_hb_log() { printf '%s\n' "$*" >> "$LOGF"; }
+
+acct_or
+_hb_task_budget_sweep "$VERIFIED_JSON" 2>/dev/null
+[[ "$(parked_of "$id_pairA")" == "in_progress/live" && ! -s "$GATELOG" ]] \
+  && ok_t "capped key (\$6 cap): a verified 6000000/1000000 breach is NOT parked and files NO gate — the buyer is never asked" \
+  || bad_t "a row on a capped key was parked or gated" "$(parked_of "$id_pairA") gates=$(cat "$GATELOG")"
+grep -q 'NOT parked' "$LOGF" && grep -q 'capped at \$6' "$LOGF" \
+  && ok_t "...and the skip is logged with the cap, so it is visible to an operator, not silent" \
+  || bad_t "the capped-key skip left no log line" "$(cat "$LOGF")"
+grep -q "STDIN header = \"Authorization: Bearer $FAKEKEY\"" "$CURLLOG" && ! grep -q "ARGV .*$FAKEKEY" "$CURLLOG" \
+  && ok_t "the key reaches OpenRouter on curl's stdin config, never on argv (/proc is readable by every seat)" \
+  || bad_t "the key was not sent on stdin, or leaked into argv" "$(cat "$CURLLOG")"
+
+reset_rows; KEY_REPLY='{"data":{"limit":null,"limit_remaining":null}}'
+_hb_task_budget_sweep "$VERIFIED_JSON" 2>/dev/null
+[[ "$(parked_of "$id_pairA")" == "blocked/parked" && -s "$GATELOG" ]] \
+  && ok_t "UNCAPPED key (limit null): the same breach parks and gates — the exemption is the cap, not OpenRouter" \
+  || bad_t "an uncapped key was exempted" "$(parked_of "$id_pairA")"
+
+reset_rows; KEY_REPLY='{"data":{"limit":6}}'; KEY_RC=22
+_hb_task_budget_sweep "$VERIFIED_JSON" 2>/dev/null
+[[ "$(parked_of "$id_pairA")" == "blocked/parked" ]] \
+  && ok_t "key read FAILS (refused or no network): parks as before — a flaky link never turns the guard off" \
+  || bad_t "a failed key read exempted the row" "$(parked_of "$id_pairA")"
+KEY_RC=0
+
+reset_rows; db "INSERT INTO task_prefs (key,value) VALUES ('task_budget_capped_key','enforce');"
+_hb_task_budget_sweep "$VERIFIED_JSON" 2>/dev/null
+[[ "$(parked_of "$id_pairA")" == "blocked/parked" ]] \
+  && ok_t "task_budget_capped_key=enforce: a capped box parks again — the operator's way back" \
+  || bad_t "the enforce pref did not restore the park" "$(parked_of "$id_pairA")"
+
+reset_rows; acct_claude; : > "$CURLLOG"
+_hb_task_budget_sweep "$VERIFIED_JSON" 2>/dev/null
+[[ "$(parked_of "$id_pairA")" == "blocked/parked" && ! -s "$CURLLOG" ]] \
+  && ok_t "an account that does not point the agent AT OpenRouter (a stray sk-or- beside a Claude key) parks, and OpenRouter is not even asked" \
+  || bad_t "a non-OpenRouter account was exempted or queried" "$(parked_of "$id_pairA") curl=$(cat "$CURLLOG")"
+
+reset_rows; rm -f -- "$ENV_DIR/$AG-auth.env"
+_hb_task_budget_sweep "$VERIFIED_JSON" 2>/dev/null
+[[ "$(parked_of "$id_pairA")" == "blocked/parked" ]] \
+  && ok_t "no account file for the assignee: parks as before" \
+  || bad_t "a seat with no account file was exempted" "$(parked_of "$id_pairA")"
+
+# The question a non-capped box still gets is in plain words: a ratio, an age in
+# words, no meter units and no «about 0 hours».
+ask_txt=$(grep -o -- '--ask=.*' "$GATELOG" | head -n1)
+if [[ "$ask_txt" == *"about 6 times"* && "$ask_txt" == *"in about an hour"* \
+      && "$ask_txt" != *"0 hours"* && "$ask_txt" != *"6.0M"* && "$ask_txt" != *"capacity"* ]]; then
+  ok_t "the ask reads «about 6 times the AI usage set aside … in about an hour» — no token units, no «0 hours»"
+else
+  bad_t "the ask still carries meter vocabulary" "$ask_txt"
+fi
+[[ "$(_hb_age_words 0)" == " in under an hour" && "$(_hb_over_words 1200000 1000000)" == "more than" && "$(_hb_age_words 72)" == " over about 3 days" ]] \
+  && ok_t "edge words: 0h → «in under an hour», 1.2× → «more than», 72h → «over about 3 days»" \
+  || bad_t "edge words wrong" "0h='$(_hb_age_words 0)' 1.2x='$(_hb_over_words 1200000 1000000)' 72h='$(_hb_age_words 72)'"
+unset -f curl
+reset_rows
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]] || exit 1

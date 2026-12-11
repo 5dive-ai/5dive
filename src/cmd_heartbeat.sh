@@ -9684,6 +9684,24 @@ _hb_tok_scale() {
   else printf '%s' "$n"; fi
 }
 
+# DIVE-10380: «after about 0 hours» read as a bug to a buyer. Words, or nothing.
+# …and «2.4M of AI capacity against the 200k» is our meter's vocabulary. A ratio
+# is the one figure a stranger can weigh: «about 12 times».
+_hb_over_words() {  # <spent> <budget>
+  local s="${1:-}" b="${2:-}" r
+  [[ "$s" =~ ^[0-9]+$ && "$b" =~ ^[1-9][0-9]*$ ]] || { printf 'more than'; return 0; }
+  r=$(( s / b ))
+  if (( r >= 2 )); then printf 'about %s times' "$r"; else printf 'more than'; fi
+}
+_hb_age_words() {
+  local h="${1:-}"
+  [[ "$h" =~ ^[0-9]+$ ]] || return 0
+  if   (( h < 1 ));  then printf ' in under an hour'
+  elif (( h == 1 )); then printf ' in about an hour'
+  elif (( h < 48 )); then printf ' in about %s hours' "$h"
+  else printf ' over about %s days' "$(( h / 24 ))"; fi
+}
+
 # `_hb_task_verified_quota <ident>` — the row's metered tokens, ONLY when the
 # dispatch cross-check verified them. Echoes the integer and returns 0; echoes
 # the reason and returns 1 when there is no verified figure. Reads the tick's
@@ -9712,6 +9730,43 @@ _hb_task_verified_quota() {  # <ident>  [<usage-json-on-stdin>]
   esac
 }
 
+# ── DIVE-10380 — A CAPPED AI KEY ALREADY BOUNDS THE SPEND; DO NOT ASK THE BUYER
+#
+# On a customer box the human who answers this gate is the buyer. A Market
+# Publishers buyer who paid at 05:46 was asked at 05:58 whether a job that had
+# used "2.4M against 200k" should keep going, with «stop here» recommended: a
+# question nobody outside our board can answer, whose recommended answer kills
+# the first report they came for. That box answers on ONE OpenRouter key with a
+# hard weekly dollar cap, and OpenRouter stops every agent at that cap
+# ([[a-partner-clients-usage-allowance-is-the-box-keys-cap]]). The per-row token
+# budget adds nothing on such a box except the question.
+#
+# So: when the row's ASSIGNEE answers on an OpenRouter key that reports a
+# definite cap (`limit` a positive number on GET /key), the breach is logged and
+# NOT parked or gated. Only a definite answer exempts — no account file, a
+# non-OpenRouter account, no network, an uncapped key (limit null) or a refused
+# key all fall through to the normal park, so a flaky link never turns the guard
+# off. Asked at most once per agent per tick, and only for a row that has
+# already breached. Opt back in on a capped box: task_budget_capped_key=enforce.
+_hb_agent_key_cap_usd() {  # <agent> -> the key's cap in USD on stdout; rc 0 only when definitely capped
+  local ag="$1" f k out lim
+  [[ "$ag" =~ ^[a-z][a-z0-9_-]{0,63}$ ]] || return 1
+  f="${ENV_DIR}/${ag}-auth.env"
+  [[ -r "$f" ]] || return 1
+  # Only an account that really points the agent at OpenRouter: a stray sk-or-
+  # key beside a Claude login is not what the agent spends on.
+  grep -qE '^(ANTHROPIC_BASE_URL|OPENAI_BASE_URL|FIVEDIVE_CUSTOM_BASE_URL)=.?https://openrouter\.ai/' "$f" 2>/dev/null || return 1
+  k=$(grep -oE 'sk-or-[A-Za-z0-9_-]{8,200}' "$f" 2>/dev/null | head -n1)
+  [[ -n "$k" ]] || return 1
+  # The key rides curl's stdin as a --config header, never argv (/proc is
+  # readable by every seat on the box) — same as voice's _va_or_short.
+  out=$(printf 'header = "Authorization: Bearer %s"\n' "$k" \
+          | curl --config - -sSf --max-time 4 "${FIVE_OPENROUTER_API:-https://openrouter.ai/api/v1}/key" 2>/dev/null) || return 1
+  lim=$(jq -r '(.data // .) | .limit | numbers' <<<"$out" 2>/dev/null) || return 1
+  [[ -n "$lim" ]] && awk -v l="$lim" 'BEGIN { exit !(l + 0 > 0) }' || return 1
+  printf '%s' "$lim"
+}
+
 _hb_task_budget_sweep() {  # <usage-json>
   local usage="${1-}" enforce dflt tier
   enforce=$(db "SELECT value FROM task_prefs WHERE key='task_budget_enforce';" 2>/dev/null || echo "")
@@ -9725,11 +9780,13 @@ _hb_task_budget_sweep() {  # <usage-json>
   [[ "$dflt" =~ ^[1-9][0-9]*$ ]] || return 0
   tier=$(db "SELECT value FROM task_prefs WHERE key='task_budget_gate_tier';" 2>/dev/null || echo "")
   [[ "$tier" =~ ^[0-2]$ ]] || tier=1
+  local capped_pref; capped_pref=$(db "SELECT value FROM task_prefs WHERE key='task_budget_capped_key';" 2>/dev/null || echo "")
+  local -A _capcache=()
 
-  local row tid tident title prio budget started eff spent age
+  local row tid tident title prio budget started assignee eff spent age cap
   while IFS= read -r row; do
     [[ -n "$row" ]] || continue
-    IFS=$'\x1f' read -r tid tident title prio budget started <<<"$row"
+    IFS=$'\x1f' read -r tid tident title prio budget started assignee <<<"$row"
     [[ "$tid" =~ ^[0-9]+$ ]] || continue
     case "$budget" in
       none|NONE) continue ;;
@@ -9743,6 +9800,19 @@ _hb_task_budget_sweep() {  # <usage-json>
     fi
     [[ "$spent" =~ ^[0-9]+$ ]] || continue
     (( spent >= eff )) || continue
+
+    # DIVE-10380: a capped key is the budget. Log, never park or ask.
+    if [[ "$capped_pref" != "enforce" && -n "$assignee" ]]; then
+      if [[ -z "${_capcache[$assignee]+x}" ]]; then
+        cap=$(_hb_agent_key_cap_usd "$assignee") || cap=""
+        _capcache[$assignee]="$cap"
+      fi
+      cap="${_capcache[$assignee]}"
+      if [[ -n "$cap" ]]; then
+        _hb_log "[task-budget] ${tident} over its token budget (${spent}/${eff} verified metered tok) but NOT parked: ${assignee} answers on an AI key capped at \$${cap}, and that cap already stops the spend (DIVE-10380). Park anyway with task_budget_capped_key=enforce."
+        continue
+      fi
+    fi
 
     age=$(db "SELECT CAST((julianday('now')-julianday($(sqlq "$started")))*24 AS INT);" 2>/dev/null || echo "")
     local _park_pred="id=${tid} AND status IN ('todo','in_progress') AND parked_at IS NULL"
@@ -9772,8 +9842,8 @@ _hb_task_budget_sweep() {  # <usage-json>
     # and would otherwise wipe the gate it just filed.
     ( cmd_task_need "$tid" --type=decision --tier="$tier" \
         --options="keep going|stop here" --recommend="stop here" \
-        --ask="A piece of work has now used $(_hb_tok_scale "$spent") of AI capacity against the $(_hb_tok_scale "$eff") we set aside for one job, after about ${age:-?} hours. It has stopped for now. Should it keep going on a bigger allowance, or stop here so someone can look at why it is taking this much?" ) >/dev/null 2>&1 || true
-  done < <(db "SELECT id||x'1f'||COALESCE(ident,'')||x'1f'||COALESCE(REPLACE(title,x'1f',' '),'')||x'1f'||COALESCE(priority,'')||x'1f'||COALESCE(task_budget,'')||x'1f'||COALESCE(started_at,'')
+        --ask="A job has used $(_hb_over_words "$spent" "$eff") the AI usage set aside for it$(_hb_age_words "$age"), so it is paused. Let it keep going, or stop it so someone can check why it needs this much?" ) >/dev/null 2>&1 || true
+  done < <(db "SELECT id||x'1f'||COALESCE(ident,'')||x'1f'||COALESCE(REPLACE(title,x'1f',' '),'')||x'1f'||COALESCE(priority,'')||x'1f'||COALESCE(task_budget,'')||x'1f'||COALESCE(started_at,'')||x'1f'||COALESCE(assignee,'')
                FROM tasks
                WHERE status IN ('todo','in_progress') AND kind='standard'
                  AND parked_at IS NULL AND started_at IS NOT NULL;" 2>/dev/null)
