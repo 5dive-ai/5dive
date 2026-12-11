@@ -1080,6 +1080,18 @@ HISTCRON
     fi
   fi
 
+  # DIVE-10398: re-check each seat's clean-start mode against the bundle's rule
+  # (DIVE-10326: a worker under a lead starts every task clean). A managed box's
+  # nightly runs this script with --upgrade and never `5dive self-update`, so
+  # without this the workers that already existed kept their old mode. Seats whose
+  # mode came from the org-chart default only; an explicit --fresh/--no-fresh and
+  # a team import's choice are kept. Idempotent: a second run reports 0 changed.
+  # Skipped when the installed bundle predates the verb.
+  if grep -q 'cmd_heartbeat_fresh_sync' "$BIN_DIR/5dive" 2>/dev/null; then
+    timeout 60 "$BIN_DIR/5dive" heartbeat fresh-sync >&2 \
+      || echo "warn: worker clean-start re-check did not finish; run 'sudo 5dive heartbeat fresh-sync'" >&2
+  fi
+
   # DIVE-7077: on a box with no Telegram and no app link, an agent's ask reaches
   # the owner in their next login shell. The verb decides whether to print (it is
   # silent when the box has another surface or nothing waits); this only runs it
