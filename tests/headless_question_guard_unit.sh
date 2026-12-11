@@ -265,6 +265,86 @@ else
   PASS=$((PASS+1))
 fi
 
+# ── ARM 5: DIVE-10399 — A PERSON ATTACHED TO THE SEAT GETS THE PICKER ──────
+# Box bug report 2879: the owner was typing to a no-channel seat in its own
+# terminal and the hook refused the picker anyway. A stub `tmux` stands in for
+# the server and FIVEDIVE_PROC_ROOT for /proc, so every arm runs without a
+# real attached terminal.
+d5=$(mktemp -d) || { echo "FAIL: arm5: mktemp"; exit 1; }
+mkdir -p "$d5/bin"
+cat > "$d5/bin/tmux" <<'STUB'
+#!/usr/bin/env bash
+[[ -n "${STUB_TMUX_FAIL:-}" ]] && exit 1
+case "$1" in
+  display-message) echo agent-erica ;;
+  list-clients)    [[ "$*" == *"-t agent-erica"* ]] && printf '%b' "${STUB_CLIENTS:-}" ;;
+esac
+STUB
+chmod +x "$d5/bin/tmux"
+mkproc() { mkdir -p "$d5/proc/$1"; printf '%s\n' "$2" > "$d5/proc/$1/comm"
+           printf '%s (%s) S %s 0 0\n' "$1" "$2" "$3" > "$d5/proc/$1/stat"; }
+mkproc 500 "tmux: client" 400; mkproc 400 "bash" 300; mkproc 300 "sshd" 1   # a person over ssh
+mkproc 700 "tmux: client" 650; mkproc 650 "sudo" 600; mkproc 600 "tmux: server" 1   # a wall pane
+now=$(date +%s)
+hook5() {  # <tool> [env...] — prints the decision, "allow" for empty output
+  local tool=$1; shift
+  local o; o=$(printf '{"tool_name":"%s"}' "$tool" | env PATH="$d5/bin:$PATH" \
+      FIVEDIVE_PROC_ROOT="$d5/proc" TMUX_PANE=%0 "$@" bash "$HOOK")
+  [[ -z "$o" ]] && echo allow || jq -r '.hookSpecificOutput.permissionDecision' <<<"$o"
+}
+t "arm5a: a person attached and typing -> the picker is allowed" \
+  allow "$(hook5 AskUserQuestion TMUX=/tmp/s,1,0 STUB_CLIENTS="0 500 $now\n")"
+t "arm5a: ...ExitPlanMode too" \
+  allow "$(hook5 ExitPlanMode TMUX=/tmp/s,1,0 STUB_CLIENTS="0 500 $now\n")"
+t "arm5b: \$TMUX set, zero clients -> deny (the dev2 shape)" \
+  deny "$(hook5 AskUserQuestion TMUX=/tmp/s,1,0 STUB_CLIENTS="")"
+t "arm5c: no \$TMUX -> deny, whatever tmux would say" \
+  deny "$(hook5 AskUserQuestion TMUX= STUB_CLIENTS="0 500 $now\n")"
+t "arm5d: only a read-only client (wall --follow) -> deny" \
+  deny "$(hook5 AskUserQuestion TMUX=/tmp/s,1,0 STUB_CLIENTS="1 500 $now\n")"
+t "arm5e: a writable client nested in another tmux (wall --follow-rw) -> deny" \
+  deny "$(hook5 AskUserQuestion TMUX=/tmp/s,1,0 STUB_CLIENTS="0 700 $now\n")"
+t "arm5f: a client idle past the window (left attached overnight) -> deny" \
+  deny "$(hook5 AskUserQuestion TMUX=/tmp/s,1,0 STUB_CLIENTS="0 500 $((now-7200))\n")"
+t "arm5f: ...and the window is tunable" \
+  allow "$(hook5 AskUserQuestion TMUX=/tmp/s,1,0 FIVEDIVE_QUESTION_WATCH_IDLE_S=9000 STUB_CLIENTS="0 500 $((now-7200))\n")"
+t "arm5g: tmux fails -> deny (fail-safe)" \
+  deny "$(hook5 AskUserQuestion TMUX=/tmp/s,1,0 STUB_TMUX_FAIL=1 STUB_CLIENTS="0 500 $now\n")"
+t "arm5h: the wall clients plus one real person -> allow (any one person is enough)" \
+  allow "$(hook5 AskUserQuestion TMUX=/tmp/s,1,0 STUB_CLIENTS="1 500 $now\n0 700 $now\n0 500 $now\n")"
+t "arm5l: a client whose process chain cannot be read (hidepid) -> deny, never assumed a person" \
+  deny "$(hook5 AskUserQuestion TMUX=/tmp/s,1,0 STUB_CLIENTS="0 999 $now\n")"
+t "arm5i: an unrelated tool is still untouched while watched" \
+  allow "$(hook5 Bash TMUX=/tmp/s,1,0 STUB_CLIENTS="0 500 $now\n")"
+# The deny now opens with one sentence the owner can read if they see it.
+out=$(printf '{"tool_name":"AskUserQuestion"}' | env -u TMUX bash "$HOOK")
+t "arm5j: the refusal opens with a plain sentence for a person" \
+  "Nobody is watching the screen of this agent, so it picks the recommended option itself instead of asking." \
+  "$(jq -r '.hookSpecificOutput.permissionDecisionReason' <<<"$out" | head -1)"
+# (d) of the row: wiring is unchanged — a telegram/discord seat still gets no
+# second hook. Arm 2 grades the condition; this pins that DIVE-10399 did not
+# widen it to every seat.
+t "arm5k: the install is still gated on no telegram/discord channel" 1 \
+  "$(grep -c '! channel_in_list telegram "$channels" && ! channel_in_list discord "$channels"' src/lib/agent_setup.sh)"
+
+# MUTATIONS: each guard clause is load-bearing.
+m5=$d5/mut.sh
+sed 's/^    _owner_watching \&\& exit 0$/    :/' "$HOOK" > "$m5"
+cmp -s "$HOOK" "$m5" && { FAIL=$((FAIL+1)); echo "FAIL: arm5 mut1 did not apply"; }
+HOOK_SAVE=$HOOK; HOOK=$m5
+t "arm5 mut1: without the watching check, the attached person is denied (red on the pre-fix tree)" \
+  deny "$(hook5 AskUserQuestion TMUX=/tmp/s,1,0 STUB_CLIENTS="0 500 $now\n")"
+sed 's/^    _nested_in_tmux "\$pid" \&\& continue$/    :/' "$HOOK_SAVE" > "$m5"
+cmp -s "$HOOK_SAVE" "$m5" && { FAIL=$((FAIL+1)); echo "FAIL: arm5 mut2 did not apply"; }
+t "arm5 mut2: without the nesting check, the wall pane reads as a person" \
+  allow "$(hook5 AskUserQuestion TMUX=/tmp/s,1,0 STUB_CLIENTS="0 700 $now\n")"
+sed 's/^    \[\[ "\$ro" == 0 /    [[ 0 == 0 /' "$HOOK_SAVE" > "$m5"
+cmp -s "$HOOK_SAVE" "$m5" && { FAIL=$((FAIL+1)); echo "FAIL: arm5 mut3 did not apply"; }
+t "arm5 mut3: without the read-only check, wall --follow reads as a person" \
+  allow "$(hook5 AskUserQuestion TMUX=/tmp/s,1,0 STUB_CLIENTS="1 500 $now\n")"
+HOOK=$HOOK_SAVE
+rm -rf "$d5"
+
 echo "---"
 echo "PASS=$PASS FAIL=$FAIL"
 [[ "$FAIL" -eq 0 ]]
