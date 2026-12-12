@@ -12,7 +12,7 @@
 # `run` expects docker/harness-smoke.Dockerfile, booted, with the tree staged at
 # /opt/5dive-bundle and the driver at /usr/local/sbin/init-smoke-drive. The key
 # comes in $INIT_SMOKE_KEY. It writes /init-smoke-result.json; result is pass,
-# fail, or skip (no test key, or a test key out of credit: install and init
+# fail, or skip (no test key, or a test key out of credit or quota: install and init
 # still ran, and the reply was not asked or not graded). A red names the cell, the OS and the step:
 #
 #   install-5dive  install.sh from the tree under test did not finish
@@ -116,7 +116,12 @@ seat_up() {
 # What an AI account says when the test key has no money left (DIVE-7355,
 # DIVE-7417, DIVE-8705): Anthropic, OpenRouter's 402, OpenRouter's monthly key
 # cap (403), and Hermes' own wording of either.
-CREDIT_RE='credit balance is too low|insufficient credits|requires more credits|key limit exceeded|out of credits|credits, or account entitlement is exhausted'
+# DIVE-10488: the claude cells sign in with a subscription token, and a spent
+# quota reads "You've hit your weekly limit · resets ..." / "Usage limit
+# reached": funding too, so those words skip as well (QUOTA_RE names them, to
+# word the skip).
+QUOTA_RE='hit your [a-z0-9 -]*limit|usage limit reached'
+CREDIT_RE='credit balance is too low|insufficient credits|requires more credits|key limit exceeded|out of credits|credits, or account entitlement is exhausted|hit your [a-z0-9 -]*limit|usage limit reached'
 
 show_seat() {
   echo "--- pane (agent-$NAME) ---"
@@ -563,6 +568,8 @@ run_arm() {
   pane=$(sudo -u "agent-${NAME}" tmux capture-pane -p -t "agent-${NAME}" -S -200 2>/dev/null || true)
   if grep -qiE "$CREDIT_RE" <<<"$out"$'\n'"$pane"; then
     DETAIL="the $(cell_key "$CELL") test key is out of credit (the seat's AI account refused the turn): install, init and pin ran; the reply was not graded"
+    grep -qiE "$QUOTA_RE" <<<"$out"$'\n'"$pane" \
+      && DETAIL="the $(cell_key "$CELL") test account hit its usage limit (the seat's AI account refused the turn until its quota resets): install, init and pin ran; the reply was not graded"
     show_seat
     if cell_has_readme "$CELL" "$OS"; then
       local credit="$DETAIL"

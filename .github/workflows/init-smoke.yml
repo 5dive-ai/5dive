@@ -267,6 +267,7 @@ jobs:
               skip) skip=$((skip + 1))
                     case "$d" in
                       *"out of credit"*) w="test key out of credit" ;;
+                      *"usage limit"*) w="test account hit its usage limit" ;;
                       *"test key"*) w="no test key" ;;
                       *) w="other" ;;
                     esac
