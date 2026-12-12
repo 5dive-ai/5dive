@@ -130,12 +130,16 @@ _tool_usage() {
   Every agent's commands see them as environment variables, from their next
   command on. set and rm are root-only.
 
-  Google signs in instead of taking a key (one sign-in serves every agent):
+  Google signs in instead of taking a key, through Google's own Workspace CLI
+  (one sign-in serves every agent). First make your own free sign-in file at
+  console.cloud.google.com/auth/overview/personal (a Desktop app, AI agent ticked):
+    5dive tool google client           that .json file, on STDIN
     5dive tool google start            -> {session, state}
     5dive tool google poll <session>   -> state, url to open, account when done
-    5dive tool google submit <session> the code Google shows, on STDIN
+    5dive tool google submit <session> the whole address your browser ended on
+                                       after you allowed access, on STDIN
     5dive tool google cancel <session>
-    5dive tool rm google               sign out
+    5dive tool rm google               sign every agent out (the file stays)
   Every google verb, and rm google, is root-only.
 
   An agent's own phone number (the app's Phone row on the agent's sheet):
@@ -298,15 +302,22 @@ _tool_ls() {
   # key in the file. Always listed, so the Mini App knows this CLI can join it.
   out=$(jq -c --argjson c "$(_tool_tailscale_running && echo true || echo false)" \
     '. + [{id: "tailscale", kind: "network", env: [], connected: $c}]' <<<"$out")
-  # The sign-ins after every key tool (DIVE-5934). Read from gcloud's own files,
-  # never by running gcloud: ls must answer on a box that has not installed it.
-  local account
-  account=$(_tool_google_account)
+  # The sign-ins after every key tool (DIVE-5934, DIVE-10474). Read from files,
+  # never by running gwscli or gcloud: ls must answer on a box with neither.
+  # connected = the share holds a token; client = the owner's own sign-in file is
+  # registered (connect is then one step); legacy = the old gcloud Drive route is
+  # still signed in while the new one is not (the app asks to connect again).
+  local account="" client=false legacy=false
   connected=false
-  [[ -n "$account" && -s "$TOOL_GCLOUD_CONFIG/credentials.db" ]] && connected=true
-  [[ "$connected" == true ]] || account=""
+  [[ -s "$TOOL_GWS_SHARE_DIR/token.json" ]] && connected=true
+  if [[ "$connected" == true && -r "$TOOL_GWS_SHARE_DIR/account" ]]; then
+    IFS= read -r account <"$TOOL_GWS_SHARE_DIR/account" || true
+  fi
+  [[ -s "$TOOL_GWS_LOGIN_XDG/gwscli/client_credentials.json" || -s "$TOOL_GWS_SHARE_DIR/client_credentials.json" ]] && client=true
+  [[ "$connected" == false && -n "$(_tool_google_account)" && -s "$TOOL_GCLOUD_CONFIG/credentials.db" ]] && legacy=true
   out=$(jq -c --arg id "$TOOL_GOOGLE_ID" --arg a "$account" --argjson c "$connected" \
-    '. + [{id: $id, kind: "signin", env: [], connected: $c, account: $a}]' <<<"$out")
+    --argjson cl "$client" --argjson lg "$legacy" \
+    '. + [{id: $id, kind: "signin", env: [], connected: $c, account: $a, client: $cl, legacy: $lg}]' <<<"$out")
   if (( JSON_MODE )); then
     jq -cn --argjson t "$out" --arg b "$blocker" '{ok:true, data:({tools:$t} + (if $b == "" then {} else {keys_unreadable: $b} end))}'
   else
@@ -446,42 +457,83 @@ _tool_rm() {
   ok "$id key removed" '{tool: $t, connected: false}' --arg t "$id"
 }
 
-# ── Google: a sign-in, not a key (DIVE-5934) ─────────────────────────────────
-# Google's tools have no one key to paste: gcloud signs in with OAuth. Every
-# agent already shares ONE gcloud login, because /etc/profile.d/5dive-shared-
-# configs.sh points CLOUDSDK_CONFIG at /home/claude/.config/gcloud (2770
-# claude:claude) for the whole claude group. So the box runs a single
-# `gcloud auth login` as user claude, and every agent's gcloud (and Drive through
-# --enable-gdrive-access) sees that account from its next command.
+# ── Google: a sign-in through Google's own Workspace CLI (DIVE-5934, DIVE-10474) ─
+# Google's tools have no one key to paste: they sign in with OAuth. From
+# 2027-02-01 Google lets an AI agent reach Drive, Gmail and Calendar only through
+# its own Workspace CLI (gwscli) or MCP, with an OAuth client marked as one for an
+# AI agent. So each owner makes their OWN free client in Google's console
+# ("personal mode", no Google review: TOOL_GWS_SETUP_URL), uploads the file it
+# downloads in the Mini App, and then signs in once for every agent:
 #
-# The Mini App drives it over the exec tunnel, which must answer in seconds, so it
-# is the same non-TTY machine `agent auth start|poll|submit|cancel` uses
-# (cmd_auth.sh): a session dir under $AUTH_SESSIONS_DIR with meta.json (type
-# "google"), the login in a tmux server on the session's private socket under
-# script(1), the same teardown and the same reaper (an abandoned session expires
-# after AUTH_SESSION_MAX_AGE_SECS, its dir goes after AUTH_SESSION_TTL_SECS).
-#
+#   client -> the client file on STDIN; gwscli registers it (and signs out)
 #   start  -> {session, state: installing|pending_url}
 #   poll   -> {session, state, url, account, error}
 #             installing -> pending_url -> awaiting_code -> submitted -> ok
 #             (error and expired are terminal too)
-#   submit -> the code Google shows after sign-in, on STDIN (argv is audited)
+#   submit -> the WHOLE address the owner's browser ended on after allowing
+#             access (http://127.0.0.1:<port>/?state=...&code=...), on STDIN
 #   cancel -> tear the login down
+#   `tool rm google` signs out everywhere; the client stays registered, so
+#   connecting again is one step.
 #
-# gcloud is not preinstalled: start runs /usr/local/bin/5dive-ensure-cli gcloud
-# (bin/5dive-ensure-cli, a host-scripts.manifest entry, so install.sh and every
-# update put it on a self-hosted box too, DIVE-8998; apt google-cloud-cli) DETACHED and returns
-# `installing`; the poll that sees it finish starts the login. A cancel never
-# stops an install half-way: killing apt mid-install leaves dpkg to repair.
+# Why the address: `gwscli auth login` waits for Google to send the browser to
+# its listener on the box's own 127.0.0.1:<port>. The owner's browser is not on
+# the box, so that page fails to load, and the address it shows carries the
+# code. submit checks the address and hands only its query to that listener,
+# from the box itself; it never reaches any host the owner typed.
+#
+# Where the sign-in lives:
+#   LOGIN  $TOOL_GWS_LOGIN_XDG/gwscli  claude, 0700: gwscli's own files
+#          (client_credentials.json, token.json). Every gwscli run here is as
+#          claude with XDG_CONFIG_HOME pointed at it, never at ~claude/.config.
+#   SHARE  $TOOL_GWS_SHARE_DIR  claude:claude 2750: token.json and
+#          client_credentials.json (640), account (644), and generation, a fresh
+#          random id written LAST on every publish and every sign-out.
+# Every 5dive agent user is in group claude, so every agent reads the share: the
+# same trust model as the shared gcloud config the old Drive route used (a
+# sandboxed seat, not in the group, reads neither). The /usr/local/bin/gwscli
+# shim (bin/gwscli) copies the share into the calling agent's own gwscli dir
+# whenever generation changes, drops its copy on a sign-out, then runs the real
+# binary, so each agent refreshes its own access token from the one shared
+# refresh token.
+#
+# The Mini App drives it over the exec tunnel, which must answer in seconds, so
+# the login is the same non-TTY machine `agent auth start|poll|submit|cancel`
+# uses (cmd_auth.sh): a session dir under $AUTH_SESSIONS_DIR with meta.json (type
+# "google"), the login in a tmux server on the session's private socket under
+# script(1), the same teardown and the same reaper (an abandoned session expires
+# after AUTH_SESSION_MAX_AGE_SECS, its dir goes after AUTH_SESSION_TTL_SECS).
+#
+# gwscli is not preinstalled: /usr/local/bin/5dive-ensure-cli gwscli
+# (bin/5dive-ensure-cli, a host-scripts.manifest entry) downloads Google's binary
+# to $TOOL_GWS_BIN. `client` runs it inline (it is ~12 MB); `start` runs it
+# DETACHED and returns `installing` if the binary has gone missing since.
 TOOL_GOOGLE_ID="google"
-TOOL_GCLOUD_CONFIG="${FIVEDIVE_GCLOUD_CONFIG:-/home/claude/.config/gcloud}"
 TOOL_ENSURE_CLI="${FIVEDIVE_ENSURE_CLI:-/usr/local/bin/5dive-ensure-cli}"
-TOOL_GCLOUD_INSTALL_LOCK="${FIVEDIVE_GCLOUD_INSTALL_LOCK:-/run/5dive-gcloud-install.lock}"
-# Free space on /usr's filesystem below which start refuses to install gcloud:
-# 1.5 GiB. google-cloud-cli unpacks to roughly 1 GB (it bundles its own Python)
-# plus the .deb in apt's cache during the install, and a 4 GB box that fills its
-# root filesystem takes every agent down with it.
-TOOL_GCLOUD_MIN_FREE_KB="${FIVEDIVE_GCLOUD_MIN_FREE_KB:-1572864}"
+TOOL_GWS_BIN="${FIVEDIVE_GWSCLI_BIN:-/usr/local/lib/5dive/gwscli}"
+TOOL_GWS_LOGIN_XDG="${FIVEDIVE_GWS_LOGIN_XDG:-/home/claude/.config/5dive-gws-login}"
+TOOL_GWS_SHARE_DIR="${FIVEDIVE_GWS_SHARE_DIR:-/home/claude/.config/5dive-google}"
+TOOL_GWS_INSTALL_LOCK="${FIVEDIVE_GWS_INSTALL_LOCK:-/run/5dive-gwscli-install.lock}"
+# The box's own seat (the `claude` unit) gets Google's skill too; the registry
+# does not list it.
+TOOL_GWS_CLAUDE_HOME="${FIVEDIVE_GWS_CLAUDE_HOME:-/home/claude}"
+# Where the owner makes their own sign-in file: a Desktop app client with the
+# AI-agent box ticked, in Google's free personal mode.
+TOOL_GWS_SETUP_URL="https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true"
+TOOL_GWS_CLIENT_MAX=16384
+TOOL_GWS_CLIENT_ID_RE='^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$'
+# What the one sign-in asks for, on one consent screen (Google's granular
+# consent lets the owner untick any): Drive (the files it makes, read the rest),
+# Gmail read and drafts (compose, never send), Calendar read, the profile name.
+TOOL_GWS_LOGIN_TARGETS=(drive "gmail search_threads" "gmail get_thread" "gmail create_draft"
+  "calendar list_calendars" "calendar list_events" "people get_user_profile")
+TOOL_GWS_LOGGED_IN="Logged in as the following user:"
+
+# The OLD Drive route, kept only so `tool rm google` can sign it out and `tool
+# ls` can say it is still there (legacy): one `gcloud auth login` as claude
+# against /home/claude/.config/gcloud, which /etc/profile.d/5dive-shared-
+# configs.sh hands every agent as CLOUDSDK_CONFIG. Nothing starts it any more.
+TOOL_GCLOUD_CONFIG="${FIVEDIVE_GCLOUD_CONFIG:-/home/claude/.config/gcloud}"
 
 # The gcloud binary, or non-zero when it is not installed. apt puts it in
 # /usr/bin; the others are the SDK's own tree, the snap and a tarball install.
@@ -509,9 +561,8 @@ _tool_google_config_file() {
   return 0
 }
 
-# The signed-in account (`account = ` under [core]), empty when none. Reads the
-# file gcloud writes, never runs gcloud: `tool ls` must stay cheap and answer on
-# a box without it.
+# The account the old gcloud route signed in (`account = ` under [core]), empty
+# when none. Reads the file gcloud writes, never runs gcloud.
 _tool_google_account() {
   local f
   f=$(_tool_google_config_file)
@@ -523,22 +574,166 @@ _tool_google_account() {
   return 0
 }
 
-# Free KiB on the filesystem holding <path>, empty when df cannot say.
-_tool_free_kb() {
-  df -Pk -- "$1" 2>/dev/null | awk 'NR == 2 { print $4 }' || true
-  return 0
+_tool_gws_installed() { [[ -x "$TOOL_GWS_BIN" ]]; }
+_tool_gws_client_registered() { [[ -s "$TOOL_GWS_LOGIN_XDG/gwscli/client_credentials.json" ]]; }
+
+# _tool_gws_run <timeout-secs> <gwscli args...>: the real gwscli, as claude,
+# against the LOGIN dir. stdin is the caller's.
+_tool_gws_run() {
+  local t="$1"; shift
+  sudo -u claude -H env XDG_CONFIG_HOME="$TOOL_GWS_LOGIN_XDG" timeout "$t" "$TOOL_GWS_BIN" "$@"
+}
+
+# The LOGIN dir, claude-owned 0700 (gwscli makes and locks its own gwscli/ in it).
+_tool_gws_login_dir() {
+  [[ -d "$TOOL_GWS_LOGIN_XDG" ]] || sudo -u claude mkdir -p "$TOOL_GWS_LOGIN_XDG" 2>/dev/null \
+    || mkdir -p "$TOOL_GWS_LOGIN_XDG" || return 1
+  chown claude:claude "$TOOL_GWS_LOGIN_XDG" 2>/dev/null || true
+  chmod 700 "$TOOL_GWS_LOGIN_XDG"
+}
+
+# The SHARE dir, claude:claude 2750 (see the section comment for who reads it).
+_tool_gws_share_dir() {
+  [[ -d "$TOOL_GWS_SHARE_DIR" ]] || sudo -u claude mkdir -p "$TOOL_GWS_SHARE_DIR" 2>/dev/null \
+    || mkdir -p "$TOOL_GWS_SHARE_DIR" || return 1
+  chown claude:claude "$TOOL_GWS_SHARE_DIR" 2>/dev/null || true
+  chmod 2750 "$TOOL_GWS_SHARE_DIR"
+}
+
+# _tool_gws_share_put <file|-> <name> <mode>: one file into the share, atomically
+# (a temp file in the same dir, then a rename), claude:claude.
+_tool_gws_share_put() {
+  local src="$1" name="$2" mode="$3" tmp
+  tmp=$(umask 077; mktemp "$TOOL_GWS_SHARE_DIR/.${name}.XXXXXX") || return 1
+  if [[ "$src" == - ]]; then cat >"$tmp"; else cat -- "$src" >"$tmp"; fi || { rm -f "$tmp"; return 1; }
+  chown claude:claude "$tmp" 2>/dev/null || true
+  chmod "$mode" "$tmp" && mv -f "$tmp" "$TOOL_GWS_SHARE_DIR/$name" && return 0
+  rm -f "$tmp"
+  return 1
+}
+
+# A fresh generation, LAST: it is what tells every agent's shim to re-copy.
+_tool_gws_new_generation() {
+  local g
+  g=$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n') || g=""
+  [[ -n "$g" ]] || g="$(date +%s%N)-$$-${RANDOM}"
+  printf '%s\n' "$g" | _tool_gws_share_put - generation 644
+}
+
+# Publish the LOGIN dir's sign-in to every agent: client, token, account, then
+# the new generation. Non-zero when there is no token to publish or a write fails.
+_tool_gws_publish() {
+  local account="$1" login="$TOOL_GWS_LOGIN_XDG/gwscli"
+  [[ -s "$login/token.json" ]] || return 1
+  _tool_gws_share_dir || return 1
+  if [[ -s "$login/client_credentials.json" ]]; then
+    _tool_gws_share_put "$login/client_credentials.json" client_credentials.json 640 || return 1
+  fi
+  _tool_gws_share_put "$login/token.json" token.json 640 || return 1
+  printf '%s\n' "$account" | _tool_gws_share_put - account 644 || return 1
+  _tool_gws_new_generation
+}
+
+# Sign every agent out: the share loses its token and account, and a new
+# generation makes each shim drop its own copy on the agent's next call.
+_tool_gws_unpublish() {
+  _tool_gws_share_dir || return 1
+  rm -f "$TOOL_GWS_SHARE_DIR/token.json" "$TOOL_GWS_SHARE_DIR/account" || return 1
+  _tool_gws_new_generation
+}
+
+# gwscli, installed now (for `client`, which the owner waits on anyway). Fails
+# with the installer's last line.
+_tool_gws_ensure() {
+  _tool_gws_installed && return 0
+  [[ -x "$TOOL_ENSURE_CLI" ]] \
+    || fail "$E_NOT_INSTALLED" "Google sign-in needs Google's Workspace CLI, and this server has no installer for it ($TOOL_ENSURE_CLI is missing). Update the server, then try again"
+  local out="" rc=0
+  out=$(flock -w 300 "$TOOL_GWS_INSTALL_LOCK" timeout 240 "$TOOL_ENSURE_CLI" gwscli </dev/null 2>&1) || rc=$?
+  _tool_gws_installed && return 0
+  out=$(grep -v '^[[:space:]]*$' <<<"$out" | tail -n 1 | cut -c1-300) || out=""
+  fail "$E_GENERIC" "could not install Google's Workspace CLI (exit $rc)${out:+: $out}. Try again in a minute"
 }
 
 _tool_google() {
   local verb="${1:-}"; shift || true
   case "$verb" in
+    client) _tool_google_client "$@" ;;
     start)  _tool_google_start "$@" ;;
     poll)   _tool_google_poll "$@" ;;
     submit) _tool_google_submit "$@" ;;
     cancel) _tool_google_cancel "$@" ;;
-    *) fail "$E_USAGE" "usage: 5dive tool google start|poll <session>|submit <session> (code on stdin)|cancel <session>" ;;
+    *) fail "$E_USAGE" "usage: 5dive tool google client (file on stdin)|start|poll <session>|submit <session> (address on stdin)|cancel <session>" ;;
   esac
   return 0
+}
+
+# `tool google client`: the owner's own OAuth client file (what Google's console
+# downloads for a Desktop app client) on STDIN, registered with gwscli. The
+# secret in it never leaves the 0600 temp file gwscli reads: never argv, a log,
+# an error or meta.
+_tool_google_client() {
+  require_root tool google client
+  local how="the sign-in file goes on stdin, never in the command line (the command line is logged): 5dive tool google client < client_secret.json"
+  (( $# == 0 )) || fail "$E_USAGE" "$how"
+  [[ -t 0 ]] && fail "$E_USAGE" "$how"
+  local raw="" verdict kind cid="" project="" secret="" tmp out="" rc=0
+  # One byte over the cap tells a too-big file from one exactly at it. bash drops
+  # NUL bytes (and says so): a file with one is not JSON either way.
+  { raw=$(head -c $(( TOOL_GWS_CLIENT_MAX + 1 ))); } 2>/dev/null || raw=""
+  (( $(printf '%s' "$raw" | wc -c) <= TOOL_GWS_CLIENT_MAX )) \
+    || fail "$E_VALIDATION" "that file is too big to be a Google sign-in file (over $(( TOOL_GWS_CLIENT_MAX / 1024 )) KB). Nothing was saved"
+  [[ -n "${raw//[[:space:]]/}" ]] || fail "$E_VALIDATION" "no file arrived: send the .json file Google gave you on stdin. Nothing was saved"
+  # jq checks the shape and prints the verdict, the id and the project; never the secret.
+  verdict=$(printf '%s' "$raw" | jq -r --arg re "$TOOL_GWS_CLIENT_ID_RE" '
+    if type != "object" then "bad"
+    elif (.installed | type) == "object" then
+      .installed as $i
+      | if ($i.client_id | type) != "string" or ($i.client_id | test($re) | not)
+           or ($i.client_id | test("[\\s]")) then "badid"
+        elif ($i.client_secret | type) != "string" or $i.client_secret == "" then "nosecret"
+        else "ok\t\($i.client_id)\t\(($i.project_id // "") | tostring | gsub("[^A-Za-z0-9._:-]"; "") | .[0:100])"
+        end
+    elif has("web") then "web"
+    else "bad" end' 2>/dev/null) || verdict="bad"
+  IFS=$'\t' read -r kind cid project <<<"$verdict" || true
+  case "$kind" in
+    ok) [[ "$cid" =~ $TOOL_GWS_CLIENT_ID_RE ]] || kind="badid" ;;
+  esac
+  case "$kind" in
+    ok) ;;
+    web) fail "$E_VALIDATION" "that file is for a Web application; create a Desktop app client with the AI-agent box ticked: $TOOL_GWS_SETUP_URL. Nothing was saved" ;;
+    badid) fail "$E_VALIDATION" "that file's client ID does not look like Google's (it ends in .apps.googleusercontent.com). Download the file again from Google's console. Nothing was saved" ;;
+    nosecret) fail "$E_VALIDATION" "that file has no client secret in it. Download the file again from Google's console. Nothing was saved" ;;
+    *) fail "$E_VALIDATION" "that is not a Google sign-in file (the .json file Google's console gives you for a Desktop app client: $TOOL_GWS_SETUP_URL). Nothing was saved" ;;
+  esac
+  # Held only to scrub it out of anything gwscli prints back.
+  secret=$(printf '%s' "$raw" | jq -r '.installed.client_secret' 2>/dev/null) || secret=""
+
+  _tool_gws_ensure
+  _tool_gws_login_dir || fail "$E_GENERIC" "could not make the Google sign-in folder. Nothing was saved"
+  # A login still waiting runs on the old client; registering signs out anyway.
+  _tool_google_cancel_live
+  tmp=$(umask 077; mktemp "$TOOL_GWS_LOGIN_XDG/.client.XXXXXX") || fail "$E_GENERIC" "could not stage the sign-in file. Nothing was saved"
+  printf '%s' "$raw" >"$tmp"
+  raw=""
+  chown claude:claude "$tmp" 2>/dev/null || true
+  chmod 600 "$tmp"
+  # `auth setup` asks before it replaces a client (and signs out first): yes.
+  out=$(printf 'Y\n' | _tool_gws_run 60 auth setup --oauth_client_file="$tmp" 2>&1) || rc=$?
+  rm -f "$tmp"
+  [[ -n "$secret" ]] && out="${out//"$secret"/<secret>}"
+  secret=""
+  # Registering a client signs the box out of Google: so are the agents.
+  rm -f "$TOOL_GWS_LOGIN_XDG/gwscli/token.json"
+  _tool_gws_unpublish || warn "could not clear the agents' Google sign-in in $TOOL_GWS_SHARE_DIR"
+  if (( rc != 0 )) || ! _tool_gws_client_registered; then
+    out=$(grep -v '^[[:space:]]*$' <<<"$out" | tail -n 1 | cut -c1-300) || out=""
+    fail "$E_GENERIC" "Google's Workspace CLI did not take the sign-in file (exit $rc)${out:+: $out}"
+  fi
+  ok "Google sign-in file saved; now sign in: 5dive tool google start" \
+     '{tool: $t, client: true, clientId: $c, project: $p}' \
+     --arg t "$TOOL_GOOGLE_ID" --arg c "$cid" --arg p "$project"
 }
 
 # Session <sid> into _TG_DIR, refusing a malformed id and any session that is not
@@ -562,20 +757,35 @@ _tg_meta() {
   return 0
 }
 
-# Start gcloud's sign-in in <dir>'s tmux, as claude, against the shared config.
-# --no-launch-browser prints the accounts.google.com link and then waits for the
-# code the browser shows; --enable-gdrive-access adds the Drive scope.
+# A fingerprint of the LOGIN token, "" when there is none: ok needs a token this
+# session wrote, not the one a previous sign-in left.
+_tool_gws_token_sum() {
+  local f="$TOOL_GWS_LOGIN_XDG/gwscli/token.json"
+  [[ -s "$f" ]] || return 0
+  sha256sum -- "$f" 2>/dev/null | cut -d' ' -f1 || true
+  return 0
+}
+
+# Start gwscli's sign-in in <dir>'s tmux, as claude, against the LOGIN dir. The
+# targets have spaces in them, and auth_spawn_pty nests the command in two
+# layers of quotes, so it runs a launcher the session dir holds.
 _tool_google_spawn_login() {
-  local dir="$1" gc="$2"
-  auth_spawn_pty "$dir" "$gc auth login --no-launch-browser --enable-gdrive-access" 200 \
-    "CLOUDSDK_CONFIG=$TOOL_GCLOUD_CONFIG" "" || return 1
+  local dir="$1" launcher="$1/login.sh" t
+  {
+    printf '#!/bin/bash\n# 5dive tool google start (DIVE-10474): the sign-in this session runs.\nexec %q auth login' "$TOOL_GWS_BIN"
+    for t in "${TOOL_GWS_LOGIN_TARGETS[@]}"; do printf ' %q' "$t"; done
+    printf '\n'
+  } >"$launcher" || return 1
+  chown claude:claude "$launcher" 2>/dev/null || true
+  chmod 750 "$launcher"
+  auth_spawn_pty "$dir" "bash $launcher" 200 "XDG_CONFIG_HOME=$TOOL_GWS_LOGIN_XDG" "" || return 1
   _tg_meta "$dir" '.state = "pending_url" | .urlDeadline = $ud' \
     --argjson ud "$(( $(date +%s) + AUTH_URL_TIMEOUT_SECS ))"
   return 0
 }
 
-# Expire every Google session still in flight: two logins writing one
-# credential store race, and the newest start is the one the owner is looking at.
+# Expire every Google session still in flight: two logins writing one token
+# race, and the newest start is the one the owner is looking at.
 _tool_google_cancel_live() {
   local meta dir state
   [[ -d "$AUTH_SESSIONS_DIR" ]] || return 0
@@ -595,22 +805,20 @@ _tool_google_cancel_live() {
 _tool_google_start() {
   require_root tool google start
   (( $# == 0 )) || fail "$E_USAGE" "usage: 5dive tool google start"
-  local gc="" free_kb
-  gc=$(_tool_gcloud_bin) || gc=""
-  if [[ -z "$gc" ]]; then
+  _tool_gws_client_registered \
+    || fail "$E_VALIDATION" "to connect Google, make your own Google sign-in file first: $TOOL_GWS_SETUP_URL (free, a few minutes, no review), then send it with 5dive tool google client"
+  local have=1
+  if ! _tool_gws_installed; then
+    have=0
     [[ -x "$TOOL_ENSURE_CLI" ]] \
-      || fail "$E_NOT_INSTALLED" "Google sign-in needs the Google Cloud CLI, and this server has no installer for it ($TOOL_ENSURE_CLI is missing). Update the server, then try again"
-    free_kb=$(_tool_free_kb /usr)
-    if [[ "$free_kb" =~ ^[0-9]+$ ]] && (( free_kb < TOOL_GCLOUD_MIN_FREE_KB )); then
-      fail "$E_VALIDATION" "Google sign-in needs the Google Cloud CLI (about 1 GB), and this server has $(( free_kb / 1024 )) MB free; it needs $(( TOOL_GCLOUD_MIN_FREE_KB / 1024 )) MB. Free some space, then try again"
-    fi
+      || fail "$E_NOT_INSTALLED" "Google sign-in needs Google's Workspace CLI, and this server has no installer for it ($TOOL_ENSURE_CLI is missing). Update the server, then try again"
   fi
 
   require_auth_session_root
   auth_reap_quiet
   _tool_google_cancel_live
 
-  local sid dir baseline=0 state
+  local sid dir state
   sid=$(gen_session_id)
   dir="${AUTH_SESSIONS_DIR}/${sid}"
   mkdir -p "$dir"
@@ -619,31 +827,29 @@ _tool_google_start() {
   : > "${dir}/login.log"
   chown claude:claude "${dir}/login.log"
   chmod 640 "${dir}/login.log"
-  [[ -f "$TOOL_GCLOUD_CONFIG/credentials.db" ]] \
-    && baseline=$(stat -c %Y "$TOOL_GCLOUD_CONFIG/credentials.db" 2>/dev/null || echo 0)
   state="pending_url"
-  [[ -z "$gc" ]] && state="installing"
+  (( have )) || state="installing"
   jq -n --arg sid "$sid" --arg t "$TOOL_GOOGLE_ID" --arg s "$state" --arg ts "$(date -Iseconds)" \
-        --argjson ab "$baseline" '{
+        --arg tb "$(_tool_gws_token_sum)" '{
     sessionId: $sid, type: $t, profile: "", state: $s,
-    url: null, code: null, error: null, account: null,
-    authBaselineMtime: $ab, urlDeadline: 0, panePid: null, installPid: null,
+    url: null, port: null, error: null, account: null,
+    tokenBaseline: $tb, urlDeadline: 0, panePid: null, installPid: null,
     createdAt: $ts, updatedAt: $ts
   }' > "${dir}/meta.json"
   chmod 640 "${dir}/meta.json"
   chown claude:claude "${dir}/meta.json"
 
-  if [[ -z "$gc" ]]; then
+  if (( ! have )); then
     # Detached, so the exec tunnel returns now; the lock serialises two starts.
     # install.rc appears (atomically) only once the installer has exited.
     setsid bash -c '
-      flock -w 1200 "$1" "$2" gcloud >"$3/install.log" 2>&1
+      flock -w 1200 "$1" "$2" gwscli >"$3/install.log" 2>&1
       echo $? >"$3/install.rc.tmp" && mv -f "$3/install.rc.tmp" "$3/install.rc"
-    ' _ "$TOOL_GCLOUD_INSTALL_LOCK" "$TOOL_ENSURE_CLI" "$dir" </dev/null >/dev/null 2>&1 &
+    ' _ "$TOOL_GWS_INSTALL_LOCK" "$TOOL_ENSURE_CLI" "$dir" </dev/null >/dev/null 2>&1 &
     _tg_meta "$dir" '.installPid = $p' --argjson p "$!"
-    step "Installing the Google Cloud CLI for Google sign-in (session $sid)"
+    step "Installing Google's Workspace CLI for Google sign-in (session $sid)"
   else
-    _tool_google_spawn_login "$dir" "$gc" || fail "$E_GENERIC" "failed to start the Google sign-in"
+    _tool_google_spawn_login "$dir" || fail "$E_GENERIC" "failed to start the Google sign-in"
     step "Started Google sign-in session $sid"
   fi
 
@@ -651,26 +857,46 @@ _tool_google_start() {
      '{session: $s, state: $st}' --arg s "$sid" --arg st "$state"
 }
 
-# installing -> pending_url once 5dive-ensure-cli has exited 0 and gcloud is there.
+# installing -> pending_url once 5dive-ensure-cli has exited 0 and gwscli is there.
 _tool_google_poll_install() {
-  local dir="$1" rc pid gc last=""
+  local dir="$1" rc pid last=""
   if [[ ! -s "${dir}/install.rc" ]]; then
     pid=$(jq -r '.installPid // 0' "${dir}/meta.json" 2>/dev/null)
     [[ "$pid" =~ ^[0-9]+$ ]] && (( pid > 1 )) && kill -0 "$pid" 2>/dev/null && return 0
     # Gone without writing its exit code: killed, or the box rebooted.
-    _tg_meta "$dir" '.state = "error" | .error = "the Google Cloud CLI install stopped before it finished; start again"'
+    _tg_meta "$dir" '.state = "error" | .error = "the Google Workspace CLI install stopped before it finished; start again"'
     return 0
   fi
   rc=$(tr -dc '0-9' <"${dir}/install.rc")
-  gc=$(_tool_gcloud_bin) || gc=""
-  if [[ "$rc" == 0 && -n "$gc" ]]; then
-    _tool_google_spawn_login "$dir" "$gc" && return 0
+  if [[ "$rc" == 0 ]] && _tool_gws_installed; then
+    _tool_google_spawn_login "$dir" && return 0
     _tg_meta "$dir" '.state = "error" | .error = "failed to start the Google sign-in"'
     return 0
   fi
   [[ -s "${dir}/install.log" ]] && last=$(grep -v '^[[:space:]]*$' "${dir}/install.log" | tail -1 | cut -c1-300) || last=""
   _tg_meta "$dir" '.state = "error" | .error = $e' \
-    --arg e "the Google Cloud CLI did not install (exit ${rc:-?})${last:+: $last}"
+    --arg e "Google's Workspace CLI did not install (exit ${rc:-?})${last:+: $last}"
+  return 0
+}
+
+# The account gwscli names in <text> after "Logged in as the following user:"
+# (the login and `auth status` both print it): a JSON profile gives its name or
+# email, anything else its first line. Empty when the line is absent.
+_tool_gws_account_from() {
+  local text="$1" block first name=""
+  [[ "$text" == *"$TOOL_GWS_LOGGED_IN"* ]] || return 0
+  block="${text#*"$TOOL_GWS_LOGGED_IN"}"
+  block=$(grep -v -e '^[[:space:]]*$' -e '^Script done' <<<"$block" | head -n 40) || block=""
+  first=$(head -n 1 <<<"$block")
+  if [[ "$first" =~ ^[[:space:]]*\{ ]]; then
+    name=$(sed -n '1,/^[[:space:]]*}/p' <<<"$block" | jq -r '
+      [.name, .displayName, .email, .emailAddress,
+       (.names? // [] | .[0]?.displayName?), (.emailAddresses? // [] | .[0]?.value?)]
+      | map(select(type == "string" and . != "")) | first // empty' 2>/dev/null) || name=""
+  fi
+  [[ -n "$name" ]] || name="$first"
+  name=$(LC_ALL=C tr -d '\000-\037\177' <<<"$name" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+  printf '%s' "${name:0:200}"
   return 0
 }
 
@@ -681,10 +907,12 @@ _tool_google_poll() {
   _tool_google_dir "$sid"
   local dir="$_TG_DIR"
   local meta="${dir}/meta.json" sock="${dir}/tmux.sock" session="auth-${sid}"
-  local state alive=1 text="" url="" account="" err="" deadline baseline current=0 cfg_account
+  local state alive=1 text="" url="" port="" account="" err="" deadline exit_code="" logged=0 fresh=0 sum base
   local re_url='(https://accounts\.google\.com/o/oauth2/[^[:space:]]+)'
-  local re_ok='You are now logged in as \[([^]]+)\]'
-  local re_err="(ERROR: [^"$'\n'"]*)"
+  local re_port='redirect_uri=http%3A%2F%2F(127\.0\.0\.1|localhost)%3A([0-9]{1,5})'
+  local re_wait='Waiting for authorization code on localhost:([0-9]{1,5})'
+  local re_exit='COMMAND_EXIT_CODE="([0-9]+)"'
+  local re_err="(Error: [^"$'\n'"]*)"
 
   state=$(jq -r '.state' "$meta")
   if [[ "$state" == installing ]]; then
@@ -697,40 +925,48 @@ _tool_google_poll() {
       # The PTY log without colour escapes or carriage returns.
       [[ -s "${dir}/login.log" ]] \
         && text=$(LC_ALL=C sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r//g' "${dir}/login.log" 2>/dev/null || true)
-      [[ "$text" =~ $re_ok ]] && account="${BASH_REMATCH[1]}"
-      [[ "$text" =~ $re_err ]] && err="${BASH_REMATCH[1]}"
-      if [[ -n "$account" ]]; then
-        # gcloud prints this after it stored the credential and set the account,
-        # then exits on its own; tear down now only once the account is on disk.
-        cfg_account=$(_tool_google_account)
-        (( alive )) && [[ "$cfg_account" == "$account" ]] && auth_teardown_session "$dir"
-        _tg_meta "$dir" '.state = "ok" | .account = $a | .error = null' --arg a "$account"
+      [[ "$text" =~ $re_exit ]] && exit_code="${BASH_REMATCH[1]}"
+      [[ "$text" =~ $re_err ]] && err="${BASH_REMATCH[1]:0:300}"
+      [[ "$text" == *"$TOOL_GWS_LOGGED_IN"* ]] && logged=1
+      sum=$(_tool_gws_token_sum)
+      base=$(jq -r '.tokenBaseline // ""' "$meta")
+      [[ -n "$sum" && "$sum" != "$base" ]] && fresh=1
+      if (( fresh )) && { [[ "$exit_code" == 0 ]] || (( logged )); }; then
+        # Signed in: this session's login wrote a new token and said so.
+        account=$(_tool_gws_account_from "$text")
+        [[ -n "$account" ]] || account=$(_tool_gws_account_from "$(_tool_gws_run 20 auth status </dev/null 2>&1 || true)")
+        [[ -n "$account" ]] || account="Google account"
+        (( alive )) && auth_teardown_session "$dir"
+        if _tool_gws_publish "$account"; then
+          # Google's own skill for every agent; never what decides the sign-in.
+          _tool_gws_skill_detach
+          _tg_meta "$dir" '.state = "ok" | .account = $a | .error = null' --arg a "$account"
+        else
+          _tg_meta "$dir" '.state = "error" | .error = $e' \
+            --arg e "signed in, but the sign-in could not be shared with the agents ($TOOL_GWS_SHARE_DIR); start again"
+        fi
       elif [[ "$state" == pending_url ]]; then
         [[ "$text" =~ $re_url ]] && url="${BASH_REMATCH[1]}"
+        if [[ "$url" =~ $re_port ]]; then port="${BASH_REMATCH[2]}"
+        elif [[ "$text" =~ $re_wait ]]; then port="${BASH_REMATCH[1]}"
+        fi
         deadline=$(jq -r '.urlDeadline // 0' "$meta")
-        if [[ -n "$url" ]]; then
-          _tg_meta "$dir" '.state = "awaiting_code" | .url = $u' --arg u "$url"
+        if [[ -n "$url" && -n "$port" ]]; then
+          _tg_meta "$dir" '.state = "awaiting_code" | .url = $u | .port = $p' --arg u "$url" --argjson p "$((10#$port))"
         elif (( ! alive )); then
           _tg_meta "$dir" '.state = "error" | .error = $e' \
-            --arg e "gcloud stopped before it printed a sign-in link${err:+: $err}"
+            --arg e "the Google sign-in stopped before it printed a sign-in link${err:+: $err}"
         elif [[ "$deadline" =~ ^[0-9]+$ ]] && (( deadline > 0 && $(date +%s) > deadline )); then
           auth_teardown_session "$dir"
           _tg_meta "$dir" '.state = "error" | .error = $e' \
-            --arg e "gcloud printed no sign-in link within ${AUTH_URL_TIMEOUT_SECS}s"
+            --arg e "the Google sign-in printed no sign-in link within ${AUTH_URL_TIMEOUT_SECS}s"
         fi
-      elif (( ! alive )); then
-        # The login is gone without its success line (a log cut short): trust the
-        # files only when this session's sign-in rewrote the credential store.
-        cfg_account=$(_tool_google_account)
-        baseline=$(jq -r '.authBaselineMtime // 0' "$meta")
-        [[ -f "$TOOL_GCLOUD_CONFIG/credentials.db" ]] \
-          && current=$(stat -c %Y "$TOOL_GCLOUD_CONFIG/credentials.db" 2>/dev/null || echo 0)
-        if [[ -n "$cfg_account" && "$current" =~ ^[0-9]+$ && "$baseline" =~ ^[0-9]+$ ]] && (( current > baseline )); then
-          _tg_meta "$dir" '.state = "ok" | .account = $a | .error = null' --arg a "$cfg_account"
-        else
-          _tg_meta "$dir" '.state = "error" | .error = $e' \
-            --arg e "${err:-the sign-in ended without signing in (a wrong or expired code?)}; start again"
-        fi
+      elif (( ! alive )) || [[ -n "$exit_code" ]]; then
+        # The login ended without a new token: Google refused the code, or it
+        # timed out, or it was killed.
+        (( alive )) && auth_teardown_session "$dir"
+        _tg_meta "$dir" '.state = "error" | .error = $e' \
+          --arg e "${err:-the sign-in ended without signing in}; start again"
       fi
       ;;
   esac
@@ -742,48 +978,80 @@ _tool_google_poll() {
   fi
 }
 
-# The code Google shows after sign-in: one line of printable ASCII, no spaces,
-# no quotes or backslash (real codes are like 4/0AVG7f...-_ only).
-_tool_google_code_ok() {
-  local LC_ALL=C
-  [[ "$1" =~ ^[!-~]{4,512}$ && "$1" != *[\'\"\`\\]* ]]
+# The address the owner pastes, checked strictly, into _TG_PORT and _TG_QUERY:
+# http, host 127.0.0.1 or localhost, a port, a query with a non-empty code and
+# state. Nothing else of it is used: the delivery is rebuilt from these two.
+_tool_gws_address() {
+  local a="$1" LC_ALL=C re host port query p have_code=0 have_state=0
+  local -a parts=()
+  local paste="paste the whole address from your browser's address bar, starting with http://127.0.0.1; nothing was sent"
+  (( ${#a} <= 4096 )) || fail "$E_VALIDATION" "that address is too long (over 4096 characters); nothing was sent"
+  [[ -n "$a" ]] || fail "$E_VALIDATION" "$paste"
+  [[ "$a" =~ ^[!-~]+$ && "$a" != *[\'\"\`\\]* ]] \
+    || fail "$E_VALIDATION" "the address is one line with no spaces or quotes; nothing was sent"
+  [[ "$a" == *://* ]] || fail "$E_VALIDATION" "$paste"
+  re='^http://([^/?#:@]+)(:([0-9]{1,5}))?(/[^?#]*)?\?([^#]*)(#.*)?$'
+  [[ "$a" =~ $re ]] \
+    || fail "$E_VALIDATION" "that is not the address your browser ended on after allowing access (it starts with http://127.0.0.1 and has ?state=...&code=... in it); nothing was sent"
+  host="${BASH_REMATCH[1]}" port="${BASH_REMATCH[3]}" query="${BASH_REMATCH[5]}"
+  [[ "$host" == 127.0.0.1 || "$host" == localhost ]] \
+    || fail "$E_VALIDATION" "that address is not this server's sign-in page (it starts with http://127.0.0.1); nothing was sent"
+  [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && (( 10#$port <= 65535 )) \
+    || fail "$E_VALIDATION" "that address has no port (http://127.0.0.1:<number>/...): copy the whole address; nothing was sent"
+  IFS='&' read -ra parts <<<"$query"
+  for p in "${parts[@]}"; do
+    case "$p" in
+      code=?*) have_code=1 ;;
+      state=?*) have_state=1 ;;
+    esac
+  done
+  (( have_code && have_state )) \
+    || fail "$E_VALIDATION" "that address has no sign-in code in it (it needs ?state=...&code=...): allow access in Google first, then copy the address; nothing was sent"
+  _TG_PORT=$((10#$port)) _TG_QUERY="$query"
+  return 0
 }
 
 _tool_google_submit() {
   require_root tool google submit
-  local sid="" a argv_code="the code goes on stdin, never in the command line (the command line is logged)"
+  local sid="" a argv_code="the address goes on stdin, never in the command line (the command line is logged)"
   for a in "$@"; do
     case "$a" in
-      --code|--code=*) fail "$E_USAGE" "$argv_code" ;;
+      --code|--code=*|--url|--url=*) fail "$E_USAGE" "$argv_code" ;;
       -*) fail "$E_USAGE" "unknown flag: $a" ;;
       *) [[ -z "$sid" ]] && sid="$a" || fail "$E_USAGE" "$argv_code" ;;
     esac
   done
-  [[ -n "$sid" ]] || fail "$E_USAGE" "usage: printf '%s\\n' <code> | 5dive tool google submit <session>"
+  [[ -n "$sid" ]] || fail "$E_USAGE" "usage: printf '%s\\n' '<address>' | 5dive tool google submit <session>"
   _tool_google_dir "$sid"
   local dir="$_TG_DIR"
-  local meta="${dir}/meta.json" sock="${dir}/tmux.sock" session="auth-${sid}" state code="" extra=""
-  [[ -t 0 ]] && fail "$E_USAGE" "$argv_code: printf '%s\\n' <code> | 5dive tool google submit $sid"
-  IFS= read -r code || true
-  code="${code%$'\r'}"
+  local meta="${dir}/meta.json" sock="${dir}/tmux.sock" session="auth-${sid}" state line="" extra="" want body rc=0
+  [[ -t 0 ]] && fail "$E_USAGE" "$argv_code: printf '%s\\n' '<address>' | 5dive tool google submit $sid"
+  IFS= read -r line || true
+  line="${line%$'\r'}"
   extra=$(head -c 4096 || true)
-  [[ -z "${extra//[[:space:]]/}" ]] || fail "$E_VALIDATION" "the code is one line; nothing was sent"
-  _tool_google_code_ok "$code" \
-    || fail "$E_VALIDATION" "the code must be one line of printable characters with no spaces or quotes; nothing was sent"
+  [[ -z "${extra//[[:space:]]/}" ]] || fail "$E_VALIDATION" "paste one address, on one line; nothing was sent"
+  _tool_gws_address "$line"
+  line=""
 
   state=$(jq -r '.state' "$meta")
   case "$state" in
     awaiting_code|submitted) ;;
-    installing|pending_url) fail "$E_VALIDATION" "the sign-in is not waiting for a code yet; poll until it shows a url" ;;
+    installing|pending_url) fail "$E_VALIDATION" "the sign-in is not waiting yet; poll until it shows a url" ;;
     *) fail "$E_VALIDATION" "the sign-in already ended ($state); start again" ;;
   esac
+  want=$(jq -r '.port // ""' "$meta")
+  [[ "$want" == "$_TG_PORT" ]] || fail "$E_VALIDATION" "that address is from an older sign-in; start again"
   sudo -u claude tmux -S "$sock" has-session -t "$session" 2>/dev/null \
     || fail "$E_NOT_RUNNING" "the sign-in is no longer running; start again"
-  sudo -u claude tmux -S "$sock" send-keys -t "$session" C-u 2>/dev/null || true
-  sudo -u claude tmux -S "$sock" send-keys -t "$session" -l -- "$code"
-  sudo -u claude tmux -S "$sock" send-keys -t "$session" Enter
+  # To the login's own listener on this box, rebuilt from the checked port and
+  # query only. The URL travels in curl's config on stdin, not its argv (ps).
+  body=$(printf 'url = "http://127.0.0.1:%s/?%s"\n' "$_TG_PORT" "$_TG_QUERY" \
+    | curl -sS -g -m 20 --max-redirs 0 --noproxy '*' --proto =http -K - 2>&1) || rc=$?
+  _TG_QUERY=""
+  [[ "$body" == *"Invalid state"* ]] && fail "$E_VALIDATION" "that address is from an older sign-in; start again"
+  (( rc == 0 )) || fail "$E_NOT_RUNNING" "the sign-in is no longer waiting for that address; start again"
   _tg_meta "$dir" '.state = "submitted"'
-  ok "code sent; poll for the result" '{session: $s, state: "submitted"}' --arg s "$sid"
+  ok "address sent; poll for the result" '{session: $s, state: "submitted"}' --arg s "$sid"
 }
 
 _tool_google_cancel() {
@@ -798,13 +1066,79 @@ _tool_google_cancel() {
   ok "Google sign-in cancelled" '{session: $s, state: $st}' --arg s "$sid" --arg st "$state"
 }
 
-# `tool rm google`: sign the box out. Revokes every gcloud credential when gcloud
-# is installed (best effort: offline, the local copies still go), then makes sure
-# the account line is gone so ls reads disconnected. Never deletes the config dir:
-# it holds the agents' other gcloud settings.
+# Google's own agent skill (`gwscli skills install`, a skill named gwscli) for
+# every agent that can read the share, once a sign-in is published. There is no
+# skills dir every agent type reads, so it lands in each seat's own one
+# (skills_install_dir), as the seat; the box's own claude seat too. Detached like
+# _tool_skills_detach: the poll that reports ok must answer now, and a failure
+# here is logged, never the sign-in's.
+_tool_gws_skill_detach() {
+  local self log="${STATE_DIR}/tool-skills.log"
+  if [[ -n "${FIVE_GWS_SKILL_INLINE:-}" ]]; then   # harness seam
+    ( _tool_install_gws_skill ) >>"$log" 2>&1 || true
+    return 0
+  fi
+  self="${FIVE_TOOL_SKILLS_SELF:-${__FIVE_BUNDLE:-$(realpath "${BASH_SOURCE[0]}")}}"
+  if command -v systemd-run >/dev/null 2>&1; then
+    systemd-run --quiet --collect --unit="5dive-gws-skill-$(date +%s)-$$" \
+      -p RuntimeMaxSec=600 /bin/bash -c '"$0" tool _install_gws_skill >>"$1" 2>&1' \
+      "$self" "$log" >/dev/null 2>&1 && return 0
+  fi
+  setsid "$self" tool _install_gws_skill >>"$log" 2>&1 </dev/null &
+  return 0
+}
+
+# 0 when <user> is in group claude, i.e. can read the shared sign-in.
+_tool_gws_seat_reads_share() {
+  local g
+  g=$(id -nG "$1" 2>/dev/null) || return 1
+  [[ " $g " == *" claude "* ]]
+}
+
+_tool_install_gws_skill() {
+  require_root tool _install_gws_skill
+  local ag type user home ok_n=0 fail_n=0 line
+  local -a seats=()
+  if ! _tool_gws_installed; then
+    echo "$(date -Iseconds) gwscli skill: Google's Workspace CLI is not installed; skipped"
+    return 0
+  fi
+  [[ -d "$TOOL_GWS_CLAUDE_HOME/.claude" ]] && seats+=("claude"$'\t'"claude"$'\t'"$TOOL_GWS_CLAUDE_HOME")
+  if [[ -r "$REGISTRY" ]]; then
+    while IFS=$'\t' read -r ag type; do
+      [[ -n "$ag" ]] || continue
+      seats+=("agent-${ag}"$'\t'"${type}"$'\t'"${AGENT_HOME_ROOT:-/home}/agent-${ag}")
+    done < <(jq -r '.agents // {} | to_entries[] | select(.value.noSkills != true) | "\(.key)\t\(.value.type // "")"' "$REGISTRY" 2>/dev/null)
+  fi
+  for line in "${seats[@]}"; do
+    IFS=$'\t' read -r user type home <<<"$line"
+    [[ -d "$home" ]] || continue
+    if ! _tool_gws_seat_reads_share "$user"; then
+      echo "$(date -Iseconds) $user: gwscli skill skipped (not in group claude, cannot read the Google sign-in)"
+      continue
+    fi
+    if sudo -u "$user" -H timeout 30 "$TOOL_GWS_BIN" skills install --dir="$home/$(skills_install_dir "$type")" --overwrite \
+         </dev/null >/dev/null 2>&1; then
+      echo "$(date -Iseconds) $user: gwscli skill installed"; ok_n=$((ok_n+1))
+    else
+      echo "$(date -Iseconds) $user: gwscli skill not installed"; fail_n=$((fail_n+1))
+    fi
+  done
+  echo "$(date -Iseconds) gwscli skill: $ok_n installed, $fail_n failed"
+}
+
+# `tool rm google`: sign every agent out. gwscli revokes and drops the LOGIN
+# token (best effort: offline, the local copy still goes), the share empties
+# and bumps its generation so each shim drops its copy, and an old Drive-scoped
+# gcloud login is revoked and unset too. The client stays registered.
 _tool_google_rm() {
   local gc f
   _tool_google_cancel_live
+  if _tool_gws_installed && [[ -d "$TOOL_GWS_LOGIN_XDG" ]]; then
+    _tool_gws_run 60 auth logout </dev/null >/dev/null 2>&1 || true
+  fi
+  rm -f "$TOOL_GWS_LOGIN_XDG/gwscli/token.json"
+  _tool_gws_unpublish || fail "$E_GENERIC" "could not sign the agents out of Google: $TOOL_GWS_SHARE_DIR could not be emptied"
   gc=$(_tool_gcloud_bin) || gc=""
   if [[ -n "$gc" ]]; then
     sudo -u claude -H env CLOUDSDK_CONFIG="$TOOL_GCLOUD_CONFIG" timeout 60 "$gc" auth revoke --all --quiet \
@@ -816,7 +1150,8 @@ _tool_google_rm() {
     sudo -u claude sed -i -E '/^[[:space:]]*account[[:space:]]*=/d' "$f" 2>/dev/null \
       || { sed -i -E '/^[[:space:]]*account[[:space:]]*=/d' "$f" && chown claude:claude "$f" 2>/dev/null; } || true
   fi
-  [[ -z "$(_tool_google_account)" ]] || fail "$E_GENERIC" "could not sign Google out: the account is still set in $(_tool_google_config_file)"
+  [[ -z "$(_tool_google_account)" ]] || fail "$E_GENERIC" "could not sign Google out: the old account is still set in $(_tool_google_config_file)"
+  [[ ! -e "$TOOL_GWS_SHARE_DIR/token.json" ]] || fail "$E_GENERIC" "could not sign Google out: $TOOL_GWS_SHARE_DIR/token.json is still there"
   ok "Google signed out" '{tool: $t, connected: false}' --arg t "$TOOL_GOOGLE_ID"
 }
 

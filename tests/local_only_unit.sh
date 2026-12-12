@@ -134,6 +134,7 @@ REFUSED=(
   "plugin marketplace add https://github.com/acme/plugins.git"
   "plugin marketplace update"
   "plugin marketplace upgrade 5dive-plugins"
+  "tool google client"
   "tool google start"
   "tool google submit sess1"
   "tools google start"

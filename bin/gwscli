@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# gwscli — Google's Workspace CLI as every 5dive agent calls it (DIVE-10474).
+#
+# The owner signs in to Google ONCE for the whole box (`5dive tool google`, the
+# Mini App's Tools > Google). 5dive publishes that sign-in to a share every agent
+# user can read, because each one is in group claude (the trust model the old
+# shared gcloud config had):
+#
+#   /home/claude/.config/5dive-google   claude:claude 2750
+#     token.json, client_credentials.json   640
+#     account                               644
+#     generation    a fresh random id, written last on every sign-in and sign-out
+#
+# This shim copies the share into the CALLER's own gwscli config
+# (${XDG_CONFIG_HOME:-$HOME/.config}/gwscli, dir 0700, files 0600) whenever the
+# generation differs from the one it last copied (.5dive-generation there), and
+# when the share has no token any more it drops the caller's copy (signed out
+# everywhere). Then it runs the real binary, which refreshes this agent's own
+# access token from the shared refresh token.
+#
+# A sync problem never fails the call: it warns on stderr and runs gwscli anyway.
+# Overrides (tests): FIVEDIVE_GWS_SHARE_DIR, FIVEDIVE_GWSCLI_REAL.
+
+_gws_share="${FIVEDIVE_GWS_SHARE_DIR:-/home/claude/.config/5dive-google}"
+_gws_real="${FIVEDIVE_GWSCLI_REAL:-/usr/local/lib/5dive/gwscli}"
+
+_gws_warn() { printf 'gwscli: %s; running it anyway\n' "$*" >&2; }
+
+# One file from the share into <cfg>, 0600, by a rename.
+_gws_copy() {
+  local name="$1" cfg="$2" tmp
+  tmp=$(mktemp "$cfg/.${name}.XXXXXX") || return 1
+  if cat -- "$_gws_share/$name" >"$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$cfg/$name"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+_gws_sync() {
+  local base cfg gen="" mine="" tmp
+  [[ -d "$_gws_share" ]] || return 0
+  [[ -r "$_gws_share/generation" ]] || return 0
+  base="${XDG_CONFIG_HOME:-}"
+  if [[ -z "$base" ]]; then
+    [[ -n "${HOME:-}" ]] || return 0
+    base="$HOME/.config"
+  fi
+  cfg="$base/gwscli"
+  IFS= read -r gen <"$_gws_share/generation" || true
+  [[ -n "$gen" ]] || return 0
+  [[ -r "$cfg/.5dive-generation" ]] && { IFS= read -r mine <"$cfg/.5dive-generation" || true; }
+  [[ "$gen" == "$mine" ]] && return 0
+  umask 077
+  if [[ -s "$_gws_share/token.json" ]]; then
+    if ! { mkdir -p "$cfg" && chmod 700 "$cfg"; }; then _gws_warn "cannot make $cfg"; return 0; fi
+    if [[ -s "$_gws_share/client_credentials.json" ]]; then
+      _gws_copy client_credentials.json "$cfg" || { _gws_warn "cannot copy the shared Google sign-in file"; return 0; }
+    fi
+    _gws_copy token.json "$cfg" || { _gws_warn "cannot copy the shared Google sign-in"; return 0; }
+    tmp=""
+    if ! { tmp=$(mktemp "$cfg/.5dive-generation.XXXXXX") && printf '%s\n' "$gen" >"$tmp" \
+           && mv -f "$tmp" "$cfg/.5dive-generation"; }; then
+      [[ -z "$tmp" ]] || rm -f "$tmp"
+      _gws_warn "cannot record the shared sign-in's generation"
+    fi
+  elif [[ -e "$cfg/.5dive-generation" ]]; then
+    # Signed out on the box: drop the copy this shim made, and its marker.
+    rm -f "$cfg/token.json" "$cfg/.5dive-generation" || _gws_warn "cannot remove the old Google sign-in in $cfg"
+  fi
+  return 0
+}
+
+( _gws_sync ) || _gws_warn "could not sync the shared Google sign-in"
+exec "$_gws_real" "$@"

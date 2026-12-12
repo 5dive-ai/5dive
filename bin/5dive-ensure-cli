@@ -16,10 +16,10 @@
 # (NOPASSWD sudo) so the heavy installs that used to run unconditionally in
 # 5dive-post-install.service can defer until the user actually wants them.
 #
-# Usage: 5dive-ensure-cli <vercel|wrangler|elevenlabs|neon|fly|doppler|tailscale|stripe|aws|gcloud>
+# Usage: 5dive-ensure-cli <vercel|wrangler|elevenlabs|neon|fly|doppler|tailscale|stripe|aws|gcloud|gwscli>
 
 set -e
-TOOL="${1:?usage: 5dive-ensure-cli <vercel|wrangler|elevenlabs|neon|fly|doppler|tailscale|stripe|aws|gcloud>}"
+TOOL="${1:?usage: 5dive-ensure-cli <vercel|wrangler|elevenlabs|neon|fly|doppler|tailscale|stripe|aws|gcloud|gwscli>}"
 
 # DIVE-3804. Same window as the chat relay: the dashboard offers connectors the
 # moment the box reports ready, while the deferred post-install
@@ -143,9 +143,35 @@ apt-get update -qq
 apt-get install -y -qq google-cloud-cli
 GCLOUD
     ;;
+  gwscli)
+    # DIVE-10474: Google's Workspace CLI, the only route Google leaves AI agents
+    # into Drive, Gmail and Calendar from 2027-02-01. `5dive tool google client`
+    # and `start` run this. One static binary, fetched straight from Google
+    # (never its install.sh piped to a shell), checked to run, then renamed into
+    # place so a half-download is never the binary. The /usr/local/bin/gwscli
+    # every agent calls is 5dive's shim (bin/gwscli), so the real one lives here.
+    GWS_DIR="${FIVEDIVE_GWS_LIB_DIR:-/usr/local/lib/5dive}"
+    [ -x "$GWS_DIR/gwscli" ] && exit 0
+    case "$(uname -m)" in
+      x86_64|amd64)  GWS_OS=linux ;;
+      aarch64|arm64) GWS_OS=linux_arm64 ;;
+      *) echo "5dive-ensure-cli: unsupported arch $(uname -m) for Google's Workspace CLI" >&2; exit 1 ;;
+    esac
+    sudo -n bash -e -s "$GWS_DIR" "$GWS_OS" <<'GWSCLI'
+dir="$1"; os="$2"
+mkdir -p "$dir"
+tmp=$(mktemp "$dir/.gwscli.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "$tmp" "https://dl.google.com/workspace-cli/${os}/gwscli"
+chmod 755 "$tmp"
+"$tmp" version >/dev/null
+mv -f "$tmp" "$dir/gwscli"
+trap - EXIT
+GWSCLI
+    ;;
   *)
     echo "5dive-ensure-cli: unknown tool '$TOOL'" >&2
-    echo "  available: vercel wrangler elevenlabs neon fly doppler tailscale stripe aws gcloud" >&2
+    echo "  available: vercel wrangler elevenlabs neon fly doppler tailscale stripe aws gcloud gwscli" >&2
     exit 1
     ;;
 esac
