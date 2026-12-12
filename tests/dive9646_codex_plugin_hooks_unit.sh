@@ -13,6 +13,7 @@
 #   H7     refused: a path out of the plugin, a missing file, a non-executable, an
 #          event 5dive does not wire
 #   H8     CODEX_PLUGIN_HOOK_CMDS is exactly what was wired (the dispatcher trusts it)
+#   H9e-f  the Telegram bridge's own manifest hook (DIVE-10452), dispatcher seats only
 #   W1-W2  agent-start calls it on every codex boot and hands the list to the dispatcher
 #   M1     mutant: without the drop step a disabled plugin's hook survives (H5 grades)
 #
@@ -151,6 +152,19 @@ codex_plugin_hooks_sync "$CFG" 2>/dev/null
 grep -q '_cph_extra+=("dashboard=$_c")' "$START" && ok_t "H9c agent-start passes the dashboard dir on a seat with the web chat" || bad_t "H9c"
 grep -q '_cph_extra+=("mod=$_mod_dir")' "$START" && grep -q '.mod_seat // empty' "$START" \
   && ok_t "H9d ...and the mod guard's dir when the box seats mod (box.json mod_seat on)" || bad_t "H9d"
+codex_plugin_hooks_sync "$CFG" 2>/dev/null
+# DIVE-10452: the Telegram bridge (a .codex-plugin manifest, staged outside the
+# store) wires its wait-loop guard the same way, on dispatcher seats only.
+TC="$TMP/lib/telegram-codex"; mkdir -p "$TC/.codex-plugin" "$TC/hooks"
+jq -n '{name:"telegram-codex", fivedive:{codex_hooks:[{event:"PreToolUse",command:"hooks/wait-loop-guard.ts",timeout:5}]}}' >"$TC/.codex-plugin/plugin.json"
+touch "$TC/hooks/wait-loop-guard.ts"
+codex_plugin_hooks_sync "$CFG" "telegram-codex=$TC" 2>/dev/null
+[[ $(grep -c "^command = \"bun $TC/hooks/wait-loop-guard.ts\"$" "$CFG") == 1 && " ${CODEX_PLUGIN_HOOK_CMDS[*]} " == *" bun $TC/hooks/wait-loop-guard.ts "* ]] \
+  && ok_t "H9e a .codex-plugin manifest passed as <plugin>=<dir> is wired and handed to the dispatcher" || bad_t "H9e" "$(grep -n telegram "$CFG")"
+blk=$(grep -n -A4 'DIVE-10452: the Telegram bridge' "$START"; grep -n '_cph_extra+=("telegram-codex=$_c")' "$START")
+grep -q 'if \[\[ ",$CHANNELS," == \*",telegram,"\* \]\] && codex_dispatcher_enabled "$CHANNELS"; then' "$START" \
+  && grep -q '_cph_extra+=("telegram-codex=$_c")' "$START" \
+  && ok_t "H9f agent-start passes the telegram-codex dir on a dispatcher seat with Telegram" || bad_t "H9f" "$blk"
 codex_plugin_hooks_sync "$CFG" 2>/dev/null
 
 # --- W ------------------------------------------------------------------------
