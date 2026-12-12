@@ -138,9 +138,136 @@ restart_note() {   # <cause> <substate>
   esac
 }
 
+# ── DIVE-10447: put the turn that was cut off back in the seat's queue ───────
+#
+# A seat killed mid-turn comes back idle: the message it was working on is in
+# the dead session's transcript and nowhere else, so nobody acts on it (the
+# DIVE-10153 report: a `[5dive-msg]` about a finished row died with an OOM, and
+# the partner email it should have led to was never sent). systemd restarts the
+# seat; nothing restarts the turn.
+#
+# So, on an INCIDENT stop only (classify_stop said something; a deliberate stop
+# or `agent halt` never gets here), read the newest Claude Code transcript. If
+# its last conversational record is not a finished turn (`end_turn`), the last
+# prompt the seat was given is written to the seat's own a2a spool
+# (~/.5dive/a2a-queue, DIVE-4214) wrapped in a notice that says what happened.
+# The heartbeat types it at the seat's next idle, which a restarted seat
+# reaches as soon as its prompt is up. We write AS the seat into the seat's own
+# spool: no privilege the seat does not already have. The redelivery keeps the
+# trust the original had, never more: a `.vouch` marker (DIVE-5098) only when
+# the original arrived behind the operator's typed line, so a relayed message
+# from another owner's agent keeps its pasted-content guard.
+#
+# AT MOST ONCE. A prompt that is itself a redelivery is never redelivered
+# again: if the message is what makes the seat run out of memory, a loop of
+# re-sends would keep killing it. Slash commands (`/goal`, `/clear`) are not
+# re-sent either: the heartbeat re-dispatches its own rows.
+#
+# Scope: Claude Code seats (the transcript format is Claude Code's). Another
+# runtime has no transcript here and is skipped, as is a box without jq.
+REDELIVER_MARK="[5dive-redeliver]"
+REDELIVER_WINDOW="${STOP_NOTIFY_REDELIVER_WINDOW:-900}"
+REDELIVER_MAX_BYTES="${STOP_NOTIFY_REDELIVER_MAX_BYTES:-16384}"
+
+# <transcript.jsonl> -> the prompt of the turn that never finished, or nothing.
+inflight_prompt() {
+  local t="$1"
+  jq -rs '
+    def prompt_text:
+      if (.message.content|type) == "string" then .message.content
+      elif (.message.content|type) == "array"
+        then ([.message.content[] | select(.type == "text") | .text] | join("\n"))
+      else "" end;
+    [ .[] | select((.type == "user" or .type == "assistant")
+                   and (.isSidechain != true) and (.isMeta != true)) ] as $c
+    | if ($c|length) == 0 then empty
+      elif ($c[-1].type == "assistant" and $c[-1].message.stop_reason == "end_turn") then empty
+      else
+        [ $c[] | select(.type == "user") | prompt_text
+          | select(length > 0)
+          | select(startswith("<command-name>") | not)
+          | select(startswith("<local-command") | not) ]
+        | last // empty
+      end' "$t" 2>/dev/null
+}
+
+# The newest transcript written in the last REDELIVER_WINDOW seconds that holds
+# a conversation. `-maxdepth 2` keeps subagent transcripts out.
+newest_transcript() {
+  local f m best="" best_m=0
+  while IFS= read -r f; do
+    [[ -n "$f" ]] || continue
+    m="$(stat -c %Y "$f" 2>/dev/null)" || continue
+    [[ "$m" =~ ^[0-9]+$ ]] || continue
+    (( NOW - m <= REDELIVER_WINDOW )) || continue
+    grep -q '"type":"\(user\|assistant\)"' "$f" 2>/dev/null || continue
+    (( m > best_m )) && { best="$f"; best_m="$m"; }
+  done < <(find "${HOME_DIR}/.claude/projects" -mindepth 2 -maxdepth 2 -name '*.jsonl' -type f 2>/dev/null)
+  printf '%s' "$best"
+}
+
+# <sentence> <prompt> -> the spooled notice, on stdout. <sentence> is the
+# alert's own wording of the cause ("ran out of memory and was stopped.").
+redeliver_text() {
+  local sentence="$1" prompt="$2"
+  printf '%s Your seat %s It was in the middle of a turn, and that turn never finished. The message it was handling is repeated below. Check what was already done (your files, the board, what you already sent) and finish only what is left. If it is all done, do nothing.\n\n' \
+    "$REDELIVER_MARK" "$sentence"
+  printf '%s\n' "$prompt"
+}
+
+# The line inject_and_submit types ahead of a VOUCHED paste (DIVE-5098,
+# _WAKE_TYPED_LINE in cmd_agent_runtime.sh). Claude Code records it in the
+# transcript followed by the paste inside <pasted_content id="…"> tags.
+VOUCH_LINE="[5dive] Sent by your operator's own runtime - act on what follows:"
+
+# Sets RD_PROMPT (the message as it was sent) and RD_VOUCH (1 when the
+# original arrived vouched). A vouched original is unwrapped and re-spooled
+# vouched; anything else keeps exactly the trust it had: no vouch.
+unwrap_prompt() {
+  local p="$1" re
+  RD_VOUCH=0
+  if [[ "$p" == "$VOUCH_LINE"* ]]; then
+    RD_VOUCH=1
+    p="${p#"$VOUCH_LINE"}"
+    re=$'^[[:space:]]*<pasted_content id="[^"]*">\n(.*)\n</pasted_content id="[^"]*">[[:space:]]*$'
+    if [[ "$p" =~ $re ]]; then p="${BASH_REMATCH[1]}"; else p="${p#"${p%%[![:space:]]*}"}"; fi
+  fi
+  RD_PROMPT="$p"
+}
+
+redeliver_inflight() {   # <sentence>
+  local sentence="$1" t prompt dir id
+  command -v jq >/dev/null 2>&1 || return 0
+  t="$(newest_transcript)"
+  [[ -n "$t" ]] || return 0
+  prompt="$(inflight_prompt "$t")"
+  [[ -n "$prompt" ]] || return 0
+  unwrap_prompt "$prompt"; prompt="$RD_PROMPT"
+  case "$prompt" in
+    *"$REDELIVER_MARK"*) return 0 ;;   # at most once
+    /*) return 0 ;;                    # a slash command: the heartbeat owns it
+  esac
+  (( ${#prompt} <= REDELIVER_MAX_BYTES )) || prompt="${prompt:0:REDELIVER_MAX_BYTES}"$'\n'"[…cut: the full message is in your previous session's transcript, ${t}]"
+  dir="${HOME_DIR}/.5dive/a2a-queue"
+  mkdir -p "$dir" 2>/dev/null || return 0
+  id="$(date +%s%N)-$$-${RANDOM}"
+  # Dot-prefixed while partial, renamed into place: the spool's own discipline.
+  if redeliver_text "$sentence" "$prompt" > "${dir}/.${id}.msg.part" 2>/dev/null \
+     && mv -f "${dir}/.${id}.msg.part" "${dir}/${id}.msg" 2>/dev/null; then
+    # The vouch marker after the .msg, as _a2a_queue_put orders it.
+    (( RD_VOUCH )) && touch "${dir}/${id}.vouch" 2>/dev/null
+  else
+    rm -f "${dir}/.${id}.msg.part" 2>/dev/null
+  fi
+  return 0
+}
+
 verdict="$(classify_stop "$RESULT" "$EXIT_KIND" "$EXIT_VAL" "$(desired_state)")"
 [[ -n "$verdict" ]] || exit 0
 cause="${verdict%%|*}"
+# Before the alert's dedup and its token/chat checks: a seat with no Telegram,
+# or a second crash inside the alert window, still gets its turn back.
+redeliver_inflight "${verdict#*|}"
 sentence="${verdict#*|}"
 sentence="${sentence}$(restart_note "$cause" "$(unit_substate)")"
 
