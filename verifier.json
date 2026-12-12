@@ -1,26 +1,20 @@
 {
-  "date": "2026-12-11",
-  "generatedAtUtc": "2026-12-11T02:01:49Z",
+  "date": "2026-12-12",
+  "generatedAtUtc": "2026-12-12T02:01:27Z",
   "window": {
     "days": 30,
-    "from": "2026-11-11",
-    "to": "2026-12-10",
+    "from": "2026-11-12",
+    "to": "2026-12-11",
     "basis": "each task counts once, on the UTC day of its last task.done; the window is the whole days before the publish date"
   },
   "totals": {
-    "shipped": 2159,
-    "reviewed": 1003,
-    "firstTry": 502,
-    "sentBack": 501,
-    "sendBacks": 819
+    "shipped": 2131,
+    "reviewed": 992,
+    "firstTry": 501,
+    "sentBack": 491,
+    "sendBacks": 809
   },
   "days": [
-    {
-      "date": "2026-11-11",
-      "reviewed": 43,
-      "firstTry": 19,
-      "sentBack": 24
-    },
     {
       "date": "2026-11-12",
       "reviewed": 40,
@@ -194,31 +188,37 @@
       "reviewed": 25,
       "firstTry": 13,
       "sentBack": 12
+    },
+    {
+      "date": "2026-12-11",
+      "reviewed": 32,
+      "firstTry": 18,
+      "sentBack": 14
     }
   ],
   "reasons": {
     "basis": "one fixed category per send-back, by rule from the reviewer's finding; no match or no preserved finding = other. Sums to totals.sendBacks.",
-    "total": 819,
+    "total": 809,
     "categories": [
       {
         "key": "conflict",
         "label": "Clashes with newer work",
-        "count": 34
+        "count": 35
       },
       {
         "key": "safety",
         "label": "Safety or privacy",
-        "count": 44
+        "count": 40
       },
       {
         "key": "writing",
         "label": "Unclear writing",
-        "count": 172
+        "count": 166
       },
       {
         "key": "tests",
         "label": "Failing tests",
-        "count": 361
+        "count": 362
       },
       {
         "key": "proof",
@@ -228,12 +228,12 @@
       {
         "key": "ask",
         "label": "Not what was asked",
-        "count": 29
+        "count": 28
       },
       {
         "key": "other",
         "label": "Other",
-        "count": 132
+        "count": 131
       }
     ]
   },
