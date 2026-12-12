@@ -85,5 +85,57 @@ PATH="$TMP/bin:$PATH" MODE=slow INIT_SMOKE_QUIET_SECS=1 INIT_SMOKE_KEY=sk-init-s
 [[ $rc -eq 0 ]] && ok_t "an answered prompt followed by silence is not 'stuck'" \
   || bad_t "answered prompt tripped the stuck check" "$(jq -r .detail "$TMP/r2.json")"
 
+# --- 5. DIVE-10488: a spent subscription quota skips, like an empty balance ------
+# The claude cells' pane on 12-11 (runs 48760744303, 48817182159, 48963422490).
+# The real skip block from init-smoke.sh runs here, with the seat's pane stubbed.
+SM=scripts/init-smoke.sh
+eval "$(grep -E "^(QUOTA_RE|CREDIT_RE)='" "$SM")"
+eval "$(grep -E '^cell_key\(\) ' "$SM")"
+blk=$(awk '/^  local pane$/,/^  finish fail$/' "$SM")
+[[ "$blk" == *'finish skip'* && "$blk" == *'finish fail' ]] \
+  && ok_t "init-smoke: the credit/quota skip block is there" || bad_t "init-smoke: no skip block to run" "$blk"
+eval "grade_reply() { $blk
+}"
+finish() { printf '%s\n%s' "$1" "$DETAIL" >"$TMP/res"; exit 0; }  # the real one exits too
+show_seat() { :; }
+cell_has_readme() { return 1; }
+sudo() { cat "$PANE"; }
+run_grade() { # <pane file> <ask output>: sets RES and DETAIL
+  # shellcheck disable=SC2034  # read by the eval'd block
+  RES="" DETAIL="" STEP="" CELL=claude OS=24.04 NAME=x a=2 b=3 want=5 rc=1 out="$2" PANE="$1"
+  : >"$TMP/res"; ( grade_reply )
+  RES=$(head -1 "$TMP/res"); DETAIL=$(tail -n +2 "$TMP/res")
+}
+printf '%s\n' "❯ What is 2 + 3? Reply with just the number." \
+  "  ⎿  You've hit your weekly limit · resets Dec 13, 5am (UTC)" \
+  "     /upgrade to increase your usage limit." >"$TMP/quota"
+run_grade "$TMP/quota" ""
+[[ "$RES" == skip && "$DETAIL" == *"test account hit its usage limit"* ]] \
+  && ok_t "a weekly-limit pane skips, saying the test account hit its usage limit" \
+  || bad_t "a weekly-limit pane gave $RES" "$DETAIL"
+run_grade /dev/null "API Error: 429 Usage limit reached for your plan"
+[[ "$RES" == skip && "$DETAIL" == *"usage limit"* ]] \
+  && ok_t "'Usage limit reached' in the ask's output skips" || bad_t "'Usage limit reached' gave $RES" "$DETAIL"
+printf '%s\n' "  ⎿  Credit balance is too low" >"$TMP/credit"
+run_grade "$TMP/credit" ""
+[[ "$RES" == skip && "$DETAIL" == *"test key is out of credit"* ]] \
+  && ok_t "an empty balance still skips as out of credit" || bad_t "an empty balance gave $RES" "$DETAIL"
+printf '%s\n' "❯ What is 2 + 3? Reply with just the number." "✻ Thinking… (esc to interrupt)" >"$TMP/stuck"
+run_grade "$TMP/stuck" "ask: no idle reply in 300s"
+[[ "$RES" == fail && "$DETAIL" == "asked 2 + 3, the reply did not say 5"* ]] \
+  && ok_t "a timeout with no quota words stays red" || bad_t "a plain timeout gave $RES" "$DETAIL"
+printf '%s\n' "I can't help with rate limits in this repo; the limit is set in config." >"$TMP/prose"
+run_grade "$TMP/prose" "4"
+[[ "$RES" == fail ]] && ok_t "a wrong answer that mentions a limit stays red" || bad_t "limit prose gave $RES" "$DETAIL"
+unset -f sudo
+# The run summary names the skip the way the cell worded it.
+wf=$(sed -n '/case "\$d" in/,/esac/p' .github/workflows/init-smoke.yml)
+eval "label() { local d=\"\$1\" w; $wf
+  printf '%s' \"\$w\"; }"
+[[ "$(label "the anthropic test account hit its usage limit (x)")" == "test account hit its usage limit" \
+   && "$(label "the anthropic test key is out of credit (x)")" == "test key out of credit" ]] \
+  && ok_t "the run summary labels a quota skip and a credit skip apart" \
+  || bad_t "summary labels: $(label "the anthropic test account hit its usage limit") / $(label "test key is out of credit")"
+
 echo "--- $PASS pass, $FAIL fail"
 (( FAIL == 0 ))
