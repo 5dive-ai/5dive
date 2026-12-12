@@ -1090,7 +1090,9 @@ _tool_gws_skill_detach() {
 
 # 0 when <user> is in group claude, i.e. can read the shared sign-in.
 _tool_gws_seat_reads_share() {
-  id -nG "$1" 2>/dev/null | tr ' ' '\n' | grep -qx claude
+  local g
+  g=$(id -nG "$1" 2>/dev/null) || return 1
+  [[ " $g " == *" claude "* ]]
 }
 
 _tool_install_gws_skill() {
