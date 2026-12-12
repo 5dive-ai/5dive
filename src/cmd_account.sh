@@ -208,6 +208,28 @@ account_custom_v() {
   printf -v ACCOUNT_CUSTOM '{"harness":%s,"model":%s,"host":%s}' "$jh" "$jm" "$jo"
 }
 
+# account_codex_route_v <name> — DIVE-10453: the account's Codex route
+# (account_codex_route, DIVE-9656) as {provider, model}, left in
+# ACCOUNT_CODEX_ROUTE, or "" when it has none or the key it names is empty (the
+# seat's start skips such a route, so a hire on it would not answer). The app's
+# hire picker offers «Codex · included AI» on it; the route stays out of `types`.
+# Reads ACCT_ENV as account_custom_v loaded it (no second read, no spawn).
+ACCOUNT_CODEX_ROUTE=""
+account_codex_route_v() {
+  ACCOUNT_CODEX_ROUTE=""
+  [[ -s "${AUTH_PROFILES_DIR}/${1}/combined.env" ]] || return 0
+  local p m kv k jp jm
+  p="${ACCT_ENV[FIVEDIVE_CODEX_PROVIDER]:-}"; p="${p%\"}"; p="${p#\"}"
+  m="${ACCT_ENV[FIVEDIVE_CODEX_MODEL]:-}"; m="${m%\"}"; m="${m#\"}"
+  kv="${ACCT_ENV[FIVEDIVE_CODEX_KEY_VAR]:-}"; kv="${kv%\"}"; kv="${kv#\"}"
+  [[ -n "$p" && "$kv" =~ ^[A-Z][A-Z0-9_]*$ ]] || return 0
+  k="${ACCT_ENV[$kv]:-}"; k="${k%\"}"; k="${k#\"}"
+  [[ -n "$k" ]] || return 0
+  _acct_json_str "$p"; jp=$ACCT_JSON_STR
+  if [[ -n "$m" ]]; then _acct_json_str "$m"; jm=$ACCT_JSON_STR; else jm=null; fi
+  printf -v ACCOUNT_CODEX_ROUTE '{"provider":%s,"model":%s}' "$jp" "$jm"
+}
+
 # account_signin_detail_v <name> <type> — account_signin_detail's object, left in
 # ACCOUNT_SIGNIN_DETAIL, so `account list` gets it without a `$( )` fork per
 # (account, type) (DIVE-6985).
@@ -722,7 +744,7 @@ cmd_account_default() {
 # the fleet, which is what pushed it past the plugin's budget on slow boxes.
 #
 # Now: each account contributes one tab-separated record
-#   <name> \t <types,csv> \t <type> \t <signin-json> \t <type> \t <signin-json>…
+#   <name> \t <types,csv> \t <custom> \t <codex-route> \t <type> \t <signin-json>…
 # built with shell builtins only, and ONE jq pass assembles every row, joins
 # the bound-agent index from a SINGLE registry read, and emits the array.
 # Per-account spawns left: account_signin_detail's, and only for authed types.
@@ -748,7 +770,9 @@ cmd_account_list() {
     printf -v csv '%s,' ${atypes[@]+"${atypes[@]}"}
     # DIVE-8170: field 3 is the account's «Your own AI» record, or empty.
     account_custom_v "$name"
-    fields=("$name" "${csv%,}" "$ACCOUNT_CUSTOM")
+    # DIVE-10453: field 4 is its Codex route (included AI), or empty.
+    account_codex_route_v "$name"
+    fields=("$name" "${csv%,}" "$ACCOUNT_CUSTOM" "$ACCOUNT_CODEX_ROUTE")
     if [[ "$name" != demo-ai && "$name" != default ]]; then
       for t in ${atypes[@]+"${atypes[@]}"}; do
         [[ " ${ACCOUNT_DEFAULT_TYPES[*]} " == *" $t "* ]] && ACCOUNT_LOGINS_NOW+=("$name"$'\t'"$t")
@@ -796,13 +820,15 @@ cmd_account_list() {
     | map(split("\t")
           | .[0] as $n
           | .[2] as $custom
-          | .[3:] as $sig
+          | .[3] as $croute
+          | .[4:] as $sig
           | { name:  $n,
               types: (if .[1] == "" then [] else (.[1] | split(",")) end),
               agents: ($bound[$n] // []),
               signins: (reduce range(0; ($sig | length); 2) as $i
                           ({}; .[$sig[$i]] = ($sig[$i + 1] | fromjson))) }
             + (if ($custom // "") != "" then {custom: ($custom | fromjson)} else {} end)
+            + (if ($croute // "") != "" then {codexRoute: ($croute | fromjson)} else {} end)
             + (if $da != "" and $n == $da then {default: $dt} else {} end)
             + (if $da != "" and $n == $da and $dp == "1" then {pinned: true} else {} end)
             + (if $undone[$n] then {undone: $undone[$n]} else {} end))')
