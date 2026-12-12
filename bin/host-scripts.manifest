@@ -44,7 +44,12 @@
 # BEFORE it runs — the order install.sh and refresh_managed_files already use.
 5dive-refresh-skills.sh
 
-# On-demand connector-CLI installer (DIVE-8998): `5dive tool google start` and
-# the tailscale join run it when gcloud / tailscale are missing. The API's managed
-# provisioning was its only writer, so no self-hosted box ever had it.
+# On-demand connector-CLI installer (DIVE-8998): `5dive tool google client|start`
+# and the tailscale join run it when gwscli / tailscale are missing. The API's
+# managed provisioning was its only writer, so no self-hosted box ever had it.
 5dive-ensure-cli
+
+# Google's Workspace CLI, as every agent calls it (DIVE-10474): a shim that copies
+# the box's one shared Google sign-in into the calling agent's own gwscli config,
+# then runs the real binary 5dive-ensure-cli put in /usr/local/lib/5dive.
+gwscli
