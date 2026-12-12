@@ -45,7 +45,8 @@ fn_from() {   # fn_from <file> <name> — one top-level function, verbatim
   awk -v m="$2() {" 'substr($0,1,length(m))==m { on=1 } on { print } on && $0 == "}" { exit }' "$1"
 }
 for pair in src/lib/agent_setup.sh:seat_claude_dir_ensure src/cmd_pack.sh:_pack_seat_memdir_make \
-            src/cmd_doctor.sh:doctor_check_seat_claude_dir; do
+            src/cmd_doctor.sh:doctor_check_seat_claude_dir src/lib/agent_setup.sh:seat_chat_path_dirs \
+            src/lib/agent_setup.sh:seat_chat_path_blocker src/cmd_supervisor.sh:_sup_arm_wall_resume; do
   def=$(fn_from "${pair%%:*}" "${pair#*:}")
   [[ -n "$def" ]] || { no "could not extract ${pair#*:}"; exit 1; }
   eval "$def"
@@ -188,6 +189,56 @@ else
   AGENT_HOME_ROOT="$H" doctor_check_seat_claude_dir '{"agents":{"ghost":{},"new":{}}}'
   grep -q '^error|.*ghost(root).*doctor --fix' <<<"$DOCTOR_LINES" \
     && ok "R11 doctor names a seat whose ~/.claude is not its own" || no "R11 doctor said: $DOCTOR_LINES"
+
+  # ---- DIVE-10445: ~/.claude is the seat's, channels/ under it is root's ------
+  # wavy-bloom desk, 2026-12-12: the start script said "cannot write ~/.claude
+  # (owner: agent-desk). Fix: doctor --fix", and doctor said every seat owns
+  # its ~/.claude, so the fix it named did nothing and the chat never started.
+  wall_home() {   # a seat-owned ~/.claude with a transcript and NO channels/
+    mkdir -p "$H/agent-$1/.claude/projects/-p"; : >"$H/agent-$1/.claude/projects/-p/0b6f1c2e-1111-4a2b-9c3d-123456789abc.jsonl"
+    chown -R "$FIX:$FIX" "$H/agent-$1"
+  }
+  registry_read() { echo '{"agents":{"walled":{"type":"claude"},"walled2":{"type":"claude"}}}'; }
+  wall_home walled
+  # NEGATIVE CONTROL: the pre-fix wall-resume step, verbatim.
+  install -d -m 700 -o "$FIX" -g "$FIX" "$H/agent-walled/.claude/channels/telegram"
+  is "R12 negative control: the old wall resume leaves channels/ root's under a seat-owned ~/.claude" \
+    "$(stat -c %U "$H/agent-walled/.claude" "$H/agent-walled/.claude/channels" | tr '\n' ' ')" "$FIX root "
+  as_seat mkdir -p "$H/agent-walled/.claude/channels/dashboard/agent-inbox" 2>/dev/null \
+    && no "R13 negative control: the adapter's mkdir should fail" || ok "R13 negative control: the app chat's mkdir fails"
+  # doctor's probe, as the seat user (doctor maps seat <name> to user agent-<name>;
+  # the fixture's seat user is $FIX, so the probe is graded directly) ...
+  is "R14 the probe doctor runs names channels/ and its owner" \
+    "$(seat_chat_path_blocker "$FIX" "$H/agent-walled/.claude")" ".claude/channels:root"
+  # ... and doctor reports what the probe names (agent-walled is not a real user:
+  # the top-dir owner check would fire first, so the probe is pinned here).
+  DOCTOR_LINES=""
+  ( seat_chat_path_blocker() { echo ".claude/channels:root"; }
+    AGENT_HOME_ROOT="$H" doctor_check_seat_claude_dir '{"agents":{"walled":{}}}'; printf '%s' "$DOCTOR_LINES" >"$TMP/dl" )
+  grep -q "^error|.*walled(~/.claude/channels is root's).*doctor --fix" "$TMP/dl" \
+    && ok "R14b doctor names the root-owned channels/ under a seat-owned ~/.claude" || no "R14b doctor said: $(cat "$TMP/dl")"
+  # The start script's error names the dir that blocks.
+  ERRSNIP=$(awk '/mkdir -p "\$HOME\/.claude\/channels\/dashboard\/agent-inbox"/ { on=1 } on { print } on && />&2; }$/ { exit }' "$START")
+  msg=$(as_seat env HOME="$H/agent-walled" bash -c "$ERRSNIP" 2>&1)
+  [[ "$msg" == *"cannot write $H/agent-walled/.claude/channels (owner: root)"* ]] \
+    && ok "R15 the start script names channels/ and its owner" || no "R15 start script said: $msg"
+  # The heal doctor --fix runs.
+  seat_claude_dir_ensure "$FIX" "$H/agent-walled" && ok "R16 the heal returns ok" || no "R16 heal failed"
+  is "R17 channels/ is the seat's after the heal" "$(stat -c %U "$H/agent-walled/.claude/channels")" "$FIX"
+  as_seat mkdir -p "$H/agent-walled/.claude/channels/dashboard/agent-inbox" \
+    && ok "R18 after the heal the app chat's mkdir works" || no "R18 still EACCES after heal"
+  is "R19 doctor's probe is clear after the heal" "$(seat_chat_path_blocker "$FIX" "$H/agent-walled/.claude")" ""
+  ln -s "$TMP/elsewhere" "$H/agent-walled/.claude/channels/dashboard/collect-now"
+  seat_claude_dir_ensure "$FIX" "$H/agent-walled" && no "R20 followed a symlinked chat dir" \
+    || is "R20 a symlinked chat dir is refused, its target untouched" "$(stat -c %U "$TMP/elsewhere")" root
+  # The fixed wall resume makes every component the seat's.
+  wall_home walled2
+  armed=$(_SUP_RESUME_HOME_ROOT="$H" _sup_arm_wall_resume walled2)
+  is "R21 the wall resume armed its marker" "$armed" "$H/agent-walled2/.claude/channels/telegram/resume-next"
+  is "R22 the wall resume leaves channels/ and telegram/ the seat's" \
+    "$(stat -c %U "$H/agent-walled2/.claude/channels" "$H/agent-walled2/.claude/channels/telegram" | sort -u)" "$FIX"
+  as_seat mkdir -p "$H/agent-walled2/.claude/channels/dashboard/agent-inbox" \
+    && ok "R23 after a wall resume the app chat's mkdir works" || no "R23 EACCES after the wall resume"
 fi
 
 # ---- the wiring the fix rests on ---------------------------------------------

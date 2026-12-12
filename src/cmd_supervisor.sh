@@ -3695,9 +3695,14 @@ _sup_arm_wall_resume() {
     prompt="continue and reply to the latest message"
   fi
   owner=$(stat -c '%U:%G' "$home/.claude" 2>/dev/null) || return 1
-  if [[ ! -d "$dir" ]]; then
-    install -d -m 700 -o "${owner%%:*}" -g "${owner##*:}" "$dir" 2>/dev/null || return 1
-  fi
+  # DIVE-10445: one component at a time — a bare `install -d <deep>` makes the
+  # LEADING dirs (channels/) root's, and the seat's app chat then never starts.
+  local c
+  for c in "$home/.claude/channels" "$dir"; do
+    [[ -L "$c" ]] && return 1
+    [[ -d "$c" ]] && continue
+    install -d -m 700 -o "${owner%%:*}" -g "${owner##*:}" "$c" 2>/dev/null || return 1
+  done
   tmp="${marker}.tmp.$$"
   printf '%s\n%s\n' "$sid" "$prompt" >"$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
   chmod 600 "$tmp" 2>/dev/null
