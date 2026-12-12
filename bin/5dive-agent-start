@@ -465,7 +465,14 @@ case "$CH" in
     # When the seat cannot make it (a root-owned ~/.claude), say so ONCE, here,
     # instead of letting the chat server crash-loop with nothing on screen.
     mkdir -p "$HOME/.claude/channels/dashboard/agent-inbox" 2>/dev/null \
-      || echo "ERROR: the app chat cannot start: $(id -un) cannot write $HOME/.claude (owner: $(stat -c %U "$HOME/.claude" 2>/dev/null || echo unknown)). Fix: sudo 5dive doctor --fix, then restart this agent" >&2
+      || { _ci_blk="$HOME/.claude"
+           # DIVE-10445: name the dir that blocks, not ~/.claude (a root-owned
+           # channels/ under a seat-owned ~/.claude read "owner: <seat>").
+           for _ci_c in channels channels/dashboard channels/dashboard/agent-inbox; do
+             [[ -e "$HOME/.claude/$_ci_c" ]] || break
+             [[ -w "$HOME/.claude/$_ci_c" ]] || { _ci_blk="$HOME/.claude/$_ci_c"; break; }
+           done
+           echo "ERROR: the app chat cannot start: $(id -un) cannot write $_ci_blk (owner: $(stat -c %U "$_ci_blk" 2>/dev/null || echo unknown)). Fix: sudo 5dive doctor --fix, then restart this agent" >&2; }
     ;;
   # DIVE-2895 Buzz (Nostr) channel — claude-only, same shape as dashboard. The
   # plugin polls the relay itself and reads its keypair + watched channel UUIDs

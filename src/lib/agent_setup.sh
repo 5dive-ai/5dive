@@ -2373,8 +2373,43 @@ seat_claude_dir_ensure() {   # seat_claude_dir_ensure <user> [home]
     return 0
   fi
   [[ -d "$d" ]] || return 1
-  [[ "$(stat -c %U "$d" 2>/dev/null)" == "$user" ]] && return 0
-  chown "$user:$user" "$d" 2>/dev/null || return 1
+  if [[ "$(stat -c %U "$d" 2>/dev/null)" != "$user" ]]; then
+    chown "$user:$user" "$d" 2>/dev/null || return 1
+  fi
+  # DIVE-10445: the app chat's own path under it, one dir at a time. A root
+  # `install -d ~/.claude/channels/telegram` (the supervisor's wall resume, pre-
+  # fix) made channels/ root-owned while ~/.claude stayed the seat's, so this
+  # function and doctor said "fine" and the chat never started (wavy-bloom desk).
+  local c chat_dirs
+  chat_dirs=$(seat_chat_path_dirs "$d")
+  while IFS= read -r c; do
+    [[ -L "$c" ]] && return 1
+    [[ -d "$c" ]] || continue
+    [[ "$(stat -c %U "$c" 2>/dev/null)" == "$user" ]] && continue
+    chown "$user:$user" "$c" 2>/dev/null || return 1
+  done <<<"$chat_dirs"
+  return 0
+}
+
+# DIVE-10445: the dirs the app chat's first mkdir walks, below ~/.claude, top down.
+seat_chat_path_dirs() {   # seat_chat_path_dirs <~/.claude>
+  printf '%s\n' "$1/channels" "$1/channels/dashboard" \
+    "$1/channels/dashboard/agent-inbox" "$1/channels/dashboard/collect-now"
+}
+
+# DIVE-10445: the first dir on the app chat's path the seat does not own, as
+# "<path relative to ~/.claude>:<owner>"; nothing when all are the seat's.
+seat_chat_path_blocker() {   # seat_chat_path_blocker <user> <~/.claude>
+  local user="$1" d="$2" c o chat_dirs
+  chat_dirs=$(seat_chat_path_dirs "$d")
+  o=$(stat -c %U "$d" 2>/dev/null) || return 0
+  [[ "$o" == "$user" ]] || { printf '.claude:%s\n' "$o"; return 0; }
+  while IFS= read -r c; do
+    [[ -e "$c" || -L "$c" ]] || continue
+    o=$(stat -c %U "$c" 2>/dev/null) || continue
+    if [[ -L "$c" || "$o" != "$user" ]]; then printf '.claude/%s:%s\n' "${c#"$d"/}" "$o"; return 0; fi
+  done <<<"$chat_dirs"
+  return 0
 }
 
 # The app chat's inbox for any harness. Fails LOUDLY when the seat still
@@ -2386,7 +2421,7 @@ dashboard_inbox_prepare() {   # dashboard_inbox_prepare <user>
   sudo -u "$user" -H bash -c \
     'mkdir -p "$HOME/.claude/channels/dashboard/agent-inbox" "$HOME/.claude/channels/dashboard/collect-now"; chmod 700 "$HOME/.claude" "$HOME/.claude/channels" "$HOME/.claude/channels/dashboard" "$HOME/.claude/channels/dashboard/agent-inbox" "$HOME/.claude/channels/dashboard/collect-now" 2>/dev/null || true'
   sudo -u "$user" -H bash -c 'test -w "$HOME/.claude/channels/dashboard/agent-inbox"' 2>/dev/null \
-    || warn "app chat will NOT start for $user: it cannot write ~${user}/.claude/channels/dashboard (owner of ~${user}/.claude: $(stat -c %U "${AGENT_HOME_ROOT:-/home}/$user/.claude" 2>/dev/null || echo missing)). Fix: sudo 5dive doctor --fix"
+    || warn "app chat will NOT start for $user: it cannot write ~${user}/.claude/channels/dashboard ($(seat_chat_path_blocker "$user" "${AGENT_HOME_ROOT:-/home}/$user/.claude" | sed 's/:/ is owned by /' || true)). Fix: sudo 5dive doctor --fix"
   return 0
 }
 

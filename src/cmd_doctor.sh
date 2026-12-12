@@ -1069,17 +1069,18 @@ doctor_check_seat_claude_dir() {   # doctor_check_seat_claude_dir <registry json
     [[ -n "$name" ]] || continue
     user="agent-${name}"; d="${AGENT_HOME_ROOT:-/home}/${user}/.claude"
     [[ -d "$d" && ! -L "$d" ]] || continue
-    owner=$(stat -c %U "$d" 2>/dev/null) || continue
-    [[ "$owner" == "$user" ]] && continue
-    bad+=("${name}(${owner})")
+    # DIVE-10445: ~/.claude AND the app chat's dirs under it (channels/...).
+    owner=$(seat_chat_path_blocker "$user" "$d") || continue
+    [[ -n "$owner" ]] || continue
+    [[ "$owner" == .claude:* ]] && bad+=("${name}(${owner#.claude:})") || bad+=("${name}(~/${owner%:*} is ${owner##*:}'s)")
     if (( DOCTOR_REPAIR )) && seat_claude_dir_ensure "$user"; then fixed+=("$name"); else left+=("$name"); fi
   done < <(jq -r '.agents // {} | keys[]' <<<"$reg" 2>/dev/null)
   if (( ${#bad[@]} == 0 )); then
-    doctor_add registry seat-claude-dir ok "every seat owns its ~/.claude"
+    doctor_add registry seat-claude-dir ok "every seat owns its ~/.claude and its app chat dirs"
   elif (( DOCTOR_REPAIR )) && (( ${#left[@]} == 0 )); then
     doctor_add registry seat-claude-dir ok "gave ${#fixed[@]} seat(s) back their ~/.claude: ${fixed[*]}; restart them so the app chat starts" true true
   else
-    doctor_add registry seat-claude-dir error "${#bad[@]} seat(s) do not own their ~/.claude, so their app chat cannot start: ${bad[*]}. Fix: sudo 5dive doctor --fix" true false
+    doctor_add registry seat-claude-dir error "${#bad[@]} seat(s) do not own their ~/.claude or its app chat dirs, so their app chat cannot start: ${bad[*]}. Fix: sudo 5dive doctor --fix" true false
   fi
 }
 
