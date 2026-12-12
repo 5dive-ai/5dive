@@ -2380,13 +2380,14 @@ seat_claude_dir_ensure() {   # seat_claude_dir_ensure <user> [home]
   # `install -d ~/.claude/channels/telegram` (the supervisor's wall resume, pre-
   # fix) made channels/ root-owned while ~/.claude stayed the seat's, so this
   # function and doctor said "fine" and the chat never started (wavy-bloom desk).
-  local c
+  local c chat_dirs
+  chat_dirs=$(seat_chat_path_dirs "$d")
   while IFS= read -r c; do
     [[ -L "$c" ]] && return 1
     [[ -d "$c" ]] || continue
     [[ "$(stat -c %U "$c" 2>/dev/null)" == "$user" ]] && continue
     chown "$user:$user" "$c" 2>/dev/null || return 1
-  done < <(seat_chat_path_dirs "$d")
+  done <<<"$chat_dirs"
   return 0
 }
 
@@ -2399,14 +2400,15 @@ seat_chat_path_dirs() {   # seat_chat_path_dirs <~/.claude>
 # DIVE-10445: the first dir on the app chat's path the seat does not own, as
 # "<path relative to ~/.claude>:<owner>"; nothing when all are the seat's.
 seat_chat_path_blocker() {   # seat_chat_path_blocker <user> <~/.claude>
-  local user="$1" d="$2" c o
+  local user="$1" d="$2" c o chat_dirs
+  chat_dirs=$(seat_chat_path_dirs "$d")
   o=$(stat -c %U "$d" 2>/dev/null) || return 0
   [[ "$o" == "$user" ]] || { printf '.claude:%s\n' "$o"; return 0; }
   while IFS= read -r c; do
     [[ -e "$c" || -L "$c" ]] || continue
     o=$(stat -c %U "$c" 2>/dev/null) || continue
     if [[ -L "$c" || "$o" != "$user" ]]; then printf '.claude/%s:%s\n' "${c#"$d"/}" "$o"; return 0; fi
-  done < <(seat_chat_path_dirs "$d")
+  done <<<"$chat_dirs"
   return 0
 }
 
