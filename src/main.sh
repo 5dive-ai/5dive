@@ -459,6 +459,7 @@ Hire, publish, install (any agent, no sudo — DIVE-5396):
   5dive hire-link <slug> [--json]                    # the one-tap hire link a standard-tier agent sends its human (admin: agent import)
   5dive hire-link --create --name=<N> --description=<need>  # make a custom agent for a need no catalogue agent fits; prints its draft + card
   5dive hire-link custom-<id> --hire                 # admin-tier, on the owner's yes: hire that made agent onto this box
+  5dive calls allowance|place|status <id> [--json]  # phone calls the plan includes, on 5dive's phone account (DIVE-10442); place reads the call as JSON on stdin
   5dive agent share <name> [--with-memory] | --list  # root: a public link to <name> anyone can add to their own 5dive (DIVE-7782); --with-memory brings what it learned (DIVE-7806)
   5dive agent unshare <name|link>                    # root: that link stops working
   5dive config public-address=<https://name>|clear   # root, self-hosted: the address share links use (checked on set)
@@ -1681,6 +1682,14 @@ main() {
       else
         cmd_pack_helpers "$@"
       fi ;;
+    calls)
+      # DIVE-10442: the call minutes a plan includes, on 5dive's phone account.
+      # Only the verb and a call id are audited, never the number or the words.
+      AUDIT_CMD="calls"; AUDIT_ARGS=()
+      for _cl_a in "$@"; do
+        [[ "$_cl_a" =~ ^(allowance|place|status|[0-9]{1,12})$ ]] && AUDIT_ARGS+=("$_cl_a")
+      done
+      cmd_calls "$@" ;;
     hire-link)
       # DIVE-5396: the one-tap hire link a lead sends its owner instead of
       # creating agents. Read-shaped (no registry, no lock, nothing written).

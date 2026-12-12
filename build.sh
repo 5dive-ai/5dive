@@ -210,6 +210,7 @@ LAZY_FILES=(
   src/cmd_agent_share.sh
   src/cmd_tool.sh
   src/cmd_hire_link.sh
+  src/cmd_calls.sh
   src/cmd_route.sh
   src/cmd_pack_apps.sh
   src/cmd_route_app.sh

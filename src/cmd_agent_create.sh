@@ -629,6 +629,7 @@ classify_sudo_grant() {
         "/usr/local/bin/5dive _task_answer"*|\
         "/usr/local/bin/5dive _task_channel"*|\
         "/usr/local/bin/5dive partner hire *"|"/usr/local/bin/5dive hire-link *"|\
+        "/usr/local/bin/5dive calls *"|\
         "/usr/local/lib/5dive/push-notify.sh *"|\
         "/usr/local/bin/5dive reflex status"|"/usr/local/bin/5dive reflex status *"|\
         "/usr/local/bin/5dive reflex pick-ref"|"/usr/local/bin/5dive reflex pick-ref *"|\
@@ -811,6 +812,11 @@ ${user} ALL=(root) NOPASSWD: /usr/local/bin/5dive _task_channel
 # Telegram user into the owner's account, and this seat controls its own allowlist.
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/5dive partner hire *
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/5dive hire-link *
+# DIVE-10442: the call minutes the owner's plan includes, on 5dive's phone
+# account, for the same reason: one API call with the box identity to a fixed
+# URL. The id is digits only and the call's words are rebuilt from six named
+# string fields; nothing is written on the box.
+${user} ALL=(root) NOPASSWD: /usr/local/bin/5dive calls *
 ${user} ALL=(root) NOPASSWD: /usr/local/lib/5dive/push-notify.sh *
 # DIVE-5894: the fourth thing, missed by DIVE-5690 - this seat's dashboard chat
 # adapter polls, acks and replies with the box identity. EXACT path, NO args, NO
