@@ -857,7 +857,8 @@ _pace_seat_bound_remember() {  # <now>  [<usage-json-on-stdin>]
   old=$(jq -c 'if type == "object" then . else {} end' "$f" 2>/dev/null) || old=""
   [[ -n "$old" ]] || old='{}'
   new=$(printf '%s' "$json" | jq -c --argjson now "$now" --argjson old "$old" '
-    [ (.data // .) | .. | objects
+    . as $doc
+    | [ (.data // .) | .. | objects
       | select((.account? | type) == "string" and (.sevenDayPct? | type) == "number")
       | { a: .account, p: .sevenDayPct,
           r: (.sevenDayResetsAt
@@ -868,8 +869,16 @@ _pace_seat_bound_remember() {  # <now>  [<usage-json-on-stdin>]
     | group_by(.a)
     | map(max_by(.p) | { key: .a, value: { pct: .p, resets: .r, asOf: $now } })
     | from_entries as $fresh
+    # DIVE-10584: an account whose every seat in this document says
+    # planWindow:false (Codex on its own provider) has no OpenAI week to bound;
+    # what was remembered for it is another plan, so it is dropped.
+    | ([ $doc | (.data // .) | .. | objects
+         | select((.account? | type) == "string" and has("sevenDayPct")) ]
+       | group_by(.account)
+       | map(select(all(.[]; .planWindow == false)) | .[0].account)) as $nowindow
     | ($old | with_entries(select((.value.resets? | type) == "number" and .value.resets > $now)))
       + $fresh
+    | with_entries(select(.key as $k | $nowindow | index($k) | not))
   ' 2>/dev/null) || return 0
   [[ -n "$new" ]] || return 0
   tmp="${f}.$$"
