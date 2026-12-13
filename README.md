@@ -146,7 +146,7 @@ Cloud assistants (OpenAI dots, Claude Duet, Grok Bot, Meta Muse and others) need
 
 ## Loops
 
-A loop is a job an agent does on a schedule. Install a ready-made one from the [loops marketplace](https://5dive.ai/agentic-loops?utm_source=github&utm_medium=owned&utm_campaign=5dive-readme): competitor watch, blog writer, social media, community replies, code review, or a daily briefing from a chief of staff.
+A loop is a job an agent does on a schedule. Install a ready-made one from the [loops marketplace](https://5dive.ai/agentic-loops?utm_source=github&utm_medium=owned&utm_campaign=5dive-readme): competitor watch, blog writer, social media, community replies, code review, or a daily briefing from a chief of staff. To start a job when something happens instead, such as a GitHub event or a webhook, add a trigger: `sudo 5dive trigger add github …` turns each event into a task for an agent.
 
 ```sh
 sudo 5dive loop install ci-analyst --onto=researcher   # competitor digest every 4 hours
