@@ -36,6 +36,10 @@
 # the cause (DIVE-10153: the old order read it as a deliberate stop).
 set -uo pipefail
 
+# DIVE-10520: `--on-start <name>` is the second caller, 5dive-agent-start, at
+# every start of a Claude Code seat. See "a restart 5dive made" below.
+MODE=stop
+if [[ "${1:-}" == "--on-start" ]]; then MODE=start; shift; fi
 NAME="${1:-}"
 [[ -n "$NAME" ]] || exit 0
 
@@ -178,10 +182,13 @@ inflight_prompt() {
       elif (.message.content|type) == "array"
         then ([.message.content[] | select(.type == "text") | .text] | join("\n"))
       else "" end;
-    [ .[] | select((.type == "user" or .type == "assistant")
-                   and (.isSidechain != true) and (.isMeta != true)) ] as $c
+    [ .[] | select((.type == "user" or .type == "assistant") and (.isSidechain != true)
+                   and ((.isMeta != true) or (prompt_text | startswith("<channel ")))) ] as $c
     | if ($c|length) == 0 then empty
       elif ($c[-1].type == "assistant" and $c[-1].message.stop_reason == "end_turn") then empty
+      # DIVE-10520: Escape (`agent halt`, a person) ends a turn on purpose.
+      # Claude Code records it as a user line; that turn is over, not cut off.
+      elif ($c[-1].type == "user" and ($c[-1] | prompt_text | startswith("[Request interrupted by user"))) then empty
       else
         [ $c[] | select(.type == "user") | prompt_text
           | select(length > 0)
@@ -235,6 +242,21 @@ unwrap_prompt() {
   RD_PROMPT="$p"
 }
 
+# AT MOST ONCE ACROSS BOTH CALLERS (DIVE-10520). A crash runs the OnFailure=
+# notifier AND, 3s later, the restart's 5dive-agent-start: both read the same
+# dead transcript, and only the first may spool it. The claim is one file per
+# (transcript, prompt), created with noclobber, so a race has one winner.
+claim_turn() {   # <transcript> <prompt>
+  local key d="${STATE_DIR}/redelivered"
+  mkdir -p "$d" 2>/dev/null || return 1
+  find "$d" -maxdepth 1 -type f -mmin +1440 -delete 2>/dev/null
+  key="$(printf '%s\0%s' "$1" "$2" | sha256sum 2>/dev/null)" || return 1
+  key="${key%% *}"
+  [[ -n "$key" ]] || return 1
+  ( set -o noclobber; : > "${d}/${key}" ) 2>/dev/null
+}
+
+RD_SPOOLED=""
 redeliver_inflight() {   # <sentence>
   local sentence="$1" t prompt dir id
   command -v jq >/dev/null 2>&1 || return 0
@@ -247,6 +269,7 @@ redeliver_inflight() {   # <sentence>
     *"$REDELIVER_MARK"*) return 0 ;;   # at most once
     /*) return 0 ;;                    # a slash command: the heartbeat owns it
   esac
+  claim_turn "$t" "$prompt" || return 0   # the other caller already did
   (( ${#prompt} <= REDELIVER_MAX_BYTES )) || prompt="${prompt:0:REDELIVER_MAX_BYTES}"$'\n'"[…cut: the full message is in your previous session's transcript, ${t}]"
   dir="${HOME_DIR}/.5dive/a2a-queue"
   mkdir -p "$dir" 2>/dev/null || return 0
@@ -256,11 +279,46 @@ redeliver_inflight() {   # <sentence>
      && mv -f "${dir}/.${id}.msg.part" "${dir}/${id}.msg" 2>/dev/null; then
     # The vouch marker after the .msg, as _a2a_queue_put orders it.
     (( RD_VOUCH )) && touch "${dir}/${id}.vouch" 2>/dev/null
+    RD_SPOOLED="${dir}/${id}.msg"
   else
     rm -f "${dir}/.${id}.msg.part" 2>/dev/null
   fi
   return 0
 }
+
+# ── DIVE-10520: a restart 5dive made ─────────────────────────────────────────
+#
+# Everything above runs on an INCIDENT stop only, and that skip is right for a
+# stop: an operator stop means "do not run". But 5dive stops a seat on its own
+# far more often than anything crashes it, and always to START IT AGAIN: an
+# `agent config` change (try-restart), `agent import`, a plugin install, the
+# nightly update, a reboot. Each one cut the turn in flight and the new session
+# came up empty. Measured on snowy-hill 2026-12-13: a fresh account's first
+# dashboard message was cut at 02:10:11 by `agent import` and again by
+# `agent config … channels=dashboard,email` at 02:10:22, and was answered only
+# when the owner wrote again at 02:19.
+#
+# A restart is "a stop followed by a start", so it is graded where the start
+# is: 5dive-agent-start calls `--on-start` before it launches Claude Code, and
+# whatever stopped the seat, the newest transcript still holds the turn. A plain
+# stop with no start reaches none of this. Two exits stay quiet:
+#   - `5dive agent stop` leaves `operator-stop` in STATE_DIR: the operator said
+#     do not run, and a later `agent start` does not change what that turn was.
+#     The marker is consumed here, whatever the transcript says.
+#   - a crash: the notifier above already spooled the turn; claim_turn makes
+#     this the no-op. (If this start wins the race, it spools it instead.)
+# On a spool, prints its path: 5dive-agent-start types it as soon as the new
+# session is ready, so a chat message is answered within seconds, not at the
+# heartbeat's next tick (up to 5 min).
+if [[ "$MODE" == "start" ]]; then
+  if [[ -e "${STATE_DIR}/operator-stop" ]]; then
+    rm -f "${STATE_DIR}/operator-stop" 2>/dev/null
+    exit 0
+  fi
+  redeliver_inflight "was restarted."
+  [[ -n "$RD_SPOOLED" ]] && printf '%s\n' "$RD_SPOOLED"
+  exit 0
+fi
 
 verdict="$(classify_stop "$RESULT" "$EXIT_KIND" "$EXIT_VAL" "$(desired_state)")"
 [[ -n "$verdict" ]] || exit 0

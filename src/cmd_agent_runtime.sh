@@ -51,6 +51,11 @@ cmd_stop() {
   [[ -n "$name" ]] || fail "$E_USAGE" "usage: 5dive agent stop <name>"
   require_agent "$name"
   systemctl stop "5dive-agent@${name}.service" >&2
+  # DIVE-10520: the seat's next start hands back a turn this stop cut off,
+  # unless the stop was this verb: "do not run" outlives a later `agent start`.
+  # The marker is read and removed by `5dive-agent-stop-notify --on-start`.
+  local _sn="/home/agent-${name}/.5dive/stop-notify"
+  { sudo -u "agent-${name}" mkdir -p "$_sn" && sudo -u "agent-${name}" touch "${_sn}/operator-stop"; } 2>/dev/null || true
   local reg; reg=$(registry_read)
   reg=$(jq --arg n "$name" '.agents[$n].desiredState = "stopped"' <<<"$reg") \
     && echo "$reg" | registry_write
