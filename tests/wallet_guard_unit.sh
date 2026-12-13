@@ -303,4 +303,9 @@ grep -qE 'NOPASSWD: /usr/local/bin/5dive wallet (create|caps|approve|decline|unf
 grep -q 'cmd_wallet "\$@"' src/main.sh && grep -q 'src/cmd_wallet.sh' build.sh || { echo "FAIL - wallet not dispatched or not built"; g=1; }
 (( g )) || echo "ok   - seats get show/pay/freeze only; dispatched and built"
 
-(( r1 == 0 && mut_fail == 0 && n >= 21 && g == 0 ))
+# The verdict, as a bash counter the harness-verdict probe can read (DIVE-10565 it3).
+fail=0
+(( r1 == 0 )) || fail=$((fail+1))
+(( mut_fail == 0 && n >= 21 )) || fail=$((fail+1))
+(( g == 0 )) || fail=$((fail+1))
+exit $fail
