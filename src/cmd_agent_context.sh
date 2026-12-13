@@ -152,15 +152,15 @@ res = {"found": True, "agent": sys.argv[3], "codex": sys.argv[4], "requests": le
 if sys.argv[5] == "json":
     print(json.dumps(res)); sys.exit(0)
 print("What a fresh thread of %s sends before it reads a message (Codex %s, model %s):" % (res["agent"], res["codex"] or "?", res["model"] or "?"))
-print()
+print("")
 for p in res["parts"] + [{"part": "Total", "bytes": size}]:
     print("  %-50s %8d bytes  ~%d tokens" % (p["part"], p["bytes"], p["bytes"] // 4))
-print()
+print("")
 if tool_list:
     print("Largest tools (%d in all): %s" % (len(tools), ", ".join("%s %d" % (t["name"], t["bytes"]) for t in tool_list[:5])))
 if others:
     print("Also sent at start, outside this thread: %d request(s), %d bytes (Codex memories, when they are on)." % (len(others), sum(o["bytes"] for o in others)))
-print()
+print("")
 print("Tokens are bytes / 4, an estimate: the provider counts with its own tokenizer.")
 print("A provider that reports far more than the total is counting something Codex did not send.")
 PY
