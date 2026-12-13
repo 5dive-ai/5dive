@@ -31,14 +31,19 @@ spec = importlib.util.spec_from_file_location('wallet', mod_path)
 W = importlib.util.module_from_spec(spec); spec.loader.exec_module(W)
 
 class Chain:
-    def __init__(self, sol=50_000_000, usdc=100_000_000, dest=True, sim_delta=None):
+    # accounts: address -> what getAccountInfo answers for it. Unnamed: an off-curve address (a USDC account) exists,
+    # owned by Token, when dest; an on-curve one is a never-funded wallet (no account).
+    def __init__(self, sol=50_000_000, usdc=100_000_000, dest=True, sim_delta=None, accounts=None):
         self.sol, self.usdc, self.dest, self.sim_delta, self.sent = sol, usdc, dest, sim_delta, []
+        self.accounts = accounts or {}
     def __call__(self, pol, method, params):
         if method == 'getBalance': return {'value': self.sol}
         if method == 'getAccountInfo':
             if params[0] == self.own_ata:
                 return {'value': {'data': [base64.b64encode(bytes(64) + self.usdc.to_bytes(8, 'little') + bytes(93)).decode(), 'base64']}}
-            return {'value': {} if self.dest else None}
+            if params[0] in self.accounts: return {'value': self.accounts[params[0]]}
+            if W.on_curve(W.pubkey(params[0])): return {'value': None}
+            return {'value': {'owner': W.TOKEN, 'data': ['', 'base64']} if self.dest else None}
         if method == 'getLatestBlockhash': return {'value': {'blockhash': W.b58e(bytes(range(32)))}}
         if method == 'simulateTransaction':
             tx = base64.b64decode(params[0]); m = tx[65:]
@@ -77,7 +82,7 @@ def refused(code, res):
     assert res[0] == code, 'wanted %s, got %r' % (code, res[:2])
     assert not res[2].sent, 'something was sent'
 
-BOB = W.b58e(bytes([7]) * 32)
+BOB = '9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM'   # on the curve: a wallet a key signs for
 def addr(d): return W.key_address(d)
 
 # --- the key ----------------------------------------------------------------
@@ -167,6 +172,55 @@ arm('gas', 'a new recipient needs the account rent too', lambda: refused('gas', 
 arm('funds', 'more than the USDC held is refused', lambda: refused('funds', go(fresh(ask=False), 'pay', chain=Chain(usdc=500_000), to=BOB, usd='1', **{'for': 'x'})))
 arm('sim_moves', 'a simulation that moves another amount is refused', lambda: refused('sim_moves', go(fresh(ask=False), 'pay', chain=Chain(sim_delta=2_000_000), to=BOB, usd='1', **{'for': 'x'})))
 
+# --- the recipient is a wallet, not a token account or a program's address (quinn, DIVE-10565 it1) --
+BOB_ATA = W.b58e(W.ata(W.pubkey(BOB)))
+def token_acct(owner=W.TOKEN):
+    return {'owner': owner, 'data': [base64.b64encode(bytes(32) + W.pubkey(BOB) + bytes(101)).decode(), 'base64']}
+def hint_of(acc):
+    W.rpc = lambda pol, m, p: {'value': acc}
+    try: W.recipient_guard({}, BOB_ATA)
+    except W.Refuse as r: return r.msg
+    raise AssertionError('not refused')
+def r_hint():
+    assert BOB in hint_of(token_acct()), 'a token account names its wallet'
+    mint = {'owner': W.TOKEN, 'data': [base64.b64encode(bytes(32) + W.pubkey(BOB) + bytes(18)).decode(), 'base64']}
+    assert 'belongs to' not in hint_of(mint), 'a mint is not anyone\'s account'
+arm('recipient_kind', 'the refusal names the wallet a token account belongs to; a mint names none', r_hint)
+def nothing_logged(d):
+    assert W.ledger(d) == [], 'the ledger holds %r' % W.ledger(d)
+def r_ata_direct():
+    d = fresh(ask=False); refused('recipient_is_token_account', go(d, 'pay', to=BOB_ATA, usd='1', **{'for': 'x'})); nothing_logged(d)
+arm('recipient_kind', 'paying a USDC account (ata(BOB)) is refused, nothing sent or logged', r_ata_direct)
+def r_ata_ask():
+    d = fresh(); res = go(d, 'pay', to=BOB_ATA, usd='1', **{'for': 'invoice'})
+    refused('recipient_is_token_account', res); nothing_logged(d)
+arm('recipient_kind', 'with ask on, no ask is filed for a USDC account', r_ata_ask)
+def r_2022():
+    d = fresh(ask=False); x = W.b58e(W.ata(W.pubkey(BOB), W.pubkey(W.TOKEN)))
+    refused('recipient_is_token_account', go(d, 'pay', chain=Chain(accounts={x: token_acct(W.TOKEN_2022)}), to=x, usd='1', **{'for': 'x'}))
+arm('recipient_kind', 'a Token-2022 account is refused too', r_2022)
+def r_approve():
+    d = fresh(); go(d, 'pay', to=BOB, usd='1', **{'for': 'x'}); pid = W.ledger(d)[0]['id']
+    refused('recipient_is_token_account', go(d, 'approve', caller='owner', id=pid, chain=Chain(accounts={BOB: token_acct()})))
+arm('recipient_kind', 'checked again at send: an approve to an address that became a token account sends nothing', r_approve)
+def r_fresh():
+    d = fresh(ask=False); res = go(d, 'pay', chain=Chain(dest=False), to=BOB, usd='1', **{'for': 'x'})
+    assert res[0] == 'ok' and len(res[2].sent) == 1, res[:2]
+arm('recipient_kind', 'a never-funded wallet (no account at all) still pays (positive control)', r_fresh)
+OFF = W.b58e(bytes([7]) * 32)   # off the curve: no key exists for it
+arm('recipient_wallet', 'an off-curve address with no account is refused',
+    lambda: refused('recipient_not_wallet', go(fresh(ask=False), 'pay', chain=Chain(accounts={OFF: None}), to=OFF, usd='1', **{'for': 'x'})))
+arm('recipient_wallet', 'an address a program owns (a stake account) is refused',
+    lambda: refused('recipient_not_wallet', go(fresh(ask=False), 'pay', chain=Chain(accounts={BOB: {'owner': 'Stake11111111111111111111111111111111111111', 'data': ['', 'base64']}}), to=BOB, usd='1', **{'for': 'x'})))
+def r_vault():
+    d = fresh(ask=False); res = go(d, 'pay', chain=Chain(accounts={OFF: {'owner': W.SYSTEM, 'data': ['', 'base64']}}), to=OFF, usd='1', **{'for': 'x'})
+    assert res[0] == 'ok' and len(res[2].sent) == 1, res[:2]
+arm('recipient_wallet', 'a funded System-owned address (a multisig vault) pays (positive control)', r_vault)
+def f_clean():
+    d = fresh(); go(d, 'pay', to=BOB, usd='1', **{'for': 'domain\x1b[2J\x07 renewal\n'})
+    assert W.ledger(d)[0]['for'] == 'domain [2J  renewal', repr(W.ledger(d)[0]['for'])
+arm('for_clean', '--for loses its control characters before the owner reads it', f_clean)
+
 # --- the transaction check: the built shape passes, each tampering is refused -
 OWN = W.b58e(bytes([9]) * 32)
 BH = W.b58e(bytes(range(32)))
@@ -249,4 +303,4 @@ grep -qE 'NOPASSWD: /usr/local/bin/5dive wallet (create|caps|approve|decline|unf
 grep -q 'cmd_wallet "\$@"' src/main.sh && grep -q 'src/cmd_wallet.sh' build.sh || { echo "FAIL - wallet not dispatched or not built"; g=1; }
 (( g )) || echo "ok   - seats get show/pay/freeze only; dispatched and built"
 
-(( r1 == 0 && mut_fail == 0 && n >= 18 && g == 0 ))
+(( r1 == 0 && mut_fail == 0 && n >= 21 && g == 0 ))

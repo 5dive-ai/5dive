@@ -132,6 +132,7 @@ import base64, datetime, hashlib, json, os, re, subprocess, sys, tempfile, time,
 
 USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
 TOKEN = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'
+TOKEN_2022 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'
 ATA_PROG = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL'
 SYSTEM = '11111111111111111111111111111111'
 BUDGET = 'ComputeBudget111111111111111111111111111111'
@@ -284,6 +285,21 @@ def balances(pol, own):
 def account_exists(pol, addr):
     return rpc(pol, 'getAccountInfo', [addr, {'encoding': 'base64', 'commitment': 'confirmed'}])['value'] is not None
 
+def recipient_guard(pol, to):
+    """The address must be a wallet someone signs for. The signer pays ata(to): given a USDC account (invoices and
+    deposit pages often show one), ata(that) is an account no key can ever move, and the money is gone."""
+    acc = rpc(pol, 'getAccountInfo', [to, {'encoding': 'base64', 'commitment': 'confirmed'}])['value']
+    owner = acc.get('owner') if acc is not None else None
+    if owner in (TOKEN, TOKEN_2022):  # @check recipient_kind
+        data = base64.b64decode((acc.get('data') or [''])[0] or '')
+        # Only a token ACCOUNT names its wallet (bytes 32-64; 165 bytes, or a Token-2022 account whose type byte says 2).
+        # A mint is 82 bytes and those bytes are not a wallet: no hint there.
+        is_acct = len(data) == 165 or (len(data) > 165 and data[165] == 2)
+        hint = ' (it belongs to the wallet %s: pay that)' % b58e(data[32:64]) if is_acct else ''
+        raise Refuse(E_VALIDATION, 'recipient_is_token_account', 'that address is a token account, not a wallet%s. Paying it would lose the money.' % hint)
+    if (acc is not None and owner != SYSTEM) or (acc is None and not on_curve(pubkey(to))):  # @check recipient_wallet
+        raise Refuse(E_VALIDATION, 'recipient_not_wallet', 'that address is not a wallet anyone signs for (a program owns it, or no key can). Paying it would lose the money.')
+
 # ---- state ------------------------------------------------------------------
 def load(path, dflt):
     try:
@@ -335,6 +351,7 @@ def chain_guard(pol, own, to, micro, sol, usdc, dest_exists):
         raise Refuse(E_PERMISSION, 'funds', 'not enough USDC: %s held, %s asked' % (usd(usdc), usd(micro)))
 
 def send(d, pol, own, p):
+    recipient_guard(pol, p['to'])   # again at send: an approve reaches here, and an account can change in 30 minutes
     sol, usdc = balances(pol, own)
     dest_exists = account_exists(pol, b58e(ata(pubkey(p['to']))))
     chain_guard(pol, own, p['to'], p['micro'], sol, usdc, dest_exists)
@@ -434,14 +451,18 @@ def run(argv):
         pol['frozen'], pol['frozenReason'] = False, None
         save(pol_path, pol); return view(d, pol, led, own, t, chain=False)
     if op == 'pay':
-        why = (args.get('for') or '').strip()
+        # The owner reads --for in the app and on a terminal (`wallet show`): no control characters.
+        why = re.sub(r'[\x00-\x1f\x7f-\x9f]', ' ', args.get('for') or '').strip()
         if not why: raise Refuse(E_USAGE, 'for', '--for="<what it pays for>" is required: the owner reads it')
         p = {'id': hashlib.sha256(os.urandom(16)).hexdigest()[:10], 'to': args.get('to', ''), 'micro': parse_usd(args.get('usd', '')),
              'for': why[:200], 'by': caller, 'at': t, 'status': 'pending'}
         try:
-            guard(pol, led, own, p, t, approved=False)
+            guard(pol, led, own, p, t, approved=False); asked = False
         except Refuse as r:
             if r.code != 'ask': raise
+            asked = True
+        recipient_guard(pol, p['to'])   # before an ask is filed: the owner never sees one the signer would refuse
+        if asked:
             led.append(p); save(led_path, led)
             raise Refuse(E_ASK, 'ask', 'asked the owner: pay %s USDC to %s for "%s". It goes out once they approve it in the app (Vault > Wallet), within 30 minutes. Ask id %s.' % (usd(p['micro']), p['to'], p['for'], p['id']))
         return deliver(d, pol, led, led_path, own, p, t, int(args.get('wait', 60)))
