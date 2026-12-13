@@ -3157,7 +3157,13 @@ agent_mail_for_new_seat() {  # <name>
   declare -F _plugin_verb_claims >/dev/null 2>&1 && [[ -n "$(_plugin_verb_claims email 2>/dev/null)" ]] || return 0
   local bin="${BIN_DIR:-/usr/local/bin}/5dive" rc=0
   step "Giving agent-$1 its email address at $(jq -r .domain "$conf") before it starts"
-  timeout "${FIVEDIVE_CREATE_MAIL_TIMEOUT:-120}" "$bin" email server setup --5dive-app --if-needed </dev/null >&2 || rc=$?
+  # DIVE-10576: create/import hold the registry lock (main.sh), and the email
+  # plugin turns the channel on with `agent config` in a NEW process, which takes
+  # that lock again. IN_REGISTRY_LOCK is not exported, so it waited on its own
+  # grandparent until `timeout` killed it: every hire ~2 min slower and left with
+  # no email channel (DIVE-5526's deadlock, cmd_account.sh). Hand it down to this
+  # one child, which runs inside our critical section while we wait for it.
+  IN_REGISTRY_LOCK="${IN_REGISTRY_LOCK:-0}" timeout "${FIVEDIVE_CREATE_MAIL_TIMEOUT:-120}" "$bin" email server setup --5dive-app --if-needed </dev/null >&2 || rc=$?
   # `agent config` queues its try-restart ~1 s out (systemd-run --on-active=1).
   # On this not-yet-started seat it is a no-op, unless the first start below
   # beats it: then it would restart the fresh session. Let it fire first.
