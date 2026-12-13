@@ -76,14 +76,16 @@ _secret_usage() {
       value lands as KEY=value in /home/claude/projects/<app>/.env.local when
       that file exists, else .env, written as the project folder's owner.
 
-  5dive secret link --save=<name> [--pair | --card] [--ttl=<minutes>]
+  5dive secret link --save=<name> [--pair | --card | --signature] [--ttl=<minutes>]
       A one-time link for a SAVED login with no task, kept on this box for
       agents to type into a site (DIVE-6844). The name is lowercase letters,
       digits and dashes (github). --pair asks for a login, a password and an
       optional 2FA setup key in one page; --card for a card's number, expiry,
       security code and name on card, with a caution to use a separate virtual
-      card with a low limit (any agent on the box can use it); without either,
-      one value. A link for a
+      card with a low limit (any agent on the box can use it); --signature
+      for the owner's signature, drawn on the page or traced from a photo,
+      with the name (and a title) to print under it; without any, one value.
+      A link for a
       name already saved replaces it and never shows the old value. Saved values
       are encrypted with this box's key, /etc/5dive/vault.key, which no export
       or copy carries: on a new box, save them again.
@@ -97,6 +99,9 @@ _secret_usage() {
       (<name>.login, <name>.password, or <name>.2fa, which types the current
       code; a card's <name>.number, <name>.exp (MM/YY), <name>.cvc and
       <name>.holder; a bare <name> is a one-value item)
+      A signature is used only through a signing step the owner approves each
+      time: 5dive browser sign-pdf <file.pdf> --with=<name> …, or an upload step
+      with "saved":"<name>.image" on a signing page (both ask the owner first).
 
   5dive secret https [status | enable --via=5dive-app|ip|sslip|domain|auto [--host=<name>] | disable]
       A self-hosted box (no 5dive domain) has no https name for those links, so
@@ -249,7 +254,7 @@ SAVED_ENC_TAG="v2:"
 SAVED_ENC_V1="v1:"
 SAVED_ENC_CHECK="5DV2:"
 # Every field an item can have, as the store spells it (KEY__<FIELD>).
-SAVED_FIELDS="LOGIN|PASSWORD|2FA|NUMBER|EXP|CVC|HOLDER"
+SAVED_FIELDS="LOGIN|PASSWORD|2FA|NUMBER|EXP|CVC|HOLDER|IMAGE|SIGNER|TITLE"
 _saved_name_ok() { [[ "$1" =~ ^[a-z][a-z0-9-]{0,39}$ && "$1" != *- && "$1" != *--* ]]; }
 _saved_key() { local k="${1^^}"; printf '%s' "${k//-/_}"; }
 _saved_name_of() { local n="${1,,}"; printf '%s' "${n//_/-}"; }
@@ -468,6 +473,57 @@ _saved_write_card() {
   _saved_unlock
 }
 
+# DIVE-10570: the owner's signature. A PNG (base64, one line), the name typed
+# under it and an optional title (Director). The picture is checked to BE a PNG
+# of a sane size before it is kept: the page draws or traces it, so anything else
+# is a form from somewhere else. Empty output = refused.
+SAVED_SIGNATURE_MAX_BYTES=262144
+_saved_signature_png() {  # <base64> -> the same base64, when it is a usable PNG
+  local b="${1//[[:space:]]/}" hex w h n
+  b="${b#data:image/png;base64,}"
+  [[ -n "$b" && "$b" =~ ^[A-Za-z0-9+/]+={0,2}$ ]] || return 0
+  n=$(printf '%s' "$b" | base64 -d 2>/dev/null | wc -c) || return 0
+  (( n >= 67 && n <= SAVED_SIGNATURE_MAX_BYTES )) || return 0
+  # 8-byte PNG magic, then the IHDR chunk: its width and height (4 bytes each).
+  hex=$(printf '%s' "$b" | base64 -d 2>/dev/null | head -c 24 | od -An -tx1 | tr -d ' \n')
+  [[ "${hex:0:16}" == 89504e470d0a1a0a && "${hex:24:8}" == 49484452 ]] || return 0
+  w=$(( 16#${hex:32:8} )); h=$(( 16#${hex:40:8} ))
+  (( w >= 16 && w <= 2000 && h >= 8 && h <= 1000 )) || return 0
+  printf '%s' "$b"
+}
+_saved_signature_text() {  # <value> -> one line of text, 1-100 characters
+  local t="${1//[[:cntrl:]]/}"; t="${t#"${t%%[![:space:]]*}"}"; t="${t%"${t##*[![:space:]]}"}"
+  (( ${#t} >= 1 && ${#t} <= 100 )) && printf '%s' "$t"
+  return 0
+}
+# A signature item from the save page, on stdin: the picture, the name under it
+# and the title (may be empty), one per line. All of it or nothing. A signature
+# is not bound to a site: it is for whatever the owner approves signing. rc 3 =
+# refused.
+_saved_write_signature() {
+  local key="$1" image="" signer="" title="" extra="" f
+  IFS= read -r image || true
+  IFS= read -r signer || true
+  IFS= read -r title || true
+  IFS= read -r extra || true
+  image="${image%$'\r'}"; signer="${signer%$'\r'}"; title="${title%$'\r'}"
+  [[ -z "$extra" ]] || return 3
+  local specs=()
+  f=$(_saved_signature_png "$image"); [[ -n "$f" ]] || { image=""; return 3; }
+  specs+=("IMAGE=$f"); image="" f=""
+  f=$(_saved_signature_text "$signer"); [[ -n "$f" ]] || { specs=(); return 3; }
+  specs+=("SIGNER=$f")
+  if [[ -n "${title//[[:space:]]/}" ]]; then
+    f=$(_saved_signature_text "$title"); [[ -n "$f" ]] || { specs=(); return 3; }
+    specs+=("TITLE=$f")
+  fi
+  _saved_lock; _saved_migrate
+  _saved_put "^${key}(__(${SAVED_FIELDS}))?=" "$key" "${specs[@]}" || { specs=(); _saved_unlock; return 1; }
+  specs=()
+  _saved_unbind "$key" || true
+  _saved_unlock
+}
+
 # DIVE-6973: a pair item from the save page, on stdin: login, password and the
 # 2FA setup key (may be empty), one per line. All of it or nothing; the host the
 # name was bound to is freed (a new login may be for a new site). rc 3 = refused.
@@ -498,7 +554,7 @@ _saved_write_pair() {
 _saved_items() {
   local f; f=$(_saved_file)
   [[ -r "$f" ]] || return 0
-  local -A one=() lg=() pw=() tf=() cn=() ce=() cc=() ch=() host=() at=() by=()
+  local -A one=() lg=() pw=() tf=() cn=() ce=() cc=() ch=() si=() host=() at=() by=()
   local line k base
   while IFS= read -r line; do
     [[ "$line" =~ ^([A-Z][A-Z0-9_]*)=(.*)$ ]] || continue
@@ -508,6 +564,7 @@ _saved_items() {
       case "${BASH_REMATCH[2]}" in
         LOGIN) lg[$base]="${line#*=}" ;; PASSWORD) pw[$base]=1 ;; 2FA) tf[$base]=1 ;;
         NUMBER) cn[$base]="${line#*=}" ;; EXP) ce[$base]=1 ;; CVC) cc[$base]=1 ;; HOLDER) ch[$base]=1 ;;
+        IMAGE) si[$base]="${si[$base]:-}image" ;; SIGNER) si[$base]="${si[$base]:-}signer" ;; TITLE) si[$base]="${si[$base]:-}title" ;;
       esac
     else
       one[$k]=1
@@ -527,11 +584,15 @@ _saved_items() {
     done < "$uf"
   fi
   local keys name fields login last4
-  keys=$(printf '%s\n' "${!one[@]}" "${!lg[@]}" "${!pw[@]}" "${!tf[@]}" "${!cn[@]}" "${!ce[@]}" "${!cc[@]}" "${!ch[@]}" | sed '/^$/d' | sort -u)
+  keys=$(printf '%s\n' "${!one[@]}" "${!lg[@]}" "${!pw[@]}" "${!tf[@]}" "${!cn[@]}" "${!ce[@]}" "${!cc[@]}" "${!ch[@]}" "${!si[@]}" | sed '/^$/d' | sort -u)
   while IFS= read -r k; do
     [[ -n "$k" ]] || continue
     name=$(_saved_name_of "$k"); login="" last4=""
-    if [[ -n "${cn[$k]+x}${ce[$k]+x}${cc[$k]+x}${ch[$k]+x}" ]]; then
+    if [[ -n "${si[$k]+x}" ]]; then
+      # DIVE-10570: a signature is listed by its name only: never the picture,
+      # and not the name under it either.
+      fields="image,signer"; [[ "${si[$k]}" == *title* ]] && fields+=",title"
+    elif [[ -n "${cn[$k]+x}${ce[$k]+x}${cc[$k]+x}${ch[$k]+x}" ]]; then
       fields="number,exp,cvc"; [[ -n "${ch[$k]+x}" ]] && fields+=",holder"
       # The number is decrypted into this shell only, and only its last 4 leave.
       [[ -n "${cn[$k]+x}" ]] && last4=$(_vault_dec "${cn[$k]}") || last4=""
@@ -585,6 +646,7 @@ _secret_saved() {
         local n fl lo ho wa wb l4
         while IFS=$'\x1f' read -r n fl lo ho wa wb l4; do
           [[ -n "$l4" ]] && lo="card ending $l4"
+          [[ ",$fl," == *,image,* ]] && lo="signature"
           printf '%s%s, %s\n' "$n" "${lo:+ ($lo)}" \
             "$([[ -n "$wa" ]] && printf 'used by %s %s' "${wb:-an agent}" "$(_saved_ago "$wa")" || printf 'not used yet')"
         done <<<"$recs"
@@ -620,7 +682,8 @@ _secret_saved() {
 # internal): the browser's root hop asks for what a fill types. ref = <name> (a
 # one-value item) | <name>.login | <name>.password | <name>.2fa (the base32
 # seed: the hop turns it into the current code, and only the code leaves root)
-# | a card's <name>.number | .exp (MM/YY) | .cvc | .holder (DIVE-7381).
+# | a card's <name>.number | .exp (MM/YY) | .cvc | .holder (DIVE-7381)
+# | a signature's <name>.image (PNG, base64) | .signer | .title (DIVE-10570).
 # stdout: ONE JSON object {"<ref>": "<plaintext>"}, built on a pipe (never a
 # --arg, which `ps` shows every seat). One usage line per distinct item name.
 # A missing or unreadable ref: an error naming it on stderr, NOTHING on stdout
@@ -638,13 +701,13 @@ _secret_reveal() {
     esac
   done
   require_root secret _reveal
-  (( ${#refs[@]} )) || fail "$E_USAGE" "usage: 5dive secret _reveal --agent=<seat> --host=<host> <name>[.login|.password|.2fa|.number|.exp|.cvc|.holder]..."
+  (( ${#refs[@]} )) || fail "$E_USAGE" "usage: 5dive secret _reveal --agent=<seat> --host=<host> <name>[.login|.password|.2fa|.number|.exp|.cvc|.holder|.image|.signer|.title]..."
   [[ "$agent" =~ ^[a-z0-9][a-z0-9_.-]{0,63}$ ]] || fail "$E_USAGE" "--agent=<seat> is required (the seat the value is typed for)"
   [[ -z "$host" || "$host" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,252})(:[0-9]{1,5})?$ ]] || fail "$E_VALIDATION" "--host '$host' is not a host name"
   local r name
   for r in "${refs[@]}"; do
-    [[ "$r" =~ ^[a-z][a-z0-9-]{0,39}(\.(login|password|2fa|number|exp|cvc|holder))?$ ]] && _saved_name_ok "${r%%.*}" \
-      || fail "$E_VALIDATION" "'$r' is not a saved name (<name>, <name>.login, <name>.password, <name>.2fa, or a card's <name>.number, .exp, .cvc or .holder)"
+    [[ "$r" =~ ^[a-z][a-z0-9-]{0,39}(\.(login|password|2fa|number|exp|cvc|holder|image|signer|title))?$ ]] && _saved_name_ok "${r%%.*}" \
+      || fail "$E_VALIDATION" "'$r' is not a saved name (<name>, <name>.login, <name>.password, <name>.2fa, a card's <name>.number, .exp, .cvc or .holder, or a signature's <name>.image, .signer or .title)"
   done
   _saved_lock; _saved_migrate
   local f; f=$(_saved_file)
