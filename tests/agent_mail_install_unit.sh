@@ -167,9 +167,9 @@ fresh=$(sed -n '/^_hosted_plugin_ensure$/{n;p}' install.sh)
   && ok_t "W1 the upgrade branch and the fresh install each call it once, right after the hosted plugin" || bad_t "W1 wiring" "n=$n up=$up fresh=$fresh"
 
 # A1-A4 — a new agent (DIVE-10519: before its first start, never on a timer).
-reg_ln=$(grep -n '| registry_write$' src/cmd_agent_create.sh | tail -1 | cut -d: -f1)
-call_ln=$(grep -n '^  agent_mail_for_new_seat "\$name" || true' src/cmd_agent_create.sh | cut -d: -f1)
-start_ln=$(grep -n 'systemctl enable --now "5dive-agent@\${name}.service"' src/cmd_agent_create.sh | head -1 | cut -d: -f1)
+reg_ln=$(grep -n '| registry_write$' src/cmd_agent_create.sh | tail -1 | cut -d: -f1) || reg_ln=""
+call_ln=$(grep -n '^  agent_mail_for_new_seat "\$name" || true' src/cmd_agent_create.sh | cut -d: -f1) || call_ln=""
+start_ln=$(grep -n 'systemctl enable --now "5dive-agent@\${name}.service"' src/cmd_agent_create.sh | head -1 | cut -d: -f1) || start_ln=""
 [[ "$(grep -c '^  agent_mail_for_new_seat "\$name"' src/cmd_agent_create.sh)" == 1 && -n "$reg_ln" && -n "$call_ln" && -n "$start_ln" \
    && "$reg_ln" -lt "$call_ln" && "$call_ln" -lt "$start_ln" ]] \
   && ok_t "A1 agent create gives the new agent its address once, after the registry write, before the first start" \

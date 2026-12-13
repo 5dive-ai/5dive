@@ -175,8 +175,10 @@ rm -f "$OWED_FN"
 
 # --- 7. DIVE-10519: the call site asks before it restarts -------------------
 skip_ln=$(grep -n '&& ! create_warm_restart_owed "\$name"; then' "$AC" | head -1 | cut -d: -f1)
+span=""
+[[ -n "$skip_ln" && -n "$call_ln" ]] && span=$(sed -n "${skip_ln},${call_ln}p" "$AC")
 if [[ -n "$skip_ln" && -n "$call_ln" && "$skip_ln" -lt "$call_ln" ]] \
-   && sed -n "${skip_ln},${call_ln}p" "$AC" | grep -q 'warm_restart="not-needed"'; then
+   && grep -q 'warm_restart="not-needed"' <<<"$span"; then
   ok_t "7 create skips the restart (channelWarmRestart=not-needed) when it is not owed, before the restart branch"
 else
   bad_t "7 create asks create_warm_restart_owed before restarting" "skip=$skip_ln call=$call_ln"
