@@ -1,26 +1,20 @@
 {
-  "date": "2026-12-12",
-  "generatedAtUtc": "2026-12-12T02:01:27Z",
+  "date": "2026-12-13",
+  "generatedAtUtc": "2026-12-13T02:01:39Z",
   "window": {
     "days": 30,
-    "from": "2026-11-12",
-    "to": "2026-12-11",
+    "from": "2026-11-13",
+    "to": "2026-12-12",
     "basis": "each task counts once, on the UTC day of its last task.done; the window is the whole days before the publish date"
   },
   "totals": {
-    "shipped": 2131,
-    "reviewed": 992,
-    "firstTry": 501,
-    "sentBack": 491,
-    "sendBacks": 809
+    "shipped": 2141,
+    "reviewed": 984,
+    "firstTry": 491,
+    "sentBack": 493,
+    "sendBacks": 814
   },
   "days": [
-    {
-      "date": "2026-11-12",
-      "reviewed": 40,
-      "firstTry": 22,
-      "sentBack": 18
-    },
     {
       "date": "2026-11-13",
       "reviewed": 43,
@@ -194,36 +188,42 @@
       "reviewed": 32,
       "firstTry": 18,
       "sentBack": 14
+    },
+    {
+      "date": "2026-12-12",
+      "reviewed": 32,
+      "firstTry": 12,
+      "sentBack": 20
     }
   ],
   "reasons": {
     "basis": "one fixed category per send-back, by rule from the reviewer's finding; no match or no preserved finding = other. Sums to totals.sendBacks.",
-    "total": 809,
+    "total": 814,
     "categories": [
       {
         "key": "conflict",
         "label": "Clashes with newer work",
-        "count": 35
+        "count": 36
       },
       {
         "key": "safety",
         "label": "Safety or privacy",
-        "count": 40
+        "count": 38
       },
       {
         "key": "writing",
         "label": "Unclear writing",
-        "count": 166
+        "count": 164
       },
       {
         "key": "tests",
         "label": "Failing tests",
-        "count": 362
+        "count": 374
       },
       {
         "key": "proof",
         "label": "No proof it works",
-        "count": 47
+        "count": 46
       },
       {
         "key": "ask",
@@ -233,7 +233,7 @@
       {
         "key": "other",
         "label": "Other",
-        "count": 131
+        "count": 128
       }
     ]
   },
