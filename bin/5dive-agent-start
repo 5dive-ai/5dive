@@ -3275,14 +3275,15 @@ if [[ -n "$REDELIVER_SPOOLED" && ! -e "${REDELIVER_SPOOLED%.msg}.vouch" ]]; then
     _ready=0
     for _ in $(seq 1 "${REDELIVER_READY_TICKS:-120}"); do
       _pane="$(/usr/bin/tmux capture-pane -t "$SESSION" -p 2>/dev/null)" || exit 0
-      printf '%s' "$_pane" | grep -q '❯' && { _ready=1; break; }
+      grep -q '❯' <<<"$_pane" && { _ready=1; break; }
       sleep 0.5
     done
     (( _ready )) || exit 0
     sleep "${REDELIVER_SETTLE_SEC:-8}"
     # Not if something else already started a turn (a message that came in
     # through the channel meanwhile): the heartbeat delivers it at idle instead.
-    /usr/bin/tmux capture-pane -t "$SESSION" -p 2>/dev/null | grep -q 'esc to interrupt' && exit 0
+    _pane="$(/usr/bin/tmux capture-pane -t "$SESSION" -p 2>/dev/null)" || _pane=""
+    grep -q 'esc to interrupt' <<<"$_pane" && exit 0
     _claimed="${REDELIVER_SPOOLED%/*}/.${REDELIVER_SPOOLED##*/}.typing"
     mv "$REDELIVER_SPOOLED" "$_claimed" 2>/dev/null || exit 0
     _msg="$(cat "$_claimed" 2>/dev/null)"; rm -f "$_claimed"

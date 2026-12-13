@@ -438,7 +438,8 @@ b="$(grep -n '^/usr/bin/tmux new-session' "${ROOT}/bin/5dive-agent-start" | head
   || fail "on-start is not ahead of tmux new-session ($a vs $b)"
 grep -q 'mv "\$REDELIVER_SPOOLED" "\$_claimed"' "${ROOT}/bin/5dive-agent-start" \
   && pass "the fast typer claims the spool file by rename before typing" || fail "the fast typer does not claim by rename"
-sed -n '/^cmd_stop()/,/^}/p' "${ROOT}/src/cmd_agent_runtime.sh" | grep -q 'operator-stop' \
+_cmd_stop_src="$(sed -n '/^cmd_stop()/,/^}/p' "${ROOT}/src/cmd_agent_runtime.sh")"
+grep -q 'operator-stop' <<<"$_cmd_stop_src" \
   && pass "'5dive agent stop' leaves the operator-stop marker" || fail "cmd_stop writes no operator-stop marker"
 
 echo "--- $fails failure(s)"
