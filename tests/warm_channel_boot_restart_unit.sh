@@ -28,11 +28,10 @@
 # first session hears its channels". DIVE-1591 lost a year to exactly that
 # substitution.
 #
-# DIVE-10519 (arms 6-7): the restart is owed only while no claude-code session
-# has ever booted on this box. On a box where one has, the first session is the
-# owner's: a stop+start ~45 s after the app shows the seat ready killed a fresh
-# hire's first chat message. create_warm_restart_owed decides; the env knob
-# FIVEDIVE_CREATE_WARM_RESTART=always|never overrides it.
+# DIVE-10519 (arms 6-7): the restart is now OFF by default. On snowy-hill, a
+# virgin box, the first session heard its dashboard channel, and the stop+start
+# ~45 s after the app showed the seat ready killed a fresh hire's first chat
+# message. FIVEDIVE_CREATE_WARM_RESTART=always brings it back.
 #
 # Run: bash tests/warm_channel_boot_restart_unit.sh  (no root, no network, no systemd).
 set -uo pipefail
@@ -161,36 +160,18 @@ else
         "without it a caller cannot tell a warmed create from a cold one"
 fi
 
-# --- 6. DIVE-10519: the restart is owed only on a box claude-code never ran on ---
-OWED_FN=$(mktemp); OWED_HOME=$(mktemp -d)
+# --- 6. DIVE-10519: the warm-up restart is off unless asked for ------------
+OWED_FN=$(mktemp)
 sed -n '/^create_warm_restart_owed() {/,/^}/p' "$AC" >"$OWED_FN"
-owed() {  # <seat> [env...] -> "owed" | "not-owed"
-  local seat="$1"; shift
-  ( # shellcheck source=/dev/null
-    source "$OWED_FN"
-    env FIVEDIVE_AGENT_HOME_ROOT="$OWED_HOME/home" FIVEDIVE_ROOT_HOME="$OWED_HOME/root" "$@" \
-      bash -c 'source "$0"; create_warm_restart_owed "$1"' "$OWED_FN" "$seat" ) && echo owed || echo not-owed
+owed() {  # [env...] -> "owed" | "not-owed"
+  env -u FIVEDIVE_CREATE_WARM_RESTART "$@" bash -c 'source "$0"; create_warm_restart_owed olivia' "$OWED_FN" \
+    && echo owed || echo not-owed
 }
-mkdir -p "$OWED_HOME/home/agent-olivia" "$OWED_HOME/home/claude" "$OWED_HOME/root"
-[[ "$(owed olivia)" == owed ]] && ok_t "6a virgin box (no other home has a claude-code config): restart owed" \
-  || bad_t "6a virgin box: restart owed" "$(owed olivia)"
-printf '{"cachedGrowthBookFeatures":{"x":1}}\n' >"$OWED_HOME/home/agent-olivia/.claude.json"
-[[ "$(owed olivia)" == owed ]] && ok_t "6b the new seat's OWN warm config does not count: restart still owed" \
-  || bad_t "6b own config counted"
-printf '{"hasCompletedOnboarding":true}\n' >"$OWED_HOME/home/claude/.claude.json"
-[[ "$(owed olivia)" == owed ]] && ok_t "6c another home's config with no cached* key (never booted): restart still owed" \
-  || bad_t "6c onboarding-only config counted"
-printf '{"hasCompletedOnboarding":true,"cachedGrowthBookFeatures":{"tengu_harbor":true}}\n' >"$OWED_HOME/home/claude/.claude.json"
-[[ "$(owed olivia)" == not-owed ]] && ok_t "6d claude-code has booted on this box (another home holds cached*): NO restart" \
-  || bad_t "6d warm box still restarts" "$(owed olivia)"
-rm -f "$OWED_HOME/home/claude/.claude.json"; printf '{"cachedStatsigGates":{}}\n' >"$OWED_HOME/root/.claude.json"
-[[ "$(owed olivia)" == not-owed ]] && ok_t "6e root's own warm config counts too: NO restart" || bad_t "6e root config ignored"
-[[ "$(owed olivia FIVEDIVE_CREATE_WARM_RESTART=always)" == owed ]] && ok_t "6f FIVEDIVE_CREATE_WARM_RESTART=always forces it on a warm box" \
-  || bad_t "6f always ignored"
-rm -f "$OWED_HOME/root/.claude.json"
-[[ "$(owed olivia FIVEDIVE_CREATE_WARM_RESTART=never)" == not-owed ]] && ok_t "6g FIVEDIVE_CREATE_WARM_RESTART=never skips it on a virgin box" \
-  || bad_t "6g never ignored"
-rm -rf "$OWED_FN" "$OWED_HOME"
+[[ -s "$OWED_FN" ]] && ok_t "6a create_warm_restart_owed exists" || bad_t "6a create_warm_restart_owed exists"
+[[ "$(owed)" == not-owed ]] && ok_t "6b default (a virgin box like snowy-hill included): NO restart" || bad_t "6b default still restarts"
+[[ "$(owed FIVEDIVE_CREATE_WARM_RESTART=never)" == not-owed ]] && ok_t "6c FIVEDIVE_CREATE_WARM_RESTART=never: NO restart" || bad_t "6c never"
+[[ "$(owed FIVEDIVE_CREATE_WARM_RESTART=always)" == owed ]] && ok_t "6d FIVEDIVE_CREATE_WARM_RESTART=always brings the DIVE-3568 restart back" || bad_t "6d always ignored"
+rm -f "$OWED_FN"
 
 # --- 7. DIVE-10519: the call site asks before it restarts -------------------
 skip_ln=$(grep -n '&& ! create_warm_restart_owed "\$name"; then' "$AC" | head -1 | cut -d: -f1)

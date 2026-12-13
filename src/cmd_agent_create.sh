@@ -3154,27 +3154,18 @@ agent_mail_for_new_seat() {  # <name>
   return 0
 }
 
-# DIVE-10519: does this create still owe DIVE-3568's warm-up restart? That
-# restart was a treatment for a VIRGIN box's first claude-code session ignoring
-# --channels, observed once (jolly-birch, claude-code 2.1.234) and never
-# reproduced on a box where claude-code had already run. It costs a stop+start
-# ~45 s after the seat looks ready, which kills the owner's first message. So:
-# restart only while no claude-code session has ever booted on this box, read
-# as "no other home holds a ~/.claude.json with a cached* key" (what a first
-# boot writes). FIVEDIVE_CREATE_WARM_RESTART=always|never overrides. Returns 0
-# when the restart is owed.
+# DIVE-10519: does this create still owe DIVE-3568's warm-up restart? No, by
+# default. That restart treated a virgin box's first claude-code session
+# ignoring --channels (jolly-birch, claude-code 2.1.234, August), observed once
+# and never reproduced. On snowy-hill (2026-12-13), a VIRGIN box (no seat and no
+# claude-code run before the hire), the first session heard its dashboard
+# channel and ran the owner's first job; the restart ~45 s after the app showed
+# the seat ready is what killed it. Its poll key (`cached*` in ~/.claude.json)
+# is gone from current claude-code too, so it always waited the full budget.
+# FIVEDIVE_CREATE_WARM_RESTART=always brings it back if the deaf first session
+# returns. Returns 0 when the restart is owed.
 create_warm_restart_owed() {  # <name>
-  case "${FIVEDIVE_CREATE_WARM_RESTART:-auto}" in
-    always) return 0 ;;
-    never)  return 1 ;;
-  esac
-  command -v jq >/dev/null 2>&1 || return 0   # cannot tell: keep the old treatment
-  local root="${FIVEDIVE_AGENT_HOME_ROOT:-/home}" f
-  for f in "$root"/*/.claude.json "${FIVEDIVE_ROOT_HOME:-/root}/.claude.json"; do
-    [[ -s "$f" && "$f" != "$root/agent-$1/.claude.json" ]] || continue
-    jq -e 'to_entries | any(.key | startswith("cached"))' "$f" >/dev/null 2>&1 && return 1
-  done
-  return 0
+  [[ "${FIVEDIVE_CREATE_WARM_RESTART:-never}" == always ]]
 }
 
 selfcheck_chat_plugin_ready() { # <name> <plugin or plugin channel>
@@ -4995,9 +4986,9 @@ cmd_create() {
   local warm_restart="skipped"
   if [[ "$type" == "claude" ]] && [[ -n "$channels" && "$channels" != "none" ]] \
      && ! create_warm_restart_owed "$name"; then
-    # DIVE-10519: claude-code has run on this box before, so the first session
-    # is the one the owner keeps: no stop+start under their first message.
-    step "Not restarting ${name}: claude-code has run on this server before, so its first session is warm"
+    # DIVE-10519: the first session is the one the owner keeps: no stop+start
+    # under their first message.
+    step "Not restarting ${name}: its first session is the one it keeps (DIVE-10519)"
     warm_restart="not-needed"
   elif [[ "$type" == "claude" ]] && [[ -n "$channels" && "$channels" != "none" ]]; then
     step "Restarting ${name} once so its channel flags are warm (DIVE-3568)"
