@@ -137,6 +137,53 @@ for n in stalekey stalekeyoff stalepro stalemaxoff staleincl staleincloff; do
 done
 [[ "$(flag teamenv)" == "[$DB]" ]] && okk 'a team profile with an empty API key line is still a team login: its allowlist still applies' || bad "teamenv: $(flag teamenv)"
 
+# DIVE-10545: Claude Code's own verdict, read from the plugin's newest MCP log,
+# counts when the static read finds nothing. Box 845: the owner's own API login
+# (no Team/Enterprise plan) whose org allowlist leaves out dashboard and email.
+EM='{"marketplace":"5dive-email","plugin":"email"}'
+mcplog() { # <seat> <plugin> <file> <debug line>...
+  local d="$H/agent-$1/.cache/claude-cli-nodejs/-home-claude-projects/mcp-logs-plugin-$2-$2"; mkdir -p "$d"
+  local f="$d/$3.jsonl"; shift 3
+  for m in "$@"; do jq -cn --arg m "$m" '{debug:$m,timestamp:"2026-12-13T06:40:00Z"}' >>"$f"; done
+}
+SKIPA="Channel notifications skipped: plugin dashboard@5dive-plugins is not on your org's approved channels list (set allowedChannelPlugins in managed settings)"
+SKIPE="Channel notifications skipped: plugin email@5dive-email is not on your org's approved channels list (set allowedChannelPlugins in managed settings)"
+SKIPOFF="Channel notifications skipped: channels not enabled by org policy (set channelsEnabled: true in managed settings)"
+REFUSED="Channel notifications skipped: channels feature is not currently available"
+mkdir -p "$TMP/profiles/ownkey"; printf 'ANTHROPIC_API_KEY=sk-test\n' >"$TMP/profiles/ownkey/combined.env"
+mcplog rtkey dashboard a "$SKIPA"; mcplog rtkey email a "$SKIPE"
+mcplog rtheal dashboard old "$SKIPA"; touch -d '2026-12-01' "$H/agent-rtheal/.cache/claude-cli-nodejs/-home-claude-projects/mcp-logs-plugin-dashboard-dashboard/old.jsonl"
+mcplog rtheal dashboard new "Channel notifications registered"
+mcplog rtlater dashboard a "$SKIPA" "Channel notifications re-registered after reconnect"
+mcplog rtoff dashboard a "$SKIPOFF"
+mcplog rtrefused dashboard a "$REFUSED"
+mcplog rtpersonal dashboard a "Channel notifications registered"
+mkdir -p "$H/agent-rtnolog/.claude"
+{
+  printf '{"agents":{'
+  row rtkey claude dashboard,email ownkey; printf ,
+  row rtheal claude dashboard ownkey; printf ,
+  row rtlater claude dashboard ownkey; printf ,
+  row rtoff claude dashboard ownkey; printf ,
+  row rtrefused claude dashboard ownkey; printf ,
+  row rtpersonal claude dashboard; printf ,
+  row rtnolog claude dashboard ownkey; printf ,
+  row rtcodex codex dashboard
+  printf '}}\n'
+} >"$TMP/agents-rt.json"
+mcplog rtcodex dashboard a "$SKIPA"
+RT=$(CLAUDE_MANAGED_SETTINGS="$BOX" AGENT_ENV_DIR="$E" FIVEDIVE_PLUGIN_CHANNELS='[{"name":"email","marketplace":"5dive-email","plugin":"email"}]' \
+  python3 "$PY" "$TMP/agents-rt.json" "$TMP/profiles" "$TMP/connectors" "$H" "$TMP/sudoers" /default 2>"$TMP/err")
+[[ -n "$RT" ]] || { echo "runtime snapshot produced nothing: $(cat "$TMP/err")"; exit 1; }
+rf() { jq -c --arg n "$1" '.[] | select(.name==$n) | .orgBlocksChannels' <<<"$RT"; }
+[[ "$(rf rtkey)" == "[$DB,$EM]" && "$(off rtkey "$RT")" == null ]] && okk 'an API-login seat whose Claude Code skipped dashboard and email by the org list: both flagged, not "channels off" (box 845)' || bad "rtkey: $(rf rtkey) $(off rtkey "$RT")"
+[[ "$(rf rtheal)" == null ]] && okk 'the newest log (this start) wins: an older skip followed by a registered start flags nothing' || bad "rtheal: $(rf rtheal)"
+[[ "$(rf rtlater)" == null ]] && okk 'the last gate line wins inside one log: re-registered after a skip flags nothing' || bad "rtlater: $(rf rtlater)"
+[[ "$(rf rtoff)" == "[$DB]" && "$(off rtoff "$RT")" == true ]] && okk 'a runtime "not enabled by org policy" skip reads as channels off' || bad "rtoff: $(rf rtoff) $(off rtoff "$RT")"
+[[ "$(rf rtrefused)" == null ]] && okk 'the feature-flag refusal is not an org block (the plugin types around it)' || bad "rtrefused: $(rf rtrefused)"
+[[ "$(rf rtpersonal)" == null && "$(rf rtnolog)" == null ]] && okk 'a registered seat and a seat with no log: no flag' || bad "rtpersonal/rtnolog: $(rf rtpersonal) $(rf rtnolog)"
+[[ "$(rf rtcodex)" == null ]] && okk 'a non-claude seat: no runtime flag either' || bad "rtcodex: $(rf rtcodex)"
+
 # DIVE-9659: liteProfile = the seat's Telegram bridge has the partner-client
 # bot profile (claude and codex); 5dive-api pushes telegram.profile only there.
 lite() { jq -c --arg n "$1" '.[] | select(.name==$n) | .liteProfile' <<<"$OUT"; }
