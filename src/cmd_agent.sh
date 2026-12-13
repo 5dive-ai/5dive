@@ -1058,6 +1058,9 @@ def classify_sudo(text, measurable):
                   command in ("/usr/local/bin/5dive agent _peek *", "/usr/local/bin/5dive agent _skill_give *",
                               "/usr/local/bin/5dive heartbeat _self on", "/usr/local/bin/5dive heartbeat _self off") or
                   command == "/usr/local/bin/5dive helpers _do *" or
+                  command in ("/usr/local/bin/5dive wallet show", "/usr/local/bin/5dive wallet show *",
+                              "/usr/local/bin/5dive wallet pay *",
+                              "/usr/local/bin/5dive wallet freeze", "/usr/local/bin/5dive wallet freeze *") or
                   command in ("/usr/local/bin/5dive sysadmin _broker", "/usr/local/bin/5dive --json sysadmin _broker")):
                 has_scoped = True
             elif (command == "/usr/local/bin/5dive _dashboard_relay" or

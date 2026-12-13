@@ -1670,6 +1670,12 @@ main() {
       # STDIN, so auditing argv here never captures the secret.
       AUDIT_CMD="secret"; AUDIT_ARGS=("$@")
       cmd_secret "$@" ;;
+    wallet)
+      # DIVE-10565: the box's USDC wallet (src/cmd_wallet.sh). Root-only; a seat
+      # reaches show/pay/freeze through its own sudoers lines, the rest are the
+      # owner's. Audited by verb and flags: an address and an amount, no secret.
+      AUDIT_CMD="wallet"; AUDIT_ARGS=("$@")
+      cmd_wallet "$@" ;;
     helpers)
       # DIVE-9897: a pack seat hires a helper its own pack lists. The public
       # form crosses one sudoers line (helpers _do *) from a seat; _do is the
