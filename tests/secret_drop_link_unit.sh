@@ -1229,6 +1229,67 @@ out=$( (JSON_MODE=1; _secret_saved rm visa) 2>&1 ); rc=$?
   || bad_t "L18j rm card" "rc=$rc env=$(grep '^VISA' "$SAVED")"
 
 
+# --- DIVE-10570: the owner's signature (a picture + the name under it) -------
+# A real 120x40 PNG (black ink on clear), made here, and a JPEG's first bytes.
+SIGPNG=$(python3 -I -c '
+import zlib, struct, base64
+w, h = 120, 40
+raw = b"".join(b"\x00" + b"".join((b"\x11\x11\x11\xff" if (abs(y - 20 - (x % 17) + 8) < 2) else b"\x00\x00\x00\x00") for x in range(w)) for y in range(h))
+def ch(t, d): return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+png = b"\x89PNG\r\n\x1a\n" + ch(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)) + ch(b"IDAT", zlib.compress(raw)) + ch(b"IEND", b"")
+print(base64.b64encode(png).decode())')
+SIGJPG=$(printf '\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00' | head -c 80 | base64 -w0)
+SIGNAME="Marko Example" SIGTITLE="Director"
+o=$(mint --save=my-sign --signature); ts=$(tok_of "$o"); hs=$(hash_of "$ts")
+[[ "$(jq -r '.data.signature' <<<"$o")" == true && "$(jq -r '.data.card' <<<"$o")" == false ]] && grep -qx 'signature=1' "$SECRET_DROP_DIR/$hs" \
+  && ! mint --signature >/dev/null 2>&1 && ! mint --save=my-sign2 --signature --card >/dev/null 2>&1 && ! mint --save=my-sign3 --signature --pair >/dev/null 2>&1 \
+  && ok_t "L19a secret link --save=<name> --signature mints a signature link; --signature without --save, or with --card/--pair, is refused" \
+  || bad_t "L19a signature link" "$o"
+PORT9=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
+python3 "$TMP/server.py" 127.0.0.1 "$PORT9" "$WRAP" "$SECRET_DROP_DIR" 0 2> "$TMP/server9.log" & SRV_PID=$!
+for _ in $(seq 1 50); do curl -fsS "http://127.0.0.1:$PORT9/healthz" >/dev/null 2>&1 && break; sleep 0.1; done
+B9="http://127.0.0.1:$PORT9"
+code=$(curl -s -D "$TMP/s1.hdr" -o "$TMP/s1.html" -w '%{http_code}' "$B9/$ts")
+nonce=$(sed -n "s/.*<script nonce='\([0-9a-f]\{32\}\)'>.*/\1/p" "$TMP/s1.html" | head -n 1)
+[[ "$code" == 200 && -n "$nonce" ]] && grep -qi "content-security-policy: .*script-src 'nonce-$nonce'" "$TMP/s1.hdr" \
+  && ! grep -q '{{NONCE}}' "$TMP/s1.html" && grep -q '<canvas id=sig' "$TMP/s1.html" && grep -q "accept='image/\*'" "$TMP/s1.html" \
+  && grep -q '>Name under the signature</label>' "$TMP/s1.html" && grep -q 'only when you say yes' "$TMP/s1.html" \
+  && ok_t "L19b the signature page: a drawing pad, a photo upload, the name and title boxes, the ask-first note; its one script runs under a fresh nonce the CSP names" \
+  || bad_t "L19b signature page" "code=$code nonce=$nonce $(grep -i content-security "$TMP/s1.hdr")"
+spost() { curl -s -o "$TMP/$1.html" -w '%{http_code}' --data-urlencode "image=$2" --data-urlencode "signer=$3" --data-urlencode "title=$4" "$B9/$ts"; }
+s1=$(spost s2 "data:image/png;base64,$SIGJPG" "$SIGNAME" ""); s2=$(spost s3 "data:image/png;base64,$SIGPNG" "" "")
+s3=$(spost s4 "" "$SIGNAME" ""); s4=$(spost s5 "data:image/png;base64,$SIGPNG" "$(printf 'x%.0s' $(seq 1 101))" "")
+[[ "$s1 $s2 $s3 $s4" == "400 400 400 400" && -f "$SECRET_DROP_DIR/$hs" ]] && grep -q 'Draw your signature in the box' "$TMP/s2.html" \
+  && grep -q 'type your name' "$TMP/s3.html" && grep -q '<canvas id=sig' "$TMP/s2.html" && ! grep -q '^MY_SIGN' "$SAVED" \
+  && ok_t "L19c not a PNG (a JPEG), no name, no picture, a 101-character name: refused whole with the rule, the pad shown again, nothing written, link still live" \
+  || bad_t "L19c signature refusal" "codes=$s1 $s2 $s3 $s4 env=$(grep -c '^MY_SIGN' "$SAVED")"
+code=$(spost s6 "data:image/png;base64,$SIGPNG" "$SIGNAME" "$SIGTITLE")
+[[ "$code" == 200 && ! -f "$SECRET_DROP_DIR/$hs" ]] && grep -q 'only after you say yes' "$TMP/s6.html" \
+  && [[ "$(saved_val MY_SIGN__IMAGE)" == "$SIGPNG" && "$(saved_val MY_SIGN__SIGNER)" == "$SIGNAME" && "$(saved_val MY_SIGN__TITLE)" == "$SIGTITLE" ]] \
+  && [[ "$(grep -c '^MY_SIGN__[A-Z]*=v2:' "$SAVED")" == 3 ]] && ! grep -qF -- "${SIGPNG:0:40}" "$SAVED" "$TMP/server9.log" "$TMP/s6.html" \
+  && ok_t "L19d a signature POST writes picture, name and title as one encrypted item (3 v2: lines, the picture nowhere in the clear) and burns the link" \
+  || bad_t "L19d signature save" "code=$code env=$(grep -c '^MY_SIGN' "$SAVED")"
+kill "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null; SRV_PID=""
+ls_out=$( (JSON_MODE=1; _secret_saved ls) 2>&1 ); ls_h=$( (JSON_MODE=0; _secret_saved ls) 2>&1 )
+[[ "$(jq -c '.data.items[] | select(.name == "my-sign") | [.fields, .login, .last4]' <<<"$ls_out")" == '[["image","signer","title"],null,null]' ]] \
+  && grep -qx 'my-sign (signature), not used yet' <<<"$ls_h" && ! grep -qF -- "$SIGNAME" <<<"$ls_out$ls_h" \
+  && ok_t "L19e NEGATIVE CONTROL: saved ls lists the signature by name only ('my-sign (signature)'): no picture and not the name under it, json or human" \
+  || bad_t "L19e signature in ls" "json=$(jq -c '.data.items' <<<"$ls_out") human=$ls_h"
+r=$( (JSON_MODE=0; _secret_reveal --agent=tess --host=pdf my-sign.image my-sign.signer my-sign.title) 2>"$TMP/rv9.err" ); rc=$?
+[[ $rc -eq 0 && "$(jq -r '[."my-sign.image", ."my-sign.signer", ."my-sign.title"] | join("|")' <<<"$r")" == "$SIGPNG|$SIGNAME|$SIGTITLE" ]] \
+  && grep -qE '^my-sign pdf tess ' "$USAGE" \
+  && ok_t "L19f _reveal answers my-sign.image, .signer, .title and logs the use" \
+  || bad_t "L19f signature reveal" "rc=$rc err=$(cat "$TMP/rv9.err")"
+big=$(head -c 300000 /dev/zero | base64 -w0)
+[[ -n "$(_saved_signature_png "$SIGPNG")" && -n "$(_saved_signature_png "data:image/png;base64,$SIGPNG")" && -z "$(_saved_signature_png "$SIGJPG")" \
+   && -z "$(_saved_signature_png "$big")" && -z "$(_saved_signature_png 'not base64!')" && -z "$(_saved_signature_text "")" ]] \
+  && ok_t "L19g signature checks: a PNG (data: prefix or not) passes; a JPEG, 300 KB, or not base64 is refused; an empty name is refused" \
+  || bad_t "L19g signature checks" ""
+out=$( (JSON_MODE=1; _secret_saved rm my-sign) 2>&1 ); rc=$?
+[[ $rc -eq 0 ]] && ! grep -q '^MY_SIGN' "$SAVED" && ! grep -q '^my-sign ' "$USAGE" \
+  && ok_t "L19h saved rm <signature> removes picture, name and title and its usage lines" \
+  || bad_t "L19h rm signature" "rc=$rc"
+
 echo
 echo "secret-drop-link unit: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]

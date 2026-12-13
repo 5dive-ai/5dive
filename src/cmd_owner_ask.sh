@@ -208,7 +208,7 @@ _owner_ask_text() { # <request json> <agent name>
     (.payload // {}) as $p
     | ((.source // "") == "phone-routine") as $routine
     | (if $routine then "save a phone routine"
-       else ({send: "send a message", pay: "pay or place an order", publish: "post or publish", delete: "delete something"}[.class // ""]
+       else ({send: "send a message", pay: "pay or place an order", publish: "post or publish", delete: "delete something", sign: "sign a document with your signature"}[.class // ""]
              // "do something only you can allow") end) as $verb
     | [ "\(if $routine then "📱" else "🌐" end) \($n | c) asks: \($verb) on \(.site // "?" | c)" ]
       + [ ($p | to_entries[] | select(.value != null and .value != "")
@@ -297,7 +297,7 @@ _owner_ask_note() { # <agent name> <why there is no Telegram route>
     (.payload // {}) as $p
     | (.typed.fields | if type == "array" then . else [] end) as $tf
     | (if (.source // "") == "phone-routine" then "save a phone routine"
-       else ({send: "send a message", pay: "pay or place an order", publish: "post or publish", delete: "delete something"}[.class // ""]
+       else ({send: "send a message", pay: "pay or place an order", publish: "post or publish", delete: "delete something", sign: "sign a document with your signature"}[.class // ""]
              // "do something only you can allow") end) as $verb
     | ([ $p | to_entries[] | select(.value != null and .value != "")
          | "\({first_line: "first line"}[.key] // .key | c): \(.value | if type == "array" then map(tostring) | join(", ") else . end | c)" ]
