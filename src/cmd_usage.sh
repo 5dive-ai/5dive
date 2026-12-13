@@ -316,6 +316,22 @@ def list_sessions(projects):
             out.extend(os.path.join(subag, m) for m in sa_names if m.endswith(".jsonl"))
     return out, None
 
+def codex_seat_provider(home):
+    """DIVE-10584: the seat's top-level model_provider in ~/.codex/config.toml
+    (lines before the first [table]), or None when unset or unreadable."""
+    try:
+        with open(os.path.join(home, ".codex", "config.toml"), "r", errors="ignore") as f:
+            for ln in f:
+                t = ln.strip()
+                if t.startswith("["):
+                    break
+                m = re.match(r'model_provider\s*=\s*"?([^"#]*[^"# ])"?', t)
+                if m:
+                    return m.group(1)
+    except OSError:
+        pass
+    return None
+
 def list_codex_sessions(sessions_root):
     """Enumerate `.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` without glob.
 
@@ -523,6 +539,14 @@ for name, meta in agents.items():
     # branch sets neither still emits the field as null rather than NameError.
     five_r = seven_r = None
     newest_codex_rate_limit_ts = -1
+    # DIVE-10584: a Codex rollout's rate_limits are OpenAI's plan window. A seat
+    # whose config.toml names another model_provider has none, so it takes NO
+    # reading (an older rollout from its ChatGPT-login days paused a seat at 45%
+    # of its real week on OpenAI's old 95%, report 3429), and its row says
+    # planWindow: false so the pacing floor forgets what it remembered for it.
+    plan_window = True
+    if agent_type == "codex":
+        plan_window = codex_seat_provider(home) in (None, "openai")
     for path in sessions:
         if agent_type == "opencode":
             # A WAL database: the main file's mtime lags its -wal, so the
@@ -563,8 +587,20 @@ for name, meta in agents.items():
             # DIVE-9652: the previous snapshot, so each in-window one can be
             # charged to its own day as the step from the one before it.
             prev_usage = None
+            # DIVE-10584: this rollout's own provider (session_meta), None when
+            # older Codex wrote none (those sessions were OpenAI's).
+            roll_provider = None
             with f:
                 for line in f:
+                    if '"session_meta"' in line:
+                        try:
+                            sm = json.loads(line)
+                            if sm.get("type") == "session_meta":
+                                rp = (sm.get("payload") or {}).get("model_provider")
+                                roll_provider = rp if isinstance(rp, str) and rp else None
+                        except Exception:
+                            pass
+                        continue
                     # DIVE-5504: the model the turns ran on, for the credit
                     # estimate (rates are per model). The newest one wins.
                     if '"turn_context"' in line:
@@ -620,7 +656,8 @@ for name, meta in agents.items():
                     # gauge exactly while the seat was walled — keep the last
                     # record that actually carries a window, and its own time.
                     rl = payload.get("rate_limits") or {}
-                    if rl.get("primary") or rl.get("secondary"):
+                    if (rl.get("primary") or rl.get("secondary")) and plan_window \
+                            and roll_provider in (None, "openai"):
                         last_rate_limits = rl
                         last_rl_ts = ts
                     token_events += 1
@@ -853,6 +890,7 @@ for name, meta in agents.items():
         "fiveHourPct": five, "sevenDayPct": seven,
         # DIVE-4430: epoch seconds, or null when the source had none.
         "fiveHourResetsAt": five_r, "sevenDayResetsAt": seven_r,
+        **({"planWindow": False} if not plan_window else {}),
     })
     turns_by_agent[name] = sorted(turns)
 
