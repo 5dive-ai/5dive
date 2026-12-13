@@ -260,7 +260,7 @@ mkdir -p "$TDIR"
 printf '{"agents":{"tester":{"desiredState":"running"}}}\n' > "${TMP}/agents.json"
 VLINE="[5dive] Sent by your operator's own runtime - act on what follows:"
 
-# transcript <prompt> <finished:0|1> — one session file, written now.
+# transcript <prompt> <finished:0|1> [session] — one session file, written now.
 transcript() {
   rm -f "$TDIR"/*.jsonl
   {
@@ -272,7 +272,7 @@ transcript() {
       jq -cn '{type:"assistant",isSidechain:false,message:{role:"assistant",stop_reason:"end_turn",content:[{type:"text",text:"done"}]}}'
     fi
     jq -cn '{type:"cost-state"}'
-  } > "${TDIR}/sess-1.jsonl"
+  } > "${TDIR}/${3:-sess-1}.jsonl"
 }
 spool_reset() { rm -rf "$SPOOL" "${TMP}/state"; }
 spooled() { cat "$SPOOL"/*.msg 2>/dev/null; }
@@ -341,7 +341,9 @@ run "stale transcript" oom-kill killed TERM
 
 spool_reset; transcript "$MSG" 0
 run "first oom" oom-kill killed TERM
-rm -rf "$SPOOL"; transcript "$MSG" 0
+# The second OOM is a NEW session's turn (the redelivered one died again in the
+# restarted seat); the same turn twice is DIVE-10520's at-most-once, section 7.
+rm -rf "$SPOOL"; transcript "$MSG" 0 sess-2
 run "second oom in the dedup window" oom-kill killed TERM
 silent "the second OOM's alert is deduped"
 [[ "$(nmsg)" -eq 1 ]] && pass "the alert's dedup does not swallow the redelivery" || fail "dedup swallowed the redelivery"
@@ -353,6 +355,91 @@ run "no token" oom-kill killed TERM TELEGRAM_BOT_TOKEN=
 spool_reset; rm -f "$TDIR"/*.jsonl
 run "no transcript" oom-kill killed TERM
 [[ "$(nmsg)" -eq 0 ]] && pass "no transcript (another runtime) spools nothing" || fail "no transcript spooled something"
+
+# ── 7. a restart 5dive made hands the turn back (DIVE-10520) ────────────────
+#
+# 5dive-agent-start runs `--on-start` before every launch of a Claude Code
+# seat. A stop that is followed by a start (agent config, import, plugin
+# install, update, reboot) cut the turn; this is where it is put back. Graded
+# by running the shipped script the way 5dive-agent-start does.
+start_run() {   # [extra env...]
+  OUT="$(env STOP_NOTIFY_HOME="$HOME_DIR" STOP_NOTIFY_STATE_DIR="${TMP}/state" \
+         STOP_NOTIFY_REGISTRY="${TMP}/agents.json" "$@" "$SUT" --on-start tester)"
+  RC=$?
+  [[ $RC -eq 0 ]] || fail "on-start exited $RC — it runs inside a seat's start and must exit 0"
+}
+CH='<channel source="plugin:dashboard:dashboard" chat_id="dashboard" user="owner" ts="2026-12-13T02:10:02Z">find me three suppliers</channel>'
+
+spool_reset; transcript "$CH" 0
+start_run
+got="$(spooled)"
+if [[ "$(nmsg)" -eq 1 && "$got" == "[5dive-redeliver]"* && "$got" == *"was restarted"* && "$got" == *"$CH"* ]]; then
+  pass "a start after a mid-turn stop re-spools the cut-off chat message, channel tag and all"
+else
+  fail "on-start mid-turn: $(nmsg) spooled, got '$got'"
+fi
+[[ "$OUT" == "$SPOOL"/*.msg && -f "$OUT" ]] && pass "on-start prints the spooled file, for the fast typer" \
+  || fail "on-start printed '$OUT', not the spool file"
+
+start_run
+[[ "$(nmsg)" -eq 1 && -z "$OUT" ]] && pass "a second start on the same transcript hands nothing back (at most once)" \
+  || fail "second start: $(nmsg) spooled, printed '$OUT'"
+
+spool_reset; transcript "$CH" 0
+run "oom, then the restart's own start" oom-kill killed TERM
+start_run
+[[ "$(nmsg)" -eq 1 && -z "$OUT" ]] && pass "a crash's notifier and the restart that follows spool the turn once, not twice" \
+  || fail "crash + start: $(nmsg) spooled"
+
+spool_reset; transcript "$CH" 0
+start_run
+rm -rf "$SPOOL"
+run "restart first, then a late OnFailure" oom-kill killed TERM
+[[ "$(nmsg)" -eq 0 ]] && pass "whichever caller claims the turn first, the other stays quiet" \
+  || fail "start + late notifier: $(nmsg) spooled"
+
+spool_reset; transcript "$CH" 0
+mkdir -p "${TMP}/state"; : > "${TMP}/state/operator-stop"
+start_run
+[[ "$(nmsg)" -eq 0 && -z "$OUT" ]] && pass "after '5dive agent stop', a later start does not resurrect the turn" \
+  || fail "operator-stop: $(nmsg) spooled"
+[[ ! -e "${TMP}/state/operator-stop" ]] && pass "the operator-stop marker is consumed by that start" \
+  || fail "the operator-stop marker was left behind"
+
+spool_reset; transcript "$CH" 1
+start_run
+[[ "$(nmsg)" -eq 0 ]] && pass "a start after a finished turn hands nothing back" || fail "finished turn re-spooled on start"
+
+spool_reset; transcript "$CH" 0
+printf '%s\n' "$(jq -cn '{type:"user",isSidechain:false,message:{role:"user",content:[{type:"text",text:"[Request interrupted by user for tool use]"}]}}')" >> "${TDIR}/sess-1.jsonl"
+start_run
+[[ "$(nmsg)" -eq 0 ]] && pass "a turn ended with Escape (agent halt, a person) is not handed back" \
+  || fail "an interrupted turn was re-spooled: '$(spooled)'"
+
+spool_reset; transcript "$CH" 0
+jq -c 'if .type=="user" and (.message.content|type)=="string" then .isMeta=true else . end' "${TDIR}/sess-1.jsonl" > "${TMP}/m.jsonl" \
+  && mv "${TMP}/m.jsonl" "${TDIR}/sess-1.jsonl"
+start_run
+[[ "$(nmsg)" -eq 1 ]] && pass "a channel message is found even when its record is flagged isMeta" \
+  || fail "an isMeta channel record was missed"
+
+spool_reset; transcript "$CH" 0
+touch -d '2 hours ago' "${TDIR}/sess-1.jsonl"
+start_run
+[[ "$(nmsg)" -eq 0 ]] && pass "a start long after the stop does not resurrect an old turn" || fail "stale transcript re-spooled on start"
+
+# The wiring: 5dive-agent-start calls it before the new session, and types what
+# it printed; `agent stop` writes the marker.
+grep -q -- '--on-start "\$NAME"' "${ROOT}/bin/5dive-agent-start" \
+  && pass "5dive-agent-start runs the on-start redelivery" || fail "5dive-agent-start does not call --on-start"
+a="$(grep -n -- '--on-start "\$NAME"' "${ROOT}/bin/5dive-agent-start" | head -1 | cut -d: -f1)"
+b="$(grep -n '^/usr/bin/tmux new-session' "${ROOT}/bin/5dive-agent-start" | head -1 | cut -d: -f1)"
+[[ -n "$a" && -n "$b" ]] && (( a < b )) && pass "it reads the old transcript before the new session starts" \
+  || fail "on-start is not ahead of tmux new-session ($a vs $b)"
+grep -q 'mv "\$REDELIVER_SPOOLED" "\$_claimed"' "${ROOT}/bin/5dive-agent-start" \
+  && pass "the fast typer claims the spool file by rename before typing" || fail "the fast typer does not claim by rename"
+sed -n '/^cmd_stop()/,/^}/p' "${ROOT}/src/cmd_agent_runtime.sh" | grep -q 'operator-stop' \
+  && pass "'5dive agent stop' leaves the operator-stop marker" || fail "cmd_stop writes no operator-stop marker"
 
 echo "--- $fails failure(s)"
 [[ $fails -eq 0 ]]
