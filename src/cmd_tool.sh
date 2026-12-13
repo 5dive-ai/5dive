@@ -70,10 +70,15 @@ declare -gA TOOL_ENV=(
   # from one vendor, so an employee answers and places calls with no second
   # platform. The variable Telnyx's docs and SDKs read.
   [telnyx]="TELNYX_API_KEY"
+  # DIVE-10569: Mailbox.bot, the owner's own account: a US postal address whose
+  # letters arrive scanned, and paper letters sent by post. Letters bill on that
+  # account from its prepaid credits, never through 5dive. The variable
+  # Mailbox.bot's own docs and skill read.
+  [mailbox]="MAILBOX_BOT_API_KEY"
 )
 TOOL_IDS=(github vercel stripe cloudflare meta elevenlabs fal higgsfield aws
   bitrix24 amocrm hubspot pipedrive notion asana calendly lexoffice sevdesk
-  holded vapi retell twilio telnyx)
+  holded vapi retell twilio telnyx mailbox)
 
 # Any other app (DIVE-5627): the CALLER names its variables, so a partner keeps
 # its own app list in its own code and this catalog stays the shared one.
@@ -121,6 +126,9 @@ _tool_usage() {
     vapi VAPI_API_KEY · retell RETELL_API_KEY · elevenlabs ELEVENLABS_API_KEY
     twilio TWILIO_ACCOUNT_SID TWILIO_AUTH_TOKEN   (numbers abroad, text codes)
     telnyx TELNYX_API_KEY   (numbers and voice AI from one vendor)
+
+  Post (your own account; letters bill there):
+    mailbox MAILBOX_BOT_API_KEY   (a postal address, scanned letters, letters sent)
 
   Any other app: name its variables (credential names, or *_LOGIN/_USER/_DOMAIN)
     5dive tool set <id> --env="APP_LOGIN APP_TOKEN"

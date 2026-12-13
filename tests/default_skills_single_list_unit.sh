@@ -181,6 +181,12 @@ refresh_phone=$(FIVE_BIN="$TMP/fake-5dive" REFRESH_SKILLS_PRINT_PLAN=1 bash ./bi
 t_eq "the nightly refresh backfills it on existing seats" "$refresh_phone" \
   "$(printf '%s\n%s' "$list_now" "$phone")"
 t_eq "a key the skill does not drive adds nothing" "$(tool_agent_skill_specs GH_TOKEN)" ""
+# DIVE-10569: a Mailbox.bot key adds postal-mail, and only postal-mail.
+printf "export GH_TOKEN='ghp_FAKE'\nexport MAILBOX_BOT_API_KEY='key_FAKE_1'\n" >"$KEYS"
+t_eq "MAILBOX_BOT_API_KEY saved: the list gains postal-mail, not phone-assistant" \
+  "$(default_agent_skill_specs)" "$(printf '%s\n%s' "$list_now" "5dive-ai/skills:postal-mail")"
+t_eq "tool set mailbox names postal-mail alone" "$(tool_agent_skill_specs MAILBOX_BOT_API_KEY)" \
+  "5dive-ai/skills:postal-mail"
 rm -f "$KEYS"
 
 # `tool set` -> every existing employee now. The CLI is a stub that records
