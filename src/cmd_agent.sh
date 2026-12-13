@@ -1424,6 +1424,71 @@ def claude_plan(name, profile):
             return creds["claudeAiOauth"].get("subscriptionType")
     return None
 
+# DIVE-10545: what Claude Code itself decided for a channel plugin, read from
+# the plugin's newest MCP log (one file per Claude Code start). The static read
+# below keys on the plan, and a seat on the owner's own API login (banner
+# "Claude API") is no Team/Enterprise subscription, yet its org's server-managed
+# allowedChannelPlugins still applies: Claude Code logs "Channel notifications
+# skipped: plugin dashboard@5dive-plugins is not on your org's approved channels
+# list" and the app chat goes nowhere while the badge stayed off. The last gate
+# line wins, as in the plugins' channelroute.ts. Returns "allowlist", "off" or None.
+ORG_SKIP_ALLOWLIST = "not on your org's approved channels list"
+ORG_SKIP_OFF = "not enabled by org policy"
+
+def runtime_org_skip(name, plugin):
+    if not plugin or "/" in plugin or not re.fullmatch(r"[A-Za-z0-9._-]+", plugin):
+        return None
+    base = os.path.join(home_root, f"agent-{name}", ".cache", "claude-cli-nodejs")
+    newest, newest_m = None, -1.0
+    try:
+        cwds = os.listdir(base)
+    except OSError:
+        return None
+    for cwd in cwds:
+        d = os.path.join(base, cwd)
+        try:
+            servers = [s for s in os.listdir(d) if s.startswith(f"mcp-logs-plugin-{plugin}-")]
+        except OSError:
+            continue
+        for srv in servers:
+            try:
+                files = os.listdir(os.path.join(d, srv))
+            except OSError:
+                continue
+            for f in files:
+                if not f.endswith(".jsonl"):
+                    continue
+                path = os.path.join(d, srv, f)
+                try:
+                    m = os.path.getmtime(path)
+                except OSError:
+                    continue
+                if m > newest_m:
+                    newest, newest_m = path, m
+    text = read_text(newest) if newest else None
+    verdict = None
+    for line in (text or "").splitlines():
+        if "Channel " not in line:
+            continue
+        try:
+            msg = json.loads(line).get("debug")
+        except (ValueError, AttributeError):
+            continue
+        if not isinstance(msg, str):
+            continue
+        if msg.startswith(("Channel notifications registered", "Channel notifications re-registered")) \
+                or (msg.startswith("Channel gate says skip:") and "preserving handler" in msg):
+            verdict = None
+        elif msg.startswith("Channel notifications skipped:"):
+            verdict = "allowlist" if ORG_SKIP_ALLOWLIST in msg else "off" if ORG_SKIP_OFF in msg else None
+    return verdict
+
+def runtime_org_policy(name, plugins):
+    seen = [(p, runtime_org_skip(name, p[1])) for p in plugins]
+    blocked = [{"marketplace": m, "plugin": pl} for (m, pl), v in seen if v]
+    off = any(v == "off" for _, v in seen)
+    return (blocked or None), (True if off else None)
+
 def org_channel_policy(name, agent_type, channels, profile=""):
     """(blocked, off): the seat's channel plugins the org policy leaves out, and
     whether the org has channels switched off altogether (DIVE-5993)."""
@@ -1432,6 +1497,14 @@ def org_channel_policy(name, agent_type, channels, profile=""):
     plugins = channel_plugins(name, channels)
     if not plugins:
         return None, None
+    static = static_org_channel_policy(name, plugins, profile)
+    if static[0]:
+        return static
+    # DIVE-10545: the static read found nothing (no Team/Enterprise plan, no
+    # cached policy); Claude Code's own verdict for this start still counts.
+    return runtime_org_policy(name, plugins)
+
+def static_org_channel_policy(name, plugins, profile=""):
     # DIVE-8033: remote-settings.json is org policy only while the seat logs in
     # with a Team/Enterprise subscription. A seat that left its org for an API
     # key, a custom model or a pro/max login keeps the old file on disk, and

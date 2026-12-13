@@ -28,6 +28,11 @@
 # first session hears its channels". DIVE-1591 lost a year to exactly that
 # substitution.
 #
+# DIVE-10519 (arms 6-7): the restart is now OFF by default. On snowy-hill, a
+# virgin box, the first session heard its dashboard channel, and the stop+start
+# ~45 s after the app showed the seat ready killed a fresh hire's first chat
+# message. FIVEDIVE_CREATE_WARM_RESTART=always brings it back.
+#
 # Run: bash tests/warm_channel_boot_restart_unit.sh  (no root, no network, no systemd).
 set -uo pipefail
 
@@ -153,6 +158,30 @@ if grep -q 'channelWarmRestart:\$wr' "$AC"; then
 else
   bad_t "create envelope carries channelWarmRestart" \
         "without it a caller cannot tell a warmed create from a cold one"
+fi
+
+# --- 6. DIVE-10519: the warm-up restart is off unless asked for ------------
+OWED_FN=$(mktemp)
+sed -n '/^create_warm_restart_owed() {/,/^}/p' "$AC" >"$OWED_FN"
+owed() {  # [env...] -> "owed" | "not-owed"
+  env -u FIVEDIVE_CREATE_WARM_RESTART "$@" bash -c 'source "$0"; create_warm_restart_owed olivia' "$OWED_FN" \
+    && echo owed || echo not-owed
+}
+[[ -s "$OWED_FN" ]] && ok_t "6a create_warm_restart_owed exists" || bad_t "6a create_warm_restart_owed exists"
+[[ "$(owed)" == not-owed ]] && ok_t "6b default (a virgin box like snowy-hill included): NO restart" || bad_t "6b default still restarts"
+[[ "$(owed FIVEDIVE_CREATE_WARM_RESTART=never)" == not-owed ]] && ok_t "6c FIVEDIVE_CREATE_WARM_RESTART=never: NO restart" || bad_t "6c never"
+[[ "$(owed FIVEDIVE_CREATE_WARM_RESTART=always)" == owed ]] && ok_t "6d FIVEDIVE_CREATE_WARM_RESTART=always brings the DIVE-3568 restart back" || bad_t "6d always ignored"
+rm -f "$OWED_FN"
+
+# --- 7. DIVE-10519: the call site asks before it restarts -------------------
+skip_ln=$(grep -n '&& ! create_warm_restart_owed "\$name"; then' "$AC" | head -1 | cut -d: -f1)
+span=""
+[[ -n "$skip_ln" && -n "$call_ln" ]] && span=$(sed -n "${skip_ln},${call_ln}p" "$AC")
+if [[ -n "$skip_ln" && -n "$call_ln" && "$skip_ln" -lt "$call_ln" ]] \
+   && grep -q 'warm_restart="not-needed"' <<<"$span"; then
+  ok_t "7 create skips the restart (channelWarmRestart=not-needed) when it is not owed, before the restart branch"
+else
+  bad_t "7 create asks create_warm_restart_owed before restarting" "skip=$skip_ln call=$call_ln"
 fi
 
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"

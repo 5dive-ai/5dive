@@ -23,8 +23,10 @@
 #   E1  under install.sh's own `set -euo pipefail`: a failed add warns and the NEXT install step still runs
 #   E2  the same for a failed setup, a down API, and the happy path (the caller always carries on)
 #   W1  the upgrade branch and the fresh install each call it once
-#   A1  agent create calls agent_mail_for_new_seat after the plugin backfill
-#   A2  agent_mail_for_new_seat: no 5dive-signed mail server -> nothing scheduled
+#   A1  agent create calls agent_mail_for_new_seat after the registry write and BEFORE the first start (DIVE-10519)
+#   A2  agent_mail_for_new_seat: no 5dive-signed mail server -> nothing run
+#   A3  a 5dive-signed mail server: setup --if-needed runs NOW (no timer), then waits out config's queued try-restart
+#   A4  a failed setup warns, schedules nothing, returns 0
 # Run: bash tests/agent_mail_install_unit.sh   (no root, no network)
 set -uo pipefail
 
@@ -164,27 +166,49 @@ fresh=$(sed -n '/^_hosted_plugin_ensure$/{n;p}' install.sh)
 [[ "$n" == 2 && "$up" == *_agent_mail_ensure* && "$fresh" == _agent_mail_ensure* ]] \
   && ok_t "W1 the upgrade branch and the fresh install each call it once, right after the hosted plugin" || bad_t "W1 wiring" "n=$n up=$up fresh=$fresh"
 
-# A1-A2 — a new agent.
-grep -qE '^  agent_mail_for_new_seat "\$name" \|\| true' src/cmd_agent_create.sh \
-  && [[ "$(grep -n 'plugin_seat_backfill "\$name"' src/cmd_agent_create.sh | cut -d: -f1)" -lt "$(grep -n '^  agent_mail_for_new_seat "\$name"' src/cmd_agent_create.sh | cut -d: -f1)" ]] \
-  && ok_t "A1 agent create gives the new agent its address, after the plugin backfill" || bad_t "A1 create wiring"
+# A1-A4 — a new agent (DIVE-10519: before its first start, never on a timer).
+reg_ln=$(grep -n '| registry_write$' src/cmd_agent_create.sh | tail -1 | cut -d: -f1) || reg_ln=""
+call_ln=$(grep -n '^  agent_mail_for_new_seat "\$name" || true' src/cmd_agent_create.sh | cut -d: -f1) || call_ln=""
+start_ln=$(grep -n 'systemctl enable --now "5dive-agent@\${name}.service"' src/cmd_agent_create.sh | head -1 | cut -d: -f1) || start_ln=""
+[[ "$(grep -c '^  agent_mail_for_new_seat "\$name"' src/cmd_agent_create.sh)" == 1 && -n "$reg_ln" && -n "$call_ln" && -n "$start_ln" \
+   && "$reg_ln" -lt "$call_ln" && "$call_ln" -lt "$start_ln" ]] \
+  && ok_t "A1 agent create gives the new agent its address once, after the registry write, before the first start" \
+  || bad_t "A1 create wiring" "registry=$reg_ln call=$call_ln start=$start_ln"
 FN="$TMP/fn.sh"
 sed -n '/^agent_mail_for_new_seat() {/,/^}/p' src/cmd_agent_create.sh >"$FN"
-mkdir -p "$TMP/mail"; printf '{"domain":"example.com","agents":{}}\n' >"$TMP/mail/server.json"
+mkdir -p "$TMP/mail" "$TMP/abin"; printf '{"domain":"example.com","agents":{}}\n' >"$TMP/mail/server.json"
+cat >"$TMP/abin/5dive" <<'STUB'
+#!/usr/bin/env bash
+printf 'RAN %s\n' "$*" >>"$STUB_LOG"
+exit "${STUB_RC:-0}"
+STUB
+chmod +x "$TMP/abin/5dive"
+export STUB_LOG="$TMP/ran"
 out=$( step() { echo "step $*"; }; warn() { echo "warn $*"; }; _plugin_verb_claims() { echo email@5dive-email; }
-       systemd-run() { echo "SCHEDULED $*"; }
+       systemd-run() { echo "SCHEDULED $*"; }; sleep() { echo "SLEPT $*"; }
        # shellcheck source=/dev/null
-       source "$FN"; FIVEDIVE_MAIL_ETC="$TMP/mail" agent_mail_for_new_seat max )
-[[ -z "$out" ]] && ok_t "A2 a box whose mail is not signed by 5dive: nothing scheduled" || bad_t "A2 own mail" "$out"
+       source "$FN"; BIN_DIR="$TMP/abin" FIVEDIVE_MAIL_ETC="$TMP/mail" agent_mail_for_new_seat max 2>&1 )
+[[ -z "$out" && ! -s "$TMP/ran" ]] && ok_t "A2 a box whose mail is not signed by 5dive: nothing run" || bad_t "A2 own mail" "$out"
 printf '{"domain":"great-flint.5dive.app","signer":{"api":"x"},"agents":{}}\n' >"$TMP/mail/server.json"
+rc=0
 out=$( step() { echo "step $*"; }; warn() { echo "warn $*"; }; _plugin_verb_claims() { echo email@5dive-email; }
-       systemd-run() { echo "SCHEDULED $*" >>"$TMP/sched"; }
+       systemd-run() { echo "SCHEDULED $*"; }; sleep() { echo "SLEPT $*"; }
        # shellcheck source=/dev/null
-       source "$FN"; BIN_DIR=/usr/local/bin FIVEDIVE_MAIL_ETC="$TMP/mail" agent_mail_for_new_seat max 2>&1 )
-out="$out $(cat "$TMP/sched" 2>/dev/null)"
-[[ "$out" == *"SCHEDULED --quiet --no-block --collect --on-active=20 --unit=5dive-mail-new-max-"*" /usr/local/bin/5dive email server setup --5dive-app --if-needed"* \
-   && "$out" == *"step agent-max gets its email address at great-flint.5dive.app in a moment"* ]] \
-  && ok_t "A3 a 5dive-signed mail server: setup --if-needed is scheduled 20 s out, and the create says so" || bad_t "A3 scheduled" "$out"
+       source "$FN"; BIN_DIR="$TMP/abin" FIVEDIVE_MAIL_ETC="$TMP/mail" agent_mail_for_new_seat max 2>&1 ) || rc=$?
+ran=$(cat "$TMP/ran" 2>/dev/null)
+[[ "$rc" == 0 && "$ran" == "RAN email server setup --5dive-app --if-needed" && "$out" != *SCHEDULED* \
+   && "$out" == *"step Giving agent-max its email address at great-flint.5dive.app before it starts"* \
+   && "$out" == *"SLEPT 2"* && "$out" != *warn* ]] \
+  && ok_t "A3 a 5dive-signed mail server: setup --if-needed runs now, nothing is scheduled, config's queued try-restart is waited out" \
+  || bad_t "A3 runs now" "rc=$rc ran=$ran out=$out"
+: >"$TMP/ran"; rc=0
+out=$( step() { :; }; warn() { echo "warn $*"; }; _plugin_verb_claims() { echo email@5dive-email; }
+       systemd-run() { echo "SCHEDULED $*"; }; sleep() { :; }
+       # shellcheck source=/dev/null
+       source "$FN"; STUB_RC=7 BIN_DIR="$TMP/abin" FIVEDIVE_MAIL_ETC="$TMP/mail" agent_mail_for_new_seat max 2>&1 ) || rc=$?
+[[ "$rc" == 0 && -s "$TMP/ran" && "$out" == *"warn agent-max has no email address yet"* && "$out" != *SCHEDULED* ]] \
+  && ok_t "A4 a failed setup warns, schedules no later restart, and returns 0" || bad_t "A4 failed setup" "rc=$rc out=$out"
+grep -q 'on-active=20' "$FN" && bad_t "A5 no +20 s timer left in agent_mail_for_new_seat" || ok_t "A5 no +20 s timer left in agent_mail_for_new_seat"
 
 echo "TESTS pass=$pass fail=$fail"
 (( fail == 0 ))
