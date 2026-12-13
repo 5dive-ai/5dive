@@ -3128,21 +3128,44 @@ _resolve_inherit_sources() {
 # Emits `ok:` / `issue:` lines; never fails. Root reads the seat's files.
 # DIVE-9924: on a box whose agents each have <agent>@<name>.5dive.app (the email
 # plugin's mail server, signed by 5dive), a new agent gets its address too, on
-# its own. Run ~20 s later, outside this create: connecting turns the email
-# channel on (an agent config change), which must not race the first start.
-# `--if-needed` gives only agents without an address theirs. Best-effort.
+# its own. `--if-needed` gives only agents without an address theirs.
+# DIVE-10519: it runs NOW, before the seat's first start, never on a timer after
+# it. Connecting turns the email channel on (an agent config change), and on a
+# running seat that is a restart: the old +20 s timer landed ~50 s after the app
+# showed the seat ready, so a fresh hire's first chat message died mid-turn.
+# On a seat that has not started yet the change is only saved, and the first
+# start comes up with dashboard AND email. Best-effort: a failure (no API, a
+# slow box) leaves the seat without an address, and the nightly update's own
+# `--if-needed` gives it one. It never schedules a later restart.
 agent_mail_for_new_seat() {  # <name>
   local conf="${FIVEDIVE_MAIL_ETC:-/etc/5dive/mail}/server.json"
   [[ -r "$conf" ]] && jq -e '.signer' "$conf" >/dev/null 2>&1 || return 0
   declare -F _plugin_verb_claims >/dev/null 2>&1 && [[ -n "$(_plugin_verb_claims email 2>/dev/null)" ]] || return 0
-  local bin="${BIN_DIR:-/usr/local/bin}/5dive"
-  if command -v systemd-run >/dev/null 2>&1 \
-     && systemd-run --quiet --no-block --collect --on-active=20 --unit="5dive-mail-new-$1-$$" \
-          "$bin" email server setup --5dive-app --if-needed >/dev/null 2>&1; then
-    step "agent-$1 gets its email address at $(jq -r .domain "$conf") in a moment"
-  else
-    warn "agent-$1 has no email address yet; give it one: sudo 5dive email connect $1 --self-hosted"
+  local bin="${BIN_DIR:-/usr/local/bin}/5dive" rc=0
+  step "Giving agent-$1 its email address at $(jq -r .domain "$conf") before it starts"
+  timeout "${FIVEDIVE_CREATE_MAIL_TIMEOUT:-120}" "$bin" email server setup --5dive-app --if-needed </dev/null >&2 || rc=$?
+  # `agent config` queues its try-restart ~1 s out (systemd-run --on-active=1).
+  # On this not-yet-started seat it is a no-op, unless the first start below
+  # beats it: then it would restart the fresh session. Let it fire first.
+  sleep "${FIVEDIVE_CREATE_MAIL_SETTLE:-2}"
+  if (( rc != 0 )); then
+    warn "agent-$1 has no email address yet (it gets one with the nightly update); now: sudo 5dive email connect $1 --self-hosted"
   fi
+  return 0
+}
+
+# DIVE-10519: does this create still owe DIVE-3568's warm-up restart? No, by
+# default. That restart treated a virgin box's first claude-code session
+# ignoring --channels (jolly-birch, claude-code 2.1.234, August), observed once
+# and never reproduced. On snowy-hill (2026-12-13), a VIRGIN box (no seat and no
+# claude-code run before the hire), the first session heard its dashboard
+# channel and ran the owner's first job; the restart ~45 s after the app showed
+# the seat ready is what killed it. Its poll key (`cached*` in ~/.claude.json)
+# is gone from current claude-code too, so it always waited the full budget.
+# FIVEDIVE_CREATE_WARM_RESTART=always brings it back if the deaf first session
+# returns. Returns 0 when the restart is owed.
+create_warm_restart_owed() {  # <name>
+  [[ "${FIVEDIVE_CREATE_WARM_RESTART:-never}" == always ]]
 }
 
 selfcheck_chat_plugin_ready() { # <name> <plugin or plugin channel>
@@ -4622,7 +4645,6 @@ cmd_create() {
     step "Registering enabled 5dive plugins with agent-${name}"
     plugin_seat_backfill "$name" "$type" || true
   fi
-  agent_mail_for_new_seat "$name" || true   # DIVE-9924
 
   # DIVE-4936: on a box that turned it on (`5dive config mod-seat=on` — OUR box;
   # off everywhere else by default; the code is the devteam plugin's since
@@ -4895,6 +4917,15 @@ cmd_create() {
     fi
   fi
 
+  # DIVE-9924/10519: the new agent's email address, after the registry and env
+  # writes (`agent config` refuses an unregistered seat) and BEFORE the first
+  # start, so that start is the only one: never a restart once the app shows it.
+  # (No-op with --stopped too: the seat is not running, the change is saved.)
+  agent_mail_for_new_seat "$name" || true
+  local _ch_now
+  _ch_now=$(jq -r --arg n "$name" '.agents[$n].channels // empty' "$REGISTRY" 2>/dev/null) || _ch_now=""
+  [[ -n "$_ch_now" ]] && channels="$_ch_now"
+
   # DIVE-7478: the owner is greeted now, and sees "typing" until the session
   # below has booted and polls, instead of ~40 s of silence.
   if channel_in_list telegram "$channels" && [[ -n "$telegram_token" && -n "$telegram_allowed_users" ]]; then
@@ -4953,7 +4984,13 @@ cmd_create() {
   # disk on every tick, so they have no cold-flag window to close and are
   # skipped rather than paid for. See warm_channel_capability_restart().
   local warm_restart="skipped"
-  if [[ "$type" == "claude" ]] && [[ -n "$channels" && "$channels" != "none" ]]; then
+  if [[ "$type" == "claude" ]] && [[ -n "$channels" && "$channels" != "none" ]] \
+     && ! create_warm_restart_owed "$name"; then
+    # DIVE-10519: the first session is the one the owner keeps: no stop+start
+    # under their first message.
+    step "Not restarting ${name}: its first session is the one it keeps (DIVE-10519)"
+    warm_restart="not-needed"
+  elif [[ "$type" == "claude" ]] && [[ -n "$channels" && "$channels" != "none" ]]; then
     step "Restarting ${name} once so its channel flags are warm (DIVE-3568)"
     if warm_channel_capability_restart "$name"; then
       warm_restart="restarted"
