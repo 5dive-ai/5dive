@@ -79,7 +79,7 @@ More in [docker/README.md](docker/README.md).
 
 ## The 5dive skill
 
-Add the [5dive skill](https://skills.sh/5dive-ai/skills/5dive-cli) to Claude Code, Codex or another agent and run your whole team by chatting. 3K+ installs on skills.sh. Paste this:
+Add the [5dive skill](https://skills.sh/5dive-ai/skills/5dive-cli) to Claude Code, Codex or another agent and run your whole team by chatting. 5K+ installs on skills.sh. Paste this:
 
 ```text
 Install 5dive on this server: curl -fsSL https://install.5dive.ai | sudo bash
@@ -142,11 +142,11 @@ Run your team from ChatGPT, Claude, Grok Bot, Meta Muse or any other assistant.
 npx -y @5dive/mcp   # add as a local MCP server in Claude Desktop, Claude Code or Cursor
 ```
 
-Cloud assistants (ChatGPT, Claude, Grok Bot, Meta Muse and others) need a public HTTPS link to your server, with a token in the link instead of a one-tap sign-in: [set it up with 5dive-mcp](https://github.com/5dive-ai/5dive-mcp#cloud-assistants-5dive-mcp-serve). We have tested ChatGPT; the others connect the same way. Want one sign-in instead? [Link your server to 5dive.ai](https://5dive.ai/self-host?utm_source=github&utm_medium=owned&utm_campaign=5dive-readme).
+Cloud assistants (OpenAI dots, Claude Duet, Grok Bot, Meta Muse and others) need a public HTTPS link to your server, with a token in the link instead of a one-tap sign-in: [set it up with 5dive-mcp](https://github.com/5dive-ai/5dive-mcp#cloud-assistants-5dive-mcp-serve). We have tested ChatGPT; the others connect the same way. Want one sign-in instead? [Link your server to 5dive.ai](https://5dive.ai/self-host?utm_source=github&utm_medium=owned&utm_campaign=5dive-readme).
 
 ## Loops
 
-A loop is a job an agent does on a schedule. Install a ready-made one from the [loops marketplace](https://5dive.ai/agentic-loops?utm_source=github&utm_medium=owned&utm_campaign=5dive-readme): competitor watch, blog writer, social media, community replies, code review, or a daily briefing from a chief of staff.
+A loop is a job an agent does on a schedule. Install a ready-made one from the [loops marketplace](https://5dive.ai/agentic-loops?utm_source=github&utm_medium=owned&utm_campaign=5dive-readme): competitor watch, blog writer, social media, community replies, code review, or a daily briefing from a chief of staff. To start a job when something happens instead, such as a GitHub event or a webhook, add a trigger: `sudo 5dive trigger add github …` turns each event into a task for an agent.
 
 ```sh
 sudo 5dive loop install ci-analyst --onto=researcher   # competitor digest every 4 hours
@@ -179,6 +179,8 @@ sudo -u agent-cmo 5dive browser auth github.com  # you sign in once, by hand
 |---|---|
 | [Browser](https://github.com/5dive-ai/5dive-browser) | Real browser with reusable authenticated sessions |
 | [Phone](https://github.com/5dive-ai/5dive-phone) | Apps on a spare Android phone: TikTok, Instagram, your own app's test build |
+| [Desktop](https://github.com/5dive-ai/5dive-plugins/tree/main/plugins/desktop) | Agents use the apps on your Windows PC through the 5dive desktop app; off until you turn it on |
+| [Calls](https://github.com/5dive-ai/skills/tree/main/phone-assistant) | Answers your phone or calls someone for you, on your own Twilio, Vapi, Retell, ElevenLabs, Telnyx or Teams number (a skill) |
 | [Voice](https://github.com/5dive-ai/5dive-voice) | Voice messages and spoken replies |
 | [Backup](https://github.com/5dive-ai/5dive-backup) | Nightly encrypted backup of your agents to your own storage; only you hold the key |
 | [Council](https://github.com/5dive-ai/5dive-council) | Multi-agent votes and auditable decisions |
