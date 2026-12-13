@@ -1228,6 +1228,78 @@ out=$( (JSON_MODE=1; _secret_saved rm visa) 2>&1 ); rc=$?
   && ok_t "L18j saved rm <card> removes every part and its usage lines" \
   || bad_t "L18j rm card" "rc=$rc env=$(grep '^VISA' "$SAVED")"
 
+# --- L19: DIVE-10569 — a tool's key through the box's own page, never the app -----
+# lodar 2026-12-13: «all new add should open secure links on their own server.
+# never on our app. just like vault». `secret link --tool=<id>` saves the key as
+# `tool set <id>` does: same file, same checks, same skill install.
+cat > "$MOCKBIN/skills-stub" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$SKILLS_LOG"
+STUB
+chmod +x "$MOCKBIN/skills-stub"
+export SKILLS_LOG="$TMP/skills.log" FIVE_TOOL_SKILLS_INLINE=1 FIVE_TOOL_SKILLS_SELF="$MOCKBIN/skills-stub"
+: > "$SKILLS_LOG"
+sed -i '/MAILBOX_BOT_API_KEY\|TWILIO_/d' "$TOOLS_ENV_FILE" 2>/dev/null
+o=$(mint --tool=mailbox); rc=$?; tm=$(tok_of "$o"); hm=$(hash_of "$tm")
+[[ $rc -eq 0 && -n "$tm" && "$(jq -r '.data.tool' <<<"$o")" == mailbox && "$(jq -r '.data.key' <<<"$o")" == MAILBOX_BOT_API_KEY ]] \
+  && grep -qx 'task=' "$SECRET_DROP_DIR/$hm" && grep -qx 'tool=mailbox' "$SECRET_DROP_DIR/$hm" \
+  && grep -qx 'key=MAILBOX_BOT_API_KEY' "$SECRET_DROP_DIR/$hm" && grep -qx 'connector=tools' "$SECRET_DROP_DIR/$hm" \
+  && ! grep -q '^save=' "$SECRET_DROP_DIR/$hm" \
+  && ok_t "L19a secret link --tool=mailbox mints a link bound to no task, for MAILBOX_BOT_API_KEY in tools" \
+  || bad_t "L19a tool link" "rc=$rc out=$o entry=$(cat "$SECRET_DROP_DIR/$hm" 2>/dev/null)"
+bad=""
+for a in --tool=nope --tool=tailscale --tool=google --tool=Mailbox "--tool=../x" --tool=; do mint "$a" >/dev/null 2>&1 && bad+="[$a] "; done
+mint --tool=mailbox --save=x >/dev/null 2>&1 && bad+="[tool+save] "
+mint DIVE-11 --tool=mailbox >/dev/null 2>&1 && bad+="[task+tool] "
+mint --tool=mailbox --card >/dev/null 2>&1 && bad+="[tool+card] "
+mint --tool=mailbox --pair >/dev/null 2>&1 && bad+="[tool+pair] "
+[[ -z "$bad" ]] && ok_t "L19b only a catalog tool with a key (not tailscale, google or an unknown id), and never with a task, --save, --card or --pair" \
+  || bad_t "L19b refused tool links" "accepted: $bad"
+o2=$(mint --tool=mailbox); tm2=$(tok_of "$o2")
+ot=$(mint --tool=twilio); tt=$(tok_of "$ot"); ht=$(hash_of "$tt")
+[[ "$(jq -c '.data.key' <<<"$ot")" == '"TWILIO_ACCOUNT_SID,TWILIO_AUTH_TOKEN"' ]] && grep -qx 'key=TWILIO_ACCOUNT_SID,TWILIO_AUTH_TOKEN' "$SECRET_DROP_DIR/$ht" \
+  && ok_t "L19c a two-key tool (twilio) carries both of its catalog variables, in catalog order" \
+  || bad_t "L19c twilio link" "$ot"
+PORT9=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
+python3 "$TMP/server.py" 127.0.0.1 "$PORT9" "$WRAP" "$SECRET_DROP_DIR" 0 2> "$TMP/server9.log" & SRV_PID=$!
+for _ in $(seq 1 50); do curl -fsS "http://127.0.0.1:$PORT9/healthz" >/dev/null 2>&1 && break; sleep 0.1; done
+B9="http://127.0.0.1:$PORT9"
+code=$(curl -s -o "$TMP/t1.html" -w '%{http_code}' "$B9/$tm")
+[[ "$code" == 200 ]] && grep -q 'Connect <b>mailbox</b>' "$TMP/t1.html" && grep -q '<textarea name=value class=secret' "$TMP/t1.html" \
+  && grep -q 'Every agent on your server can use it' "$TMP/t1.html" && ! grep -q 'needs\|the task' "$TMP/t1.html" && ! grep -q 'type=password' "$TMP/t1.html" \
+  && ok_t "L19d the page says which tool it connects, with one masked box, and names no task or agent" \
+  || bad_t "L19d tool page" "code=$code $(sed -n 's#.*<main>\(.*\)</main>.*#\1#p' "$TMP/t1.html" | head -c 400)"
+MEMBER='sk_live_member0123456789'
+code=$(curl -s -o "$TMP/t2.html" -w '%{http_code}' --data-urlencode "value=$MEMBER" "$B9/$tm")
+[[ "$code" == 400 && -f "$SECRET_DROP_DIR/$hm" ]] && grep -q 'it starts with sk_agent_' "$TMP/t2.html" \
+  && has_form "$TMP/t2.html" 'name=value class=secret' && ! grep -q MAILBOX_BOT_API_KEY "$TOOLS_ENV_FILE" 2>/dev/null \
+  && ! grep -qF "$MEMBER" "$TMP/t2.html" "$TMP/server9.log" \
+  && ok_t "L19e the member key (sk_live_) is refused on the page with the sk_agent_ hint: nothing saved, the link still works, the value never echoed" \
+  || bad_t "L19e member key refused" "code=$code body=$(sed -n 's#.*<main>\(.*\)</main>.*#\1#p' "$TMP/t2.html" | head -c 400) tools=$(grep MAILBOX "$TOOLS_ENV_FILE")"
+AGENTKEY='sk_agent_test_Zq7fixture10569'
+code=$(curl -s -o "$TMP/t3.html" -w '%{http_code}' --data-urlencode "value=$AGENTKEY" "$B9/$tm")
+code2=$(curl -s -o /dev/null -w '%{http_code}' --data-urlencode "value=$AGENTKEY" "$B9/$tm")
+code3=$(curl -s -o /dev/null -w '%{http_code}' "$B9/$tm2")
+[[ "$code" == 200 && "$code2" == 404 && "$code3" == 404 ]] && grep -q '<h1>Connected</h1>' "$TMP/t3.html" \
+  && [[ "$(grep -c "^export MAILBOX_BOT_API_KEY='${AGENTKEY}'\$" "$TOOLS_ENV_FILE")" == 1 && "$(stat -c %a "$TOOLS_ENV_FILE")" == 640 ]] \
+  && ! grep -qF "$AGENTKEY" "$TMP/t3.html" "$TMP/server9.log" && ! grep -q MAILBOX "$SAVED" \
+  && ok_t "L19f POST saves it once in tools.sh (640) as tool set does, says Connected, never echoes it; this link and the tool's other live link are spent" \
+  || bad_t "L19f tool save" "codes=$code $code2 $code3 tools=$(grep -c MAILBOX "$TOOLS_ENV_FILE")"
+[[ "$(cat "$SKILLS_LOG")" == "tool _install_skills MAILBOX_BOT_API_KEY" ]] \
+  && ok_t "L19g the save gives today's agents the tool's skill (postal-mail), the same install tool set starts" \
+  || bad_t "L19g skill install" "log=$(cat "$SKILLS_LOG")"
+code=$(curl -s -o "$TMP/t4.html" -w '%{http_code}' "$B9/$tt")
+code2=$(curl -s -o "$TMP/t5.html" -w '%{http_code}' --data-urlencode "k0=ACfixture0123456789abcdef0123456789" --data-urlencode "k1=tok-fixture-10569" "$B9/$tt")
+[[ "$code" == 200 && "$code2" == 200 ]] && grep -q '>TWILIO_ACCOUNT_SID</label>' "$TMP/t4.html" && grep -q '>TWILIO_AUTH_TOKEN</label>' "$TMP/t4.html" \
+  && grep -qx "export TWILIO_ACCOUNT_SID='ACfixture0123456789abcdef0123456789'" "$TOOLS_ENV_FILE" && grep -qx "export TWILIO_AUTH_TOKEN='tok-fixture-10569'" "$TOOLS_ENV_FILE" \
+  && ok_t "L19h a two-key tool's page has one labelled box per variable, and one tap saves both" \
+  || bad_t "L19h twilio page" "codes=$code $code2 tools=$(grep TWILIO "$TOOLS_ENV_FILE")"
+kill "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null; SRV_PID=""
+rc=0; printf 'sk_live_member0123456789\n' | ( _TOOL_ENV_ARG="" _TOOL_ENV_GIVEN=0; _tool_set mailbox ) >/dev/null 2>&1 || rc=$?
+[[ $rc -ne 0 ]] && grep -qx "export MAILBOX_BOT_API_KEY='${AGENTKEY}'" "$TOOLS_ENV_FILE" \
+  && ok_t "L19i tool set mailbox refuses the member key at a terminal too, and keeps the saved key" \
+  || bad_t "L19i tool set check" "rc=$rc"
+
 
 echo
 echo "secret-drop-link unit: $PASS passed, $FAIL failed"

@@ -102,8 +102,8 @@ run rm telnyx >/dev/null
   && ok_t "T3d rm drops the telnyx key, github kept" || bad_t "T3d rm" "$(cat "$F")"
 
 # --- T3e (DIVE-10569): Mailbox.bot, one key, saves and drops like the others ----
-printf 'KEY_FAKE_mailbox_0123456789\n' | run set mailbox >/dev/null
-[[ "$(seen MAILBOX_BOT_API_KEY)" == KEY_FAKE_mailbox_0123456789 ]] \
+printf 'sk_agent_KEY_FAKE_mailbox_0123\n' | run set mailbox >/dev/null
+[[ "$(seen MAILBOX_BOT_API_KEY)" == sk_agent_KEY_FAKE_mailbox_0123 ]] \
   && ok_t "T3e mailbox saved under MAILBOX_BOT_API_KEY" || bad_t "T3e mailbox key" "$(cat "$F")"
 out=$(run ls --json)
 [[ "$(jq -r '.data.tools[] | select(.id=="mailbox") | .connected' <<<"$out")" == true ]] \

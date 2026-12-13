@@ -76,6 +76,16 @@ declare -gA TOOL_ENV=(
   # Mailbox.bot's own docs and skill read.
   [mailbox]="MAILBOX_BOT_API_KEY"
 )
+# DIVE-10569: a tool whose key has a known shape is checked on the box, where
+# its key is pasted now (the box's own page, `secret link --tool=`), with the
+# words the page shows on a refusal. Mailbox.bot: the agent key, never the
+# member key (sk_live_), which runs the whole account.
+declare -gA TOOL_KEY_RE=(
+  [mailbox]='^sk_agent_[A-Za-z0-9_-]{8,}$'
+)
+declare -gA TOOL_KEY_HINT=(
+  [mailbox]="Use an agent key from your Mailbox.bot dashboard: it starts with sk_agent_."
+)
 TOOL_IDS=(github vercel stripe cloudflare meta elevenlabs fal higgsfield aws
   bitrix24 amocrm hubspot pipedrive notion asana calendly lexoffice sevdesk
   holded vapi retell twilio telnyx mailbox)
@@ -391,6 +401,8 @@ _tool_set() {
   for i in "${!vars[@]}"; do
     _tool_value_ok "${vals[$i]}" \
       || fail "$E_VALIDATION" "${vars[$i]} must be one line of printable characters, no spaces or quotes. Nothing was saved"
+    [[ -z "${TOOL_KEY_RE[$id]:-}" || "${vals[$i]}" =~ ${TOOL_KEY_RE[$id]} ]] \
+      || fail "$E_VALIDATION" "${TOOL_KEY_HINT[$id]} Nothing was saved"
     add+="export ${vars[$i]}='${vals[$i]}'"$'\n'
   done
   _tool_rewrite "$env" "$add"

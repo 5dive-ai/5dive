@@ -159,13 +159,14 @@ _secret_drop_burn_task() {
 # ---- secret link -----------------------------------------------------------
 
 _secret_link() {
-  local ref="" ttl="$SECRET_DROP_TTL_MIN" start=1 again=0 save="" pair=0 card=0
+  local ref="" ttl="$SECRET_DROP_TTL_MIN" start=1 again=0 save="" pair=0 card=0 tool=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --ttl=*)     ttl="${1#*=}" ;;
       --save=*)    save="${1#*=}" ;;   # DIVE-6844: a saved value, no task
       --pair)      pair=1 ;;   # DIVE-6973: login + password (+ 2FA key) in one page
       --card)      card=1 ;;   # DIVE-7381: number, expiry, code (+ name on card)
+      --tool=*)    tool="${1#*=}" ;;   # DIVE-10569: a catalog tool's key, no task
       --again)     again=1 ;;   # DIVE-6205: mint although a link for the gate is live
       --no-start)  start=0 ;;   # tests / a box whose page is supervised elsewhere
       --*)         fail "$E_USAGE" "unknown flag: $1" ;;
@@ -174,21 +175,48 @@ _secret_link() {
     shift
   done
   require_root secret link
-  [[ -n "$ref" || -n "$save" ]] || fail "$E_USAGE" "usage: 5dive secret link <TASK-N> [--ttl=<minutes>] [--again] [--json] | --save=<name>"
+  [[ -n "$ref" || -n "$save" || -n "$tool" ]] || fail "$E_USAGE" "usage: 5dive secret link <TASK-N> [--ttl=<minutes>] [--again] [--json] | --save=<name> | --tool=<id>"
   [[ -z "$ref" || -z "$save" ]] || fail "$E_USAGE" "a link is for a task's gate OR a saved value (--save), not both"
+  [[ -z "$tool" || ( -z "$ref" && -z "$save" && $pair == 0 && $card == 0 ) ]] \
+    || fail "$E_USAGE" "a link is for a tool's key (--tool) alone, not with a task, --save, --pair or --card"
   (( ! pair )) || [[ -n "$save" ]] || fail "$E_USAGE" "--pair is for a saved login: secret link --save=<name> --pair"
   (( ! card )) || [[ -n "$save" ]] || fail "$E_USAGE" "--card is for a saved card: secret link --save=<name> --card"
   (( ! (pair && card) )) || fail "$E_USAGE" "a saved item is a login (--pair) or a card (--card), not both"
   [[ "$ttl" =~ ^[0-9]+$ ]] && (( ttl >= 1 && ttl <= 60 )) || fail "$E_VALIDATION" "--ttl must be 1-60 minutes"
   local ident="" key="" connector=""
-  if [[ -n "$save" ]]; then
+  if [[ -n "$tool" ]]; then
+    # DIVE-10569 (lodar 12-13: «all new add should open secure links on their
+    # own server. never on our app»): a catalog tool's key, pasted on the box's
+    # own page and saved exactly as `tool set <id>` saves it (tools.sh, every
+    # agent). Catalog ids only: a custom id names its own variables, and the
+    # link file must never carry a variable list from the caller.
+    _tool_link_ok "$tool" \
+      || fail "$E_VALIDATION" "'${tool:0:40}' is not a tool with a key (one of: $(_tool_link_ids))"
+    key="${TOOL_ENV[$tool]// /,}"; connector="tools"
+  elif [[ -n "$save" ]]; then
     _saved_name_ok "$save" \
       || fail "$E_VALIDATION" "'$save' is not a usable name: lowercase letters, digits and dashes, starting with a letter, up to 40 (linkedin-password)"
     key=$(_saved_key "$save"); connector="$SECRET_SAVED_CONNECTOR"
   else
     _secret_link_gate "$ref" "$again"
   fi
-  _secret_link_mint "$ttl" "$start" "$ident" "$key" "$connector" "$save" "$pair" "$card"
+  _secret_link_mint "$ttl" "$start" "$ident" "$key" "$connector" "$save" "$pair" "$card" "$tool"
+}
+
+# DIVE-10569: the tools a `secret link --tool=` may name: the key catalog
+# (TOOL_ENV), never tailscale (a join, no key) or google (a sign-in).
+_tool_link_ok() { [[ "$1" =~ ^[a-z][a-z0-9-]{0,31}$ && -n "${TOOL_ENV[$1]+x}" ]]; }
+_tool_link_ids() { local IFS=' '; printf '%s' "${TOOL_IDS[*]}"; }
+# The tool a link saves a key for, or empty.
+_secret_drop_tool_of() { sed -n 's/^tool=//p' "$1" | head -n 1; }
+# Burn every live link for one tool: its key saved through one makes the rest stale.
+_secret_drop_burn_tool() {
+  local id="$1" f
+  for f in "$SECRET_DROP_DIR"/*; do
+    [[ -f "$f" ]] || continue
+    [[ "$(_secret_drop_tool_of "$f")" == "$id" ]] && rm -f "$f"
+  done
+  return 0
 }
 
 # The task's open secret gate, checked. Sets ident, key and connector in the
@@ -219,9 +247,10 @@ _secret_link_gate() {
 
 # Mint and serve one link: for a gate (ident set) or a saved name (save set).
 _secret_link_mint() {
-  local ttl="$1" start="$2" ident="$3" key="$4" connector="$5" save="${6:-}" pair="${7:-0}" card="${8:-0}"
+  local ttl="$1" start="$2" ident="$3" key="$4" connector="$5" save="${6:-}" pair="${7:-0}" card="${8:-0}" tool="${9:-}"
   local base terminal="sudo 5dive secret write ${key} --connector=${connector} --task=${ident}"
   [[ -n "$save" ]] && terminal="sudo 5dive secret write ${key} --connector=${connector}"
+  [[ -n "$tool" ]] && terminal="sudo 5dive tool set ${tool}"
   # DIVE-7113: a self-hosted box with no https name makes one itself, the first
   # time a link is asked for (an IP certificate, then sslip.io). Only when both
   # fail does the owner get a step: a domain, or the terminal.
@@ -242,7 +271,8 @@ _secret_link_mint() {
   ( umask 077; printf 'task=%s\nkey=%s\nconnector=%s\nexpires=%s\n' "$ident" "$key" "$connector" "$exp" > "$SECRET_DROP_DIR/$hash"
     [[ -z "$save" ]] || printf 'save=%s\n' "$save" >> "$SECRET_DROP_DIR/$hash"
     (( ! pair )) || printf 'pair=1\n' >> "$SECRET_DROP_DIR/$hash"
-    (( ! card )) || printf 'card=1\n' >> "$SECRET_DROP_DIR/$hash" ) \
+    (( ! card )) || printf 'card=1\n' >> "$SECRET_DROP_DIR/$hash"
+    [[ -z "$tool" ]] || printf 'tool=%s\n' "$tool" >> "$SECRET_DROP_DIR/$hash" ) \
     || fail "$E_GENERIC" "cannot store the link"
 
   # DIVE-5372: the first link on a box appends the secrets.<domain> route and
@@ -285,14 +315,16 @@ not ready yet: the secure page is still getting its certificate. If the link doe
   [[ -n "$save" ]] && lands="the value is saved as ${save}, for agents to type into a site"
   (( pair )) && lands="the login, password and optional 2FA key are saved as ${save}, for agents to sign in with"
   (( card )) && lands="the card is saved as ${save}, for agents to pay with; the page asks for a separate virtual card with a low limit"
+  [[ -n "$tool" ]] && lands="the ${tool} key is saved as $(_secret_keys_words "$key") in tools.sh, as \`tool set ${tool}\` saves it, for every agent"
   # DIVE-7128: the url reaches jq through the environment, not argv, which any
   # seat can list while the root side mints a standard seat's link.
   FIVE_DROP_URL="$url" ok "$url
 single use, expires ${exp_iso} (${ttl} min); ${lands}${note}" \
      '{url: $ENV.FIVE_DROP_URL, expires_at: $e, ttl_minutes: ($t|tonumber), task: $i, key: $k, connector: $c, ready: ($r|fromjson)}
-      + (if $s == "" then {} else {save: $s, pair: ($p == "1"), card: ($cd == "1")} end)' \
+      + (if $s == "" then {} else {save: $s, pair: ($p == "1"), card: ($cd == "1")} end)
+      + (if $tl == "" then {} else {tool: $tl} end)' \
      --arg e "$exp_iso" --arg t "$ttl" --arg i "$ident" --arg k "$key" --arg c "$connector" --arg r "$ready" \
-     --arg s "$save" --arg p "$pair" --arg cd "$card"
+     --arg s "$save" --arg p "$pair" --arg cd "$card" --arg tl "$tool"
 }
 
 # DIVE-6844: the saved name a link writes, or empty for a gate's link.
@@ -338,6 +370,15 @@ _secret_drop_peek() {
   IFS=$'\x1f' read -r ident key connector exp <<<"$(_secret_drop_read "$f")"
   if ! [[ "$exp" =~ ^[0-9]+$ ]] || (( exp <= $(date +%s) )); then
     rm -f "$f"; fail "$E_TIMEOUT" "link expired"
+  fi
+  # DIVE-10569: a tool's key: no task, no agent; one box per variable.
+  local tool; tool=$(_secret_drop_tool_of "$f")
+  if [[ -n "$tool" ]]; then
+    local multi=0; [[ "$key" == *,* ]] && multi=1
+    ok "tool $tool" '{task: "", tool: $t, key: $k, keys: ($k | split(",")), connector: $c, ask: "", agent: "", expires: ($x|tonumber), rule: $r}' \
+       --arg t "$tool" --arg k "$key" --arg c "$connector" --arg x "$exp" \
+       --arg r "${TOOL_KEY_HINT[$tool]:-$(_secret_drop_rule "$connector" 0 "$multi")}"
+    return 0
   fi
   local save; save=$(_secret_drop_save_of "$f")
   if [[ -n "$save" ]]; then
@@ -476,6 +517,21 @@ _secret_drop_redeem() {
   IFS=$'\x1f' read -r ident key connector exp <<<"$(_secret_drop_read "$f")"
   if ! [[ "$exp" =~ ^[0-9]+$ ]] || (( exp <= $(date +%s) )); then
     rm -f "$f"; fail "$E_TIMEOUT" "link expired"
+  fi
+  # DIVE-10569: a tool's key has no gate either. It is saved by `tool set`
+  # itself (the same checks, file, lock and skill install), the value on stdin
+  # one line per variable, then every link for the tool is burned.
+  local tool; tool=$(_secret_drop_tool_of "$f")
+  if [[ -n "$tool" ]]; then
+    _tool_link_ok "$tool" && [[ "$connector" == tools && "$key" == "${TOOL_ENV[$tool]// /,}" ]] \
+      || { rm -f "$f"; fail "$E_CONFLICT" "link is malformed"; }
+    local _multi=0; [[ "$key" == *,* ]] && _multi=1
+    ( _TOOL_ENV_ARG="" _TOOL_ENV_GIVEN=0; _tool_set "$tool" ) >/dev/null 2>&1 \
+      || fail "$E_VALIDATION" "value refused: ${TOOL_KEY_HINT[$tool]:-$(_secret_drop_rule "$connector" 0 "$_multi")}"
+    _secret_drop_burn_tool "$tool"
+    exec 8>&-
+    ok "saved $tool" '{task: "", tool: $t, key: $k, connector: $c}' --arg t "$tool" --arg k "$key" --arg c "$connector"
+    return 0
   fi
   # DIVE-6844: a saved value has no gate to re-check, clear or tell. Write it
   # (replacing one saved under the same name), then burn the name's links.
@@ -1309,11 +1365,34 @@ def keys_form(d, who, ask):
             "in <code>%s</code>, and this link then stops working. Expires at %s UTC.</small></p>"
             % (html.escape(d["connector"]), time.strftime("%H:%M", time.gmtime(int(d["expires"])))))
 
+# DIVE-10569: a tool's key from the app's Tools (lodar 12-13: «all new add should
+# open secure links on their own server»). No task and no agent: one box per
+# variable, saved for every agent as `tool set` saves it.
+def tool_form(d):
+    keys = d.get("keys") or [d["key"]]
+    if len(keys) > 1:
+        boxes = "".join(
+            "<label for=f-%d>%s</label>" % (i, html.escape(k)) +
+            FIELD.replace("<textarea ", "<textarea id=f-%d " % i, 1)
+            % ("k%d" % i, "secret", 1, "required" + (" autofocus" if i == 0 else ""), html.escape(k))
+            for i, k in enumerate(keys))
+        form = "<form method=post autocomplete=off class=pair>" + boxes
+    else:
+        form = "<form method=post autocomplete=off>" + FIELD % ("value", "secret", 2, "required autofocus", "Paste the key")
+    return ("<h1>Connect <b>%s</b></h1>" % html.escape(d["tool"]) +
+            "<p>Paste your key. Every agent on your server can use it. Nobody can see it again.</p>" +
+            form + "<button type=submit>Save on the server</button></form>"
+            "<p><small>This page is served by your own server. The key goes only there, and this "
+            "link then stops working. Expires at %s UTC.</small></p>"
+            % time.strftime("%H:%M", time.gmtime(int(d["expires"]))))
+
 # DIVE-9212: the form a live link shows, by what _peek says it is. The GET page
 # and every "Not saved" page render it, so a refused paste always leaves a field.
 def link_form(d):
     if d.get("save"):
         return "Save %s" % d["save"], save_form(d)
+    if d.get("tool"):
+        return "Connect %s" % d["tool"], tool_form(d)
     who = html.escape(d.get("agent") or "Your agent")
     ask = d.get("ask") or ""
     if len(d.get("keys") or []) > 1:
@@ -1488,6 +1567,10 @@ class Handler(BaseHTTPRequestHandler):
                 "working on it. It may have been saved. Ask your agent before trying again.</p>"))
         if rc != 0: return self.gone(rc)
         d = json.loads(out).get("data", {})
+        if d.get("tool"):
+            return self.send_page(200, page("Connected", "<h1>Connected</h1><p><b>%s</b> is on your server now. "
+                "Every agent can use it; nobody can see the key. You can close this tab.</p>"
+                % html.escape(d["tool"])))
         if d.get("save") and card:
             return self.send_page(200, page("Saved", "<h1>Saved</h1><p>Card <b>%s</b> is on your server now. "
                 "Your agents can pay with it; nobody can see the number. You can close this tab.</p>"
