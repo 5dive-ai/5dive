@@ -645,6 +645,9 @@ classify_sudo_grant() {
         "/usr/local/bin/5dive agent _peek *"|"/usr/local/bin/5dive agent _skill_give *"|\
         "/usr/local/bin/5dive heartbeat _self on"|"/usr/local/bin/5dive heartbeat _self off"|\
         "/usr/local/bin/5dive helpers _do *"|\
+        "/usr/local/bin/5dive wallet show"|"/usr/local/bin/5dive wallet show *"|\
+        "/usr/local/bin/5dive wallet pay *"|\
+        "/usr/local/bin/5dive wallet freeze"|"/usr/local/bin/5dive wallet freeze *"|\
         "/usr/local/bin/5dive sysadmin _broker"|"/usr/local/bin/5dive --json sysadmin _broker") has_a2a=1 ;;
         *)                                              has_other=1 ;;
       esac
@@ -937,6 +940,17 @@ ${user} ALL=(root) NOPASSWD: /usr/local/bin/5dive heartbeat _self off
 # this seat's home. The helper is made at this seat's tier or narrower, reports
 # to it, and counts against the account's plan. A helper cannot hire helpers.
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/5dive helpers _do *
+# DIVE-10565: let this seat pay from the box wallet, read it, and stop it. Every
+# payment passes the owner's caps root-side, and with ask on (the default) pay
+# only FILES the payment: the owner's Approve sends it. The caller is derived
+# from SUDO_UID, never argv, so create, caps, approve, decline and unfreeze
+# refuse from a seat whatever it passes. Bare verbs twice: a wildcard does not
+# match zero arguments.
+${user} ALL=(root) NOPASSWD: /usr/local/bin/5dive wallet show
+${user} ALL=(root) NOPASSWD: /usr/local/bin/5dive wallet show *
+${user} ALL=(root) NOPASSWD: /usr/local/bin/5dive wallet pay *
+${user} ALL=(root) NOPASSWD: /usr/local/bin/5dive wallet freeze
+${user} ALL=(root) NOPASSWD: /usr/local/bin/5dive wallet freeze *
 SUDOERS
   if [[ "$can_push" == "1" ]]; then
     cat <<SUDOERS
