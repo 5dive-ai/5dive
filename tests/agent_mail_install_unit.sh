@@ -27,6 +27,7 @@
 #   A2  agent_mail_for_new_seat: no 5dive-signed mail server -> nothing run
 #   A3  a 5dive-signed mail server: setup --if-needed runs NOW (no timer), then waits out config's queued try-restart
 #   A4  a failed setup warns, schedules nothing, returns 0
+#   A6  inside create's registry lock, the setup child's own lock (its `agent config`) does not wait on it (DIVE-10576)
 # Run: bash tests/agent_mail_install_unit.sh   (no root, no network)
 set -uo pipefail
 
@@ -209,6 +210,40 @@ out=$( step() { :; }; warn() { echo "warn $*"; }; _plugin_verb_claims() { echo e
 [[ "$rc" == 0 && -s "$TMP/ran" && "$out" == *"warn agent-max has no email address yet"* && "$out" != *SCHEDULED* ]] \
   && ok_t "A4 a failed setup warns, schedules no later restart, and returns 0" || bad_t "A4 failed setup" "rc=$rc out=$out"
 grep -q 'on-active=20' "$FN" && bad_t "A5 no +20 s timer left in agent_mail_for_new_seat" || ok_t "A5 no +20 s timer left in agent_mail_for_new_seat"
+
+# A6 — DIVE-10576: create/import run agent_mail_for_new_seat under the registry
+# lock, and the email plugin's `agent config` takes that lock in a NEW process.
+# The real with_registry_lock holds it here; the stub `5dive` takes it again the
+# way `agent config` does. Pre-fix the child waited out its lock wait and failed.
+cat >"$TMP/lockseams.sh" <<'SEAMS'
+E_TIMEOUT=11
+fail() { printf '%s\n' "$2" >&2; exit "$1"; }
+ensure_state() { :; }
+SEAMS
+cat >"$TMP/abin/5dive" <<STUB
+#!/usr/bin/env bash
+. "$TMP/lockseams.sh"
+. "$PWD/src/lib/registry.sh"
+saw() { echo "config in=\${IN_REGISTRY_LOCK:-unset}" >>"\$STUB_LOG"; }
+with_registry_lock saw
+STUB
+chmod +x "$TMP/abin/5dive"
+: >"$TMP/ran"; rc=0
+t0=$SECONDS
+out=$( step() { :; }; warn() { echo "warn $*"; }; _plugin_verb_claims() { echo email@5dive-email; }
+       sleep() { :; }
+       # shellcheck source=/dev/null
+       . "$TMP/lockseams.sh"
+       . src/lib/registry.sh
+       # shellcheck source=/dev/null
+       source "$FN"
+       REGISTRY_LOCK="$TMP/registry.lock" FIVEDIVE_REGISTRY_LOCK_WAIT=3 FIVEDIVE_CREATE_MAIL_TIMEOUT=15 \
+         BIN_DIR="$TMP/abin" FIVEDIVE_MAIL_ETC="$TMP/mail" with_registry_lock agent_mail_for_new_seat max 2>&1 ) || rc=$?
+el=$((SECONDS - t0))
+ran=$(cat "$TMP/ran" 2>/dev/null) || ran=""
+[[ "$rc" == 0 && "$ran" == "config in=1" && "$out" != *warn* && "$el" -lt 3 ]] \
+  && ok_t "A6 inside create's registry lock, the setup child's own lock does not wait on it (DIVE-10576)" \
+  || bad_t "A6 lock handed down" "rc=$rc el=${el}s ran=$ran out=$out"
 
 echo "TESTS pass=$pass fail=$fail"
 (( fail == 0 ))
