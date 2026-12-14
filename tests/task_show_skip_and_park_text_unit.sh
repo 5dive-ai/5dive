@@ -71,6 +71,12 @@ p=$(mk "waiting on vendor")
 W=$(db "SELECT wake_at FROM tasks WHERE ident='$p';")
 S=$(show "$p")
 has_t "D1: parked row prints wake time and reason"     "$S" "          parked = until ${W} UTC — vendor replies Monday"
+after_gate=$(printf '%s\n' "$S" | awk 'p {print; exit} /^ *gate = / {p=1}')
+has_t "D1b: ... on the line right under gate"          "$after_gate" "parked = until ${W} UTC"
+NB=$( (cmd_task_show "$p" --no-body) 2>&1 )
+has_t "D1c: --no-body prints it too"                   "$NB" "parked = until ${W} UTC — vendor replies Monday"
+eq1=$(printf '%s\n' "$S" | grep -c 'parked = ')
+[[ "$eq1" == 1 ]] && ok_t "D1d: printed exactly once" || bad_t "D1d: printed exactly once" "count=$eq1"
 p2=$(mk "parked forever")
 db "UPDATE tasks SET status='blocked', parked_at=datetime('now'), park_reason='paused itself' WHERE ident='$p2';"
 has_t "D2: an untimed park says it has no wake time"   "$(show "$p2")" "parked = until unparked (no wake time) — paused itself"

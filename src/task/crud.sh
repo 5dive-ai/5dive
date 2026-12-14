@@ -1523,10 +1523,23 @@ cmd_task_show() {
     # of the split is that a reader can tell "reclaimed after real work" from
     # "never started" FROM THE BOARD ALONE. A fix that records the first start but
     # does not surface it here does not satisfy that.
+    # DIVE-10646: a parked row's wait, in one line right under `gate` (where a
+    # reader looks to ask "what is this row waiting on"). Without it a timed wait
+    # reads exactly like a stuck `blocked` row (one box: 29 of 57 blocked rows
+    # were parked). Only a parked row's record goes through the insert, so every
+    # other row's output is the untouched dbfmt stream, byte for byte.
+    local _show_park; _show_park=$(db "SELECT CASE WHEN parked_at IS NOT NULL AND status NOT IN ('done','cancelled') THEN CASE WHEN wake_at IS NOT NULL THEN 'until '||wake_at||' UTC' ELSE 'until unparked (no wake time)' END||' — '||COALESCE(NULLIF(park_reason,''),'no reason recorded') ELSE '' END FROM tasks WHERE id=${id};" 2>/dev/null || printf '')
+    _show_park_ins() {
+      if [[ -n "$_show_park" ]]; then
+        PARK_LINE=$(printf '%16s = %s' parked "$_show_park") awk '{print} !d && /^ *gate = / {print ENVIRON["PARK_LINE"]; d=1}'
+      else
+        cat
+      fi
+    }
     if (( no_body )); then
-      dbfmt -line "SELECT ident, title, status, ${_gate_hdr} AS gate, priority, assignee, created_by, parent_id, created_at, first_started_at, started_at, done_at, COALESCE(NULLIF(delivery_ref,''),'absent') AS delivery_ref, CASE WHEN (${_TASKS_MERGE_LANDED_SQL}) THEN 'none — MERGED ON THE FORGE as '||substr(COALESCE(NULLIF(merge_landed_sha,''),'an unrecorded sha'),1,12)||', recorded '||merge_landed_at||' by '||COALESCE(NULLIF(merge_landed_by,''),'?')||'; this row is owed a CLOSE' WHEN (${_TASKS_MERGE_DECLINED_SQL}) THEN 'none — MERGE DECLINED '||merge_declined_at||' by '||COALESCE(NULLIF(merge_declined_by,''),'?')||': '||COALESCE(NULLIF(merge_declined_reason,''),'no reason recorded')||'; NO LANDING WAS ASSERTED — this pull request is not the one that will land, and re-pointing the binding puts the row back in the merging stage' WHEN COALESCE(merge_owner,'')='' THEN '-' ELSE merge_owner||' ('||COALESCE(NULLIF(merge_hold_reason,''),'no reason recorded')||')' END AS merge_owner FROM tasks WHERE id=${id};"
+      dbfmt -line "SELECT ident, title, status, ${_gate_hdr} AS gate, priority, assignee, created_by, parent_id, created_at, first_started_at, started_at, done_at, COALESCE(NULLIF(delivery_ref,''),'absent') AS delivery_ref, CASE WHEN (${_TASKS_MERGE_LANDED_SQL}) THEN 'none — MERGED ON THE FORGE as '||substr(COALESCE(NULLIF(merge_landed_sha,''),'an unrecorded sha'),1,12)||', recorded '||merge_landed_at||' by '||COALESCE(NULLIF(merge_landed_by,''),'?')||'; this row is owed a CLOSE' WHEN (${_TASKS_MERGE_DECLINED_SQL}) THEN 'none — MERGE DECLINED '||merge_declined_at||' by '||COALESCE(NULLIF(merge_declined_by,''),'?')||': '||COALESCE(NULLIF(merge_declined_reason,''),'no reason recorded')||'; NO LANDING WAS ASSERTED — this pull request is not the one that will land, and re-pointing the binding puts the row back in the merging stage' WHEN COALESCE(merge_owner,'')='' THEN '-' ELSE merge_owner||' ('||COALESCE(NULLIF(merge_hold_reason,''),'no reason recorded')||')' END AS merge_owner FROM tasks WHERE id=${id};" | _show_park_ins
     else
-      dbfmt -line "SELECT ident, title, status, ${_gate_hdr} AS gate, priority, assignee, created_by, parent_id, created_at, first_started_at, started_at, done_at, COALESCE(NULLIF(delivery_ref,''),'absent') AS delivery_ref, CASE WHEN (${_TASKS_MERGE_LANDED_SQL}) THEN 'none — MERGED ON THE FORGE as '||substr(COALESCE(NULLIF(merge_landed_sha,''),'an unrecorded sha'),1,12)||', recorded '||merge_landed_at||' by '||COALESCE(NULLIF(merge_landed_by,''),'?')||'; this row is owed a CLOSE' WHEN (${_TASKS_MERGE_DECLINED_SQL}) THEN 'none — MERGE DECLINED '||merge_declined_at||' by '||COALESCE(NULLIF(merge_declined_by,''),'?')||': '||COALESCE(NULLIF(merge_declined_reason,''),'no reason recorded')||'; NO LANDING WAS ASSERTED — this pull request is not the one that will land, and re-pointing the binding puts the row back in the merging stage' WHEN COALESCE(merge_owner,'')='' THEN '-' ELSE merge_owner||' ('||COALESCE(NULLIF(merge_hold_reason,''),'no reason recorded')||')' END AS merge_owner, body, result FROM tasks WHERE id=${id};"
+      dbfmt -line "SELECT ident, title, status, ${_gate_hdr} AS gate, priority, assignee, created_by, parent_id, created_at, first_started_at, started_at, done_at, COALESCE(NULLIF(delivery_ref,''),'absent') AS delivery_ref, CASE WHEN (${_TASKS_MERGE_LANDED_SQL}) THEN 'none — MERGED ON THE FORGE as '||substr(COALESCE(NULLIF(merge_landed_sha,''),'an unrecorded sha'),1,12)||', recorded '||merge_landed_at||' by '||COALESCE(NULLIF(merge_landed_by,''),'?')||'; this row is owed a CLOSE' WHEN (${_TASKS_MERGE_DECLINED_SQL}) THEN 'none — MERGE DECLINED '||merge_declined_at||' by '||COALESCE(NULLIF(merge_declined_by,''),'?')||': '||COALESCE(NULLIF(merge_declined_reason,''),'no reason recorded')||'; NO LANDING WAS ASSERTED — this pull request is not the one that will land, and re-pointing the binding puts the row back in the merging stage' WHEN COALESCE(merge_owner,'')='' THEN '-' ELSE merge_owner||' ('||COALESCE(NULLIF(merge_hold_reason,''),'no reason recorded')||')' END AS merge_owner, body, result FROM tasks WHERE id=${id};" | _show_park_ins
     fi
     # DIVE-5913: a recurring template's schedule and the zone it fires in. A
     # template with no zone (filed before the column) prints UTC, which is what
@@ -1545,11 +1558,6 @@ cmd_task_show() {
       _show_ls=$(db "SELECT CASE WHEN last_skipped_at IS NOT NULL AND last_skipped_at >= COALESCE(last_fired_at,'') THEN last_skipped_at||' UTC — '||COALESCE(CASE WHEN instr(last_skip_reason,' | ') > 0 THEN substr(last_skip_reason,1,instr(last_skip_reason,' | ')-1) ELSE NULLIF(last_skip_reason,'') END,'no reason recorded') ELSE '' END FROM tasks WHERE id=${id};" 2>/dev/null || printf '')
       [[ -n "$_show_ls" ]] && printf '%16s = %s\n' last_skipped "$_show_ls"
     fi
-    # DIVE-10646: a parked row's wait, in one line. Without it a timed wait reads
-    # exactly like a stuck `blocked` row (one box: 29 of 57 blocked rows were
-    # parked). Printed only while parked, so every other row is unchanged.
-    local _show_park; _show_park=$(db "SELECT CASE WHEN parked_at IS NOT NULL AND status NOT IN ('done','cancelled') THEN CASE WHEN wake_at IS NOT NULL THEN 'until '||wake_at||' UTC' ELSE 'until unparked (no wake time)' END||' — '||COALESCE(NULLIF(park_reason,''),'no reason recorded') ELSE '' END FROM tasks WHERE id=${id};" 2>/dev/null || printf '')
-    [[ -n "$_show_park" ]] && printf '%16s = %s\n' parked "$_show_park"
     # DIVE-8362: whether closing this row wakes anyone. A lead that routed its
     # owner's ask and armed nothing is the "results only when asked" defect, so
     # the unarmed state is printed too, with the one command that arms it.
