@@ -1533,6 +1533,23 @@ cmd_task_show() {
     # it fires in. Standard rows print nothing, so their output is unchanged.
     local _show_sched; _show_sched=$(db "SELECT CASE WHEN kind='recurring' AND schedule IS NOT NULL THEN schedule||' ('||COALESCE(NULLIF(schedule_tz,''),'UTC')||')' ELSE '' END FROM tasks WHERE id=${id};" 2>/dev/null || printf '')
     [[ -n "$_show_sched" ]] && printf '%16s = %s\n' schedule "$_show_sched"
+    # DIVE-10646: a template's last fire, and its last skip when that skip is
+    # the newer of the two, with the skip's first clause — the same predicate and
+    # the same clause `task ls --recurring` prints, so the two cannot disagree. A
+    # lead read a daily template here, saw a healthy schedule, and found three
+    # paced-out runs two days late; only --json carried them. Templates only.
+    if [[ -n "$_show_sched" ]]; then
+      local _show_lf _show_ls
+      _show_lf=$(db "SELECT COALESCE(last_fired_at||' UTC','never') FROM tasks WHERE id=${id};" 2>/dev/null || printf '')
+      [[ -n "$_show_lf" ]] && printf '%16s = %s\n' last_fired "$_show_lf"
+      _show_ls=$(db "SELECT CASE WHEN last_skipped_at IS NOT NULL AND last_skipped_at >= COALESCE(last_fired_at,'') THEN last_skipped_at||' UTC — '||COALESCE(CASE WHEN instr(last_skip_reason,' | ') > 0 THEN substr(last_skip_reason,1,instr(last_skip_reason,' | ')-1) ELSE NULLIF(last_skip_reason,'') END,'no reason recorded') ELSE '' END FROM tasks WHERE id=${id};" 2>/dev/null || printf '')
+      [[ -n "$_show_ls" ]] && printf '%16s = %s\n' last_skipped "$_show_ls"
+    fi
+    # DIVE-10646: a parked row's wait, in one line. Without it a timed wait reads
+    # exactly like a stuck `blocked` row (one box: 29 of 57 blocked rows were
+    # parked). Printed only while parked, so every other row is unchanged.
+    local _show_park; _show_park=$(db "SELECT CASE WHEN parked_at IS NOT NULL AND status NOT IN ('done','cancelled') THEN CASE WHEN wake_at IS NOT NULL THEN 'until '||wake_at||' UTC' ELSE 'until unparked (no wake time)' END||' — '||COALESCE(NULLIF(park_reason,''),'no reason recorded') ELSE '' END FROM tasks WHERE id=${id};" 2>/dev/null || printf '')
+    [[ -n "$_show_park" ]] && printf '%16s = %s\n' parked "$_show_park"
     # DIVE-8362: whether closing this row wakes anyone. A lead that routed its
     # owner's ask and armed nothing is the "results only when asked" defect, so
     # the unarmed state is printed too, with the one command that arms it.
