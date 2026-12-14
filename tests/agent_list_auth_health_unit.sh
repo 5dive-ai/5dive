@@ -224,6 +224,9 @@ live_codex_probe() {
   [[ -n "$n" ]] || { echo "skip:no codex seat in $reg"; return; }
   h=$(getent passwd "agent-${n}" 2>/dev/null | cut -d: -f6)
   [[ -n "$h" ]] || { echo "skip:no passwd entry for agent-${n}"; return; }
+  # DIVE-10659: a seat on your own AI or the included AI is graded on its route.
+  grep -qE '^[[:space:]]*model_provider[[:space:]]*=[[:space:]]*"fivedive-(custom|included)"' "$h/.codex/config.toml" 2>/dev/null \
+    && { echo "skip:agent-${n} runs on its own AI, not a ChatGPT login"; return; }
   blob=$(cat "$h/.codex/auth.json" 2>/dev/null || sudo -n cat "$h/.codex/auth.json" 2>/dev/null || true)
   [[ -n "$blob" ]] || { echo "skip:$h/.codex/auth.json is unreadable here"; return; }
   prof=$(jq -r --arg n "$n" '.agents[$n].authProfile // ""' "$reg")

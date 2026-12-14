@@ -32,6 +32,9 @@ for _fn in cred_seed_breadcrumb_path cred_seed_breadcrumb_write cred_seed_failed
   [[ -n "$_def" ]] || { echo "FAIL: could not extract $_fn from $START"; exit 1; }
   HELPER+="$_def"$'\n'
 done
+# DIVE-10659: the seed block calls the parked-login helpers.
+HELPER+="$(awk '/^# >>> codex parked login \(DIVE-10659\) >>>$/ { on=1 } on { print } /^# <<< codex parked login \(DIVE-10659\) <<<$/ { exit }' "$START")"$'\n'
+grep -q '^codex_restore_login() ' <<<"$HELPER" || { echo "FAIL: could not cut the parked-login block out of $START"; exit 1; }
 
 # The codex block from its guard to the end of the seed verdict; the rest of
 # the block (config.toml, plugins) is not this test's business.
