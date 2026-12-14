@@ -24,6 +24,12 @@
 # refuses any web link but the dashboard's, keeps getting that one. The
 # dashboard shape is still accepted here, for an API that has not moved yet.
 #
+# DIVE-10622: a buyer of a partner's all-in plan (Market Publishers) signs in on
+# the partner's own app, where my.5dive.ai has no account for them. The request
+# adds `brand:true`, so the API may send that app's /hire/<slug>; only the hosts
+# in _HIRE_LINK_APP_HOSTS are passed on, so a link to anywhere else is still an
+# error. An older CLI, without brand, gets partner_box for such a box.
+#
 # The slug is checked against the catalogue first, so a name that is neither a
 # catalogue agent nor one the owner made gets a plain answer, and the way to
 # make one.
@@ -69,6 +75,14 @@ _hire_link_answer() { # <status> <prose> [url] [channel]
 }
 
 _HIRE_LINK_CUSTOM_RE='^custom-[a-z0-9]{12}$'
+# DIVE-10622: the apps whose /hire/<slug> a web owner may be sent to: 5dive's
+# own, and each partner app that serves the same app under its own sign-in.
+_HIRE_LINK_APP_HOSTS=(my.5dive.ai live.marketpublishers.com)
+_hire_link_app_url_ok() { # <url> <slug>
+  local h
+  for h in "${_HIRE_LINK_APP_HOSTS[@]}"; do [[ "$1" == "https://$h/hire/$2" ]] && return 0; done
+  return 1
+}
 
 cmd_hire_link() {
   local slug="" a create=0 hire=0 name="" desc="" have_name=0 have_desc=0
@@ -172,14 +186,14 @@ _hire_link_err() { jq -r '.error // empty' <<<"$HIRE_LINK_BODY" 2>/dev/null || t
 _hire_link_lookup() {
   local slug="$1" url channel err
   HIRE_LINK_URL=""; HIRE_LINK_CHANNEL=""
-  _hire_link_call POST /server/telegram/hire-link "$(jq -nc --arg s "$slug" '{slug:$s, web:"app"}')"
+  _hire_link_call POST /server/telegram/hire-link "$(jq -nc --arg s "$slug" '{slug:$s, web:"app", brand:true}')"
   url=$(jq -r '.url // empty' <<<"$HIRE_LINK_BODY" 2>/dev/null || true)
   channel=$(jq -r '.channel // empty' <<<"$HIRE_LINK_BODY" 2>/dev/null || true)
   err=$(_hire_link_err)
   case "$HIRE_LINK_CODE" in
     200)
       if [[ "$channel" == miniapp && "$url" =~ ^https://t\.me/[A-Za-z0-9_]+\?startapp=agent-${slug}$ ]] \
-         || [[ "$channel" == web && "$url" == "https://my.5dive.ai/hire/$slug" ]] \
+         || { [[ "$channel" == web ]] && _hire_link_app_url_ok "$url" "$slug"; } \
          || [[ "$channel" == web && ! "$slug" =~ $_HIRE_LINK_CUSTOM_RE && "$url" =~ ^https://[A-Za-z0-9.-]+/dashboard/agents/new$ ]]; then
         HIRE_LINK_STATUS=ready; HIRE_LINK_URL="$url"; HIRE_LINK_CHANNEL="$channel"; HIRE_LINK_PROSE="$url"
       else

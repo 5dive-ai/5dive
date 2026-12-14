@@ -465,6 +465,25 @@ for u in 'https://evil.example/hire/marcus' 'http://my.5dive.ai/hire/marcus' 'ht
 done
 HL_BODY='{"channel":"miniapp","url":"https://my.5dive.ai/hire/marcus"}'
 hl marcus --json; grep -qF '"status":"error"' "$TMP/out" && ok "the app's page under channel miniapp is not passed on" || bad "app link as miniapp ($(cat "$TMP/out"))"
+# DIVE-10622: a Market Publishers buyer hires in MP's own app; the CLI asks with brand:true and passes on
+# that app's page, and only the listed app hosts.
+HL_BODY='{"channel":"web","url":"https://live.marketpublishers.com/hire/marcus"}'
+hl marcus; rc=$?
+[[ $rc == 0 && "$(cat "$TMP/out")" == 'https://live.marketpublishers.com/hire/marcus' ]] \
+  && ok "an MP buyer gets MP's own app hire page (DIVE-10622)" || bad "hire-link mp app ($(cat "$TMP/out"))"
+for u in 'https://live.marketpublishers.com/hire/olivia' 'http://live.marketpublishers.com/hire/marcus' 'https://live.marketpublishers.com.evil.example/hire/marcus' 'https://evil.live.marketpublishers.com/hire/marcus' 'https://marketpublishers.com/hire/marcus' 'https://live.marketpublishers.com/hire/marcus?x=1'; do
+  HL_BODY=$(jq -nc --arg u "$u" '{channel:"web",url:$u}')
+  hl marcus --json; grep -qF '"status":"error"' "$TMP/out" && ok "an off-list partner-app link is not passed on ($u)" || bad "foreign mp link $u ($(cat "$TMP/out"))"
+done
+HL_BODY='{"channel":"miniapp","url":"https://live.marketpublishers.com/hire/marcus"}'
+hl marcus --json; grep -qF '"status":"error"' "$TMP/out" && ok "MP's page under channel miniapp is not passed on" || bad "mp link as miniapp ($(cat "$TMP/out"))"
+# The request says it takes the account's own app (brand:true) alongside web:"app".
+curl(){ cat >/dev/null; printf '%s\n' "$@" >"$TMP/curl-args"; printf '%s\n%s' "$HL_BODY" "$HL_CODE"; }
+HL_BODY='{"channel":"web","url":"https://my.5dive.ai/hire/marcus"}'
+hl marcus
+grep -F -- '"brand":true' "$TMP/curl-args" >/dev/null && grep -F -- '"web":"app"' "$TMP/curl-args" >/dev/null \
+  && ok 'hire-link asks with web:"app" and brand:true (DIVE-10622)' || bad "hire-link request body ($(cat "$TMP/curl-args"))"
+curl(){ cat >/dev/null; printf '%s\n%s' "$HL_BODY" "$HL_CODE"; }
 HL_BODY='{"channel":"miniapp","url":"https://t.me/FiveDiveBot?startapp=agent-olivia"}'
 hl marcus --json; grep -qF '"status":"error"' "$TMP/out" && ok 'a link for a different agent is not passed on' || bad "mismatched link ($(cat "$TMP/out"))"
 HL_BODY='{"channel":"miniapp","url":"https://evil.example/?startapp=agent-marcus"}'
@@ -524,8 +543,8 @@ grep -qiE 'their yes|clear yes|not a yes' <<<"$OUT" && bad '--create never tells
 
 grep -qxF 'POST /server/custom-agents {"name":"Ivy Chase","description":"Chases unpaid invoices, politely, every week."}' "$TMP/calls" \
   && ok '--create sends the name and the need as written, to the Mini App create' || bad "create body ($(cat "$TMP/calls"))"
-grep -qxF 'POST /server/telegram/hire-link {"slug":"custom-abcdef123456","web":"app"}' "$TMP/calls" \
-  && ok 'the card link is the hire-link of custom-<id>, and says it takes the app page (DIVE-9895)' || bad "card lookup ($(cat "$TMP/calls"))"
+grep -qxF 'POST /server/telegram/hire-link {"slug":"custom-abcdef123456","web":"app","brand":true}' "$TMP/calls" \
+  && ok 'the card link is the hire-link of custom-<id>, and says it takes the app page and its own app (DIVE-9895, DIVE-10622)' || bad "card lookup ($(cat "$TMP/calls"))"
 grep -qE '/hire( |$)' "$TMP/calls" && bad '--create hires nothing' "$(cat "$TMP/calls")" || ok '--create hires nothing'
 grep -q 'NO-TOKEN' "$TMP/calls" && bad 'every call carries the box token on stdin' || ok 'every call carries the box token on stdin'
 grep -qE 'skills' <(grep '^POST /server/custom-agents ' "$TMP/calls") \
