@@ -8096,8 +8096,69 @@ _hb_gate_renag_lock_take() { # <lockdir> -> 0 held by us, 1 another live sweep h
   return 1
 }
 
+# DIVE-10642: THE FIRST PING OF A HELD GATE IS NOT A RE-NAG. A tier-2 gate's
+# phone ping is held for the lead review (src/task/notify.sh, the lead-review
+# hold) and sent by a detached child of the FILING process. That child lives in
+# the filing seat's cgroup, so a seat restart inside the hold (the nightly
+# update, any `agent config <seat> set`) kills it with nothing logged after the
+# HOLD row. The re-nag was the only net, and it is not one: FIVEDIVE_GATE_RENAG=0
+# turns it off whole (teal-fox, since 2026-11-26), and an owner who switched off
+# REMINDERS still wants the first ask. So this pass sends that first ping from
+# the heartbeat, whatever the re-nag setting.
+#
+# Which gates: tier 2, live, unanswered, never pinged, not held for an off-box
+# owner, and past their own hold plus a margin. Urgent and secret gates have no
+# hold (0s), so they qualify only when their file-time send already failed; they
+# are kept in so every never-asked gate still goes in ONE first-ask message
+# (DIVE-6760), not one from this pass and another from the re-nag. gate_pinged_at is the dedupe against a living child: it pings at the
+# hold's end and stamps it, a minute before this pass may look. The lookback
+# bounds the pass to recent gates, so a box that never had it does not page its
+# owner with every old unanswered gate the day it updates; older ones are the
+# doctor's (doctor_check_gate_owner_delivery). A send no bot confirmed stamps
+# gate_renag_failed_at, so a box with no reachable channel is tried ONCE per ask,
+# not every tick (the DIVE-4911 backoff, read by the re-nag the same way).
+_HB_GATE_FIRST_PING_MARGIN_SECS="${FIVEDIVE_GATE_FIRST_PING_MARGIN_SECS:-60}"
+_HB_GATE_FIRST_PING_LOOKBACK_HOURS="${FIVEDIVE_GATE_FIRST_PING_LOOKBACK_HOURS:-24}"
+_HB_GATE_FIRST_PING_WHERE="need_type IS NOT NULL
+  AND need_asked_at IS NOT NULL AND need_answered_at IS NULL
+  AND (need_answer IS NULL OR trim(need_answer)='')
+  AND status NOT IN ('done','cancelled')
+  AND COALESCE(tier,2)=2
+  AND gate_pinged_at IS NULL
+  AND NOT ${_GATE_OFFBOX_HELD_SQL:-0}
+  AND need_asked_at > datetime('now','-${_HB_GATE_FIRST_PING_LOOKBACK_HOURS} hours')
+  AND (gate_renag_failed_at IS NULL OR gate_renag_failed_at < need_asked_at)"
+
+_hb_gate_held_first_ping_sweep() {
+  local _line id ident age secs _ids=""
+  local -a _rows=()
+  mapfile -t _rows < <(db "SELECT id||x'1f'||ident||x'1f'||
+                      CAST((julianday('now')-julianday(need_asked_at))*86400 AS INT)
+               FROM tasks WHERE ${_HB_GATE_FIRST_PING_WHERE}
+               ORDER BY need_asked_at, id;")
+  for _line in "${_rows[@]}"; do
+    IFS=$'\x1f' read -r id ident age <<<"$_line"
+    [[ "$id" =~ ^[0-9]+$ && "$age" =~ ^[0-9]+$ ]] || continue
+    # The hold is per gate (type, tier and the operator override all move it), so
+    # it is read the way the filing path read it, never re-derived here.
+    secs=$(_task_gate_undo_window_secs "$ident" 2>/dev/null || echo "")
+    [[ "$secs" =~ ^[0-9]+$ ]] || secs="${_GATE_LEAD_REVIEW_HOLD_SECS:-600}"
+    (( age >= secs + _HB_GATE_FIRST_PING_MARGIN_SECS )) || continue
+    _ids="${_ids:+${_ids},}${id}"
+    _hb_log "[gate-first-ping] ${ident}: held ${secs}s, asked ${age}s ago, never pinged — sending the first ping (DIVE-10642)"
+  done
+  [[ -n "$_ids" ]] || return 0
+  # Through the re-nag's own T2 lane: a never-pinged row renders as the FIRST ask
+  # there (DIVE-6760), several go in one message, the buttons get a fresh nonce
+  # (the filing's raw one died with the child), and a send no bot confirmed is
+  # stamped gate_renag_failed_at, which keeps it out of this pass until re-asked.
+  # The WHERE is re-applied with the ids, so a gate answered since the list was
+  # read is not sent.
+  TASK_GATE_HELD_SWEEP=1 _hb_gate_renag_t2_lane "id IN (${_ids}) AND ${_HB_GATE_FIRST_PING_WHERE}"
+  return 0
+}
+
 _hb_gate_renag_sweep() {
-  [[ "${FIVEDIVE_GATE_RENAG:-1}" != "0" ]] || return 0
   # Beside the DB it races on, so two boards (or two test harnesses) never share one.
   local _lk="${FIVEDIVE_GATE_RENAG_LOCK:-${TASKS_DB:-${TASKS_DIR:-/tmp}/tasks.db}.renag.lock}" rc=0
   _hb_gate_renag_lock_take "$_lk"; local _lr=$?
@@ -8105,10 +8166,60 @@ _hb_gate_renag_sweep() {
     _hb_log "[gate-renag] another tick's sweep is still running (pid $(cat "$_lk/pid" 2>/dev/null || echo '?')); skipping this pass so no gate is sent twice (DIVE-10193)"
     return 0
   fi
-  _hb_gate_renag_sweep_locked || rc=$?
+  [[ "${FIVEDIVE_GATE_RENAG:-1}" != "0" ]] && { _hb_gate_renag_sweep_locked || rc=$?; }
+  # DIVE-10642: under the same lock, so two ticks never both send one gate's
+  # first ping, and AFTER the re-nag: a gate it just sent is stamped (pinged, or
+  # failed) and skipped here, so a lost first ping that the re-nag can carry still
+  # rides its one mixed batch (DIVE-6760). This pass sends only what is left: the
+  # hold's end to the re-nag's 15 minutes, daily mode, and re-nags off. Not behind
+  # FIVEDIVE_GATE_RENAG: that switch turns off reminders, not the first ask.
+  _hb_gate_held_first_ping_sweep || _hb_log "[gate-first-ping] pass errored (non-fatal)"
   # Release only a lock that is still OURS: a takeover above may have handed it on.
   (( _lr == 0 )) && [[ "$(cat "$_lk/pid" 2>/dev/null)" == "$BASHPID" ]] && rm -rf "$_lk" 2>/dev/null
   return "$rc"
+}
+
+# The T2 (paired-human) lane of the re-nag, as a function so the DIVE-10642
+# first-ping pass sends through the SAME notifier choice, per-human split,
+# first-ask rendering (DIVE-6760), nonce mint and backoff — one sender, never two.
+_hb_gate_renag_t2_lane() { # <where>
+  local _t2w="$1" owner ids
+  local _renag_coord=""
+  _renag_coord=$(_task_resolve_gate_notifier 2>/dev/null || true)
+  if [[ -n "$_renag_coord" ]] && _task_agent_channel "$_renag_coord"; then
+    ids=$(db "SELECT id FROM tasks WHERE ${_t2w}
+              AND COALESCE(tier,2)=2
+              ORDER BY COALESCE(need_asked_at,updated_at,created_at),id;" | paste -sd, -)
+    if [[ -n "$ids" ]]; then
+      _hb_log "[gate-renag] T2 collapsed onto gate notifier ${_renag_coord}; rows=${ids} (DIVE-3742/4365)"
+      _hb_gate_renag_batch "$_renag_coord" "$ids" "paired human"
+    fi
+  else
+    [[ -n "$_renag_coord" ]] \
+      && _hb_log "[gate-renag] gate notifier ${_renag_coord} has no paired channel; T2 falls back to per-filer fan-out (DIVE-3742/4365)" \
+      || _hb_log "[gate-renag] no gate notifier resolved; T2 falls back to per-filer fan-out (DIVE-3742/2031)"
+    # DIVE-4911: with the human registry in use the batch goes over WHOLE and is
+    # split by person, not by filer: an owned row is carried by a bot that
+    # reaches its owner (_hb_gate_renag_to_human), so partitioning by filer first
+    # would only send the same person one reminder per filing seat. Unowned rows
+    # still fan out per filer inside _hb_gate_renag_unowned.
+    if _human_registry_active; then
+      ids=$(db "SELECT id FROM tasks WHERE ${_t2w}
+                AND COALESCE(tier,2)=2
+                ORDER BY COALESCE(need_asked_at,updated_at,created_at),id;" | paste -sd, -)
+      [[ -n "$ids" ]] && _hb_gate_renag_batch "" "$ids" "paired human"
+    else
+    while IFS= read -r owner; do
+      [[ -n "$owner" ]] || continue
+      ids=$(db "SELECT id FROM tasks WHERE ${_t2w}
+                AND COALESCE(tier,2)=2
+                AND COALESCE(NULLIF(created_by,''),assignee,'')=$(sqlq "$owner")
+                ORDER BY COALESCE(need_asked_at,updated_at,created_at),id;" | paste -sd, -)
+      [[ -n "$ids" ]] && _hb_gate_renag_batch "$owner" "$ids" "paired human"
+    done < <(db "SELECT DISTINCT COALESCE(NULLIF(created_by,''),assignee,'') FROM tasks
+                 WHERE ${_t2w} AND COALESCE(tier,2)=2;")
+    fi
+  fi
 }
 
 _hb_gate_renag_sweep_locked() {
@@ -8180,42 +8291,7 @@ _hb_gate_renag_sweep_locked() {
   # untouched — what changes is that an operator can now move the phone ping to
   # the lead WITHOUT moving default assignment, default planning and the loop
   # owner with it (see the split at src/task/routing.sh).
-  local _renag_coord=""
-  _renag_coord=$(_task_resolve_gate_notifier 2>/dev/null || true)
-  if [[ -n "$_renag_coord" ]] && _task_agent_channel "$_renag_coord"; then
-    ids=$(db "SELECT id FROM tasks WHERE ${_hw}
-              AND COALESCE(tier,2)=2
-              ORDER BY COALESCE(need_asked_at,updated_at,created_at),id;" | paste -sd, -)
-    if [[ -n "$ids" ]]; then
-      _hb_log "[gate-renag] T2 collapsed onto gate notifier ${_renag_coord}; rows=${ids} (DIVE-3742/4365)"
-      _hb_gate_renag_batch "$_renag_coord" "$ids" "paired human"
-    fi
-  else
-    [[ -n "$_renag_coord" ]] \
-      && _hb_log "[gate-renag] gate notifier ${_renag_coord} has no paired channel; T2 falls back to per-filer fan-out (DIVE-3742/4365)" \
-      || _hb_log "[gate-renag] no gate notifier resolved; T2 falls back to per-filer fan-out (DIVE-3742/2031)"
-    # DIVE-4911: with the human registry in use the batch goes over WHOLE and is
-    # split by person, not by filer: an owned row is carried by a bot that
-    # reaches its owner (_hb_gate_renag_to_human), so partitioning by filer first
-    # would only send the same person one reminder per filing seat. Unowned rows
-    # still fan out per filer inside _hb_gate_renag_unowned.
-    if _human_registry_active; then
-      ids=$(db "SELECT id FROM tasks WHERE ${_hw}
-                AND COALESCE(tier,2)=2
-                ORDER BY COALESCE(need_asked_at,updated_at,created_at),id;" | paste -sd, -)
-      [[ -n "$ids" ]] && _hb_gate_renag_batch "" "$ids" "paired human"
-    else
-    while IFS= read -r owner; do
-      [[ -n "$owner" ]] || continue
-      ids=$(db "SELECT id FROM tasks WHERE ${_hw}
-                AND COALESCE(tier,2)=2
-                AND COALESCE(NULLIF(created_by,''),assignee,'')=$(sqlq "$owner")
-                ORDER BY COALESCE(need_asked_at,updated_at,created_at),id;" | paste -sd, -)
-      [[ -n "$ids" ]] && _hb_gate_renag_batch "$owner" "$ids" "paired human"
-    done < <(db "SELECT DISTINCT COALESCE(NULLIF(created_by,''),assignee,'') FROM tasks
-                 WHERE ${_hw} AND COALESCE(tier,2)=2;")
-    fi
-  fi
+  _hb_gate_renag_t2_lane "${_hw}"
 
   # T1 gates: group by the existing routed reviewer / org-lead resolution. A
   # lead's own T1 gate uses the coordinator/root channel instead of escalating
@@ -9416,7 +9492,9 @@ _hb_stall_sweep() {
   #
   # DIVE-9547: the canary reads the SAME reminder setting the batch does.
   # `off` (FIVEDIVE_GATE_RENAG=0 in root's cron, the documented full-silence
-  # lever) stops _hb_gate_renag_sweep at its first line, so no stamp renews and
+  # lever) stops the re-nag half of _hb_gate_renag_sweep (the DIVE-10642 first
+  # ping of a held gate still runs, but only ever on a never-pinged gate under
+  # 24h old, which is not the stale set this canary reads), so no stamp renews and
   # every stale gate re-enters the set: the canary paged "batch looks dead"
   # every 6h for a batch the owner switched off (9 pages on teal-fox in 2 days).
   # Off on purpose is not dead, so the canary stands down and says so. No second

@@ -159,7 +159,8 @@ cmd_box_config() {
         "             every 24h on its own clock. daily[@HH] = all of them in ONE message" \
         "             a day at HH:00 UTC (default 09); urgent questions keep their own" \
         "             clock. There is no off: FIVEDIVE_GATE_RENAG=0 in root's cron is the" \
-        "             only full silence. Changing it tells the owner, naming who changed it." \
+        "             only full silence (a question's first message still goes out)." \
+        "             Changing it tells the owner, naming who changed it." \
         "  agent-task-cap  how many low/medium tasks ONE AGENT may add in a rolling 24h" \
         "             (DIVE-9262). Off by default. A task a person adds is never capped," \
         "             and neither is a high or urgent one. Turn it on: agent-task-cap=15." \

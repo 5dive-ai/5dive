@@ -625,6 +625,7 @@ _task_gate_delivery_log() { # <ok|error> <task_ids> <chat> <message_id> <detail>
   # TASK_CH_AGENT on entry rather than only setting it on success.
   local _via="${TASK_CH_AGENT:-none}" _path="file-time"
   if [[ "${TASK_GATE_ESCALATING:-}" == "1" ]]; then _path="privileged-resend"
+  elif [[ "${TASK_GATE_HELD_SWEEP:-}" == "1" ]]; then _path="held-sweep"   # DIVE-10642: a first ping, not a re-nag
   elif [[ "${TASK_GATE_RENAG:-}" == "1" ]]; then _path="renag"
   fi
   # DIVE-3228: the MODEL, not just the log. A confirmed human send IS a card in

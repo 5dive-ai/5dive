@@ -99,4 +99,7 @@ in one batch (a missed hour sends on the next tick, never twice in a day). Urgen
 questions (`task need --urgent`) keep their own clock, and agent-to-agent reminders
 are unchanged. There is no `off`: a setting any agent can change must never mute the
 owner, so changing it also sends the owner one message naming who changed it. Full
-silence is `FIVEDIVE_GATE_RENAG=0` in root's cron, and that still wins.
+silence of reminders is `FIVEDIVE_GATE_RENAG=0` in root's cron, and that still wins.
+It silences reminders only: a question's FIRST message, held 10 minutes for a lead
+to review, is still sent by the heartbeat if the seat that filed it restarted inside
+those 10 minutes (DIVE-10642).

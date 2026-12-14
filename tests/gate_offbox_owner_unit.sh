@@ -187,11 +187,12 @@ n_off=$(db "SELECT COUNT(*) FROM tasks WHERE ident='DIVE-9505' AND ${_HB_GATE_RE
 # STRUCTURAL: the 72h stale reminder and its pinger canary live inside sweep
 # functions with no seam; both must carry the same predicate as the re-nag, or a
 # held gate is reminded to the human at 72h (and the canary reads the silence as
-# a dead pinger). Three uses: re-nag WHERE, 72h reminder, canary.
+# a dead pinger). Four uses: re-nag WHERE, 72h reminder, canary, and the held
+# first-ping pass (DIVE-10642: a gate held off-box gets no first ping either).
 n_use=$(grep -c 'AND NOT \${_GATE_OFFBOX_HELD_SQL:-0}' "$SRC/cmd_heartbeat.sh")
-[[ "$n_use" == "3" ]] \
-  && ok_t "structural: re-nag, 72h reminder and pinger canary all exclude held gates (3 uses)" \
-  || fail_t "structural: expected 3 uses of the held predicate in cmd_heartbeat.sh, found $n_use"
+[[ "$n_use" == "4" ]] \
+  && ok_t "structural: re-nag, 72h reminder, pinger canary and held first-ping pass all exclude held gates (4 uses)" \
+  || fail_t "structural: expected 4 uses of the held predicate in cmd_heartbeat.sh, found $n_use"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))
