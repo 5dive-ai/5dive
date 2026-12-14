@@ -47,7 +47,7 @@ SEED="$(awk '$0 == "if [[ \"$TYPE\" == \"codex\" ]]; then" { on=1 }
 grep -q 'codex_restore_login' <<<"$SEED" \
   || { echo "FAIL: the codex seed block no longer restores a parked login"; exit 1; }
 SEED+=$'\nfi'
-AFTER="$(awk '/^# DIVE-10659: the route is now written/ { on=1 } on { print } on && $0 == "fi" { n++; if (n == 2) exit }' "$START")"
+AFTER="$(awk '/^# DIVE-10659: the route is now written/ { on=1 } on { print } on && $0 == "fi" { exit }' "$START")"
 grep -q 'codex_park_login "\$HOME/.codex"' <<<"$AFTER" \
   || { echo "FAIL: could not cut the after-route park step out of $START"; exit 1; }
 # It must run after the route is written into config.toml, or a seat moved onto
