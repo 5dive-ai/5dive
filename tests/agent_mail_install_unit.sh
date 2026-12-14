@@ -28,6 +28,7 @@
 #   A3  a 5dive-signed mail server: setup --if-needed runs NOW (no timer), then waits out config's queued try-restart
 #   A4  a failed setup warns, schedules nothing, returns 0
 #   A6  inside create's registry lock, the setup child's own lock (its `agent config`) does not wait on it (DIVE-10576)
+#   A7  after the setup, ok or failed, the seat's app chat dirs are handed back to it before the first start (DIVE-10628)
 # Run: bash tests/agent_mail_install_unit.sh   (no root, no network)
 set -uo pipefail
 
@@ -244,6 +245,26 @@ ran=$(cat "$TMP/ran" 2>/dev/null) || ran=""
 [[ "$rc" == 0 && "$ran" == "config in=1" && "$out" != *warn* && "$el" -lt 3 ]] \
   && ok_t "A6 inside create's registry lock, the setup child's own lock does not wait on it (DIVE-10576)" \
   || bad_t "A6 lock handed down" "rc=$rc el=${el}s ran=$ran out=$out"
+
+# A7 — DIVE-10628: the email plugin (<= 0.5.6) left ~/.claude/channels root's on a
+# new hire, so its app chat never started. The setup is followed, whatever it
+# returned, by seat_claude_dir_ensure for the seat (DIVE-10445's per-dir repair).
+cat >"$TMP/abin/5dive" <<'STUB'
+#!/usr/bin/env bash
+printf 'RAN %s\n' "$*" >>"$STUB_LOG"
+exit "${STUB_RC:-0}"
+STUB
+for a7rc in 0 7; do
+  : >"$TMP/ran"; rc=0
+  out=$( step() { :; }; warn() { :; }; _plugin_verb_claims() { echo email@5dive-email; }
+         sleep() { :; }; seat_claude_dir_ensure() { echo "ENSURED $*" >>"$STUB_LOG"; }
+         # shellcheck source=/dev/null
+         source "$FN"; STUB_RC=$a7rc BIN_DIR="$TMP/abin" FIVEDIVE_MAIL_ETC="$TMP/mail" agent_mail_for_new_seat max 2>&1 ) || rc=$?
+  ran=$(cat "$TMP/ran" 2>/dev/null)
+  [[ "$rc" == 0 && "$ran" == $'RAN email server setup --5dive-app --if-needed\nENSURED agent-max' ]] \
+    && ok_t "A7 setup rc=$a7rc: the seat's app chat dirs are handed back to it after the mail step (DIVE-10628)" \
+    || bad_t "A7 setup rc=$a7rc: chat dirs handed back" "rc=$rc ran=$ran"
+done
 
 echo "TESTS pass=$pass fail=$fail"
 (( fail == 0 ))

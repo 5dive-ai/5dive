@@ -3168,6 +3168,11 @@ agent_mail_for_new_seat() {  # <name>
   # On this not-yet-started seat it is a no-op, unless the first start below
   # beats it: then it would restart the fresh session. Let it fire first.
   sleep "${FIVEDIVE_CREATE_MAIL_SETTLE:-2}"
+  # DIVE-10628: the email plugin (<= 0.5.6) wrote ~/.claude/channels/email with
+  # one root `install -d`, which left channels/ itself root's on a new hire: its
+  # app chat then cannot make channels/dashboard and never starts. Hand the chat
+  # path back before the first start, whatever plugin version made it.
+  ! declare -F seat_claude_dir_ensure >/dev/null || seat_claude_dir_ensure "agent-$1" || true
   if (( rc != 0 )); then
     warn "agent-$1 has no email address yet (it gets one with the nightly update); now: sudo 5dive email connect $1 --self-hosted"
   fi
