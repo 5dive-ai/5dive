@@ -159,13 +159,14 @@ _secret_drop_burn_task() {
 # ---- secret link -----------------------------------------------------------
 
 _secret_link() {
-  local ref="" ttl="$SECRET_DROP_TTL_MIN" start=1 again=0 save="" pair=0 card=0 tool=""
+  local ref="" ttl="$SECRET_DROP_TTL_MIN" start=1 again=0 save="" pair=0 card=0 sig=0 tool=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --ttl=*)     ttl="${1#*=}" ;;
       --save=*)    save="${1#*=}" ;;   # DIVE-6844: a saved value, no task
       --pair)      pair=1 ;;   # DIVE-6973: login + password (+ 2FA key) in one page
       --card)      card=1 ;;   # DIVE-7381: number, expiry, code (+ name on card)
+      --signature) sig=1 ;;    # DIVE-10570: a signature picture + the name under it
       --tool=*)    tool="${1#*=}" ;;   # DIVE-10569: a catalog tool's key, no task
       --again)     again=1 ;;   # DIVE-6205: mint although a link for the gate is live
       --no-start)  start=0 ;;   # tests / a box whose page is supervised elsewhere
@@ -177,11 +178,12 @@ _secret_link() {
   require_root secret link
   [[ -n "$ref" || -n "$save" || -n "$tool" ]] || fail "$E_USAGE" "usage: 5dive secret link <TASK-N> [--ttl=<minutes>] [--again] [--json] | --save=<name> | --tool=<id>"
   [[ -z "$ref" || -z "$save" ]] || fail "$E_USAGE" "a link is for a task's gate OR a saved value (--save), not both"
-  [[ -z "$tool" || ( -z "$ref" && -z "$save" && $pair == 0 && $card == 0 ) ]] \
-    || fail "$E_USAGE" "a link is for a tool's key (--tool) alone, not with a task, --save, --pair or --card"
+  [[ -z "$tool" || ( -z "$ref" && -z "$save" && $pair == 0 && $card == 0 && $sig == 0 ) ]] \
+    || fail "$E_USAGE" "a link is for a tool's key (--tool) alone, not with a task, --save, --pair, --card or --signature"
   (( ! pair )) || [[ -n "$save" ]] || fail "$E_USAGE" "--pair is for a saved login: secret link --save=<name> --pair"
   (( ! card )) || [[ -n "$save" ]] || fail "$E_USAGE" "--card is for a saved card: secret link --save=<name> --card"
-  (( ! (pair && card) )) || fail "$E_USAGE" "a saved item is a login (--pair) or a card (--card), not both"
+  (( ! sig )) || [[ -n "$save" ]] || fail "$E_USAGE" "--signature is for a saved signature: secret link --save=<name> --signature"
+  (( pair + card + sig <= 1 )) || fail "$E_USAGE" "a saved item is one of a login (--pair), a card (--card) or a signature (--signature)"
   [[ "$ttl" =~ ^[0-9]+$ ]] && (( ttl >= 1 && ttl <= 60 )) || fail "$E_VALIDATION" "--ttl must be 1-60 minutes"
   local ident="" key="" connector=""
   if [[ -n "$tool" ]]; then
@@ -200,7 +202,7 @@ _secret_link() {
   else
     _secret_link_gate "$ref" "$again"
   fi
-  _secret_link_mint "$ttl" "$start" "$ident" "$key" "$connector" "$save" "$pair" "$card" "$tool"
+  _secret_link_mint "$ttl" "$start" "$ident" "$key" "$connector" "$save" "$pair" "$card" "$sig" "$tool"
 }
 
 # DIVE-10569: the tools a `secret link --tool=` may name: the key catalog
@@ -247,7 +249,7 @@ _secret_link_gate() {
 
 # Mint and serve one link: for a gate (ident set) or a saved name (save set).
 _secret_link_mint() {
-  local ttl="$1" start="$2" ident="$3" key="$4" connector="$5" save="${6:-}" pair="${7:-0}" card="${8:-0}" tool="${9:-}"
+  local ttl="$1" start="$2" ident="$3" key="$4" connector="$5" save="${6:-}" pair="${7:-0}" card="${8:-0}" sig="${9:-0}" tool="${10:-}"
   local base terminal="sudo 5dive secret write ${key} --connector=${connector} --task=${ident}"
   [[ -n "$save" ]] && terminal="sudo 5dive secret write ${key} --connector=${connector}"
   [[ -n "$tool" ]] && terminal="sudo 5dive tool set ${tool}"
@@ -272,6 +274,7 @@ _secret_link_mint() {
     [[ -z "$save" ]] || printf 'save=%s\n' "$save" >> "$SECRET_DROP_DIR/$hash"
     (( ! pair )) || printf 'pair=1\n' >> "$SECRET_DROP_DIR/$hash"
     (( ! card )) || printf 'card=1\n' >> "$SECRET_DROP_DIR/$hash"
+    (( ! sig )) || printf 'signature=1\n' >> "$SECRET_DROP_DIR/$hash"
     [[ -z "$tool" ]] || printf 'tool=%s\n' "$tool" >> "$SECRET_DROP_DIR/$hash" ) \
     || fail "$E_GENERIC" "cannot store the link"
 
@@ -316,15 +319,16 @@ not ready yet: the secure page is still getting its certificate. If the link doe
   (( pair )) && lands="the login, password and optional 2FA key are saved as ${save}, for agents to sign in with"
   (( card )) && lands="the card is saved as ${save}, for agents to pay with; the page asks for a separate virtual card with a low limit"
   [[ -n "$tool" ]] && lands="the ${tool} key is saved as $(_secret_keys_words "$key") in tools.sh, as \`tool set ${tool}\` saves it, for every agent"
+  (( sig )) && lands="the signature is saved as ${save}; agents sign with it only after the owner approves each document"
   # DIVE-7128: the url reaches jq through the environment, not argv, which any
   # seat can list while the root side mints a standard seat's link.
   FIVE_DROP_URL="$url" ok "$url
 single use, expires ${exp_iso} (${ttl} min); ${lands}${note}" \
      '{url: $ENV.FIVE_DROP_URL, expires_at: $e, ttl_minutes: ($t|tonumber), task: $i, key: $k, connector: $c, ready: ($r|fromjson)}
-      + (if $s == "" then {} else {save: $s, pair: ($p == "1"), card: ($cd == "1")} end)
+      + (if $s == "" then {} else {save: $s, pair: ($p == "1"), card: ($cd == "1"), signature: ($sg == "1")} end)
       + (if $tl == "" then {} else {tool: $tl} end)' \
      --arg e "$exp_iso" --arg t "$ttl" --arg i "$ident" --arg k "$key" --arg c "$connector" --arg r "$ready" \
-     --arg s "$save" --arg p "$pair" --arg cd "$card" --arg tl "$tool"
+     --arg s "$save" --arg p "$pair" --arg cd "$card" --arg sg "$sig" --arg tl "$tool"
 }
 
 # DIVE-6844: the saved name a link writes, or empty for a gate's link.
@@ -333,6 +337,8 @@ _secret_drop_save_of() { sed -n 's/^save=//p' "$1" | head -n 1; }
 _secret_drop_pair_of() { [[ "$(sed -n 's/^pair=//p' "$1" | head -n 1)" == 1 ]] && printf 1 || printf 0; }
 # DIVE-7381: 1 when the link asks for a card, else 0.
 _secret_drop_card_of() { [[ "$(sed -n 's/^card=//p' "$1" | head -n 1)" == 1 ]] && printf 1 || printf 0; }
+# DIVE-10570: 1 when the link asks for a signature, else 0.
+_secret_drop_sig_of() { [[ "$(sed -n 's/^signature=//p' "$1" | head -n 1)" == 1 ]] && printf 1 || printf 0; }
 
 # Burn every live link for one saved name: a value saved through one makes the
 # others stale, as a gate's links are.
@@ -382,11 +388,12 @@ _secret_drop_peek() {
   fi
   local save; save=$(_secret_drop_save_of "$f")
   if [[ -n "$save" ]]; then
-    local pair card rule; pair=$(_secret_drop_pair_of "$f"); card=$(_secret_drop_card_of "$f")
+    local pair card sig rule; pair=$(_secret_drop_pair_of "$f"); card=$(_secret_drop_card_of "$f"); sig=$(_secret_drop_sig_of "$f")
     rule=$(_secret_drop_rule "$connector" "$pair")
     (( card )) && rule=$(_secret_drop_rule "$connector" card)
-    ok "save $save" '{task: "", save: $s, key: $k, connector: $c, ask: "", agent: "", expires: ($x|tonumber), rule: $r, pair: ($p == "1"), card: ($cd == "1")}' \
-       --arg s "$save" --arg k "$key" --arg c "$connector" --arg x "$exp" --arg r "$rule" --arg p "$pair" --arg cd "$card"
+    (( sig )) && rule=$(_secret_drop_rule "$connector" signature)
+    ok "save $save" '{task: "", save: $s, key: $k, connector: $c, ask: "", agent: "", expires: ($x|tonumber), rule: $r, pair: ($p == "1"), card: ($cd == "1"), signature: ($sg == "1")}' \
+       --arg s "$save" --arg k "$key" --arg c "$connector" --arg x "$exp" --arg r "$rule" --arg p "$pair" --arg cd "$card" --arg sg "$sig"
     return 0
   fi
   local id; id=$(_secret_drop_gate_open "$ident" "$key" "$connector")
@@ -410,7 +417,9 @@ _secret_drop_peek() {
 # DIVE-6727: the rule a refused paste broke, in the owner's words, by the gate's
 # connector class. Static text: it names the rule and never carries a byte of the
 # value. The page shows it on a refusal (from _peek), and the agent is told it.
-_secret_drop_rule() { # <connector> [<pair: 1 | card>] [<several keys: 1>]
+_secret_drop_rule() { # <connector> [<pair: 1 | card | signature>] [<several keys: 1>]
+  [[ "$1" == saved && "${2:-0}" == signature ]] \
+    && { printf '%s' "Draw your signature in the box (or upload a photo of it), and type the name to print under it."; return; }
   [[ "$1" == saved && "${2:-0}" == card ]] \
     && { printf '%s' "Check the card number, and that the expiry is a month and year still to come (MM/YY) and the security code is the 3 or 4 digits on the card."; return; }
   [[ "$1" == saved && "${2:-0}" == 1 ]] \
@@ -541,8 +550,11 @@ _secret_drop_redeem() {
       || { rm -f "$f"; fail "$E_CONFLICT" "link is malformed"; }
     # DIVE-6973: a pair link writes the whole item (login, password, 2FA key)
     # in one rename, or nothing; the write frees the name's site itself.
-    local pair card; pair=$(_secret_drop_pair_of "$f"); card=$(_secret_drop_card_of "$f")
-    if (( card )); then
+    local pair card sig; pair=$(_secret_drop_pair_of "$f"); card=$(_secret_drop_card_of "$f"); sig=$(_secret_drop_sig_of "$f")
+    if (( sig )); then
+      ( _saved_write_signature "$key" ) >/dev/null 2>&1 \
+        || fail "$E_VALIDATION" "value refused: $(_secret_drop_rule "$connector" signature)"
+    elif (( card )); then
       ( _saved_write_card "$key" ) >/dev/null 2>&1 \
         || fail "$E_VALIDATION" "value refused: $(_secret_drop_rule "$connector" card)"
     elif (( pair )); then
@@ -1224,7 +1236,9 @@ SHARE = re.compile(r"^/a/([A-Za-z0-9_-]{22})(?:/(|pack\.tar\.gz|avatar\.png))?$"
 PROBE = re.compile(r"^/a/_probe/([A-Za-z0-9_-]{22})$")
 SHARE_TYPES = {"": "text/html; charset=utf-8", "pack.tar.gz": "application/gzip", "avatar.png": "image/png"}
 SHARE_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
-MAX_BODY = 65536
+# DIVE-10570: a signature's picture rides the form (a PNG of at most 600x200,
+# well under 256 KB); every other page posts a few lines.
+MAX_BODY = 393216
 WINDOW, PER_CLIENT, GLOBAL = 600, 10, 60
 fails, fails_lock = {}, threading.Lock()
 
@@ -1250,10 +1264,13 @@ CSS = ("body{font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;margin:0;
        "label{display:block;font-weight:600;margin-top:.75rem}label+textarea{margin-top:.25rem}"
        ".pair textarea{min-height:0;resize:none}.tip{background:#fff6dc;border-radius:8px;padding:.6rem .75rem}"
        ".warn{border-left:4px solid #c4302b}"
+       "input[type=text]{display:block;width:100%;box-sizing:border-box;font:inherit;padding:.6rem;border:1px solid #bbb;border-radius:8px;margin:.25rem 0 .5rem}"
+       "canvas.sig{display:block;width:100%;height:10rem;background:#fff;border:1px dashed #888;border-radius:8px;margin:.25rem 0;touch-action:none}"
+       ".row{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;margin:.25rem 0 .5rem}.row button{width:auto;background:#e8e8e4;color:#1b1b1a;padding:.4rem .9rem}"
        "button{width:100%;font:inherit;font-weight:600;padding:.75rem;border:0;border-radius:8px;background:#1b1b1a;color:#fff}"
        "small{color:#666}code{font-size:.9em}"
        "@media (prefers-color-scheme:dark){body{background:#151514;color:#eee}.ask{background:#1f1f1e;border-color:#333}"
-       "textarea{background:#1f1f1e;color:#eee;border-color:#444}button{background:#eee;color:#151514}small{color:#aaa}"
+       "textarea,input[type=text]{background:#1f1f1e;color:#eee;border-color:#444}button{background:#eee;color:#151514}small{color:#aaa}"
        ".tip{background:#3a3220}}")
 
 def page(title, body):
@@ -1294,6 +1311,8 @@ FIELD = ("<textarea name=%s class=%s rows=%d autocomplete=off autocapitalize=off
          "%s aria-label='%s'></textarea>")
 
 def save_form(d):
+    if d.get("signature"):
+        return save_signature_form(d)
     if d.get("card"):
         return save_card_form(d)
     if d.get("pair"):
@@ -1347,6 +1366,60 @@ def save_card_form(d):
             "<p><small>This page is served by your own server. It all goes only there, and this "
             "link then stops working. Expires at %s UTC.</small></p>"
             % time.strftime("%H:%M", time.gmtime(int(d["expires"]))))
+
+# DIVE-10570 (lodar 12-13 "add your signature in vault"): one item = the
+# signature as a picture, the name printed under it and an optional title. It is
+# drawn on the page, or traced from a photo (dark ink kept, the paper dropped),
+# cropped to the ink and sent as one PNG. The page's one script carries a nonce
+# (send_page swaps NONCE_MARK for it and allows only that script).
+NONCE_MARK = "{{NONCE}}"
+SIG_JS = r"""(function(){
+var c=document.getElementById('sig'),x=c.getContext('2d'),out=document.getElementById('f-image'),msg=document.getElementById('msg'),drawn=false,last=null;
+function size(){var r=c.getBoundingClientRect(),k=window.devicePixelRatio||1;c.width=Math.round(r.width*k);c.height=Math.round(r.height*k);x.setTransform(k,0,0,k,0,0);x.lineWidth=2.5;x.lineCap='round';x.lineJoin='round';x.strokeStyle='#111';}
+size();
+function pt(e){var r=c.getBoundingClientRect();return{x:e.clientX-r.left,y:e.clientY-r.top};}
+c.addEventListener('pointerdown',function(e){try{c.setPointerCapture(e.pointerId);}catch(_){}last=pt(e);x.beginPath();x.moveTo(last.x,last.y);x.lineTo(last.x+.1,last.y+.1);x.stroke();drawn=true;msg.textContent='';e.preventDefault();});
+c.addEventListener('pointermove',function(e){if(!last)return;var p=pt(e);x.beginPath();x.moveTo(last.x,last.y);x.lineTo(p.x,p.y);x.stroke();last=p;e.preventDefault();});
+['pointerup','pointercancel','pointerleave'].forEach(function(t){c.addEventListener(t,function(){last=null;});});
+document.getElementById('clear').addEventListener('click',function(){x.setTransform(1,0,0,1,0,0);x.clearRect(0,0,c.width,c.height);size();drawn=false;});
+document.getElementById('f-file').addEventListener('change',function(){var f=this.files&&this.files[0];if(!f)return;var img=new Image();
+img.onload=function(){var s=Math.min(1,1200/img.width,400/img.height),w=Math.max(1,Math.round(img.width*s)),h=Math.max(1,Math.round(img.height*s));
+var t=document.createElement('canvas');t.width=w;t.height=h;var tx=t.getContext('2d');tx.drawImage(img,0,0,w,h);var d=tx.getImageData(0,0,w,h),p=d.data;
+for(var i=0;i<p.length;i+=4){var l=.299*p[i]+.587*p[i+1]+.114*p[i+2],ink=l<140&&p[i+3]>128;p[i]=p[i+1]=p[i+2]=17;p[i+3]=ink?255:0;}
+tx.putImageData(d,0,0);var r=c.getBoundingClientRect(),k=Math.min(r.width/w,r.height/h);x.setTransform(1,0,0,1,0,0);x.clearRect(0,0,c.width,c.height);size();
+x.drawImage(t,(r.width-w*k)/2,(r.height-h*k)/2,w*k,h*k);drawn=true;msg.textContent='';URL.revokeObjectURL(img.src);};
+img.onerror=function(){msg.textContent='That file is not a picture. Use a photo (JPG or PNG), or draw it.';};
+img.src=URL.createObjectURL(f);});
+document.getElementById('form').addEventListener('submit',function(e){
+var d=drawn?x.getImageData(0,0,c.width,c.height):null,a=d&&d.data,W=c.width,H=c.height,x0=W,y0=H,x1=-1,y1=-1;
+if(a)for(var y=0;y<H;y++)for(var i=0;i<W;i++)if(a[(y*W+i)*4+3]>16){if(i<x0)x0=i;if(i>x1)x1=i;if(y<y0)y0=y;if(y>y1)y1=y;}
+if(x1<0){e.preventDefault();msg.textContent='Draw your signature in the box first, or upload a photo of it.';return;}
+var pad=8;x0=Math.max(0,x0-pad);y0=Math.max(0,y0-pad);x1=Math.min(W-1,x1+pad);y1=Math.min(H-1,y1+pad);
+var w=x1-x0+1,h=y1-y0+1,s=Math.min(1,600/w,200/h),o=document.createElement('canvas');o.width=Math.max(16,Math.round(w*s));o.height=Math.max(8,Math.round(h*s));
+o.getContext('2d').drawImage(c,x0,y0,w,h,0,0,Math.round(w*s),Math.round(h*s));out.value=o.toDataURL('image/png');});
+})();"""
+
+def save_signature_form(d):
+    return ("<h1>Save <b>%s</b></h1>" % html.escape(d["save"]) +
+            "<p class='tip warn'><b>Your agents sign with this only when you say yes.</b> "
+            "Every document asks you first, with a picture of the page.</p>"
+            "<form method=post autocomplete=off id=form>"
+            "<label for=sig>Draw your signature</label>"
+            "<canvas id=sig class=sig aria-label='Draw your signature here'></canvas>"
+            "<div class=row><button type=button id=clear>Clear</button>"
+            "<label for=f-file style='margin:0;font-weight:400'>or upload a photo of it:</label>"
+            "<input type=file id=f-file accept='image/*'></div>"
+            "<p id=msg role=alert class=warn style='border:0;color:#c4302b'></p>"
+            "<input type=hidden name=image id=f-image>"
+            "<label for=f-signer>Name under the signature</label>"
+            "<input type=text id=f-signer name=signer maxlength=100 required autocomplete=off>"
+            "<label for=f-title>Title (optional)</label>"
+            "<input type=text id=f-title name=title maxlength=100 autocomplete=off placeholder='Director'>"
+            "<button type=submit>Save signature</button></form>"
+            "<p><small>This page is served by your own server. It all goes only there, and this "
+            "link then stops working. Expires at %s UTC.</small></p>"
+            % time.strftime("%H:%M", time.gmtime(int(d["expires"]))) +
+            "<script nonce='%s'>%s</script>" % (NONCE_MARK, SIG_JS))
 
 # DIVE-7184: a key with several parts (X's four values) is one gate and one
 # link: one labelled box per key, all saved by one tap, or none.
@@ -1427,6 +1500,13 @@ class Handler(BaseHTTPRequestHandler):
         xff = self.headers.get("X-Forwarded-For", "")
         return (xff.split(",")[-1].strip() if xff else self.client_address[0]) or "?"
     def send_page(self, code, body, ctype="text/html; charset=utf-8", share=False):
+        # DIVE-10570: a page with a script (the signature pad) gets a fresh nonce,
+        # and the policy allows that one script and pictures it makes itself.
+        script = ""
+        if not share and NONCE_MARK.encode() in body:
+            nonce = hashlib.sha256(os.urandom(32)).hexdigest()[:32]
+            body = body.replace(NONCE_MARK.encode(), nonce.encode())
+            script = "script-src 'nonce-%s'; img-src data: blob:; " % nonce
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
@@ -1435,7 +1515,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Content-Security-Policy", SHARE_CSP if share else
-            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+            "default-src 'none'; style-src 'unsafe-inline'; " + script + "form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
         self.end_headers()
         if self.command != "HEAD": self.wfile.write(body)
     def share(self, path):
@@ -1501,7 +1581,19 @@ class Handler(BaseHTTPRequestHandler):
         pair = "password" in form
         multi = "k0" in form
         card = "number" in form
-        if card:
+        sig = "image" in form
+        if sig:
+            # DIVE-10570: the picture (a data: URL from the pad), the name under
+            # it and the title, as three lines; the box checks it is a PNG.
+            img = field("image").strip()
+            if img.startswith("data:image/png;base64,"): img = img[len("data:image/png;base64,"):]
+            signer, title = field("signer").strip(), field("title").strip()
+            value = None
+            if img and signer and "\n" not in img + signer + title:
+                value = "%s\n%s\n%s\n" % (img, signer, title)
+            img = signer = title = None
+            pair = card = multi = False
+        elif card:
             # DIVE-7381: four one-line fields, handed to the box as four lines;
             # the box checks the number, expiry and code before it writes any.
             parts = [field(k).strip() for k in ("number", "exp", "cvc", "holder")]
@@ -1537,10 +1629,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.gone(rc)
         what = json.loads(out).get("data", {})
         if not value:
-            return self.refused(what, "The card number, expiry and security code are each needed." if card else
+            return self.refused(what, "Draw your signature (or upload a photo of it) and type your name." if sig else
+                                "The card number, expiry and security code are each needed." if card else
                                 "Every box is needed, one line each." if multi else
                                 "Each of login and password is needed, one line each." if pair else "Nothing was pasted.")
-        if pair != bool(what.get("pair")) or card != bool(what.get("card")) \
+        if pair != bool(what.get("pair")) or card != bool(what.get("card")) or sig != bool(what.get("signature")) \
                 or (multi and value.count("\n") != len(what.get("keys") or [])) \
                 or (not multi and len(what.get("keys") or []) > 1):
             # A form from another page: never write half an item into this one.
@@ -1571,6 +1664,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_page(200, page("Connected", "<h1>Connected</h1><p><b>%s</b> is on your server now. "
                 "Every agent can use it; nobody can see the key. You can close this tab.</p>"
                 % html.escape(d["tool"])))
+        if d.get("save") and sig:
+            return self.send_page(200, page("Saved", "<h1>Saved</h1><p>Signature <b>%s</b> is on your server now. "
+                "Your agents sign with it only after you say yes to each document. You can close this tab.</p>"
+                % html.escape(d["save"])))
         if d.get("save") and card:
             return self.send_page(200, page("Saved", "<h1>Saved</h1><p>Card <b>%s</b> is on your server now. "
                 "Your agents can pay with it; nobody can see the number. You can close this tab.</p>"

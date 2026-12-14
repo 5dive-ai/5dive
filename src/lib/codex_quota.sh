@@ -56,6 +56,34 @@ codex_quota_rollout() {
     | sort -rn | head -n "$n" | cut -d' ' -f2-
 }
 
+# -------- DIVE-10584: the readings are OpenAI's, so only an OpenAI seat has them --
+#
+# Every rate-limit reading in a rollout is OpenAI's plan window (the x-codex-*
+# headers). A seat whose config.toml names another `model_provider` (a
+# customer's own OpenCode Go / DeepSeek endpoint, written `fivedive-custom`) has
+# no such window: its rollouts carry none, so every reader here fell back to an
+# OLDER rollout from when the seat ran on a ChatGPT login and served that old
+# weekly 95% as today's. Report 3429 (2026-12-13): a seat at 45% of its real
+# week was paused by OpenAI's number for a login it no longer used.
+#
+# codex_seat_provider <home> — the seat's TOP-LEVEL model_provider (the lines
+# before the first [table]; `[model_providers.x]` tables only define one), or
+# nothing when unset. Unreadable config reads as unset: today's behaviour.
+codex_seat_provider() {
+  local c="${1:-}/.codex/config.toml"
+  [[ -n "${1:-}" && -r "$c" ]] || return 0
+  sed -nE '/^[[:space:]]*\[/q; s/^[[:space:]]*model_provider[[:space:]]*=[[:space:]]*"?([^"#]*[^"# ])"?.*/\1/p' \
+    "$c" 2>/dev/null | head -1
+}
+
+# codex_seat_has_openai_window <home> — rc 0 when the seat talks to OpenAI (no
+# provider named, or `openai`), so its rollout readings are its own plan's.
+codex_seat_has_openai_window() {
+  local p
+  p=$(codex_seat_provider "${1:-}")
+  [[ -z "$p" || "$p" == openai ]]
+}
+
 # DIVE-7626 — how many OLDER rollouts the reader may search for the last
 # rate-limit reading when the newest one has none. Measured on leo 2026-11-03:
 # the heartbeat woke the seat with fresh=true, the dispatcher opened a NEW
@@ -194,11 +222,36 @@ def reading(p, at):
             "credits": ({"hasCredits": c.get("has_credits"), "unlimited": c.get("unlimited"),
                          "balance": c.get("balance")} if isinstance(c, dict) else None)}
 
+def provider_of(fpath):
+    """DIVE-10584: the rollout's session_meta model_provider, or None (older
+    Codex wrote none: those sessions were OpenAI's)."""
+    try:
+        with open(fpath, "rb") as f:
+            for _ in range(5):
+                raw = f.readline()
+                if not raw:
+                    break
+                if b'"session_meta"' not in raw:
+                    continue
+                o = json.loads(raw)
+                if o.get("type") == "session_meta":
+                    p = (o.get("payload") or {}).get("model_provider")
+                    return p if isinstance(p, str) and p else None
+    except Exception:
+        pass
+    return None
+
+def openai_rollout(fpath):
+    return provider_of(fpath) in (None, "openai")
+
 def scan(fpath, want_turn):
     snap = turn = None
+    # DIVE-10584: another provider's rollout holds no OpenAI window; a reading
+    # in it is not this plan's, so only its refusal (if any) is read.
+    readings = openai_rollout(fpath)
     with open(fpath, "rb") as f:
         for raw in lines_backwards(f):
-            if snap is not None and (turn is not None or not want_turn):
+            if (snap is not None or not readings) and (turn is not None or not want_turn):
                 break
             if b'"token_count"' not in raw and b'"task_complete"' not in raw:
                 continue
@@ -218,13 +271,17 @@ def scan(fpath, want_turn):
                     r = retry_at(err.get("message"), at)
                     if r is not None:
                         turn["retryAt"] = r
-            elif p.get("type") == "token_count" and snap is None:
+            elif p.get("type") == "token_count" and snap is None and readings:
                 snap = reading(p, at)
     return snap, turn
 
 snap, turn = scan(path, True)
 if snap is None and turn is not None and turn.get("error") == "usage_limit_exceeded":
     for op in older:
+        # DIVE-10584: never another provider's past, and never OpenAI's past for
+        # a seat whose newest session runs elsewhere (it switched provider).
+        if not openai_rollout(path) or not openai_rollout(op):
+            continue
         try:
             s2, _ = scan(op, False)
         except Exception:

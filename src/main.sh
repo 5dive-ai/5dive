@@ -338,6 +338,7 @@ Agents:
                                                      # (1 a day) / more (3 a day); claim|reaction are its run's verbs (DIVE-8718)
                                                      # only the owner raises it; offer yes|not-now answers a level-up (DIVE-8838)
   5dive agent history <name> [--to=<n>] [--json]  # every change to its setup, newest first; --to puts it back (memory and work untouched)
+  5dive agent context <name> [--prompt=<text>] [--json]  # what a fresh Codex thread sends before the first message, part by part (no AI call)
   5dive agent memory <name> [--forget=<id>|--search=<text>] [--json]  # what it stored about you, one line per fact, newest first; --search finds any in the whole memory; --forget deletes one
   5dive agent switch <name> --to=claude|codex|grok [--account=<account|default>] [--no-handoff] [--handoff-wait=<s>]
                                                      # move an agent between Claude Code, Codex and Grok IN PLACE: same name,
@@ -1026,6 +1027,10 @@ _agent_verb_dispatch() {
           # keep one new version first); a rollback is audited.
           [[ " $* " == *" --to="* ]] && { AUDIT_CMD="agent history"; AUDIT_ARGS=("$@"); }
           cmd_agent_history "$@" ;;
+        context)
+          # DIVE-10586: what a fresh Codex thread sends, part by part. Read-only:
+          # the seat's Codex runs on a temp copy against a local recorder.
+          cmd_agent_context "$@" ;;
         memory)
           # DIVE-9578: the app's «What {name} remembers». The list is a read; a
           # --forget deletes one fact and is audited.
@@ -1670,6 +1675,12 @@ main() {
       # STDIN, so auditing argv here never captures the secret.
       AUDIT_CMD="secret"; AUDIT_ARGS=("$@")
       cmd_secret "$@" ;;
+    wallet)
+      # DIVE-10565: the box's USDC wallet (src/cmd_wallet.sh). Root-only; a seat
+      # reaches show/pay/freeze through its own sudoers lines, the rest are the
+      # owner's. Audited by verb and flags: an address and an amount, no secret.
+      AUDIT_CMD="wallet"; AUDIT_ARGS=("$@")
+      cmd_wallet "$@" ;;
     helpers)
       # DIVE-9897: a pack seat hires a helper its own pack lists. The public
       # form crosses one sudoers line (helpers _do *) from a seat; _do is the

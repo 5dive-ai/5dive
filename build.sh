@@ -133,6 +133,7 @@ LAZY_FILES=(
   src/cmd_cos.sh
   src/cmd_agent_avatar.sh
   src/cmd_agent_history.sh
+  src/cmd_agent_context.sh
   src/cmd_agent_memory.sh
   src/cmd_agent_a2a_vouch.sh
   src/cmd_acp.sh
@@ -207,6 +208,7 @@ LAZY_FILES=(
   src/cmd_plugin.sh
   src/cmd_secret.sh
   src/cmd_secret_drop.sh
+  src/cmd_wallet.sh
   src/cmd_agent_share.sh
   src/cmd_tool.sh
   src/cmd_hire_link.sh

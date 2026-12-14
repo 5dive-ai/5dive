@@ -3243,8 +3243,57 @@ write_delivery_declaration() {
 }
 write_delivery_declaration
 
+# DIVE-10520: a turn the last stop cut off (a config change, an import, a plugin
+# install, an update, a reboot) goes back to this seat. The decision and the
+# spool write live in 5dive-agent-stop-notify, next to the crash path it shares
+# its parser and its at-most-once claim with; it must read the old transcript
+# BEFORE the new session starts writing one. A resumed session (the rotation
+# marker above) already answers its in-flight turn, so it is left alone.
+REDELIVER_SPOOLED=""
+if [[ "$TYPE" == "claude" && -z "$RESUME_ID" ]]; then
+  _rd_helper="${REDELIVER_HELPER:-$(dirname "$(readlink -f "$0")")/5dive-agent-stop-notify}"
+  [[ -x "$_rd_helper" ]] || _rd_helper=/usr/local/bin/5dive-agent-stop-notify
+  if [[ -x "$_rd_helper" ]]; then
+    REDELIVER_SPOOLED="$(STOP_NOTIFY_HOME="$HOME" timeout 20 "$_rd_helper" --on-start "$NAME" 2>/dev/null | tail -1)" || REDELIVER_SPOOLED=""
+    [[ -n "$REDELIVER_SPOOLED" ]] && echo "[5dive] agent=${NAME} a turn cut off by the last stop is queued again (${REDELIVER_SPOOLED##*/})" >&2
+  fi
+fi
+
 /usr/bin/tmux new-session -d -s "$SESSION" -c "$WORKDIR" \
   "bash --login -c $(printf %q "$INNER")"
+
+# DIVE-10520: type that turn as soon as the new session can answer it. The
+# heartbeat drains the same spool, but only on its 5-minute tick, and a chat
+# message that waits 5 minutes has already been written off. Same readiness
+# rule as the resume prompt below (the ❯ prompt, then a settle so the channel
+# plugins, and with them the reply tool, are connected). The file is claimed by
+# renaming it out of the spool first, so the heartbeat and this watcher never
+# both type it; whoever loses the rename does nothing. A vouched message stays
+# for the heartbeat: its typed-line-plus-paste shape lives in inject_and_submit.
+if [[ -n "$REDELIVER_SPOOLED" && ! -e "${REDELIVER_SPOOLED%.msg}.vouch" ]]; then
+  (
+    _ready=0
+    for _ in $(seq 1 "${REDELIVER_READY_TICKS:-120}"); do
+      _pane="$(/usr/bin/tmux capture-pane -t "$SESSION" -p 2>/dev/null)" || exit 0
+      grep -q '❯' <<<"$_pane" && { _ready=1; break; }
+      sleep 0.5
+    done
+    (( _ready )) || exit 0
+    sleep "${REDELIVER_SETTLE_SEC:-8}"
+    # Not if something else already started a turn (a message that came in
+    # through the channel meanwhile): the heartbeat delivers it at idle instead.
+    _pane="$(/usr/bin/tmux capture-pane -t "$SESSION" -p 2>/dev/null)" || _pane=""
+    grep -q 'esc to interrupt' <<<"$_pane" && exit 0
+    _claimed="${REDELIVER_SPOOLED%/*}/.${REDELIVER_SPOOLED##*/}.typing"
+    mv "$REDELIVER_SPOOLED" "$_claimed" 2>/dev/null || exit 0
+    _msg="$(cat "$_claimed" 2>/dev/null)"; rm -f "$_claimed"
+    [[ -n "$_msg" ]] || exit 0
+    /usr/bin/tmux send-keys -t "$SESSION" C-u 2>/dev/null
+    /usr/bin/tmux send-keys -t "$SESSION" -l -- "$_msg"
+    sleep 0.5
+    /usr/bin/tmux send-keys -t "$SESSION" Enter
+  ) &
+fi
 
 # Resume auto-prompt (claude). When the resume marker carried a line-2 prompt
 # (rotation arms "continue and reply to the latest message"), TYPE it into the

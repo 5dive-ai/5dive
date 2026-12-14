@@ -881,6 +881,12 @@ usage_read_ratelimits() {
   # does not re-read it per seat.
   [[ -n "$type" ]] || type=$(usage_agent_type "$agent")
   if [[ "$type" == "codex" ]] && declare -f codex_quota_read >/dev/null 2>&1; then
+    # DIVE-10584: a Codex seat on its own provider has no OpenAI window, so no
+    # reading at all (unmeasured, like a non-claude type), never an old one.
+    if declare -f codex_seat_has_openai_window >/dev/null 2>&1 \
+       && ! codex_seat_has_openai_window "$(usage_agent_home "$agent")"; then
+      return 0
+    fi
     # DIVE-9650: the seat's measured early reset counts here too.
     if declare -f codex_quota_read_seat >/dev/null 2>&1; then
       codex_quota_ratelimits "$(codex_quota_read_seat "$agent" "$(usage_agent_home "$agent")")"
@@ -1672,6 +1678,17 @@ account_usage_rows() {
     best=""; best_at=-1; src=""
     local -a seats=()
     IFS=$'\037' read -r -a seats <<<"${bound[$name]:-}" || true
+    # DIVE-10584: 1 while every bound seat is Codex on a non-OpenAI provider.
+    local own_provider=0
+    for agent in ${seats[@]+"${seats[@]}"}; do
+      [[ -n "$agent" ]] || continue
+      if [[ "${seat_type[$agent]:-claude}" == codex ]] && declare -f codex_seat_has_openai_window >/dev/null 2>&1 \
+         && ! codex_seat_has_openai_window "$(usage_agent_home "$agent")"; then
+        own_provider=1
+      else
+        own_provider=0; break
+      fi
+    done
     for agent in ${seats[@]+"${seats[@]}"}; do
       [[ -n "$agent" ]] || continue
       rl=$(usage_read_ratelimits "$agent" "${seat_type[$agent]:-claude}") || continue
@@ -1721,6 +1738,12 @@ account_usage_rows() {
           sql+=("$ACCOUNT_USAGE_SAMPLE_SQL")
         fi
       fi
+    elif (( own_provider )); then
+      # DIVE-10584: the account's seats all run on their own provider, so the
+      # reading it last persisted was OpenAI's, from before the switch. Forget
+      # it: recalled, it held the seats until that old week reset.
+      usage=null
+      rm -f "$(account_usage_record_path "$name")" 2>/dev/null || true
     else
       # No live mapping carries a cache — fall back to what this ACCOUNT last
       # reported. A profile with zero bound seats still prints its 5H/7D.
