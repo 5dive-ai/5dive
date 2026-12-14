@@ -1092,6 +1092,18 @@ HISTCRON
       || echo "warn: worker clean-start re-check did not finish; run 'sudo 5dive heartbeat fresh-sync'" >&2
   fi
 
+  # DIVE-10595: a box built before 2026-12-01 has no Codex route on its included
+  # AI, so no Codex seat can run on it. The verb copies the included account's
+  # own key into the route on the box (stdin only, never printed); it skips a
+  # relay box, «Your own AI» and an account that already has the route, so a
+  # second run changes nothing. A managed box's nightly runs this script with
+  # --upgrade and never `5dive self-update`, which is the only other caller.
+  # Skipped when the installed bundle predates the verb; never fatal.
+  if grep -q 'cmd_account_codex_backfill' "$BIN_DIR/5dive" 2>/dev/null; then
+    timeout 60 "$BIN_DIR/5dive" account _codex_backfill >&2 \
+      || echo "warn: Codex on the included AI was not added; run 'sudo 5dive account _codex_backfill'" >&2
+  fi
+
   # DIVE-7077: on a box with no Telegram and no app link, an agent's ask reaches
   # the owner in their next login shell. The verb decides whether to print (it is
   # silent when the box has another surface or nothing waits); this only runs it
