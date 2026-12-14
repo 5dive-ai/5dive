@@ -133,10 +133,12 @@ eq_t "a client's own OpenRouter account is not the included AI" "" "$(envv clien
 eq_t 'extra args are refused' "$E_USAGE" "$( ( JSON_MODE=1; cmd_account_codex_backfill x ) >/dev/null 2>&1; echo $?)"
 
 echo '== WIRING =='
-grep -qE '^ +_codex_backfill\)$' src/main.sh && grep -A2 -E '^ +_codex_backfill\)$' src/main.sh | grep -q 'with_registry_lock cmd_account_codex_backfill' \
+main_case=$(grep -A2 -E '^ +_codex_backfill\)$' src/main.sh)
+grep -q 'with_registry_lock cmd_account_codex_backfill' <<<"$main_case" \
   && ok_t 'main.sh dispatches it under the registry lock' || bad_t 'main.sh dispatches it under the registry lock'
+su_call=$(grep -A1 '5dive" account _codex_backfill' src/cmd_selfupdate.sh)
 grep -q '5dive" account _codex_backfill >/dev/null 2>&1 \\$' src/cmd_selfupdate.sh \
-  && grep -A1 '5dive" account _codex_backfill' src/cmd_selfupdate.sh | grep -q '|| warn' \
+  && grep -q '|| warn' <<<"$su_call" \
   && ok_t 'self-update runs it and only warns on failure' || bad_t 'self-update runs it and only warns on failure'
 
 echo '== CONTROL =='
