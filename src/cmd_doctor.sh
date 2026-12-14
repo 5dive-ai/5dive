@@ -32,6 +32,44 @@ doctor_add() {
   return 0
 }
 
+# doctor_check_mail_receiving — DIVE-10643. On teal-fox the box's own mail
+# server (the email plugin's `email server setup`) could not take port 25 for
+# 5.5 days: 43 agent addresses got no mail and no doctor run said so. Its MX
+# writes its own word to mx.state ("up <addr>", or "down <addr> <why>"), and it
+# goes down only when it starts and cannot listen, so "down" while the unit
+# has been running past the grace means mail has been refused that long.
+# No mail server set up on this box (no email plugin, or only firm mailboxes
+# connected): no row at all.
+doctor_check_mail_receiving() {
+  local etc="${DOCTOR_MAIL_ETC:-/etc/5dive/mail}" spool="${DOCTOR_MAIL_SPOOL:-/var/lib/5dive/mail}"
+  local grace="${DOCTOR_MAIL_GRACE_SEC:-300}" unit=5dive-mail
+  [[ -f "$etc/server.json" ]] || return 0
+  local fix="sudo 5dive email server setup"
+  jq -e '.signer' "$etc/server.json" >/dev/null 2>&1 && fix+=" --5dive-app"
+  local st="" where="" why="" since="" now age
+  [[ -r "$spool/mx.state" ]] && IFS=$'\t' read -r st where why _ <"$spool/mx.state"
+  case "$(systemctl is-active "$unit" 2>/dev/null)" in
+    active|reloading) ;;
+    activating) doctor_add channels email-receiving ok "the mail server is starting"; return 0 ;;
+    *) doctor_add channels email-receiving error \
+         "agent mail cannot come in: the box's mail server is not running. Fix: $fix" false false
+       return 0 ;;
+  esac
+  if [[ "$st" == up ]]; then
+    doctor_add channels email-receiving ok "agent mail comes in (mail server on ${where:-port 25})"
+    return 0
+  fi
+  since=$(systemctl show "$unit" -p ActiveEnterTimestamp --value 2>/dev/null || true)
+  now=$(date +%s); age=0
+  [[ -n "$since" ]] && age=$(( now - $(date -d "$since" +%s 2>/dev/null || echo "$now") ))
+  if [[ "$st" == down ]] && (( age >= grace )); then
+    doctor_add channels email-receiving error \
+      "agent mail cannot come in for $(( age / 60 )) min: ${why:-the mail server cannot listen} (${where:-port 25}). Fix: $fix" false false
+  else
+    doctor_add channels email-receiving ok "the mail server is starting (${st:-no state yet})"
+  fi
+}
+
 # doctor_check_needs_banner — DIVE-2041 + DIVE-5447.
 # DIVE-2041 (follow-up to the DIVE-2031 outage): the pinned "needs-you"
 # banner is single-pinner by design — only the resolved org coordinator
@@ -2292,6 +2330,7 @@ cmd_doctor() {
   #      managed-settings (remote overrides local). Linked from README.
   if (( run_channels )); then
     doctor_check_needs_banner
+    doctor_check_mail_receiving
 
     # --- DIVE-4551: can a fleet-health ALERT reach anybody? ---
     #
