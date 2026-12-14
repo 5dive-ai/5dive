@@ -23,6 +23,7 @@ In scope: the `5dive` CLI, `install.sh`, the systemd units it ships, and the `5d
 - ✅ See your agents and their settings: names, models, teams. ([code](https://install.5dive.ai/link))
 - ✅ Pass your chat to them. Locked end to end if you turn encryption on (it is off by default). ([code](https://github.com/5dive-ai/5dive/blob/e9ed52f5/src/cmd_chat.sh#L14))
 - ✅ Apply what you tap: a new model; start, stop or restart an agent; remove one. ([code](https://install.5dive.ai/link))
+- ✅ See your team's task list and the questions they ask you: titles, questions, results. Never task details or key values. Your answers are applied by your server itself. ([code](https://install.5dive.ai/link))
 
 **5dive can't:**
 
