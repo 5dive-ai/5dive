@@ -687,6 +687,55 @@ if [[ "$TYPE" == "devin" ]]; then
   done
   unset _pair _src _dst _tmp 2>/dev/null || :
 fi
+# >>> codex parked login (DIVE-10659) >>>
+# A Codex seat moved onto (or created on) your own AI or the included AI kept
+# the ChatGPT auth.json it had before. Codex then still called chatgpt.com with
+# it on every turn and every /compact, and logged a 401 and a failed refresh
+# each time (box report 3431), while `agent info` called that sign-in ok. So a
+# start whose config.toml routes the seat to one of our two providers moves the
+# file aside, never deletes it. A later start off that route moves it back, so a
+# seat switched back to ChatGPT has its own sign-in again; the seed then still
+# takes the account's copy when that is newer, as for any seat.
+# Never put back: a login of another ChatGPT account than the seat's account
+# holds now, or over an API key that account holds (the seed copies that).
+# tests/dive10659_codex_park_login_unit.sh extracts this block between its markers.
+CODEX_PARKED_AUTH="auth.json.5dive-parked"
+codex_route_provider() {   # <config.toml> -> its top-level model_provider, or nothing
+  awk '/^[ \t]*\[/ { exit }
+       /^[ \t]*model_provider[ \t]*=/ { v = $0; sub(/^[^=]*=[ \t]*"?/, "", v); sub(/"?[ \t]*(#.*)?$/, "", v); print v; exit }' \
+    "$1" 2>/dev/null || true
+}
+codex_route_is_own() {   # <codex-home> — rc 0 on your own AI or the included AI
+  case "$(codex_route_provider "$1/config.toml")" in
+    fivedive-custom|fivedive-included) return 0 ;;   # CUSTOM_AI_ID, INCLUDED_AI_CODEX_ID
+  esac
+  return 1
+}
+codex_park_login() {   # <codex-home>
+  local a="$1/auth.json" p="$1/$CODEX_PARKED_AUTH"
+  [[ -e "$a" || -L "$a" ]] || return 0
+  # A ChatGPT login already set aside is never replaced by a file that is not
+  # one (Codex can write an API-key auth.json from a stray OPENAI_API_KEY).
+  if [[ -e "$p" ]] && ! jq -e '(.tokens.refresh_token // "") != ""' "$a" >/dev/null 2>&1; then
+    p="$p.other"
+  fi
+  mv -f "$a" "$p" \
+    && echo "info: this seat runs on its own AI: its old ChatGPT sign-in is set aside ($p) and comes back if the seat goes back to ChatGPT" >&2
+}
+codex_restore_login() {   # <codex-home> [<the account's auth.json>]
+  local a="$1/auth.json" p="$1/$CODEX_PARKED_AUTH" src="${2:-}" blob want have
+  [[ -f "$p" && ! -e "$a" && ! -L "$a" ]] || return 0
+  if [[ -n "$src" ]]; then
+    blob=$(cat "$src" 2>/dev/null || sudo -n cat "$src" 2>/dev/null || true)
+    if [[ -n "$blob" ]]; then
+      want=$(jq -r '.tokens.account_id // empty' <<<"$blob" 2>/dev/null || true)
+      have=$(jq -r '.tokens.account_id // empty' "$p" 2>/dev/null || true)
+      [[ -n "$want" && "$want" == "$have" ]] || return 0
+    fi
+  fi
+  mv "$p" "$a" && echo "info: this seat is back on ChatGPT: its own sign-in is restored" >&2
+}
+# <<< codex parked login (DIVE-10659) <<<
 if [[ "$TYPE" == "codex" ]]; then
   AGENT_CODEX_HOME="$HOME/.codex"
   install -d -m 700 "$AGENT_CODEX_HOME"
@@ -713,6 +762,12 @@ if [[ "$TYPE" == "codex" ]]; then
     fi
   fi
   LOCAL_AUTH="$AGENT_CODEX_HOME/auth.json"
+  # DIVE-10659: a seat leaving your own AI or the included AI gets its own
+  # ChatGPT sign-in back before the seed below compares it with the account's.
+  if ! { [[ -n "${FIVEDIVE_CUSTOM_BASE_URL:-}" && "${FIVEDIVE_CUSTOM_HARNESS:-}" == codex ]] \
+         || [[ -n "${FIVEDIVE_CODEX_PROVIDER:-}" && -n "${FIVEDIVE_CODEX_BASE_URL:-}" ]]; }; then
+    codex_restore_login "$AGENT_CODEX_HOME" "$SHARED_AUTH" || true
+  fi
   # DIVE-1322: re-seed when codex has already written a bad apikey auth.json
   # while the shared source is a valid chatgpt-oauth credential. Without this,
   # the mtime check below never fires (the local file isn't older), so a
@@ -2330,6 +2385,16 @@ fi
 # DIVE-9656: the included AI for Codex first, so your own AI still wins.
 [[ "$TYPE" != codex ]] || included_ai_codex_apply "$HOME/.codex"
 [[ "$TYPE" == hermes ]] || custom_ai_apply "$TYPE"
+# DIVE-10659: the route is now written, so config.toml says which AI the seat
+# runs on. On your own AI or the included AI its old ChatGPT sign-in goes aside;
+# off them it comes back (when the seed above did not already put one there).
+if [[ "$TYPE" == codex ]]; then
+  if codex_route_is_own "$HOME/.codex"; then
+    codex_park_login "$HOME/.codex" || true
+  else
+    codex_restore_login "$HOME/.codex" "${SHARED_AUTH:-}" || true
+  fi
+fi
 
 SESSION="agent-${NAME}"
 

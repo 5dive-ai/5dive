@@ -1377,7 +1377,20 @@ agent_auth_health() {
   # the seat runs on. No blob (first boot, or a caller that cannot read the
   # seat's home) falls through to the profile path unchanged.
   if [[ "$type" == codex && -n "$name" ]]; then
-    local seat_path seat_blob
+    local seat_path seat_blob seat_route
+    # DIVE-10659: a seat on your own AI or the included AI signs in with that
+    # route's key, which the start only writes into config.toml when the account
+    # carries it (a key the server refuses is the turn trouble above). An old
+    # ChatGPT auth.json beside it is not its sign-in: grading that one called a
+    # dead login ok, and grading the account's missing one would say signed out.
+    seat_route=$({ cat "${AGENT_HOME_ROOT:-/home}/agent-${name}/.codex/config.toml" 2>/dev/null \
+                   || sudo -n cat "${AGENT_HOME_ROOT:-/home}/agent-${name}/.codex/config.toml" 2>/dev/null; } \
+                 | awk '/^[ \t]*\[/ { exit }
+                        /^[ \t]*model_provider[ \t]*=/ { v = $0; sub(/^[^=]*=[ \t]*"?/, "", v); sub(/"?[ \t]*(#.*)?$/, "", v); print v; exit }' \
+                 2>/dev/null || true)
+    case "$seat_route" in
+      fivedive-custom|fivedive-included) echo "ok|-|false"; return 0 ;;
+    esac
     seat_path="${AGENT_HOME_ROOT:-/home}/agent-${name}/.codex/auth.json"
     seat_blob=$(cat "$seat_path" 2>/dev/null || sudo -n cat "$seat_path" 2>/dev/null || true)
     [[ -n "$seat_blob" ]] && { _auth_health_grade_blob "$seat_blob"; return 0; }

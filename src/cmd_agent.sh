@@ -918,9 +918,24 @@ def refreshable(obj):
     val = first_value(obj, [("claudeAiOauth", "refreshToken"), ("refreshToken",), ("refresh_token",), ("tokens", "refresh_token")])
     return isinstance(val, str) and bool(val)
 
-def auth_health(agent_type, profile):
+def codex_seat_route(name):
+    # DIVE-10659: the top-level model_provider of the seat's config.toml.
+    text = read_text(os.path.join(home_root, f"agent-{name}", ".codex/config.toml")) or ""
+    for line in text.splitlines():
+        if re.match(r"^\s*\[", line):
+            break
+        match = re.match(r'^\s*model_provider\s*=\s*"?([^"#\s]*)', line)
+        if match:
+            return match.group(1)
+    return ""
+
+def auth_health(agent_type, profile, name=""):
     sentinel = type_auth.get(agent_type)
     if not sentinel:
+        return "ok", None, False
+    # DIVE-10659: same as agent_auth_health — a codex seat on your own AI or the
+    # included AI signs in with that route's key, not a ChatGPT auth.json.
+    if agent_type == "codex" and name and codex_seat_route(name) in ("fivedive-custom", "fivedive-included"):
         return "ok", None, False
     path = auth_path(agent_type, profile)
     ok, fallback = present(agent_type, profile, path)
@@ -1583,7 +1598,7 @@ for name, value in agents.items():
             if isinstance(allow, list) and len(allow) == 0:
                 deaf = True
     asleep = value.get("heartbeat", {}).get("enabled", False) is not True if isinstance(value.get("heartbeat"), dict) else True
-    auth_state, auth_exp, auth_refresh = auth_health(agent_type, profile)
+    auth_state, auth_exp, auth_refresh = auth_health(agent_type, profile, name)
     trouble, refusal = seat_refusal(name, unit_started_epoch(started.get(name, "")))
     if agent_type == "antigravity" and not trouble:
         agy = seat_pane_refusal(name)
