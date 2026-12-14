@@ -1101,7 +1101,12 @@ declare -A HERMES_PROVIDER_MODEL=(
   # always there, and a literal here is one more copy of a release to forget.
   [google]="gemini-3.5-flash"
   [deepseek]="deepseek-chat"
-  [moonshot]="kimi-k2-turbo-preview"
+  # DIVE-10645: kimi-k3, not kimi-k2-turbo-preview. Moonshot lists k2-turbo as
+  # deprecated and api.moonshot.ai answers it 404; kimi-k3 is on Moonshot's
+  # current list (platform.kimi.ai and platform.kimi.com /docs/models, read
+  # 2026-12-14) and in hermes' static kimi-coding AND kimi-coding-cn catalogs.
+  # kimi-k3.1-pro is not in hermes' catalog, so it is not the pin here.
+  [moonshot]="kimi-k3"
   [openrouter]="openrouter/auto"
 )
 declare -A OPENCLAW_PROVIDER_MODEL=(
@@ -1373,6 +1378,17 @@ valid_base_url() {
 # renamed upstream: re-smoke before trusting it if a seat starts failing. Existing
 # seats keep the model they were written with (this table is read at create/auth
 # set only).
+# DIVE-10645 (2026-12-14): moonshot moved off kimi-k2.5. Moonshot's model list
+# (platform.kimi.ai/docs/models and platform.kimi.com/docs/models — the same list
+# on the international and China consoles) marks kimi-k2.5 deprecated, and
+# kimi-k2.6 is closed to accounts made after 2026-11-01 and retires end of
+# December 2026, so k2.6 is NOT a safe pin either. Current: kimi-k3.1-pro and
+# kimi-k3. Opus+sonnet take the flagship kimi-k3.1-pro; HAIKU takes kimi-k3, the
+# id Moonshot's own Claude Code guide puts on every tier. Haiku is the slot that
+# matters most: `--model` overrides only opus+sonnet (DIVE-1103), so a stale
+# haiku id 404s every background turn while the agent looks fine. Both ids
+# answered a live call to api.moonshot.ai/anthropic on an international account
+# (teal-fox box report 2026-12-12); k2.5 and k2-turbo-preview returned 404.
 declare -A CLAUDE_PROVIDER_BASEURL=(
   [deepseek]="https://api.deepseek.com/anthropic"
   [moonshot]="https://api.moonshot.ai/anthropic"
@@ -1382,21 +1398,21 @@ declare -A CLAUDE_PROVIDER_BASEURL=(
 )
 declare -A CLAUDE_PROVIDER_OPUS_MODEL=(
   [deepseek]="deepseek-v4-pro"
-  [moonshot]="kimi-k2.5"
+  [moonshot]="kimi-k3.1-pro"
   [openrouter]="deepseek/deepseek-v4.1-flash"
   [qwen]="qwen4-max-preview"
   [zai]="glm-5.2"
 )
 declare -A CLAUDE_PROVIDER_SONNET_MODEL=(
   [deepseek]="deepseek-v4-pro"
-  [moonshot]="kimi-k2.5"
+  [moonshot]="kimi-k3.1-pro"
   [openrouter]="deepseek/deepseek-v4.1-flash"
   [qwen]="qwen4-max-preview"
   [zai]="glm-5-turbo"
 )
 declare -A CLAUDE_PROVIDER_HAIKU_MODEL=(
   [deepseek]="deepseek-v4-flash"
-  [moonshot]="kimi-k2.5"
+  [moonshot]="kimi-k3"
   [openrouter]="deepseek/deepseek-v4.1-flash"
   [qwen]="qwen3.6-flash"
   [zai]="glm-4.5-air"
