@@ -4620,6 +4620,34 @@ _gate_owner_pull_ok() { # <task id>
   _secret_key_landed "$key" "$conn"
 }
 
+# DIVE-10673: the OWNER'S ANSWER from 5dive.app, the evidence form of any other
+# gate on a self-hosted box. The owner answers an ask on the app's Tasks tab
+# (signed in); 5dive never calls the box, so the box's reporter
+# (5dive-chat-report.service, root, on a timer) pulls the answer and runs
+# `task answer <IDENT> --value=<v> --human --from=app`. Like the owner pull it has
+# no SUDO_UID and a system.slice cgroup, so _gate_human_principal can never admit
+# it and, under `gate-proof enforce on`, the owner's answer would be refused.
+# Admitted only when ALL of these read true: the caller is root with no SUDO_UID,
+# its cgroup IS the reporter's unit (hardcoded, no knob: the ACCEPT 1 rule above),
+# the box is linked to 5dive.app chat, and the gate is OPEN and is NOT a secret
+# gate. A secret gate keeps the owner pull above, which also proves the value
+# landed; an answer alone proves nothing about a key. Residual, DIVE-916's class:
+# a root-equivalent seat can start a unit under that name. And the answer's
+# authenticity off the box (the owner signed in to 5dive.app) is 5dive's word,
+# the same trust the link already gives the app over model and agent changes.
+_gate_owner_answer_ok() { # <task id>
+  local id="$1" cg row nt answered
+  _gate_is_root || return 1
+  [[ -z "${SUDO_UID:-}" ]] || return 1
+  box_is_chat_only || return 1
+  cg=$(_gate_caller_cgroup) || return 1
+  [[ "$cg" == "/system.slice/5dive-chat-report.service" ]] || return 1
+  [[ "$id" =~ ^[0-9]+$ ]] || return 1
+  row=$(db "SELECT COALESCE(need_type,'')||x'1f'||COALESCE(need_answered_at,'') FROM tasks WHERE id=${id};")
+  IFS=$'\x1f' read -r nt answered <<<"$row"
+  [[ -n "$nt" && "$nt" != "secret" && -z "$answered" ]]
+}
+
 # _secret_key_landed <KEY> <connector> — is KEY in the store the drop write uses
 # for that connector? 0 = it is, 1 = it is not, 2 = this process cannot read the
 # store, so it cannot tell. Shared by the redeemed-link check above and by

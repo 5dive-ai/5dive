@@ -1333,7 +1333,7 @@ _task_board_write_allowed() {
 # nonce-only class stops being a reconstruction and becomes a fact the row states
 # about itself — which is what makes the population countable and a floor legible
 # AS a floor.
-_gate_evidence_form() { # <nonce> <sudo_uid> <channel_session> <channel_chat> <lead> [<drop_link>] [<owner_pull>]
+_gate_evidence_form() { # <nonce> <sudo_uid> <channel_session> <channel_chat> <lead> [<drop_link>] [<owner_pull>] [<owner_app>]
   local out=""
   if [[ "${1:-0}" == "1" ]]; then out+="${out:++}nonce"; fi
   if [[ "${2:-0}" == "1" ]]; then out+="${out:++}sudo-uid"; fi
@@ -1344,6 +1344,8 @@ _gate_evidence_form() { # <nonce> <sudo_uid> <channel_session> <channel_chat> <l
   if [[ "${6:-0}" == "1" ]]; then out+="${out:++}drop-link"; fi
   # DIVE-7186: the owner's secret pulled from 5dive.app (_gate_owner_pull_ok).
   if [[ "${7:-0}" == "1" ]]; then out+="${out:++}owner-pull"; fi
+  # DIVE-10673: the owner's answer from 5dive.app (_gate_owner_answer_ok).
+  if [[ "${8:-0}" == "1" ]]; then out+="${out:++}owner-app"; fi
   printf '%s' "${out:-none}"
 }
 
