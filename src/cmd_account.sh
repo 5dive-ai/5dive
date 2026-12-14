@@ -2366,6 +2366,67 @@ cmd_account_set_model() {
      --arg po "$old_opus" --arg ps "$old_sonnet" --argjson cx "$codex_json" --argjson ag "$agents_json"
 }
 
+# `5dive account _codex_backfill` (DIVE-10595) — DIVE-9656's owed backfill.
+# A box built before the Codex route (2026-12-01) holds its included AI as a
+# claude login only, so no Codex seat can answer on it and the app's hire
+# picker never offers «Codex · included AI» (DIVE-10453). The API keeps only
+# the key's hash, so the box copies the included account's OWN key into the
+# route, exactly as the build writes it (`account set <acct> --type=codex
+# --provider=openrouter --api-key=-`, the key on stdin, never argv).
+#
+# Only the included AI (`openrouter` on a partner box, `demo-ai` on a my.5dive
+# box), and only when it is the shape the build left: its base URL is
+# OpenRouter's and its key is an OpenRouter key. A relay box (DIVE-5577) holds a
+# relay token that speaks only chat completions, so it is skipped by the key's
+# shape. An account that already carries a Codex route or a Codex login, or is
+# «Your own AI», is never touched. The model is the account's own when it is an
+# OpenAI one (what the build passes), else the CLI's Codex default. Idempotent:
+# the second run finds the route and does nothing. Never fatal: self-update
+# runs it on every box.
+CODEX_BACKFILL_ACCOUNTS=(openrouter demo-ai)
+cmd_account_codex_backfill() {
+  [[ $# -eq 0 ]] || fail "$E_USAGE" "account _codex_backfill takes no arguments"
+  require_root "account _codex_backfill"
+  local name key base model outcome rc rows=() t
+  for name in "${CODEX_BACKFILL_ACCOUNTS[@]}"; do
+    outcome=""
+    if [[ ! -f "${AUTH_PROFILES_DIR}/${name}/combined.env" ]]; then
+      outcome=no_account
+    elif account_codex_route "$name"; then
+      outcome=has_route
+    elif [[ -n "$(profile_env_value "$name" FIVEDIVE_CUSTOM_HARNESS)" ]]; then
+      outcome=not_included
+    else
+      account_types_authed_arr "$name"
+      for t in ${ACCOUNT_TYPES_AUTHED[@]+"${ACCOUNT_TYPES_AUTHED[@]}"}; do
+        [[ "$t" == codex ]] && { outcome=has_codex_login; break; }
+      done
+    fi
+    if [[ -z "$outcome" ]]; then
+      base=$(profile_env_value "$name" ANTHROPIC_BASE_URL)
+      key=$(profile_env_value "$name" ANTHROPIC_AUTH_TOKEN)
+      if [[ "$(account_url_host "$base")" != openrouter.ai ]]; then
+        outcome=not_included
+      elif [[ ! "$key" =~ ^sk-or-[A-Za-z0-9_.:-]{10,250}$ ]]; then
+        outcome=not_openrouter_key   # a relay box's token, or no key at all
+      else
+        model=$(profile_env_value "$name" ANTHROPIC_DEFAULT_OPUS_MODEL)
+        local -a args=("$name" --type=codex --provider=openrouter --api-key=-)
+        [[ "$model" == openai/* ]] && args+=("--model=$model")
+        ( JSON_MODE=1; printf '%s' "$key" | cmd_account_set "${args[@]}" ) >/dev/null 2>&1 && rc=0 || rc=$?
+        if (( rc == 0 )) && account_codex_route "$name"; then outcome=added; else outcome=failed; fi
+      fi
+      key=""
+    fi
+    rows+=("$(jq -cn --arg a "$name" --arg o "$outcome" '{account:$a, outcome:$o}')")
+  done
+  local out added
+  out=$(printf '%s\n' "${rows[@]}" | jq -cs '.')
+  added=$(jq -r '[.[] | select(.outcome == "added") | .account] | join(", ")' <<<"$out")
+  ok "Codex route backfill: ${added:-nothing to add}" '{accounts:$r}' --argjson r "$out"
+  jq -e 'all(.[]; .outcome != "failed")' <<<"$out" >/dev/null
+}
+
 cmd_agent_set_account() {
   local agent="${1:-}" account="${2:-}"
   [[ -n "$agent" && -n "$account" ]] \
