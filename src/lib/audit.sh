@@ -112,11 +112,34 @@ _audit_append_stdin() {
     return
   fi
   audit_init 2>/dev/null || true
-  printf '%s\n' "$_al" \
+  local _row
+  _row=$(printf '%s\n' "$_al" \
     | jq -c --arg u "${SUDO_USER:-unknown}" \
-        'if type=="object" then .user=$u else empty end' \
-    >> "$AUDIT_LOG" 2>/dev/null || true
+        'if type=="object" then .user=$u else empty end' 2>/dev/null) || _row=""
+  [[ -n "$_row" ]] && { _audit_append_line "$AUDIT_LOG" "$_row" || true; }
   return 0
+}
+
+# _audit_append_line <file> <line> — append one row, under an exclusive flock on
+# the file itself. DIVE-10644: the one-time scrub (audit_scrub_file) replaces
+# the live log by rename, and a row appended to the old file across that rename
+# would land out of order or be lost. The scrub takes the same lock for the
+# swap, so a writer that opened the old file waits, then sees its descriptor no
+# longer names the path (-ef) and opens the new one. With no flock binary, or a
+# lock not had in 5s, it appends as before: an audit row is never held back.
+_audit_append_line() {
+  local f="$1" line="$2" fd i
+  for i in 1 2 3; do
+    { exec {fd}>>"$f"; } 2>/dev/null || return 1
+    { flock -x -w 5 "$fd"; } 2>/dev/null || true
+    if [[ /dev/fd/$fd -ef "$f" ]]; then
+      printf '%s\n' "$line" >&"$fd"; i=$?
+      exec {fd}>&-
+      return "$i"
+    fi
+    exec {fd}>&-
+  done
+  { printf '%s\n' "$line" >> "$f"; } 2>/dev/null
 }
 
 # _emit_audit_line <ndjson-line> — append one line to the tamper-evident log
@@ -143,7 +166,7 @@ _emit_audit_line() {
   # hands the row to sudo, and a sourced caller must never get that far.
   _audit_sourced_caller_fence && return 0
   if [[ $EUID -eq 0 || -w "$AUDIT_LOG" ]]; then
-    printf '%s\n' "$line" >> "$AUDIT_LOG" 2>/dev/null \
+    _audit_append_line "$AUDIT_LOG" "$line" \
       || _audit_note_drop "$line" "direct-append-failed"
   else
     printf '%s\n' "$line" | sudo -n /usr/local/bin/5dive _audit_append >/dev/null 2>&1 \
@@ -455,3 +478,149 @@ on_exit_audit() {
 # subshell exits, so even a crash inside the handler frees it. Re-entrancy:
 # IN_REGISTRY_LOCK=1 lets cmd_clone -> cmd_create run the inner command
 # without trying to re-acquire the same lock (which flock would block on).
+
+# -------- DIVE-10644: scrub the rows written before DIVE-4297 --------
+#
+# audit_log redacts a secret-named key=value argument as it writes the row
+# (DIVE-4297). Nothing rewrote the rows already in the file, so a box report
+# (teal-fox, sig dc8a878f471c) found 7 Telegram bot tokens from June still in
+# cleartext in this 640 root:claude log, which every seat reads; 2 were live.
+#
+# audit_scrub_file <file> applies the SAME two rules to every string of a row's
+# `args` array, in the live log or a rotation (.gz included), and prints how
+# many rows it rewrote:
+#   * the exact flags --api-key= --telegram-token= --discord-token= --code= --token=
+#   * any key=value whose KEY (before the first `=`), lower-cased, contains
+#     token, secret, key, password, passwd or credential
+# The key is kept and only the value becomes <redacted>, as audit_log writes it.
+# Only a string that changes is re-written; every other byte of every row is
+# copied as read, so line order and untouched rows are byte-identical, and a
+# row already reading <redacted> does not change (a second run rewrites 0).
+# A file with nothing to scrub is never rewritten (a read-only first pass). One
+# that has is streamed to a same-directory temp, given the original owner and
+# mode, and renamed over it. The live log takes appends while this reads it:
+# every byte on the old file, up to and just after the rename, is carried over.
+#
+# Not a completeness claim, the same as audit_log's: a credential under a key
+# carrying none of those words, or in a free-text field, is not touched.
+audit_scrub_file() {
+  local f="$1"
+  [[ -f "$f" && ! -L "$f" ]] || { printf '0'; return 0; }
+  python3 - "$f" <<'PY'
+import fcntl, gzip, os, re, sys, time
+
+path = sys.argv[1]
+ARGS = re.compile(rb'"args":\[')
+STR = re.compile(rb'"((?:[^"\\]|\\.)*)"')
+WORDS = (b'token', b'secret', b'key', b'password', b'passwd', b'credential')
+EXACT = (b'--api-key', b'--telegram-token', b'--discord-token', b'--code', b'--token')
+RED = b'<redacted>'
+
+def redact(raw):
+    if b'=' not in raw:
+        return raw
+    k, v = raw.split(b'=', 1)
+    if v == RED:
+        return raw
+    if k in EXACT or any(w in k.lower() for w in WORDS):
+        return k + b'=' + RED
+    return raw
+
+def scrub(line):
+    m = ARGS.search(line)
+    if not m or b'=' not in line:
+        return line
+    i = m.end(); out = [line[:i]]; changed = False
+    while True:
+        sm = STR.match(line, i)
+        if not sm:
+            break
+        raw = sm.group(1); new = redact(raw)
+        if new != raw:
+            changed = True
+        out.append(b'"' + new + b'"'); i = sm.end()
+        if line[i:i + 1] != b',':
+            break
+        out.append(b','); i += 1
+    if not changed:
+        return line
+    out.append(line[i:])
+    return b''.join(out)
+
+st = os.stat(path)
+d, base = os.path.split(path)
+gz = path.endswith('.gz')
+opener = gzip.open if gz else open
+# Pass 1 reads only: a file with nothing to scrub is never rewritten.
+with opener(path, 'rb') as src:
+    if not any(scrub(line) is not line for line in src):
+        print(0); sys.exit(0)
+n = 0
+tmp = os.path.join(d, '.%s.scrub.%d' % (base, os.getpid()))
+with opener(path, 'rb') as src:
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, 'wb') as raw_out:
+            out = gzip.GzipFile(fileobj=raw_out, mode='wb', filename='', mtime=int(st.st_mtime)) if gz else raw_out
+            for line in src:
+                new = scrub(line)
+                if new is not line:
+                    n += 1
+                out.write(new)
+            if not gz:
+                # The swap: writers (_audit_append_line) take this lock, so no
+                # row lands on the old file between the last read and the rename.
+                fcntl.flock(src.fileno(), fcntl.LOCK_EX)
+                for line in src:
+                    new = scrub(line)
+                    if new is not line:
+                        n += 1
+                    out.write(new)
+            if gz:
+                out.close()
+            raw_out.flush(); os.fsync(raw_out.fileno())
+        os.chown(tmp, st.st_uid, st.st_gid)
+        os.chmod(tmp, st.st_mode & 0o7777)
+        os.rename(tmp, path)
+    except BaseException:
+        try: os.unlink(tmp)
+        except OSError: pass
+        raise
+    if not gz:
+        # Releasing the lock (closing src) lets a waiting writer see the rename.
+        # A writer that takes no lock (a CLI older than this one, mid-run during
+        # the upgrade) may still have appended to the old inode: carry those
+        # bytes over rather than lose an audit row.
+        time.sleep(0.5)
+        late = src.read()
+        if late:
+            with open(path, 'ab') as o:
+                o.write(late)
+print(n)
+PY
+}
+
+# audit_scrub_legacy [--force] — DIVE-10644, run once by `install.sh --upgrade`
+# (5dive _audit_scrub). Scrubs the live log and every rotation beside it, then
+# drops a marker so the next upgrade does not re-read the file; --force runs
+# it again (idempotent either way). Prints one line per file it rewrote.
+AUDIT_SCRUB_MARK="${AUDIT_SCRUB_MARK:-${STATE_DIR:-/var/lib/5dive}/.audit-scrub-dive10644}"
+audit_scrub_legacy() {
+  local force=0 f n total=0 failed=0
+  [[ "${1:-}" == --force ]] && force=1
+  (( force )) || [[ ! -e "$AUDIT_SCRUB_MARK" ]] || return 0
+  for f in "$AUDIT_LOG" "$AUDIT_LOG".*; do
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    if n=$(audit_scrub_file "$f"); then
+      [[ "$n" =~ ^[0-9]+$ ]] || { failed=1; continue; }
+      (( n > 0 )) && printf 'audit scrub: %s: %s row(s) redacted\n' "$f" "$n"
+      total=$(( total + n ))
+    else
+      failed=1
+      printf 'audit scrub: %s: could not be rewritten; left as it was\n' "$f" >&2
+    fi
+  done
+  (( failed )) && return 1
+  : > "$AUDIT_SCRUB_MARK" 2>/dev/null || true
+  return 0
+}

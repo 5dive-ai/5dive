@@ -100,6 +100,44 @@ _loop_answer_is_bounce() {
   return 1
 }
 
+# _secret_gate_provided_msg <ident> <KEY[,KEY...]> <connector> — the one line a
+# seat is sent when its secret gate is answered: WHERE the value now is.
+# DIVE-10644 (box report 212123121013): a project-<app> connector never writes
+# <connectors>/project-<app>.env. Its value goes to the app's own env file
+# (_secret_project_file, DIVE-5664), so the notice that named the connectors
+# file sent the seat to a root-only path that did not exist while the key sat
+# in the app folder. It now names the file the write used. Every other
+# connector prints exactly what it printed before.
+_secret_gate_provided_msg() {
+  local ident="$1" _ping_sk="$2" _ping_conn="$3" pingmsg _ping_pf
+  local _ping_dir="${CONNECTORS_DIR:-/etc/5dive/connectors}"
+  if [[ ( "$_ping_conn" == tools || "$_ping_conn" == team-* ) && -n "$_ping_sk" ]]; then
+    # DIVE-10041: a team's logins reach this team's agents the same way.
+    # DIVE-5370: the tools store is every agent's environment (BASH_ENV).
+    pingmsg="${ident} secret gate provided — \$${_ping_sk} is set in your environment from your next command. Resume the task and use it from there, NOT from the task."
+    # DIVE-7184: a gate that asked for several keys.
+    [[ "$_ping_sk" == *,* ]] && pingmsg="${ident} secret gate provided — \$${_ping_sk//,/, \$} are set in your environment from your next command. Resume the task and use them from there, NOT from the task."
+  elif [[ "$_ping_conn" == project-* && -n "$_ping_sk" ]]; then
+    # A project value is always one line (the write refuses anything else), so
+    # there is no .d/ file to name. A folder that is gone falls to the plain line.
+    if _ping_pf=$(_secret_project_file "$_ping_conn" 2>/dev/null); then
+      pingmsg="${ident} secret gate provided — ${_ping_sk} is in ${_ping_pf} on this box (the app's own env file). Resume the task and load it from there, NOT from the task."
+      [[ "$_ping_sk" == *,* ]] && pingmsg="${ident} secret gate provided — ${_ping_sk//,/, } are in ${_ping_pf} on this box (the app's own env file). Resume the task and load them from there, NOT from the task."
+    else
+      pingmsg="${ident} secret gate marked provided — resume the task and load the key from where it was placed (its .env / your own channel), NOT from the task."
+    fi
+  elif [[ -n "$_ping_sk" && -n "$_ping_conn" ]] \
+     && grep -qxF "${_ping_sk}_FILE=${_ping_dir}/${_ping_conn}.d/${_ping_sk}" "${_ping_dir}/${_ping_conn}.env" 2>/dev/null; then
+    # DIVE-5384: a value of several lines is its own file, named from the .env.
+    pingmsg="${ident} secret gate provided — ${_ping_sk} spans several lines, so it is the file ${_ping_dir}/${_ping_conn}.d/${_ping_sk} on this box (${_ping_conn}.env names it as ${_ping_sk}_FILE). Resume the task and load it from there, NOT from the task."
+  elif [[ -n "$_ping_sk" && -n "$_ping_conn" ]]; then
+    pingmsg="${ident} secret gate provided — ${_ping_sk} is in ${_ping_dir}/${_ping_conn}.env on this box. Resume the task and load it from there, NOT from the task."
+  else
+    pingmsg="${ident} secret gate marked provided — resume the task and load the key from where it was placed (its .env / your own channel), NOT from the task."
+  fi
+  printf '%s' "$pingmsg"
+}
+
 # ── DIVE-4537 — THE ITERATION-CAP ANSWER IS THE LOOP'S RESUME VERB ───────────
 #
 # The two-strike escalation (`task reject` at max_iterations, src/task/delivery.sh)
@@ -2277,22 +2315,7 @@ cmd_task_answer() {
       local _ping_sk _ping_conn
       _ping_sk=$(db "SELECT COALESCE(secret_key,'') FROM tasks WHERE id=${id};")
       _ping_conn=$(db "SELECT COALESCE(connector,'') FROM tasks WHERE id=${id};")
-      local _ping_dir="${CONNECTORS_DIR:-/etc/5dive/connectors}"
-      if [[ ( "$_ping_conn" == tools || "$_ping_conn" == team-* ) && -n "$_ping_sk" ]]; then
-        # DIVE-10041: a team's logins reach this team's agents the same way.
-        # DIVE-5370: the tools store is every agent's environment (BASH_ENV).
-        pingmsg="${ident} secret gate provided — \$${_ping_sk} is set in your environment from your next command. Resume the task and use it from there, NOT from the task."
-        # DIVE-7184: a gate that asked for several keys.
-        [[ "$_ping_sk" == *,* ]] && pingmsg="${ident} secret gate provided — \$${_ping_sk//,/, \$} are set in your environment from your next command. Resume the task and use them from there, NOT from the task."
-      elif [[ -n "$_ping_sk" && -n "$_ping_conn" ]] \
-         && grep -qxF "${_ping_sk}_FILE=${_ping_dir}/${_ping_conn}.d/${_ping_sk}" "${_ping_dir}/${_ping_conn}.env" 2>/dev/null; then
-        # DIVE-5384: a value of several lines is its own file, named from the .env.
-        pingmsg="${ident} secret gate provided — ${_ping_sk} spans several lines, so it is the file ${_ping_dir}/${_ping_conn}.d/${_ping_sk} on this box (${_ping_conn}.env names it as ${_ping_sk}_FILE). Resume the task and load it from there, NOT from the task."
-      elif [[ -n "$_ping_sk" && -n "$_ping_conn" ]]; then
-        pingmsg="${ident} secret gate provided — ${_ping_sk} is in ${_ping_dir}/${_ping_conn}.env on this box. Resume the task and load it from there, NOT from the task."
-      else
-        pingmsg="${ident} secret gate marked provided — resume the task and load the key from where it was placed (its .env / your own channel), NOT from the task."
-      fi
+      pingmsg=$(_secret_gate_provided_msg "$ident" "$_ping_sk" "$_ping_conn")
     else
       pingmsg="${ident} gate cleared — your '${nt}' ask was answered. Resume the task; run \`5dive task show ${ident}\` for the value."
     fi

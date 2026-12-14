@@ -184,6 +184,26 @@ _secret_project_put() {
   mv -f "$tmp" "$f" || { rm -f "$tmp"; return 1; }
 }
 
+# _secret_project_gitignore <env-file> — DIVE-10644 (box report 212123121013):
+# the key landed in <app>/.env with no ignore rule, one `git add -A` from a
+# commit. Runs AS THE FOLDER OWNER, like the put. Adds `/<name>` to the folder's
+# own .gitignore only when the folder is inside a git work tree AND no ignore
+# rule already covers the file (--no-index: a rule counts even for a tracked
+# file), so a second write, an app whose template ignores .env*, and a folder
+# that is not a repo change nothing. A git that refuses the folder (another
+# user's repo, git not installed) reads as "not a repo".
+_secret_project_gitignore() {
+  local f="$1" d base gi
+  d="${f%/*}"; base="${f##*/}"; gi="$d/.gitignore"
+  command -v git >/dev/null 2>&1 || return 0
+  [[ "$(git -C "$d" rev-parse --is-inside-work-tree 2>/dev/null)" == true ]] || return 0
+  git -C "$d" check-ignore -q --no-index -- "$base" 2>/dev/null && return 0
+  [[ -L "$gi" ]] && { echo "$gi is a symlink; left alone" >&2; return 3; }
+  # A last line with no newline would glue our rule onto it.
+  if [[ -s "$gi" && -n "$(tail -c1 "$gi")" ]]; then printf '\n' >> "$gi" || return 1; fi
+  printf '/%s\n' "$base" >> "$gi"
+}
+
 cmd_secret() {
   [[ $# -gt 0 ]] || { _secret_usage; mark_reported; exit "$E_USAGE"; }
   local sub="$1"; shift
@@ -927,6 +947,15 @@ _secret_write() {
       printf '%s' "$value" | runuser -u "$powner" -- bash -c "$(declare -f _secret_project_put); _secret_project_put \"\$@\"" _ "$pfile" "$key" || _prc=$?
     fi
     (( _prc == 0 )) || fail "$E_GENERIC" "could not write $pfile as $powner (rc $_prc); nothing was saved"
+    # DIVE-10644: keep it out of the app's git history. The value is saved
+    # either way; a rule we could not add is said, never a failed save.
+    local _gi_rc=0
+    if [[ "$(id -un)" == "$powner" ]]; then
+      _secret_project_gitignore "$pfile" || _gi_rc=$?
+    else
+      runuser -u "$powner" -- bash -c "$(declare -f _secret_project_gitignore); _secret_project_gitignore \"\$@\"" _ "$pfile" || _gi_rc=$?
+    fi
+    (( _gi_rc == 0 )) || warn "saved, but ${pfile##*/} could not be added to ${pfile%/*}/.gitignore (rc $_gi_rc); add it there so the key is never committed"
     _secret_write_done "$key" "$connector" "$action" "$pfile" "$pfile" "$task"
     return 0
   fi

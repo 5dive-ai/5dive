@@ -14,6 +14,10 @@
 #   J6  `task need` refuses to file a project gate for a folder that is not there,
 #       and files one for a folder that is
 #   J7  the --connector=tools refusal points at project-<app>
+#   J10 the provided notice names the file the write used: <app>/.env or
+#       .env.local, one or several keys; every other connector unchanged (DIVE-10644)
+#   J11 the env file is git-ignored at write: once, only in a repo, only when no
+#       rule covers it; a symlinked .gitignore is left alone (DIVE-10644)
 #   J9  an existing env file the writer cannot READ (mode 200, 000) is refused:
 #       its bytes are unchanged and no temp file is left (quinn, DIVE-5664 it1)
 # Isolation: src/ sourced; a throwaway projects folder; `5dive` is a stub on PATH;
@@ -170,6 +174,89 @@ grep -qE 'runuser -u "\$powner" -- bash -c' src/cmd_secret.sh \
   && grep -qE 'stat -c %u "\$d"' src/lib/validation.sh \
   && ok_t "J8 a root caller writes as the folder owner (runuser), and a root-owned folder is refused" \
   || bad_t "J8 owner drop" "runuser branch or root-owned refusal missing"
+
+# --- J10: DIVE-10644 — the provided notice names the file the write used ------
+# Box report 212123121013: the notice named <connectors>/project-<app>.env, a
+# root-only path that never exists, while the key sat in the app's own .env.
+CONNECTORS_DIR="$FIVEDIVE_CONNECTOR_DIR"
+msg=$(_secret_gate_provided_msg DIVE-1 GOOGLE_MAPS_API project-maps)
+[[ "$msg" == "DIVE-1 secret gate provided — GOOGLE_MAPS_API is in $TMP/projects/maps/.env on this box (the app's own env file). Resume the task and load it from there, NOT from the task." ]] \
+  && ok_t "J10 a project-<app> notice names <app>/.env, the file the write used" || bad_t "J10 project .env" "$msg"
+[[ "$msg" != *"$FIVEDIVE_CONNECTOR_DIR"* ]] \
+  && ok_t "J10 ...and never the connectors dir" || bad_t "J10 connectors path" "$msg"
+msg=$(_secret_gate_provided_msg DIVE-2 GOOGLE_MAPS_API project-web)
+[[ "$msg" == *" GOOGLE_MAPS_API is in $TMP/projects/web/.env.local on this box"* ]] \
+  && ok_t "J10 .env.local is named when that is where the write goes" || bad_t "J10 .env.local" "$msg"
+msg=$(_secret_gate_provided_msg DIVE-3 MAPS_KEY,MAPS_ID project-maps)
+[[ "$msg" == "DIVE-3 secret gate provided — MAPS_KEY, MAPS_ID are in $TMP/projects/maps/.env on this box (the app's own env file). Resume the task and load them from there, NOT from the task." ]] \
+  && ok_t "J10 a several-key project gate names the one file for all of them" || bad_t "J10 multi-key" "$msg"
+msg=$(_secret_gate_provided_msg DIVE-4 GOOGLE_MAPS_API project-gone)
+[[ "$msg" == "DIVE-4 secret gate marked provided — resume the task and load the key from where it was placed (its .env / your own channel), NOT from the task." ]] \
+  && ok_t "J10 a project folder that is gone gets the plain line, never a made-up path" || bad_t "J10 gone" "$msg"
+# Negative controls: every other connector prints exactly what it printed before.
+CD="$FIVEDIVE_CONNECTOR_DIR"
+msg=$(_secret_gate_provided_msg DIVE-5 ELEVENLABS_API_KEY tools)
+[[ "$msg" == 'DIVE-5 secret gate provided — $ELEVENLABS_API_KEY is set in your environment from your next command. Resume the task and use it from there, NOT from the task.' ]] \
+  && ok_t "J10 NEG tools: unchanged" || bad_t "J10 NEG tools" "$msg"
+msg=$(_secret_gate_provided_msg DIVE-6 A_LOGIN,A_PASSWORD team-felix)
+[[ "$msg" == 'DIVE-6 secret gate provided — $A_LOGIN, $A_PASSWORD are set in your environment from your next command. Resume the task and use them from there, NOT from the task.' ]] \
+  && ok_t "J10 NEG team-*: unchanged" || bad_t "J10 NEG team" "$msg"
+msg=$(_secret_gate_provided_msg DIVE-7 STRIPE_KEY stripe)
+[[ "$msg" == "DIVE-7 secret gate provided — STRIPE_KEY is in $CD/stripe.env on this box. Resume the task and load it from there, NOT from the task." ]] \
+  && ok_t "J10 NEG a plain connector: unchanged" || bad_t "J10 NEG plain" "$msg"
+printf 'GCP_SA_FILE=%s/gcp.d/GCP_SA\n' "$CD" > "$CD/gcp.env"
+msg=$(_secret_gate_provided_msg DIVE-8 GCP_SA gcp)
+[[ "$msg" == "DIVE-8 secret gate provided — GCP_SA spans several lines, so it is the file $CD/gcp.d/GCP_SA on this box (gcp.env names it as GCP_SA_FILE). Resume the task and load it from there, NOT from the task." ]] \
+  && ok_t "J10 NEG a plain connector's several-line value: unchanged" || bad_t "J10 NEG multi-line" "$msg"
+msg=$(_secret_gate_provided_msg DIVE-9 "" "")
+[[ "$msg" == "DIVE-9 secret gate marked provided — resume the task and load the key from where it was placed (its .env / your own channel), NOT from the task." ]] \
+  && ok_t "J10 NEG no key or connector: unchanged" || bad_t "J10 NEG bare" "$msg"
+
+# --- J11: DIVE-10644 — the env file is git-ignored when the key is written ----
+if command -v git >/dev/null 2>&1; then
+  g() { git -C "$1" "${@:2}" >/dev/null 2>&1; }
+  # (a) a repo with no rule: /.env is added once, and a second write adds nothing.
+  mkdir -p "$TMP/projects/repo"; g "$TMP/projects/repo" init -q
+  printf 'node_modules' > "$TMP/projects/repo/.gitignore"   # no trailing newline
+  out=$(put sk_live_FAKE1 STRIPE_SECRET_KEY --connector=project-repo); rc=$?
+  [[ $rc -eq 0 && "$(cat "$TMP/projects/repo/.gitignore")" == $'node_modules\n/.env' ]] \
+    && ok_t "J11 a repo with no rule gets /.env on its own line" || bad_t "J11 add" "rc=$rc out=$out gi=$(cat "$TMP/projects/repo/.gitignore")"
+  git -C "$TMP/projects/repo" check-ignore -q .env \
+    && ok_t "J11 git now ignores the .env" || bad_t "J11 ignored" "$(git -C "$TMP/projects/repo" status --short)"
+  before=$(sha256sum < "$TMP/projects/repo/.gitignore")
+  put sk_live_FAKE2 STRIPE_SECRET_KEY --connector=project-repo >/dev/null
+  put sk_live_FAKE3 OTHER_KEY --connector=project-repo >/dev/null
+  [[ "$(sha256sum < "$TMP/projects/repo/.gitignore")" == "$before" ]] \
+    && ok_t "J11 idempotent: later writes leave .gitignore byte-identical" || bad_t "J11 idempotent" "$(cat "$TMP/projects/repo/.gitignore")"
+  # (b) already covered by a wider rule (the Next.js template): no change.
+  mkdir -p "$TMP/projects/next"; g "$TMP/projects/next" init -q
+  printf '.env*\n' > "$TMP/projects/next/.gitignore"
+  before=$(sha256sum < "$TMP/projects/next/.gitignore")
+  put AIzaN GOOGLE_MAPS_API --connector=project-next >/dev/null
+  [[ "$(sha256sum < "$TMP/projects/next/.gitignore")" == "$before" ]] \
+    && ok_t "J11 a file a rule already covers: .gitignore unchanged" || bad_t "J11 covered" "$(cat "$TMP/projects/next/.gitignore")"
+  # (c) a repo with no .gitignore at all: one is made holding the rule.
+  mkdir -p "$TMP/projects/bare"; g "$TMP/projects/bare" init -q
+  put AIzaB GOOGLE_MAPS_API --connector=project-bare >/dev/null
+  [[ "$(cat "$TMP/projects/bare/.gitignore" 2>/dev/null)" == "/.env" ]] \
+    && ok_t "J11 a repo with no .gitignore gets one holding /.env" || bad_t "J11 new gi" "$(ls -A "$TMP/projects/bare")"
+  # (d) .env.local is the one named.
+  mkdir -p "$TMP/projects/loc"; g "$TMP/projects/loc" init -q; : > "$TMP/projects/loc/.env.local"
+  put AIzaL GOOGLE_MAPS_API --connector=project-loc >/dev/null
+  [[ "$(cat "$TMP/projects/loc/.gitignore" 2>/dev/null)" == "/.env.local" ]] \
+    && ok_t "J11 .env.local is the file ignored when it is the one written" || bad_t "J11 .env.local" "$(cat "$TMP/projects/loc/.gitignore" 2>&1)"
+  # (e) NEG: not a repo -> no .gitignore is made (J1's maps folder is a plain folder).
+  [[ ! -e "$TMP/projects/maps/.gitignore" ]] \
+    && ok_t "J11 NEG a folder that is not a git repo gets no .gitignore" || bad_t "J11 NEG not a repo" "$(cat "$TMP/projects/maps/.gitignore")"
+  # (f) a symlinked .gitignore is left alone; the key is still saved and the miss is said.
+  mkdir -p "$TMP/projects/gl"; g "$TMP/projects/gl" init -q
+  printf 'keep\n' > "$TMP/gi-target"; ln -s "$TMP/gi-target" "$TMP/projects/gl/.gitignore"
+  out=$(put AIzaG GOOGLE_MAPS_API --connector=project-gl); rc=$?
+  [[ $rc -eq 0 && "$(cat "$TMP/gi-target")" == keep && "$(cat "$TMP/projects/gl/.env")" == "GOOGLE_MAPS_API=AIzaG" && "$out" == *"could not be added"* ]] \
+    && ok_t "J11 a symlinked .gitignore is not written through; the key is saved and the miss is said" || bad_t "J11 symlink" "rc=$rc out=$out target=$(cat "$TMP/gi-target")"
+else
+  ok_t "J11 skipped: git is not installed"
+fi
 
 printf '\nsecret project connector unit: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ $FAIL -eq 0 ]] || exit 1
