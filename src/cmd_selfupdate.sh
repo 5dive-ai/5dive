@@ -1678,6 +1678,12 @@ cmd_self_update() {
     # only, so it runs on an update from a file too.
     timeout 60 "${HEALTH_GATE_BIN_DIR:-/usr/local/bin}/5dive" heartbeat fresh-sync >&2 \
       || warn "heartbeat mode re-check did not finish (re-run: sudo 5dive heartbeat fresh-sync)"
+    # DIVE-10595: a box built before 2026-12-01 gets the Codex route on its
+    # included AI (DIVE-9656's owed backfill), from the account's own key. Local
+    # only; a no-op once the route is there, on a relay box, or with no
+    # included AI.
+    timeout 60 "${HEALTH_GATE_BIN_DIR:-/usr/local/bin}/5dive" account _codex_backfill >/dev/null 2>&1 \
+      || warn "Codex on the included AI was not added (re-run: sudo 5dive account _codex_backfill)"
   fi
   if [[ -n "$stage" ]] && (( EUID == 0 )) && [[ -x "${HEALTH_GATE_BIN_DIR:-/usr/local/bin}/5dive" ]]; then
     timeout 30 "${HEALTH_GATE_BIN_DIR:-/usr/local/bin}/5dive" chat e2e heal >/dev/null 2>&1 || true

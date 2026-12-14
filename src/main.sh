@@ -1168,6 +1168,11 @@ _account_verb_dispatch() {
           # switch). Audited, and under the lock `set-account` takes.
           AUDIT_CMD="account set-model"; AUDIT_ARGS=("$@")
           with_registry_lock cmd_account_set_model "$@" ;;
+        # DIVE-10595: the included AI's Codex route on a box built before it
+        # (self-update runs it; a no-op once the route is there). Hidden.
+        _codex_backfill)
+          AUDIT_CMD="account _codex_backfill"; AUDIT_ARGS=()
+          with_registry_lock cmd_account_codex_backfill "$@" ;;
         set-active-provider)
           AUDIT_CMD="account set-active-provider"; AUDIT_ARGS=("$@")
           with_registry_lock cmd_account_set_active_provider "$@" ;;
