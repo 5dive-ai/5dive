@@ -2297,6 +2297,16 @@ if [[ "${1:-}" == "--upgrade" ]]; then
   # FIVE_DOMAIN, idempotent once routed. Best-effort: never block an upgrade on it.
   offline_update || "$BIN_DIR/5dive" secret _prewarm >/dev/null 2>&1 || true
 
+  # DIVE-10644: redact the secret-named arguments that audit rows written before
+  # the DIVE-4297 fix still hold in cleartext (every seat reads that log). Once
+  # per box (a marker), idempotent, offline too. An older CLI has no such verb.
+  # Best-effort: never block an upgrade on it.
+  if _as_out="$("$BIN_DIR/5dive" _audit_scrub 2>&1)"; then
+    if [[ -n "$_as_out" ]]; then printf '%s\n' "$_as_out" | sed 's/^/  /'; fi
+  elif [[ "$_as_out" == *"audit scrub"* ]]; then
+    echo "warn: ${_as_out##*$'\n'} (the upgrade went ahead; the next one retries)" >&2
+  fi
+
   # >>> DIVE-5247 partner plugin migration (extracted verbatim by tests/sysadmin_core_seams_unit.sh)
   # `5dive sysadmin` left core for the partner plugin. A box that already has the
   # sysadmin seat (a partner box built before the move) gets the plugin in the SAME

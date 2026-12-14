@@ -1455,6 +1455,15 @@ main() {
       # keeps that group's membership to `claude` + admin seats. Idempotent.
       AUDIT_CMD="_secrets_posture"; AUDIT_ARGS=("$@")
       cmd_secrets_posture "$@" ;;
+    _audit_scrub)
+      # DIVE-10644: hidden, root-only, run once by `install.sh --upgrade`. Redacts
+      # the secret-named key=value arguments that rows written before DIVE-4297
+      # still hold in cleartext (src/lib/audit.sh). Idempotent; --force re-runs
+      # it past its marker. Not audited: it rewrites the log a row would go to.
+      [[ $EUID -eq 0 ]] || fail "$E_PERMISSION" "_audit_scrub rewrites the audit log; run it as root"
+      [[ $# -eq 0 || "$1" == --force ]] || fail "$E_USAGE" "_audit_scrub takes only --force"
+      audit_scrub_legacy "$@"
+      exit $? ;;
     _task_channel)
       # DIVE-4609: hidden, privileged Telegram human-action bridge. Standard
       # seats may reach only this exact path; operation + arguments travel over

@@ -730,6 +730,13 @@ out=$(redeem_real "$h" "shop-value" 2>&1); rc=$?
 [[ $rc -eq 0 && -n "$(ans_at DIVE-572)" ]] && grep -qxF "SHOP_API_KEY=shop-value" "$SECRET_PROJECTS_DIR/shop/.env" \
   && ok_t "L12c a project-<app> drop closes its gate too (the value is in the app's .env)" \
   || bad_t "L12c project drop closes its gate" "rc=$rc at=$(ans_at DIVE-572) out=$out env=$(cat "$SECRET_PROJECTS_DIR/shop/.env" 2>/dev/null | sed 's/=.*/=…/')"
+# DIVE-10644 (box report 212123121013): the seat's notice named
+# <connectors>/project-shop.env, which no write ever makes. It names the app's file.
+wait_for_line "DIVE-572 secret gate provided" "$TMP/sends.log"
+_l=$(grep -F "DIVE-572 secret gate provided" "$TMP/sends.log")
+[[ "$_l" == *"SHOP_API_KEY is in $SECRET_PROJECTS_DIR/shop/.env on this box"* && "$_l" != *"project-shop.env"* ]] \
+  && ok_t "L12c2 the seat is told the key is in the app's own .env, not a connectors file (DIVE-10644)" \
+  || bad_t "L12c2 the project notice names the app's .env" "sends: $_l"
 # The evidence is still the store: a tools link whose KEY never reached tools.sh is not evidence.
 seed_gate DIVE-573 OTHER_API_KEY tools
 out=$(mint DIVE-573); h=$(hash_of "$(tok_of "$out")")
