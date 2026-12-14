@@ -101,6 +101,17 @@ run rm telnyx >/dev/null
 [[ -z "$(seen TELNYX_API_KEY)" && "$(seen GH_TOKEN)" == ghp_SECOND12345678 ]] \
   && ok_t "T3d rm drops the telnyx key, github kept" || bad_t "T3d rm" "$(cat "$F")"
 
+# --- T3e (DIVE-10569): Mailbox.bot, one key, saves and drops like the others ----
+printf 'sk_agent_KEY_FAKE_mailbox_0123\n' | run set mailbox >/dev/null
+[[ "$(seen MAILBOX_BOT_API_KEY)" == sk_agent_KEY_FAKE_mailbox_0123 ]] \
+  && ok_t "T3e mailbox saved under MAILBOX_BOT_API_KEY" || bad_t "T3e mailbox key" "$(cat "$F")"
+out=$(run ls --json)
+[[ "$(jq -r '.data.tools[] | select(.id=="mailbox") | .connected' <<<"$out")" == true ]] \
+  && ok_t "T3e tool ls lists mailbox as connected" || bad_t "T3e ls" "$out"
+run rm mailbox >/dev/null
+[[ -z "$(seen MAILBOX_BOT_API_KEY)" && "$(seen GH_TOKEN)" == ghp_SECOND12345678 ]] \
+  && ok_t "T3e rm drops the mailbox key, github kept" || bad_t "T3e rm" "$(cat "$F")"
+
 # --- T4: a value that could leave its quotes is refused, nothing written -------
 before=$(cat "$F")
 # The first has no space, so only the quote rule stands between it and a run.

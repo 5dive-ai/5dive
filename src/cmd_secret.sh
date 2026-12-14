@@ -89,6 +89,11 @@ _secret_usage() {
       name already saved replaces it and never shows the old value. Saved values
       are encrypted with this box's key, /etc/5dive/vault.key, which no export
       or copy carries: on a new box, save them again.
+  5dive secret link --tool=<id> [--ttl=<minutes>]
+      A one-time link for a tool's key (DIVE-10569), the way the app adds one:
+      the owner pastes it on this box's own page, never in the app, and it is
+      saved as `5dive tool set <id>` saves it, for every agent. <id> is one of
+      the tool catalog's (`5dive tool --help`).
   5dive secret saved [ls] [--json]      each name, its login (a card: its last 4
                                         digits) and its last use; never a
                                         password, a card number or a value.

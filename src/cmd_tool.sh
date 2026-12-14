@@ -70,10 +70,25 @@ declare -gA TOOL_ENV=(
   # from one vendor, so an employee answers and places calls with no second
   # platform. The variable Telnyx's docs and SDKs read.
   [telnyx]="TELNYX_API_KEY"
+  # DIVE-10569: Mailbox.bot, the owner's own account: a US postal address whose
+  # letters arrive scanned, and paper letters sent by post. Letters bill on that
+  # account from its prepaid credits, never through 5dive. The variable
+  # Mailbox.bot's own docs and skill read.
+  [mailbox]="MAILBOX_BOT_API_KEY"
+)
+# DIVE-10569: a tool whose key has a known shape is checked on the box, where
+# its key is pasted now (the box's own page, `secret link --tool=`), with the
+# words the page shows on a refusal. Mailbox.bot: the agent key, never the
+# member key (sk_live_), which runs the whole account.
+declare -gA TOOL_KEY_RE=(
+  [mailbox]='^sk_agent_[A-Za-z0-9_-]{8,}$'
+)
+declare -gA TOOL_KEY_HINT=(
+  [mailbox]="Use an agent key from your Mailbox.bot dashboard: it starts with sk_agent_."
 )
 TOOL_IDS=(github vercel stripe cloudflare meta elevenlabs fal higgsfield aws
   bitrix24 amocrm hubspot pipedrive notion asana calendly lexoffice sevdesk
-  holded vapi retell twilio telnyx)
+  holded vapi retell twilio telnyx mailbox)
 
 # Any other app (DIVE-5627): the CALLER names its variables, so a partner keeps
 # its own app list in its own code and this catalog stays the shared one.
@@ -121,6 +136,9 @@ _tool_usage() {
     vapi VAPI_API_KEY · retell RETELL_API_KEY · elevenlabs ELEVENLABS_API_KEY
     twilio TWILIO_ACCOUNT_SID TWILIO_AUTH_TOKEN   (numbers abroad, text codes)
     telnyx TELNYX_API_KEY   (numbers and voice AI from one vendor)
+
+  Post (your own account; letters bill there):
+    mailbox MAILBOX_BOT_API_KEY   (a postal address, scanned letters, letters sent)
 
   Any other app: name its variables (credential names, or *_LOGIN/_USER/_DOMAIN)
     5dive tool set <id> --env="APP_LOGIN APP_TOKEN"
@@ -383,6 +401,8 @@ _tool_set() {
   for i in "${!vars[@]}"; do
     _tool_value_ok "${vals[$i]}" \
       || fail "$E_VALIDATION" "${vars[$i]} must be one line of printable characters, no spaces or quotes. Nothing was saved"
+    [[ -z "${TOOL_KEY_RE[$id]:-}" || "${vals[$i]}" =~ ${TOOL_KEY_RE[$id]} ]] \
+      || fail "$E_VALIDATION" "${TOOL_KEY_HINT[$id]} Nothing was saved"
     add+="export ${vars[$i]}='${vals[$i]}'"$'\n'
   done
   _tool_rewrite "$env" "$add"
