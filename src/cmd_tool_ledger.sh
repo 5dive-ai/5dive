@@ -80,6 +80,9 @@ _ledger_req() {
   if [[ "$m" == POST ]]; then
     out=$(printf '%s' "$cfg" | curl -sS --max-time "${FIVE_LEDGER_HTTP_TIMEOUT:-20}" -X POST \
             --data-binary @"$bf" -w '\n%{http_code}' -K - 2>/dev/null) || true
+  elif [[ "$m" == DELETE ]]; then
+    out=$(printf '%s' "$cfg" | curl -sS --max-time "${FIVE_LEDGER_HTTP_TIMEOUT:-20}" -X DELETE \
+            -w '\n%{http_code}' -K - 2>/dev/null) || true
   else
     out=$(printf '%s' "$cfg" | curl -sS --max-time "${FIVE_LEDGER_HTTP_TIMEOUT:-20}" \
             -w '\n%{http_code}' -K - 2>/dev/null) || true
@@ -455,14 +458,69 @@ _tool_ledger_signout() {
   jq '.needsSignin = true | .refreshToken = "" | del(.accessToken)' <<<"$rec" | _ledger_write "$(_tool_ledger_file "$id")"
 }
 
-# `tool rm quickbooks|xero`: sign every agent out and forget the tokens.
+# `tool rm quickbooks|xero`: disconnect 5dive at the vendor (DIVE-10700), then
+# sign every agent out and forget the tokens. The revoke is best effort: a dead
+# token, a blip or an old API still removes everything here, and says only
+# "signed out". The ledger lock keeps the refresh cron from rotating the refresh
+# token under it.
 _tool_ledger_rm() {
-  local id="$1"
+  local id="$1" f rec="" revoked=false
   require_root tool rm
+  f=$(_tool_ledger_file "$id")
+  if [[ -s "$f" ]]; then
+    { exec 8>"$TOOL_LEDGER_LOCK" && flock -w 30 8; } 2>/dev/null
+    rec=$(cat "$f" 2>/dev/null)
+    case "$(_tool_ledger_revoke "$id" "$rec")" in revoked|gone) revoked=true ;; esac
+  fi
   [[ -f "$TOOLS_ENV_FILE" ]] && _tool_rewrite "${TOOL_LEDGER_ENV[$id]}" ""
-  rm -f "$(_tool_ledger_file "$id")"
+  rm -f "$f"
+  exec 8>&-
   _tool_ledger_cron_sync
-  ok "${TOOL_LEDGER_NAME[$id]} signed out" '{tool: $t, connected: false}' --arg t "$id"
+  local msg="${TOOL_LEDGER_NAME[$id]} signed out"
+  [[ "$revoked" == true ]] && msg="${TOOL_LEDGER_NAME[$id]} disconnected and signed out"
+  ok "$msg" '{tool: $t, connected: false, revoked: $r}' --arg t "$id" --argjson r "$revoked"
+}
+
+# Tell the vendor 5dive no longer holds this connection. Prints revoked, gone
+# (the vendor already lists no such connection), none (a signed-out file has no
+# refresh token left to revoke with) or failed; it never fails.
+#   QuickBooks: Intuit's revoke needs the client secret, so the API does it
+#     (POST /server/tool-oauth/quickbooks/revoke {refresh_token}).
+#   Xero: a fresh access token from the refresh token (the saved one may have run
+#     out), then DELETE /connections/<id> for this organisation. Xero's app has a
+#     cap on connected organisations, and only this frees the slot.
+_tool_ledger_revoke() {
+  local id="$1" rec="$2" rt bf tok="" trc=0 access tenant cid
+  local FIVE_LEDGER_HTTP_TIMEOUT="${FIVE_LEDGER_REVOKE_TIMEOUT:-8}"
+  rt=$(jq -r '.refreshToken // empty' <<<"$rec" 2>/dev/null)
+  [[ -n "$rt" ]] || { echo none; return 0; }
+  _ledger_dirs
+  if [[ "$id" == quickbooks ]]; then
+    tok=$(_box_token) || trc=$?
+    (( trc == 0 )) || { echo failed; return 0; }
+    bf=$(printf '%s' "$rt" | jq -Rsc '{refresh_token: .}' | _ledger_tmp) || { echo failed; return 0; }
+    _ledger_req POST "$(_box_api_base)/server/tool-oauth/quickbooks/revoke" "$bf" \
+      "Authorization: Bearer $tok" "Content-Type: application/json"
+    rm -f "$bf"
+    [[ "$_LEDGER_CODE" == 200 ]] && echo revoked || echo failed
+    return 0
+  fi
+  tenant=$(jq -r '.tenantId // empty' <<<"$rec" 2>/dev/null)
+  bf=$( { printf 'grant_type=refresh_token&refresh_token='; printf '%s' "$rt" | _ledger_uri
+          printf '&client_id='; jq -r '.clientId // ""' <<<"$rec" | tr -d '\n' | _ledger_uri; } | _ledger_tmp) \
+    || { echo failed; return 0; }
+  _ledger_req POST "$TOOL_XERO_TOKEN_URL" "$bf" "Content-Type: application/x-www-form-urlencoded"
+  rm -f "$bf"
+  access=$(jq -r '.access_token // empty' <<<"$_LEDGER_BODY" 2>/dev/null)
+  [[ "$_LEDGER_CODE" == 200 && -n "$access" ]] || { echo failed; return 0; }
+  _ledger_req GET "$TOOL_XERO_CONNECTIONS_URL" "" "Authorization: Bearer $access" "Accept: application/json"
+  [[ "$_LEDGER_CODE" == 200 ]] || { echo failed; return 0; }
+  cid=$(jq -r --arg t "$tenant" 'if type == "array" then (map(select(.tenantId == $t)) | .[0].id // empty) else empty end' \
+        <<<"$_LEDGER_BODY" 2>/dev/null)
+  [[ -n "$cid" ]] || { echo gone; return 0; }
+  [[ "$cid" =~ ^[0-9a-fA-F-]{8,64}$ ]] || { echo failed; return 0; }
+  _ledger_req DELETE "$TOOL_XERO_CONNECTIONS_URL/$cid" "" "Authorization: Bearer $access"
+  case "$_LEDGER_CODE" in 200|204) echo revoked ;; 404) echo gone ;; *) echo failed ;; esac
 }
 
 # `tool ls` rows, appended to the JSON array in $1. Files only, no network.
