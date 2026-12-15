@@ -159,7 +159,7 @@ _secret_drop_burn_task() {
 # ---- secret link -----------------------------------------------------------
 
 _secret_link() {
-  local ref="" ttl="$SECRET_DROP_TTL_MIN" start=1 again=0 save="" pair=0 card=0 sig=0 tool=""
+  local ref="" ttl="$SECRET_DROP_TTL_MIN" start=1 again=0 save="" pair=0 card=0 sig=0 doc=0 tool=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --ttl=*)     ttl="${1#*=}" ;;
@@ -167,6 +167,7 @@ _secret_link() {
       --pair)      pair=1 ;;   # DIVE-6973: login + password (+ 2FA key) in one page
       --card)      card=1 ;;   # DIVE-7381: number, expiry, code (+ name on card)
       --signature) sig=1 ;;    # DIVE-10570: a signature picture + the name under it
+      --document)  doc=1 ;;    # DIVE-10699: a PDF or a photo (company papers, an ID, a contract)
       --tool=*)    tool="${1#*=}" ;;   # DIVE-10569: a catalog tool's key, no task
       --again)     again=1 ;;   # DIVE-6205: mint although a link for the gate is live
       --no-start)  start=0 ;;   # tests / a box whose page is supervised elsewhere
@@ -178,12 +179,13 @@ _secret_link() {
   require_root secret link
   [[ -n "$ref" || -n "$save" || -n "$tool" ]] || fail "$E_USAGE" "usage: 5dive secret link <TASK-N> [--ttl=<minutes>] [--again] [--json] | --save=<name> | --tool=<id>"
   [[ -z "$ref" || -z "$save" ]] || fail "$E_USAGE" "a link is for a task's gate OR a saved value (--save), not both"
-  [[ -z "$tool" || ( -z "$ref" && -z "$save" && $pair == 0 && $card == 0 && $sig == 0 ) ]] \
-    || fail "$E_USAGE" "a link is for a tool's key (--tool) alone, not with a task, --save, --pair, --card or --signature"
+  [[ -z "$tool" || ( -z "$ref" && -z "$save" && $pair == 0 && $card == 0 && $sig == 0 && $doc == 0 ) ]] \
+    || fail "$E_USAGE" "a link is for a tool's key (--tool) alone, not with a task, --save, --pair, --card, --signature or --document"
   (( ! pair )) || [[ -n "$save" ]] || fail "$E_USAGE" "--pair is for a saved login: secret link --save=<name> --pair"
   (( ! card )) || [[ -n "$save" ]] || fail "$E_USAGE" "--card is for a saved card: secret link --save=<name> --card"
   (( ! sig )) || [[ -n "$save" ]] || fail "$E_USAGE" "--signature is for a saved signature: secret link --save=<name> --signature"
-  (( pair + card + sig <= 1 )) || fail "$E_USAGE" "a saved item is one of a login (--pair), a card (--card) or a signature (--signature)"
+  (( ! doc )) || [[ -n "$save" ]] || fail "$E_USAGE" "--document is for a saved document: secret link --save=<name> --document"
+  (( pair + card + sig + doc <= 1 )) || fail "$E_USAGE" "a saved item is one of a login (--pair), a card (--card), a signature (--signature) or a document (--document)"
   [[ "$ttl" =~ ^[0-9]+$ ]] && (( ttl >= 1 && ttl <= 60 )) || fail "$E_VALIDATION" "--ttl must be 1-60 minutes"
   local ident="" key="" connector=""
   if [[ -n "$tool" ]]; then
@@ -202,7 +204,7 @@ _secret_link() {
   else
     _secret_link_gate "$ref" "$again"
   fi
-  _secret_link_mint "$ttl" "$start" "$ident" "$key" "$connector" "$save" "$pair" "$card" "$sig" "$tool"
+  _secret_link_mint "$ttl" "$start" "$ident" "$key" "$connector" "$save" "$pair" "$card" "$sig" "$tool" "$doc"
 }
 
 # DIVE-10569: the tools a `secret link --tool=` may name: the key catalog
@@ -249,7 +251,7 @@ _secret_link_gate() {
 
 # Mint and serve one link: for a gate (ident set) or a saved name (save set).
 _secret_link_mint() {
-  local ttl="$1" start="$2" ident="$3" key="$4" connector="$5" save="${6:-}" pair="${7:-0}" card="${8:-0}" sig="${9:-0}" tool="${10:-}"
+  local ttl="$1" start="$2" ident="$3" key="$4" connector="$5" save="${6:-}" pair="${7:-0}" card="${8:-0}" sig="${9:-0}" tool="${10:-}" doc="${11:-0}"
   local base terminal="sudo 5dive secret write ${key} --connector=${connector} --task=${ident}"
   [[ -n "$save" ]] && terminal="sudo 5dive secret write ${key} --connector=${connector}"
   [[ -n "$tool" ]] && terminal="sudo 5dive tool set ${tool}"
@@ -275,6 +277,7 @@ _secret_link_mint() {
     (( ! pair )) || printf 'pair=1\n' >> "$SECRET_DROP_DIR/$hash"
     (( ! card )) || printf 'card=1\n' >> "$SECRET_DROP_DIR/$hash"
     (( ! sig )) || printf 'signature=1\n' >> "$SECRET_DROP_DIR/$hash"
+    (( ! doc )) || printf 'document=1\n' >> "$SECRET_DROP_DIR/$hash"
     [[ -z "$tool" ]] || printf 'tool=%s\n' "$tool" >> "$SECRET_DROP_DIR/$hash" ) \
     || fail "$E_GENERIC" "cannot store the link"
 
@@ -320,15 +323,16 @@ not ready yet: the secure page is still getting its certificate. If the link doe
   (( card )) && lands="the card is saved as ${save}, for agents to pay with; the page asks for a separate virtual card with a low limit"
   [[ -n "$tool" ]] && lands="the ${tool} key is saved as $(_secret_keys_words "$key") in tools.sh, as \`tool set ${tool}\` saves it, for every agent"
   (( sig )) && lands="the signature is saved as ${save}; agents sign with it only after the owner approves each document"
+  (( doc )) && lands="the document (a PDF or a photo, up to 20 MB) is saved encrypted as ${save}; agents use it only after the owner approves each use"
   # DIVE-7128: the url reaches jq through the environment, not argv, which any
   # seat can list while the root side mints a standard seat's link.
   FIVE_DROP_URL="$url" ok "$url
 single use, expires ${exp_iso} (${ttl} min); ${lands}${note}" \
      '{url: $ENV.FIVE_DROP_URL, expires_at: $e, ttl_minutes: ($t|tonumber), task: $i, key: $k, connector: $c, ready: ($r|fromjson)}
-      + (if $s == "" then {} else {save: $s, pair: ($p == "1"), card: ($cd == "1"), signature: ($sg == "1")} end)
+      + (if $s == "" then {} else {save: $s, pair: ($p == "1"), card: ($cd == "1"), signature: ($sg == "1"), document: ($dc == "1")} end)
       + (if $tl == "" then {} else {tool: $tl} end)' \
      --arg e "$exp_iso" --arg t "$ttl" --arg i "$ident" --arg k "$key" --arg c "$connector" --arg r "$ready" \
-     --arg s "$save" --arg p "$pair" --arg cd "$card" --arg sg "$sig" --arg tl "$tool"
+     --arg s "$save" --arg p "$pair" --arg cd "$card" --arg sg "$sig" --arg tl "$tool" --arg dc "$doc"
 }
 
 # DIVE-6844: the saved name a link writes, or empty for a gate's link.
@@ -339,6 +343,8 @@ _secret_drop_pair_of() { [[ "$(sed -n 's/^pair=//p' "$1" | head -n 1)" == 1 ]] &
 _secret_drop_card_of() { [[ "$(sed -n 's/^card=//p' "$1" | head -n 1)" == 1 ]] && printf 1 || printf 0; }
 # DIVE-10570: 1 when the link asks for a signature, else 0.
 _secret_drop_sig_of() { [[ "$(sed -n 's/^signature=//p' "$1" | head -n 1)" == 1 ]] && printf 1 || printf 0; }
+# DIVE-10699: 1 when the link asks for a document (a file upload), else 0.
+_secret_drop_doc_of() { [[ "$(sed -n 's/^document=//p' "$1" | head -n 1)" == 1 ]] && printf 1 || printf 0; }
 
 # Burn every live link for one saved name: a value saved through one makes the
 # others stale, as a gate's links are.
@@ -388,12 +394,13 @@ _secret_drop_peek() {
   fi
   local save; save=$(_secret_drop_save_of "$f")
   if [[ -n "$save" ]]; then
-    local pair card sig rule; pair=$(_secret_drop_pair_of "$f"); card=$(_secret_drop_card_of "$f"); sig=$(_secret_drop_sig_of "$f")
+    local pair card sig doc rule; pair=$(_secret_drop_pair_of "$f"); card=$(_secret_drop_card_of "$f"); sig=$(_secret_drop_sig_of "$f"); doc=$(_secret_drop_doc_of "$f")
     rule=$(_secret_drop_rule "$connector" "$pair")
     (( card )) && rule=$(_secret_drop_rule "$connector" card)
     (( sig )) && rule=$(_secret_drop_rule "$connector" signature)
-    ok "save $save" '{task: "", save: $s, key: $k, connector: $c, ask: "", agent: "", expires: ($x|tonumber), rule: $r, pair: ($p == "1"), card: ($cd == "1"), signature: ($sg == "1")}' \
-       --arg s "$save" --arg k "$key" --arg c "$connector" --arg x "$exp" --arg r "$rule" --arg p "$pair" --arg cd "$card" --arg sg "$sig"
+    (( doc )) && rule=$(_secret_drop_rule "$connector" document)
+    ok "save $save" '{task: "", save: $s, key: $k, connector: $c, ask: "", agent: "", expires: ($x|tonumber), rule: $r, pair: ($p == "1"), card: ($cd == "1"), signature: ($sg == "1"), document: ($dc == "1")}' \
+       --arg s "$save" --arg k "$key" --arg c "$connector" --arg x "$exp" --arg r "$rule" --arg p "$pair" --arg cd "$card" --arg sg "$sig" --arg dc "$doc"
     return 0
   fi
   local id; id=$(_secret_drop_gate_open "$ident" "$key" "$connector")
@@ -417,7 +424,9 @@ _secret_drop_peek() {
 # DIVE-6727: the rule a refused paste broke, in the owner's words, by the gate's
 # connector class. Static text: it names the rule and never carries a byte of the
 # value. The page shows it on a refusal (from _peek), and the agent is told it.
-_secret_drop_rule() { # <connector> [<pair: 1 | card | signature>] [<several keys: 1>]
+_secret_drop_rule() { # <connector> [<pair: 1 | card | signature | document>] [<several keys: 1>]
+  [[ "$1" == saved && "${2:-0}" == document ]] \
+    && { printf '%s' "Pick one PDF, JPG, PNG or HEIC file of up to 20 MB."; return; }
   [[ "$1" == saved && "${2:-0}" == signature ]] \
     && { printf '%s' "Draw your signature in the box (or upload a photo of it), and type the name to print under it."; return; }
   [[ "$1" == saved && "${2:-0}" == card ]] \
@@ -550,8 +559,13 @@ _secret_drop_redeem() {
       || { rm -f "$f"; fail "$E_CONFLICT" "link is malformed"; }
     # DIVE-6973: a pair link writes the whole item (login, password, 2FA key)
     # in one rename, or nothing; the write frees the name's site itself.
-    local pair card sig; pair=$(_secret_drop_pair_of "$f"); card=$(_secret_drop_card_of "$f"); sig=$(_secret_drop_sig_of "$f")
-    if (( sig )); then
+    local pair card sig doc; pair=$(_secret_drop_pair_of "$f"); card=$(_secret_drop_card_of "$f"); sig=$(_secret_drop_sig_of "$f"); doc=$(_secret_drop_doc_of "$f")
+    if (( doc )); then
+      # DIVE-10699: the file's bytes on stdin; the box checks its kind and size
+      # and keeps it encrypted, never in the clear on disk.
+      ( _saved_write_document "$key" ) >/dev/null 2>&1 \
+        || fail "$E_VALIDATION" "value refused: $(_secret_drop_rule "$connector" document)"
+    elif (( sig )); then
       ( _saved_write_signature "$key" ) >/dev/null 2>&1 \
         || fail "$E_VALIDATION" "value refused: $(_secret_drop_rule "$connector" signature)"
     elif (( card )); then
@@ -1313,6 +1327,8 @@ FIELD = ("<textarea name=%s class=%s rows=%d autocomplete=off autocapitalize=off
 def save_form(d):
     if d.get("signature"):
         return save_signature_form(d)
+    if d.get("document"):
+        return save_document_form(d)
     if d.get("card"):
         return save_card_form(d)
     if d.get("pair"):
@@ -1398,6 +1414,42 @@ var pad=8;x0=Math.max(0,x0-pad);y0=Math.max(0,y0-pad);x1=Math.min(W-1,x1+pad);y1
 var w=x1-x0+1,h=y1-y0+1,s=Math.min(1,600/w,200/h),o=document.createElement('canvas');o.width=Math.max(16,Math.round(w*s));o.height=Math.max(8,Math.round(h*s));
 o.getContext('2d').drawImage(c,x0,y0,w,h,0,0,Math.round(w*s),Math.round(h*s));out.value=o.toDataURL('image/png');});
 })();"""
+
+# DIVE-10699 (lodar 12-15 «can we also add documents to vault? like company
+# papers / ids / contracts»): one file, PDF or a photo, up to 20 MB. A plain
+# multipart form, no script: the file goes from the phone to this box only, and
+# the box keeps it encrypted under its Vault key. The name is the link's.
+DOC_MAX = 20 * 1024 * 1024
+DOC_BODY_MAX = DOC_MAX + 65536
+def save_document_form(d):
+    return ("<h1>Save document <b>%s</b></h1>" % html.escape(d["save"]) +
+            "<p class='tip warn'><b>Your agents use it only when you say yes.</b> "
+            "Each time, you are asked first, with the document's name and where it goes.</p>"
+            "<form method=post enctype='multipart/form-data' autocomplete=off>"
+            "<label for=f-file>PDF or photo, up to 20 MB</label>"
+            "<input type=file id=f-file name=file required "
+            "accept='application/pdf,image/jpeg,image/png,image/heic,image/heif,.pdf,.jpg,.jpeg,.png,.heic,.heif'>"
+            "<button type=submit>Save on the server</button></form>"
+            "<p><small>This page is served by your own server. The file goes only there, is kept "
+            "encrypted, and this link then stops working. Expires at %s UTC.</small></p>"
+            % time.strftime("%H:%M", time.gmtime(int(d["expires"]))))
+
+# The one file part of a multipart/form-data body, as bytes; None when there is
+# none. Parsed by hand (cgi is gone from Python 3.13), binary-safe: a part's
+# body is everything between its blank line and the CRLF before the next
+# boundary, byte for byte.
+def multipart_file(ctype, raw, name="file"):
+    m = re.search(r'boundary="?([^";]+)"?', ctype or "")
+    if not m: return None
+    sep = b"--" + m.group(1).encode("latin-1")
+    for part in raw.split(sep)[1:]:
+        if part.startswith(b"--"): break
+        head, _, body = part.partition(b"\r\n\r\n")
+        if not _: continue
+        disp = [l for l in head.split(b"\r\n") if l.lower().startswith(b"content-disposition:")]
+        if disp and re.search(rb'(^|;)\s*name="?%s"?\s*(;|$)' % re.escape(name.encode()), disp[0].split(b":", 1)[1]):
+            return body[:-2] if body.endswith(b"\r\n") else body
+    return None
 
 def save_signature_form(d):
     return ("<h1>Save <b>%s</b></h1>" % html.escape(d["save"]) +
@@ -1569,6 +1621,9 @@ class Handler(BaseHTTPRequestHandler):
         h = self.token_hash()
         if not h: return self.gone(4)
         n = self.headers.get("Content-Length")
+        ctype = self.headers.get("Content-Type", "")
+        if ctype.lower().startswith("multipart/form-data"):
+            return self.post_document(h, n, ctype)
         if n is None or not n.isdigit() or int(n) > MAX_BODY:
             return self.send_page(413, page("Too long", "<h1>That is too long</h1><p>Nothing was saved.</p>"))
         raw = self.rfile.read(int(n))
@@ -1634,7 +1689,7 @@ class Handler(BaseHTTPRequestHandler):
                                 "Every box is needed, one line each." if multi else
                                 "Each of login and password is needed, one line each." if pair else "Nothing was pasted.")
         if pair != bool(what.get("pair")) or card != bool(what.get("card")) or sig != bool(what.get("signature")) \
-                or (multi and value.count("\n") != len(what.get("keys") or [])) \
+                or what.get("document") or (multi and value.count("\n") != len(what.get("keys") or [])) \
                 or (not multi and len(what.get("keys") or []) > 1):
             # A form from another page: never write half an item into this one.
             value = None
@@ -1684,6 +1739,39 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_page(200, page("Saved", "<h1>Saved</h1><p>%s %s on your server now, and %s has been told. "
             "You can close this tab.</p>" % (html.escape(d.get("key", "The value").replace(",", ", ")),
             "are" if "," in d.get("key", "") else "is", html.escape(d.get("task", "the task")))))
+    # DIVE-10699: a document link's upload. The link is read BEFORE the body, so
+    # only a live document link ever takes a body this size; every other page
+    # keeps MAX_BODY. Kind and size are checked again by the box, which is the
+    # one that writes.
+    def post_document(self, h, n, ctype):
+        rc, out = run(["_peek", "--hash=" + h])
+        if rc != 0: return self.gone(rc)
+        what = json.loads(out).get("data", {})
+        if not what.get("document"):
+            return self.send_page(400, page("Not saved", "<p class='tip warn' role=alert><b>Not saved.</b> "
+                "That form was from another page. Use this one. The link still works.</p>" + link_form(what)[1]))
+        if n is None or not n.isdigit() or int(n) > DOC_BODY_MAX:
+            self.close_connection = True
+            return self.refused(what, "That file is over 20 MB.")
+        raw = self.rfile.read(int(n))
+        body = multipart_file(ctype, raw)
+        raw = None
+        if not body:
+            return self.refused(what, "Pick a file first.")
+        if len(body) > DOC_MAX:
+            body = None
+            return self.refused(what, "That file is over 20 MB.")
+        rc, out = run(["_redeem", "--hash=" + h], stdin=body)
+        body = None
+        if rc == 3:
+            return self.refused(what, html.escape(what.get("rule") or "The server refused that file."))
+        if rc == RAN_LONG:
+            return self.send_page(504, page("Not sure yet", "<h1>Not sure it saved</h1><p>Your server is still "
+                "working on it. It may have been saved. Look in the Vault before trying again.</p>"))
+        if rc != 0: return self.gone(rc)
+        return self.send_page(200, page("Saved", "<h1>Saved</h1><p>Document <b>%s</b> is on your server now, "
+            "encrypted. Your agents use it only after you say yes each time. You can close this tab.</p>"
+            % html.escape(what.get("save", ""))))
     def other(self):
         return self.send_page(405, page("Not allowed", "<h1>Not allowed</h1>"))
     do_PUT = do_PATCH = do_DELETE = other
