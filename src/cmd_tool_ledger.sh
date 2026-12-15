@@ -28,7 +28,7 @@
 #
 # Xero's sign-in asks for read-only scopes (the API chooses them), so nothing an
 # agent holds can email a Xero invoice. QuickBooks has one accounting scope; the
-# draft-only rule for reminders is the Bookkeeper's skill and the mod guard.
+# draft-only rule for reminders is the Bookkeeper's skill.
 #
 # Every verb is root-only: the Mini App calls them over the exec tunnel as it
 # does `tool google`. Secrets never ride argv: curl reads its URL and headers as
@@ -375,7 +375,7 @@ LEDGERCRON
   fi
 }
 
-# `tool ledger-refresh [--force]` (hidden, root): refresh each connected tool whose
+# `tool ledger-refresh [--force]` (root; named in `tool` usage): refresh each connected tool whose
 # access token runs out within the margin. A refused refresh token (invalid_grant)
 # signs that tool out: its env vars go, the file says needsSignin.
 _tool_ledger_refresh() {

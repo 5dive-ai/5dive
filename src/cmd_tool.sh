@@ -167,6 +167,7 @@ _tool_usage() {
     5dive tool quickbooks|xero poll <session>   -> pending_url, ok + account, error
     5dive tool quickbooks|xero cancel <session>
     5dive tool rm quickbooks|xero               sign every agent out
+    5dive tool ledger-refresh [--force]         renew the tokens (cron runs it every 10 min)
   All root-only.
 
   An agent's own phone number (the app's Phone row on the agent's sheet):
@@ -215,7 +216,7 @@ cmd_tool() {
     # (TOOL_AGENT_SKILLS) on every existing employee; `tool set` starts it detached.
     _install_skills) _tool_install_skills "${rest[@]}" ;;
     -h|--help|help) _tool_usage ;;
-    *) fail "$E_USAGE" "unknown tool command: $sub (ls|set|rm|google|quickbooks|xero|phone|live-key)" ;;
+    *) fail "$E_USAGE" "unknown tool command: $sub (ls|set|rm|google|quickbooks|xero|ledger-refresh|phone|live-key)" ;;
   esac
 }
 
