@@ -62,6 +62,7 @@ cmd_box_config() {
         "       5dive config telegram-app=on|off|default" \
         "       5dive config seat-isolation=by-role|admin|standard|default" \
         "       5dive config unbranded-links=on|off|default" \
+        "       5dive config unbranded-app-name=<name>|default unbranded-app-url=<https origin>|default" \
         "       5dive config gate-reminders=daily[@HH]|per-gate|default" \
         "       5dive config agent-task-cap=<rows>|off|default" \
         "       5dive config wake-protected=<names>|none|default" \
@@ -152,6 +153,10 @@ cmd_box_config() {
         "  unbranded-links  on = a private app's link and its locked page carry no brand" \
         "             (DIVE-9823): the link uses app_key and the page names no one. Links" \
         "             already handed out keep working. Off by default." \
+        "  unbranded-app-name / unbranded-app-url  with unbranded-links on, the locked page" \
+        "             says «Its owner opens it in the <name> app» and links to the url (DIVE-10723)." \
+        "             Letters, digits, spaces, . and - for the name; an https origin for the url." \
+        "             Existing private apps take it on their next 'route set <name> --private'." \
         "  account-poll  on = the heartbeat reads every Claude account's 5h/7d usage from" \
         "             the provider every 10 min, busy or not (DIVE-6713). Off by default." \
         "  gate-reminders  how often the owner is reminded about open questions (DIVE-8398)." \
@@ -174,7 +179,7 @@ cmd_box_config() {
         return 0 ;;
       -*) fail "$E_USAGE" "unknown flag: $1" ;;
       *=*) sets+=("$1") ;;
-      *)  fail "$E_USAGE" "usage: 5dive config [<key>=<value>]  (keys: verify, verify-small, coauthor, pace-week, pace-5h, reflex-receipts, reflex-model, reflex-key, reflex-endpoint, reflex-api, reflex-endpoint-key, openrouter-key, openrouter-key.<plugin>, mod-seat, telegram-app, seat-isolation, unbranded-links, account-poll, gate-reminders, agent-task-cap, wake-protected, own-orgs, principals, projects-root)" ;;
+      *)  fail "$E_USAGE" "usage: 5dive config [<key>=<value>]  (keys: verify, verify-small, coauthor, pace-week, pace-5h, reflex-receipts, reflex-model, reflex-key, reflex-endpoint, reflex-api, reflex-endpoint-key, openrouter-key, openrouter-key.<plugin>, mod-seat, telegram-app, seat-isolation, unbranded-links, unbranded-app-name, unbranded-app-url, account-poll, gate-reminders, agent-task-cap, wake-protected, own-orgs, principals, projects-root)" ;;
     esac
     shift
   done
@@ -231,6 +236,7 @@ cmd_box_config() {
     local si; si=$(box_seat_rule)
     # DIVE-9823: private-app links and locked pages with no brand; anything but "on" is off.
     local ul=off; if box_unbranded_links; then ul=on; fi
+    local uan uau; uan=$(box_unbranded_app_name); uau=$(box_unbranded_app_url)
     # DIVE-6713: the account-usage poll; anything but "on" is off. The
     # dashboard reads this field's PRESENCE to know the box can take the toggle.
     local ap; ap=$(jq -r '.account_poll // "off"' <<<"$(_box_config_read)" 2>/dev/null || printf off)
@@ -270,6 +276,8 @@ mod-seat = ${ms} (box-wide, default off)
 telegram-app = ${ta} (box-wide, default on)
 seat-isolation = ${si} (box-wide; default by-role = leads and solo agents admin, team members standard)
 unbranded-links = ${ul} (box-wide, default off)
+unbranded-app-name = ${uan:-none}
+unbranded-app-url = ${uau:-none}
 account-poll = ${ap} (box-wide, default off)
 gate-reminders = ${gr} (${grs})
 agent-task-cap = ${atc} (${atcs}; a person's tasks and high/urgent are never capped)
@@ -280,14 +288,14 @@ projects-root = ${prt}" \
        '{verify:$v, source:$s, verify_small:$sm, coauthor:$c, pace_week:$pw, pace_week_source:$pws, pace_5h:$p5, pace_5h_source:$p5s,
          reflex_receipts:$rr, reflex_receipts_source:$rrs, reflex_model:$rm, reflex_model_source:$rms, reflex_key:$rk, reflex_key_source:$rks,
          reflex_endpoint:$re, reflex_endpoint_source:$res, reflex_api:$ra, reflex_api_source:$ras, reflex_endpoint_key:$rek,
-         reflex_configured:(if $rc == "true" then true elif $rc == "false" then false else null end), openrouter_key:$ok, openrouter_keys:$oks, mod_seat:$ms, telegram_app:$ta, seat_isolation:$si, unbranded_links:$ul, account_poll:$ap,
+         reflex_configured:(if $rc == "true" then true elif $rc == "false" then false else null end), openrouter_key:$ok, openrouter_keys:$oks, mod_seat:$ms, telegram_app:$ta, seat_isolation:$si, unbranded_links:$ul, unbranded_app_name:(if $uan == "" then null else $uan end), unbranded_app_url:(if $uau == "" then null else $uau end), account_poll:$ap,
          gate_reminders:$gr, gate_reminders_hour_utc:(if $grh == "" then null else ($grh|tonumber) end), gate_reminders_source:$grsrc, agent_task_cap:$atc, agent_task_cap_source:$atcs,
          wake_protected:($wp|split(" ")|map(select(. != ""))), own_orgs:($oo|split(" ")|map(select(. != ""))),
          principals:($pr|split(" ")|map(select(. != ""))), projects_root:$prt, path:$p}' \
        --arg wp "$wp" --arg oo "$oo" --arg pr "$pr" --arg prt "$prt" \
        --arg atc "$atc" --arg atcs "$atcs" \
        --arg gr "$_GATE_REM_MODE" --arg grh "$_GATE_REM_HOUR" --arg grsrc "$_GATE_REM_SRC" \
-       --arg ms "$ms" --arg ok "$ok_k" --arg ta "$ta" --arg si "$si" --arg ul "$ul" --arg ap "$ap" --argjson oks "$okeys" \
+       --arg ms "$ms" --arg ok "$ok_k" --arg ta "$ta" --arg si "$si" --arg ul "$ul" --arg uan "$uan" --arg uau "$uau" --arg ap "$ap" --argjson oks "$okeys" \
        --arg v "$policy" --arg s "$src" --arg sm "$small" --arg c "$coauthor" \
        --arg pw "$pw" --arg pws "$pws" --arg p5 "$p5" --arg p5s "$p5s" \
        --arg rr "$rr" --arg rrs "$rrs" --arg rm "$rm" --arg rms "$rms" --arg re "$re" --arg res "$res" \
@@ -408,6 +416,11 @@ projects-root = ${prt}" \
       # DIVE-9823. Stored as .unbranded_links; `default` clears it (= off).
       unbranded-links|unbranded_links) [[ "$v" == on || "$v" == off || "$v" == default ]] \
                 || fail "$E_VALIDATION" "unbranded-links takes one of: on, off, default — got '$v'" ;;
+      # DIVE-10723. Stored as .unbranded_app_name / .unbranded_app_url; `default` clears.
+      unbranded-app-name|unbranded_app_name) [[ "$v" == default ]] || box_app_name_valid "$v" \
+                || fail "$E_VALIDATION" "unbranded-app-name takes a name of letters, digits, spaces, . and - (at most 60), or default — got '${v:0:60}'" ;;
+      unbranded-app-url|unbranded_app_url) [[ "$v" == default ]] || box_app_url_valid "$v" \
+                || fail "$E_VALIDATION" "unbranded-app-url takes an https origin like https://app.example.com (no path), or default — got '${v:0:80}'" ;;
       # DIVE-6713. Stored as .account_poll; `default` clears it (= off). Our
       # own boxes only for now: it polls every Claude account every 10 min.
       account-poll|account_poll) [[ "$v" == on || "$v" == off || "$v" == default ]] \
@@ -432,7 +445,7 @@ projects-root = ${prt}" \
                 || fail "$E_VALIDATION" "pace-week takes <soft>/<hard> (integers, soft <= hard <= 100, e.g. 85/95), off, or default — got '$v'" ;;
       pace-5h|pace_5h) _pace_5h_valid "$v" \
                 || fail "$E_VALIDATION" "pace-5h takes a percentage (an integer 0-100, e.g. 85), off, or default — got '$v'" ;;
-      *) fail "$E_VALIDATION" "unknown box setting: $k (keys: verify, verify-small, coauthor, pace-week, pace-5h, reflex-receipts, reflex-model, reflex-key, reflex-endpoint, reflex-api, reflex-endpoint-key, openrouter-key, openrouter-key.<plugin>, mod-seat, telegram-app, seat-isolation, unbranded-links, account-poll, gate-reminders, agent-task-cap, wake-protected, own-orgs, principals, projects-root)" ;;
+      *) fail "$E_VALIDATION" "unknown box setting: $k (keys: verify, verify-small, coauthor, pace-week, pace-5h, reflex-receipts, reflex-model, reflex-key, reflex-endpoint, reflex-api, reflex-endpoint-key, openrouter-key, openrouter-key.<plugin>, mod-seat, telegram-app, seat-isolation, unbranded-links, unbranded-app-name, unbranded-app-url, account-poll, gate-reminders, agent-task-cap, wake-protected, own-orgs, principals, projects-root)" ;;
     esac
   done
   require_root
@@ -466,6 +479,7 @@ projects-root = ${prt}" \
           || "$k" == mod-seat || "$k" == mod_seat || "$k" == telegram-app || "$k" == telegram_app \
           || "$k" == seat-isolation || "$k" == seat_isolation \
           || "$k" == unbranded-links || "$k" == unbranded_links \
+          || "$k" == unbranded-app-name || "$k" == unbranded_app_name || "$k" == unbranded-app-url || "$k" == unbranded_app_url \
           || "$k" == account-poll || "$k" == account_poll \
           || "$k" == gate-reminders || "$k" == gate_reminders \
           || "$k" == agent-task-cap || "$k" == agent_task_cap \
