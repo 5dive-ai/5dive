@@ -12,6 +12,9 @@
 #     the API, Xero at Xero), and invalid_grant signs that tool out
 #   * ls rows {id, kind:"signin", connected, account}; google stays the last row
 #   * rm signs every agent out, drops the file and, with nothing left, the cron
+#   * rm first disconnects at the vendor (DIVE-10700): QuickBooks through the
+#     API's revoke, Xero by DELETE /connections/<id> for its own organisation;
+#     a failed revoke still removes everything and says only "signed out"
 #   * set refuses them (sign-ins); a custom tool cannot claim their variables
 #   * no token, code, verifier or state ever rides curl's argv
 #   * every verb is root-only
@@ -65,6 +68,8 @@ case "\$url" in
   */server/tool-oauth/start) k=start ;;
   */server/tool-oauth/result*) k=result ;;
   */server/tool-oauth/quickbooks/refresh) k=qbrefresh ;;
+  */server/tool-oauth/quickbooks/revoke) k=qbrevoke ;;
+  */connections/*) k=xerodel ;;
   */connect/token) k=xerotoken ;;
   */connections) k=xeroconn ;;
   */companyinfo/*) k=companyinfo ;;
@@ -206,16 +211,77 @@ out=$(runq ledger-refresh)
   && ok_t "R4 a 502 is a failure, not a sign-out: the connection stays" || bad_t "R4" "$out"
 
 # --- D: rm -------------------------------------------------------------------------------
+: >"$TMP/curl.body"; : >"$TMP/curl.args"
+reply qbrevoke 200 '{"revoked":true}'
 out=$(runq rm quickbooks); rc=$?
 [[ $rc -eq 0 && -z "$(seen QUICKBOOKS_ACCESS_TOKEN)" && ! -e "$TOOL_LEDGER_DIR/quickbooks.json" ]] \
   && ok_t "D1 rm quickbooks: variables and file gone" || bad_t "D1" "rc=$rc $out"
 [[ ! -e "$TOOL_LEDGER_CRON" ]] && ok_t "D1 nothing connected: the cron is removed" || bad_t "D1 cron"
+qv=$(grep '/quickbooks/revoke' "$TMP/curl.body" | tail -1)
+[[ "$qv" == *'"refresh_token":"QB-REFRESH-2"'* && "$(jq -c '[.data.revoked, .data.connected]' <<<"$out")" == '[true,false]' ]] \
+  && ok_t "D1 rm quickbooks revokes the saved refresh token through the API" || bad_t "D1 revoke" "$qv | $out"
 out=$(runq rm xero)
 [[ ! -e "$TOOL_LEDGER_DIR/xero.json" && "$(jq -r .connected <<<"$(row xero)")" == false ]] && ok_t "D2 rm xero after a sign-out" || bad_t "D2" "$out"
+[[ "$(jq -r .data.revoked <<<"$out")" == false ]] && ! grep -q 'connect/token\|/connections' "$TMP/curl.body" \
+  && ok_t "D2 a signed-out Xero has no token to revoke with: no call" || bad_t "D2 no call" "$out"
+
+# Xero connected again (two organisations on the token), then removed.
+xconnect() {
+  reply start 200 '{"url":"https://login.xero.com/identity/connect/authorize?client_id=XCID","client_id":"XCID-0001","redirect_uri":"https://api.test/tool-oauth/callback"}'
+  local s; s=$(jq -r .data.session <<<"$(runq xero start)")
+  reply result 200 '{"status":"ready","vendor":"xero","code":"XERO-CODE-3"}'
+  reply xerotoken 200 '{"access_token":"XERO-ACCESS-3","refresh_token":"XERO-REFRESH-3","expires_in":1800}'
+  reply xeroconn 200 '[{"id":"c0c0c0c0-0000-4000-8000-000000000001","tenantId":"1a2b3c4d-0000-1111-2222-333344445555","tenantType":"ORGANISATION","tenantName":"Demo Company (US)"}]'
+  runq xero poll "$s" >/dev/null
+}
+xconnect
+[[ "$(seen XERO_TENANT_ID)" == 1a2b3c4d-0000-1111-2222-333344445555 ]] && ok_t "D3 xero connected again" || bad_t "D3 connect"
+: >"$TMP/curl.body"; : >"$TMP/curl.args"
+reply xerotoken 200 '{"access_token":"XERO-ACCESS-4","refresh_token":"XERO-REFRESH-4","expires_in":1800}'
+reply xeroconn 200 '[{"id":"0dd0dd00-0000-4000-8000-0000000000ff","tenantId":"ffff0000-0000-1111-2222-333344445555","tenantType":"ORGANISATION"},{"id":"c0c0c0c0-0000-4000-8000-000000000001","tenantId":"1a2b3c4d-0000-1111-2222-333344445555","tenantType":"ORGANISATION"}]'
+reply xerodel 204 ''
+out=$(runq rm xero); rc=$?
+dl=$(grep -c -- '-X DELETE' "$TMP/curl.args")
+du=$(grep '/connections/' "$TMP/curl.body" | awk '{print $1}')
+[[ $rc -eq 0 && "$(jq -c '[.data.revoked, .data.connected]' <<<"$out")" == '[true,false]' && "$dl" == 1 \
+   && "$du" == https://api.xero.com/connections/c0c0c0c0-0000-4000-8000-000000000001 ]] \
+  && ok_t "D3 rm xero: DELETE /connections/<id> of ITS organisation only, once" || bad_t "D3 delete" "rc=$rc dl=$dl du=$du $out"
+grep -q 'Authorization: Bearer XERO-ACCESS-4' "$TMP/curl.cfg" && grep '/connect/token' "$TMP/curl.body" | grep -q 'refresh_token=XERO-REFRESH-3' \
+  && ok_t "D3 the delete rides a fresh access token from the saved refresh token" || bad_t "D3 token"
+[[ ! -e "$TOOL_LEDGER_DIR/xero.json" && -z "$(seen XERO_ACCESS_TOKEN)" && ! -e "$TOOL_LEDGER_CRON" ]] \
+  && ok_t "D3 then every Xero variable, the file and the cron are gone" || bad_t "D3 local"
+
+# A revoke that fails (token already dead) still removes everything, quietly.
+xconnect
+reply xerotoken 400 '{"error":"invalid_grant"}'
+out=$(run rm xero); rc=$?
+[[ $rc -eq 0 && "$out" != *rror* && "$out" != *ail* && ! -e "$TOOL_LEDGER_DIR/xero.json" && -z "$(seen XERO_TENANT_ID)" ]] \
+  && ok_t "D4 a dead Xero token: still removed, nothing scary said" || bad_t "D4" "rc=$rc $out"
+xconnect
+reply xerotoken 200 '{"access_token":"XERO-ACCESS-5","refresh_token":"XERO-REFRESH-5","expires_in":1800}'
+reply xeroconn 200 '[]'
+: >"$TMP/curl.args"
+out=$(runq rm xero)
+[[ "$(jq -r .data.revoked <<<"$out")" == true ]] && ! grep -q -- '-X DELETE' "$TMP/curl.args" \
+  && ok_t "D5 Xero already lists no such organisation: freed, no DELETE" || bad_t "D5" "$out"
+xconnect
+reply xeroconn 200 '[{"id":"c0c0c0c0-0000-4000-8000-000000000001","tenantId":"1a2b3c4d-0000-1111-2222-333344445555"}]'
+reply xerodel 500 'oops'
+out=$(runq rm xero); rc=$?
+[[ $rc -eq 0 && "$(jq -r .data.revoked <<<"$out")" == false && ! -e "$TOOL_LEDGER_DIR/xero.json" ]] \
+  && ok_t "D6 Xero's 500 on the delete: still removed locally" || bad_t "D6" "rc=$rc $out"
+# QuickBooks: the API refuses (old API, dead token): still removed.
+python3 - "$TOOL_LEDGER_DIR/quickbooks.json" <<'PY2'
+import json,sys; json.dump({"vendor":"quickbooks","refreshToken":"QB-REFRESH-9","realmId":"9341","apiBase":"https://x","account":"Q","needsSignin":False},open(sys.argv[1],"w"))
+PY2
+reply qbrevoke 404 '{"error":"not_found"}'
+out=$( (JSON_MODE=0; cmd_tool rm quickbooks) 2>&1); rc=$?
+[[ $rc -eq 0 && "$out" == *"QuickBooks signed out"* && "$out" != *isconnected* && ! -e "$TOOL_LEDGER_DIR/quickbooks.json" ]] \
+  && ok_t "D7 QuickBooks revoke refused: still removed, says only signed out" || bad_t "D7" "rc=$rc $out"
 
 # --- A: never in argv ------------------------------------------------------------------------
 leak=0
-for s in QB-ACCESS QB-REFRESH XERO-ACCESS XERO-REFRESH XERO-CODE box-tok-FAKE "$VER" "$QSTATE" "$XSTATE"; do
+for s in QB-ACCESS QB-REFRESH XERO-ACCESS XERO-REFRESH XERO-CODE c0c0c0c0 box-tok-FAKE "$VER" "$QSTATE" "$XSTATE"; do
   grep -qF -- "$s" "$TMP/curl.args" && { leak=1; echo "   in argv: $s"; }
 done
 (( leak == 0 )) && ok_t "A1 no token, code, verifier or state in curl's argv" || bad_t "A1 argv leak"
