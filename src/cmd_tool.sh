@@ -160,6 +160,15 @@ _tool_usage() {
     5dive tool rm google               sign every agent out (the file stays)
   Every google verb, and rm google, is root-only.
 
+  QuickBooks and Xero sign in too, through 5dive's own apps: open one link, allow.
+  Agents then see QUICKBOOKS_ACCESS_TOKEN QUICKBOOKS_REALM_ID QUICKBOOKS_API_BASE,
+  or XERO_ACCESS_TOKEN XERO_CLIENT_BEARER_TOKEN XERO_TENANT_ID, kept fresh.
+    5dive tool quickbooks|xero start            -> {session, url to open}
+    5dive tool quickbooks|xero poll <session>   -> pending_url, ok + account, error
+    5dive tool quickbooks|xero cancel <session>
+    5dive tool rm quickbooks|xero               sign every agent out
+  All root-only.
+
   An agent's own phone number (the app's Phone row on the agent's sheet):
     5dive tool phone status <agent> [--json]  its number, the account it is on,
                                      and which phone tools have a key
@@ -194,6 +203,10 @@ cmd_tool() {
     set) _tool_set "${rest[@]}" ;;
     rm|remove) _tool_rm "${rest[@]}" ;;
     google) _tool_google "${rest[@]}" ;;
+    # DIVE-10695: QuickBooks and Xero sign in through 5dive's own apps (cmd_tool_ledger.sh).
+    quickbooks|xero) _tool_ledger "$sub" "${rest[@]}" ;;
+    # Hidden, root: /etc/cron.d/5dive-ledger keeps their access tokens fresh.
+    ledger-refresh) _tool_ledger_refresh "${rest[@]}" ;;
     # DIVE-9982: the number an agent answers and calls from (its record, never a key).
     phone) _tool_phone "${rest[@]}" ;;
     # DIVE-10121: hidden, root. The owner's live-call Google key, for 5dive's API.
@@ -202,7 +215,7 @@ cmd_tool() {
     # (TOOL_AGENT_SKILLS) on every existing employee; `tool set` starts it detached.
     _install_skills) _tool_install_skills "${rest[@]}" ;;
     -h|--help|help) _tool_usage ;;
-    *) fail "$E_USAGE" "unknown tool command: $sub (ls|set|rm|google|phone|live-key)" ;;
+    *) fail "$E_USAGE" "unknown tool command: $sub (ls|set|rm|google|quickbooks|xero|phone|live-key)" ;;
   esac
 }
 
@@ -236,6 +249,8 @@ _tool_custom_var_ok() {
   local n="$1" v
   [[ "$n" =~ ^[A-Z][A-Z0-9_]{0,63}$ ]] || return 1
   for v in "${TOOL_ENV[@]}"; do [[ " $v " == *" $n "* ]] && return 1; done
+  # DIVE-10695: the sign-ins' variables belong to `tool quickbooks|xero`.
+  declare -F _tool_ledger_var >/dev/null && _tool_ledger_var "$n" && return 1
   case "$n" in
     # The suffix stands in for a credential one; the prefix rules still apply.
     ?*_LOGIN|?*_USER|?*_DOMAIN) ! _tools_var_reserved "${n}_KEY" ;;
@@ -254,6 +269,8 @@ _tool_resolve() {
   list="${words[*]}"
   [[ "$id" == "$TOOL_GOOGLE_ID" ]] \
     && fail "$E_USAGE" "google signs in rather than taking a key: 5dive tool google start (and tool rm google to sign out)"
+  declare -F _tool_ledger_is >/dev/null && _tool_ledger_is "$id" \
+    && fail "$E_USAGE" "$id signs in rather than taking a key: 5dive tool $id start (and tool rm $id to sign out)"
   if _tool_known "$id"; then
     if (( given )) && [[ "$list" != "${TOOL_ENV[$id]}" ]]; then
       fail "$E_USAGE" "$id is a catalog tool; its variables are ${TOOL_ENV[$id]}"
@@ -325,6 +342,9 @@ _tool_ls() {
   # connected = the share holds a token; client = the owner's own sign-in file is
   # registered (connect is then one step); legacy = the old gcloud Drive route is
   # still signed in while the new one is not (the app asks to connect again).
+  # DIVE-10695: QuickBooks and Xero, sign-ins through 5dive's apps (files only).
+  # (A harness that sources cmd_tool.sh alone has no ledger module.)
+  declare -F _tool_ledger_ls_rows >/dev/null && out=$(_tool_ledger_ls_rows "$out")
   local account="" client=false legacy=false
   connected=false
   [[ -s "$TOOL_GWS_SHARE_DIR/token.json" ]] && connected=true
@@ -470,6 +490,10 @@ _tool_rm() {
   fi
   if [[ "$id" == "$TOOL_TAILSCALE_ID" ]] && (( ! _TOOL_ENV_GIVEN )); then
     _tool_tailscale_down
+    return 0
+  fi
+  if declare -F _tool_ledger_is >/dev/null && _tool_ledger_is "$id" && (( ! _TOOL_ENV_GIVEN )); then
+    _tool_ledger_rm "$id"
     return 0
   fi
   _tool_resolve "$id" "$_TOOL_ENV_ARG" "$_TOOL_ENV_GIVEN"

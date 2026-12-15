@@ -187,6 +187,14 @@ t_eq "MAILBOX_BOT_API_KEY saved: the list gains postal-mail, not phone-assistant
   "$(default_agent_skill_specs)" "$(printf '%s\n%s' "$list_now" "5dive-ai/skills:postal-mail")"
 t_eq "tool set mailbox names postal-mail alone" "$(tool_agent_skill_specs MAILBOX_BOT_API_KEY)" \
   "5dive-ai/skills:postal-mail"
+# DIVE-10695: a QuickBooks or Xero sign-in adds chase-invoices, and only that.
+for var in QUICKBOOKS_ACCESS_TOKEN XERO_ACCESS_TOKEN; do
+  printf "export GH_TOKEN='ghp_FAKE'\nexport %s='tok_FAKE_1'\n" "$var" >"$KEYS"
+  t_eq "$var saved: the list gains chase-invoices alone" "$(default_agent_skill_specs)" \
+    "$(printf '%s\n%s' "$list_now" "5dive-ai/skills:chase-invoices")"
+done
+t_eq "a ledger connect names chase-invoices alone" \
+  "$(tool_agent_skill_specs XERO_ACCESS_TOKEN XERO_CLIENT_BEARER_TOKEN XERO_TENANT_ID)" "5dive-ai/skills:chase-invoices"
 rm -f "$KEYS"
 
 # `tool set` -> every existing employee now. The CLI is a stub that records
