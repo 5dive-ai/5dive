@@ -1,26 +1,20 @@
 {
-  "date": "2026-12-14",
-  "generatedAtUtc": "2026-12-14T02:01:57Z",
+  "date": "2026-12-15",
+  "generatedAtUtc": "2026-12-15T02:01:25Z",
   "window": {
     "days": 30,
-    "from": "2026-11-14",
-    "to": "2026-12-13",
+    "from": "2026-11-15",
+    "to": "2026-12-14",
     "basis": "each task counts once, on the UTC day of its last task.done; the window is the whole days before the publish date"
   },
   "totals": {
-    "shipped": 2120,
-    "reviewed": 984,
-    "firstTry": 489,
-    "sentBack": 495,
-    "sendBacks": 826
+    "shipped": 2138,
+    "reviewed": 999,
+    "firstTry": 499,
+    "sentBack": 500,
+    "sendBacks": 842
   },
   "days": [
-    {
-      "date": "2026-11-14",
-      "reviewed": 27,
-      "firstTry": 12,
-      "sentBack": 15
-    },
     {
       "date": "2026-11-15",
       "reviewed": 23,
@@ -194,46 +188,52 @@
       "reviewed": 43,
       "firstTry": 23,
       "sentBack": 20
+    },
+    {
+      "date": "2026-12-14",
+      "reviewed": 42,
+      "firstTry": 22,
+      "sentBack": 20
     }
   ],
   "reasons": {
     "basis": "one fixed category per send-back, by rule from the reviewer's finding; no match or no preserved finding = other. Sums to totals.sendBacks.",
-    "total": 826,
+    "total": 842,
     "categories": [
       {
         "key": "conflict",
         "label": "Clashes with newer work",
-        "count": 38
+        "count": 42
       },
       {
         "key": "safety",
         "label": "Safety or privacy",
-        "count": 39
+        "count": 40
       },
       {
         "key": "writing",
         "label": "Unclear writing",
-        "count": 159
+        "count": 153
       },
       {
         "key": "tests",
         "label": "Failing tests",
-        "count": 392
+        "count": 406
       },
       {
         "key": "proof",
         "label": "No proof it works",
-        "count": 48
+        "count": 51
       },
       {
         "key": "ask",
         "label": "Not what was asked",
-        "count": 27
+        "count": 25
       },
       {
         "key": "other",
         "label": "Other",
-        "count": 123
+        "count": 125
       }
     ]
   },
