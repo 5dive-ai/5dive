@@ -246,7 +246,7 @@ du=$(grep '/connections/' "$TMP/curl.body" | awk '{print $1}')
 [[ $rc -eq 0 && "$(jq -c '[.data.revoked, .data.connected]' <<<"$out")" == '[true,false]' && "$dl" == 1 \
    && "$du" == https://api.xero.com/connections/c0c0c0c0-0000-4000-8000-000000000001 ]] \
   && ok_t "D3 rm xero: DELETE /connections/<id> of ITS organisation only, once" || bad_t "D3 delete" "rc=$rc dl=$dl du=$du $out"
-grep -q 'Authorization: Bearer XERO-ACCESS-4' "$TMP/curl.cfg" && grep '/connect/token' "$TMP/curl.body" | grep -q 'refresh_token=XERO-REFRESH-3' \
+grep -q 'Authorization: Bearer XERO-ACCESS-4' "$TMP/curl.cfg" && grep -q '/connect/token.*refresh_token=XERO-REFRESH-3' "$TMP/curl.body" \
   && ok_t "D3 the delete rides a fresh access token from the saved refresh token" || bad_t "D3 token"
 [[ ! -e "$TOOL_LEDGER_DIR/xero.json" && -z "$(seen XERO_ACCESS_TOKEN)" && ! -e "$TOOL_LEDGER_CRON" ]] \
   && ok_t "D3 then every Xero variable, the file and the cron are gone" || bad_t "D3 local"
