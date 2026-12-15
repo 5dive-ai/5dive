@@ -185,6 +185,19 @@ ROUTE_PRIVATE_PAGE='<!DOCTYPE html><html><head><meta name=\"viewport\" content=\
 # DIVE-9714/9823: with `config unbranded-links=on` the page names no one.
 ROUTE_PRIVATE_PAGE_NEUTRAL='<!DOCTYPE html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Private app</title></head><body style=\"font-family:system-ui;max-width:28rem;margin:4rem auto;padding:0 1rem\"><h1>This app is private</h1><p>Only its owner can open it, from their list of apps.</p></body></html>'
 
+# DIVE-10723: the unbranded page names the box's own app when the box says
+# which (config unbranded-app-name / unbranded-app-url, set on a partner's
+# all-in box), else no one. Both values are validated plain text (verify_policy.sh).
+_route_private_page_neutral() {
+  local name url
+  name=$(box_unbranded_app_name 2>/dev/null || true)
+  url=$(box_unbranded_app_url 2>/dev/null || true)
+  if [[ -z "$name" ]]; then printf '%s' "$ROUTE_PRIVATE_PAGE_NEUTRAL"; return 0; fi
+  local body="<h1>This app is private</h1><p>Its owner opens it in the ${name} app.</p>"
+  [[ -n "$url" ]] && body+="<p><a href=\\\"${url}\\\">Open ${name}</a></p>"
+  printf '%s' "${ROUTE_PRIVATE_PAGE_NEUTRAL%%<h1>*}${body}</body></html>"
+}
+
 # _route_private_body <indent> <name> <port> <key> <home> <icon> [<guests>] — the handlers
 # of a private route: the open link sets the cookie and moves to <home> (the key
 # leaves the address bar), the cookie passes, the icon path passes (the owner's
@@ -210,7 +223,7 @@ _route_private_body() {
   printf '%shandle {\n' "$i"
   printf '%s    header Content-Type "text/html; charset=utf-8"\n' "$i"
   local page="$ROUTE_PRIVATE_PAGE"
-  _route_unbranded && page="$ROUTE_PRIVATE_PAGE_NEUTRAL"
+  _route_unbranded && page=$(_route_private_page_neutral)
   printf '%s    respond "%s" 403\n' "$i" "$page"
   printf '%s}\n' "$i"
 }

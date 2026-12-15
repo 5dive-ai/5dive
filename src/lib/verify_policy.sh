@@ -46,6 +46,29 @@ box_unbranded_links() {
   return 1
 }
 
+# DIVE-10723: on an unbranded box, whose app the locked page sends the owner to
+# (a partner's all-in buyer: «Its owner opens it in the Market Publishers app»).
+# Plain words and an https origin only: both are written into the Caddyfile's
+# page, so anything that could break out of it (quotes, braces, &, <) never
+# validates, here at read time as well as at write time.
+BOX_APP_NAME_RE='^[A-Za-z0-9]([A-Za-z0-9 .-]{0,58}[A-Za-z0-9.])?$'
+BOX_APP_URL_RE='^https://[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$'
+box_app_name_valid() { [[ "$1" =~ $BOX_APP_NAME_RE ]]; }
+box_app_url_valid() { [[ ${#1} -le 200 && "$1" =~ $BOX_APP_URL_RE ]]; }
+# Prints the setting, or nothing when unset or not valid.
+box_unbranded_app_name() {
+  local f v=""; f=$(_box_config_path)
+  [[ -r "$f" ]] && v=$(jq -r '.unbranded_app_name // empty | strings' "$f" 2>/dev/null || true)
+  box_app_name_valid "$v" && printf '%s' "$v"
+  return 0
+}
+box_unbranded_app_url() {
+  local f v=""; f=$(_box_config_path)
+  [[ -r "$f" ]] && v=$(jq -r '.unbranded_app_url // empty | strings' "$f" 2>/dev/null || true)
+  box_app_url_valid "$v" && printf '%s' "$v"
+  return 0
+}
+
 # The three legal values, in one place, so the setter, the validator and the
 # help text cannot drift apart.
 _VERIFY_POLICIES="always delivered-only never"
