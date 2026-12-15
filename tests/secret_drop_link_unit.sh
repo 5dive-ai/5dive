@@ -1369,6 +1369,93 @@ out=$( (JSON_MODE=1; _secret_saved rm my-sign) 2>&1 ); rc=$?
   && ok_t "L19h saved rm <signature> removes picture, name and title and its usage lines" \
   || bad_t "L19h rm signature" "rc=$rc"
 
+
+# --- DIVE-10699: a document (a PDF or a photo), kept encrypted -----------------
+# A PDF whose body holds every byte value, CRLFs and a boundary-like line, so a
+# page or store that is not binary-safe changes it; and a marker no ciphertext
+# can hold by chance.
+DOCMARK="company-register-no-HRB-10699"
+python3 -I -c '
+import sys
+b = b"%PDF-1.4\r\n%" + bytes(range(256)) * 4 + b"\r\n--x\r\n\r\n" + sys.argv[1].encode() + b"\r\n%%EOF\r\n"
+open(sys.argv[2], "wb").write(b)' "$DOCMARK" "$TMP/doc.pdf"
+printf 'just some text, not a document\n' > "$TMP/doc.txt"
+{ printf '%%PDF-1.4\n'; head -c 20971520 /dev/zero; } > "$TMP/doc-big.pdf"
+o=$(mint --save=company-papers --document); td=$(tok_of "$o"); hd=$(hash_of "$td")
+bad=""
+mint --document >/dev/null 2>&1 && bad+="[no-save] "
+mint --save=x1 --document --signature >/dev/null 2>&1 && bad+="[doc+sig] "
+mint --save=x2 --document --card >/dev/null 2>&1 && bad+="[doc+card] "
+mint --tool=mailbox --document >/dev/null 2>&1 && bad+="[tool+doc] "
+[[ "$(jq -r '.data.document' <<<"$o")" == true && "$(jq -r '.data.signature' <<<"$o")" == false && -z "$bad" ]] && grep -qx 'document=1' "$SECRET_DROP_DIR/$hd" \
+  && grep -q 'is saved encrypted as company-papers2; agents use it only after the owner approves each use' <<<"$( (JSON_MODE=0; _secret_link --save=company-papers2 --document --no-start) 2>&1 )" \
+  && ok_t "L20a secret link --save=<name> --document mints a document link; without --save, or with --signature, --card or --tool, it is refused" \
+  || bad_t "L20a document link" "out=$o refused-but-accepted=$bad"
+od=$(mint --save=other-thing); tdo=$(tok_of "$od")
+PORT10=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
+python3 "$TMP/server.py" 127.0.0.1 "$PORT10" "$WRAP" "$SECRET_DROP_DIR" 0 2> "$TMP/server10.log" & SRV_PID=$!
+for _ in $(seq 1 50); do curl -fsS "http://127.0.0.1:$PORT10/healthz" >/dev/null 2>&1 && break; sleep 0.1; done
+B10="http://127.0.0.1:$PORT10"
+code=$(curl -s -D "$TMP/d1.hdr" -o "$TMP/d1.html" -w '%{http_code}' "$B10/$td")
+[[ "$code" == 200 ]] && grep -q "enctype='multipart/form-data'" "$TMP/d1.html" && grep -q 'type=file id=f-file name=file required' "$TMP/d1.html" \
+  && grep -q 'application/pdf' "$TMP/d1.html" && grep -q 'only when you say yes' "$TMP/d1.html" && ! grep -q '<script' "$TMP/d1.html" \
+  && ! grep -qi 'script-src' "$TMP/d1.hdr" \
+  && ok_t "L20b the document page: one file picker (PDF or photo, 20 MB), the ask-first note, no script and no script in the CSP" \
+  || bad_t "L20b document page" "code=$code $(sed -n 's#.*<main>\(.*\)</main>.*#\1#p' "$TMP/d1.html" | head -c 400)"
+c1=$(curl -s -o "$TMP/d2.html" -w '%{http_code}' -F "file=@$TMP/doc.txt;type=application/pdf" "$B10/$td")
+c2=$(curl -s -o "$TMP/d3.html" -w '%{http_code}' --data-urlencode "value=x" "$B10/$td")
+c3=$(curl -s -o "$TMP/d4.html" -w '%{http_code}' -F "file=@$TMP/doc.pdf;type=application/pdf" "$B10/$tdo")
+c4=$(curl -s -o "$TMP/d5.html" -w '%{http_code}' -F "other=@$TMP/doc.pdf" "$B10/$td")
+[[ "$c1 $c2 $c3 $c4" == "400 400 400 400" && -f "$SECRET_DROP_DIR/$hd" ]] && grep -q 'Pick one PDF, JPG, PNG or HEIC' "$TMP/d2.html" \
+  && grep -q 'from another page' "$TMP/d3.html" && grep -q 'from another page' "$TMP/d4.html" && grep -q 'Pick a file first' "$TMP/d5.html" \
+  && grep -q 'name=file required' "$TMP/d2.html" && ! grep -q '^COMPANY_PAPERS\|^OTHER_THING' "$SAVED" && [[ ! -e "$CONNECTORS_DIR/saved.docs/COMPANY_PAPERS.enc" ]] \
+  && ok_t "L20c a text file, a plain form, a file sent to another kind of link, or no file: refused with the rule, the picker shown again, nothing written, the link still live" \
+  || bad_t "L20c document refusals" "codes=$c1 $c2 $c3 $c4"
+c1=$(curl -s -o "$TMP/d6.html" -w '%{http_code}' -F "file=@$TMP/doc-big.pdf;type=application/pdf" "$B10/$td")
+[[ "$c1" == 400 && -f "$SECRET_DROP_DIR/$hd" ]] && grep -q 'over 20 MB' "$TMP/d6.html" && [[ ! -e "$CONNECTORS_DIR/saved.docs/COMPANY_PAPERS.enc" ]] \
+  && ok_t "L20d a file of 20 MB and one byte is refused on the page: nothing written, link still live" \
+  || bad_t "L20d document too big" "code=$c1"
+code=$(curl -s -o "$TMP/d7.html" -w '%{http_code}' -F "file=@$TMP/doc.pdf;type=application/pdf;filename=passport.pdf" "$B10/$td")
+DF="$CONNECTORS_DIR/saved.docs/COMPANY_PAPERS.enc"
+[[ "$code" == 200 && ! -f "$SECRET_DROP_DIR/$hd" ]] && grep -q 'Document <b>company-papers</b> is on your server now' "$TMP/d7.html" \
+  && [[ "$(grep -c '^COMPANY_PAPERS' "$SAVED")" == 1 ]] && grep -q '^COMPANY_PAPERS__DOC=v2:' "$SAVED" \
+  && [[ "$(stat -c %a "$DF")" == 600 && "$(stat -c %a "$CONNECTORS_DIR/saved.docs")" == 700 ]] \
+  && ! grep -qaF -- "$DOCMARK" "$DF" "$SAVED" "$TMP/server10.log" "$TMP/d7.html" && ! grep -qa '%PDF' "$DF" \
+  && cmp -s "$TMP/doc.pdf" <(_vault_file_dec "$DF") \
+  && [[ "$(saved_val COMPANY_PAPERS__DOC)" == "application/pdf $(stat -c %s "$TMP/doc.pdf") $(sha256sum "$TMP/doc.pdf" | cut -d' ' -f1)" ]] \
+  && ok_t "L20e a PDF POST lands encrypted (600 in a 700 dir; no %PDF and no text of it in the file, the store, the log or the page), decrypts back byte for byte, one v2 line names it, the link is burned" \
+  || bad_t "L20e document save" "code=$code lines=$(grep -c '^COMPANY_PAPERS' "$SAVED") mode=$(stat -c %a "$DF" 2>&1)"
+kill "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null; SRV_PID=""
+ls_out=$( (JSON_MODE=1; _secret_saved ls) 2>&1 ); ls_h=$( (JSON_MODE=0; _secret_saved ls) 2>&1 )
+[[ "$(jq -c '.data.items[] | select(.name == "company-papers") | [.fields, .login, .last4, .host]' <<<"$ls_out")" == '[["doc"],null,null,null]' ]] \
+  && grep -qx 'company-papers (document), not used yet' <<<"$ls_h" && ! grep -qiE 'pdf|passport' <<<"$ls_out$ls_h" \
+  && ok_t "L20f NEGATIVE CONTROL: saved ls lists the document by name only ('company-papers (document)'): no type, size, file name or content, json or human" \
+  || bad_t "L20f document in ls" "json=$(jq -c '.data.items' <<<"$ls_out") human=$ls_h"
+r=$( (JSON_MODE=0; _secret_reveal --agent=tess --host=stripe.com company-papers.doc) 2>"$TMP/rv10.err" ); rc=$?
+[[ $rc -eq 0 && "$(jq -r '."company-papers.doc"' <<<"$r")" == "data:application/pdf;base64,$(base64 -w0 "$TMP/doc.pdf")" ]] \
+  && grep -qE '^company-papers stripe.com tess ' "$USAGE" \
+  && ok_t "L20g _reveal answers company-papers.doc as a data: URL of the exact file and logs who used it where" \
+  || bad_t "L20g document reveal" "rc=$rc err=$(cat "$TMP/rv10.err")"
+cp "$DF" "$TMP/doc.enc.bak"; printf 'X' | dd of="$DF" bs=1 seek=40 conv=notrunc status=none
+r=$( (JSON_MODE=0; _secret_reveal --agent=tess --host=stripe.com company-papers.doc) 2>"$TMP/rv11.err" ); rc=$?
+cp "$TMP/doc.enc.bak" "$DF"
+[[ $rc -ne 0 && -z "$r" ]] && grep -q 'save it again' "$TMP/rv11.err" \
+  && ok_t "L20h a changed file (one byte) is refused by its checksum: nothing on stdout, the agent told to have it saved again" \
+  || bad_t "L20h tampered document" "rc=$rc out=${r:0:80}"
+[[ "$(_saved_doc_mime 255044462d312e34)" == application/pdf && "$(_saved_doc_mime ffd8ffe000104a46)" == image/jpeg \
+   && "$(_saved_doc_mime 89504e470d0a1a0a0000000d49484452)" == image/png && "$(_saved_doc_mime 000000186674797068656963)" == image/heic \
+   && "$(_saved_doc_mime 0000001c667479706d696631)" == image/heic && -z "$(_saved_doc_mime 474946383961)" && -z "$(_saved_doc_mime 6a75737420736f6d65)" ]] \
+  && ! ( printf 'x\n' | _secret_write COMPANY_PAPERS__DOC --connector=saved ) >/dev/null 2>&1 \
+  && rc=0 && { head -c 20971521 /dev/zero | { printf '%%PDF-'; cat; } | head -c 20971521 | ( _saved_write_document BIGDOC ) >/dev/null 2>&1 || rc=$?; } && [[ $rc == 3 ]] \
+  && ok_t "L20i the kinds: PDF, JPG, PNG and HEIC pass, a GIF or text is refused; the box refuses 20 MB + 1 itself; secret write cannot forge a document line" \
+  || bad_t "L20i document checks" "big rc=$rc"
+( _saved_lock; _saved_put "^COMPANY_PAPERS(__(${SAVED_FIELDS}))?=" COMPANY_PAPERS "=just-a-value"; _saved_unlock ) >/dev/null 2>&1
+ok1=0; [[ ! -e "$DF" ]] && ! grep -q '^COMPANY_PAPERS__DOC' "$SAVED" && ok1=1
+( _saved_write_document COMPANY_PAPERS < "$TMP/doc.pdf" ) >/dev/null 2>&1
+out=$( (JSON_MODE=1; _secret_saved rm company-papers) 2>&1 ); rc=$?
+[[ $ok1 == 1 && $rc -eq 0 ]] && ! grep -q '^COMPANY_PAPERS' "$SAVED" && [[ ! -e "$DF" ]] && ! grep -q '^company-papers ' "$USAGE" \
+  && ok_t "L20j another item saved under the name drops the document's file; saved rm <document> removes its line, its file and its usage lines" \
+  || bad_t "L20j rm document" "replace=$ok1 rc=$rc file=$(ls "$CONNECTORS_DIR/saved.docs" 2>&1)"
 echo
 echo "secret-drop-link unit: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]

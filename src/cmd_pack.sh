@@ -1927,7 +1927,7 @@ _PACK_SECRET_ASSIGN_RULES=(
 # (an export reads a seat's home, never /etc/5dive); this makes "never" a
 # refusal rather than a habit, so a future staging path cannot carry the key
 # that decrypts the owner's saved logins off the box.
-_PACK_SECRET_FILE_RE='(^|/)(\.env(\.[A-Za-z0-9_-]+)?|credentials(\.(json|ya?ml))?|id_(rsa|ed25519|ecdsa)|.*\.(pem|p12|pfx|keystore)|vault\.key|saved\.(env|hosts|usage))$'
+_PACK_SECRET_FILE_RE='(^|/)(\.env(\.[A-Za-z0-9_-]+)?|credentials(\.(json|ya?ml))?|id_(rsa|ed25519|ecdsa)|.*\.(pem|p12|pfx|keystore)|vault\.key|saved\.(env|hosts|usage)|saved\.docs/[^/]+)$'
 
 # DIVE-9796: a `.pem` is a container, not a credential. A skill that pins a root
 # CA (scripts/ca/<root_ca>.pem) holds only CERTIFICATE blocks, which are public —

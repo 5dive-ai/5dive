@@ -76,7 +76,7 @@ _secret_usage() {
       value lands as KEY=value in /home/claude/projects/<app>/.env.local when
       that file exists, else .env, written as the project folder's owner.
 
-  5dive secret link --save=<name> [--pair | --card | --signature] [--ttl=<minutes>]
+  5dive secret link --save=<name> [--pair | --card | --signature | --document] [--ttl=<minutes>]
       A one-time link for a SAVED login with no task, kept on this box for
       agents to type into a site (DIVE-6844). The name is lowercase letters,
       digits and dashes (github). --pair asks for a login, a password and an
@@ -84,7 +84,10 @@ _secret_usage() {
       security code and name on card, with a caution to use a separate virtual
       card with a low limit (any agent on the box can use it); --signature
       for the owner's signature, drawn on the page or traced from a photo,
-      with the name (and a title) to print under it; without any, one value.
+      with the name (and a title) to print under it; --document for one
+      file, a PDF or a photo (JPG, PNG, HEIC) of up to 20 MB: company papers,
+      an ID, a contract, kept encrypted and used only after the owner's yes
+      each time (5dive browser); without any, one value.
       A link for a
       name already saved replaces it and never shows the old value. Saved values
       are encrypted with this box's key, /etc/5dive/vault.key, which no export
@@ -279,7 +282,7 @@ SAVED_ENC_TAG="v2:"
 SAVED_ENC_V1="v1:"
 SAVED_ENC_CHECK="5DV2:"
 # Every field an item can have, as the store spells it (KEY__<FIELD>).
-SAVED_FIELDS="LOGIN|PASSWORD|2FA|NUMBER|EXP|CVC|HOLDER|IMAGE|SIGNER|TITLE"
+SAVED_FIELDS="LOGIN|PASSWORD|2FA|NUMBER|EXP|CVC|HOLDER|IMAGE|SIGNER|TITLE|DOC"
 _saved_name_ok() { [[ "$1" =~ ^[a-z][a-z0-9-]{0,39}$ && "$1" != *- && "$1" != *--* ]]; }
 _saved_key() { local k="${1^^}"; printf '%s' "${k//-/_}"; }
 _saved_name_of() { local n="${1,,}"; printf '%s' "${n//_/-}"; }
@@ -418,6 +421,10 @@ _saved_put() {
   chown root:claude "$tmp" 2>/dev/null || true
   chmod 600 "$tmp"
   mv -f "$tmp" "$f"
+  # DIVE-10699: a name is one item, so any other shape saved under it drops the
+  # document's file too (a document's own write renames its file in first).
+  local s doc=0; for s in "$@"; do [[ "$s" == DOC=* ]] && doc=1; done
+  (( doc )) || rm -f -- "$(_saved_doc_file "$key")"
 }
 
 # An authenticator setup key, as the owner copies it (spaces, lower case, an
@@ -549,6 +556,78 @@ _saved_write_signature() {
   _saved_unlock
 }
 
+# DIVE-10699 (lodar 12-15 «can we also add documents to vault? like company
+# papers / ids / contracts? … can it be done securely? maybe encrypted»): one
+# file, a PDF or a photo (JPG, PNG, HEIC), up to 20 MB. Its bytes are encrypted
+# under the same box key as every saved value (openssl enc, AES-256-CBC, PBKDF2,
+# the key read from its file) into saved.docs/<KEY>.enc, 700/600 root, so no
+# agent seat can read it. The item's one saved.env line, KEY__DOC, is a v2 value
+# holding "<mime> <bytes> <sha256>": the sha256 is checked on every read, so a
+# file under another box's key, or a changed one, is refused, never handed on.
+# The plaintext is never written to disk here: the upload streams into openssl,
+# and the checks read it back through a pipe.
+# No per-document password, by decision (DIVE-10699 body): forgotten, the file
+# is lost, and the browser asks the owner before each use anyway.
+SAVED_DOC_MAX_BYTES=20971520
+_saved_doc_dir() { printf '%s/%s.docs' "$CONNECTORS_DIR" "$SECRET_SAVED_CONNECTOR"; }
+_saved_doc_file() { printf '%s/%s.enc' "$(_saved_doc_dir)" "$1"; }
+_vault_file_enc() {  # stdin -> <out> (binary ciphertext)
+  openssl enc -aes-256-cbc -pbkdf2 -iter 10000 -md sha256 -salt -pass "file:${SECRET_VAULT_KEY}" -out "$1" 2>/dev/null
+}
+_vault_file_dec() {  # <in> -> stdout (the plaintext, on a pipe)
+  openssl enc -d -aes-256-cbc -pbkdf2 -iter 10000 -md sha256 -pass "file:${SECRET_VAULT_KEY}" -in "$1" 2>/dev/null
+}
+# The first 16 bytes as hex -> the file's type, or nothing (refused).
+_saved_doc_mime() {
+  local h="$1"
+  case "$h" in
+    255044462d*)        printf 'application/pdf' ;;           # %PDF-
+    ffd8ff*)            printf 'image/jpeg' ;;
+    89504e470d0a1a0a*)  printf 'image/png' ;;
+    ????????6674797068656963*|????????6674797068656978*|????????667479706865696d*|????????6674797068656973*|\
+    ????????6674797068657663*|????????667479706d696631*|????????667479706d736631*)
+                        printf 'image/heic' ;;                # ftyp heic heix heim heis hevc mif1 msf1
+  esac
+}
+_saved_doc_ext() { case "$1" in application/pdf) printf pdf ;; image/jpeg) printf jpg ;; image/png) printf png ;; image/heic) printf heic ;; *) printf bin ;; esac; }
+# A document item from the save page: the file's bytes on stdin. rc 3 = refused
+# (empty, over 20 MB, not a PDF/JPG/PNG/HEIC). All of it or nothing.
+_saved_write_document() {
+  local key="$1" dir tmp n sha hex mime
+  _vault_key_ensure || return 1
+  dir=$(_saved_doc_dir)
+  ( umask 077; mkdir -p "$dir" ) || return 1
+  chmod 700 "$dir" 2>/dev/null || true
+  tmp=$(umask 077; mktemp "$dir/.up.XXXXXX") || return 1
+  head -c "$((SAVED_DOC_MAX_BYTES + 1))" | _vault_file_enc "$tmp" || { rm -f "$tmp"; return 1; }
+  n=$(_vault_file_dec "$tmp" | wc -c) || { rm -f "$tmp"; return 1; }
+  (( n >= 1 && n <= SAVED_DOC_MAX_BYTES )) || { rm -f "$tmp"; return 3; }
+  hex=$(_vault_file_dec "$tmp" | head -c 16 | od -An -tx1 | tr -d ' \n')
+  mime=$(_saved_doc_mime "$hex"); [[ -n "$mime" ]] || { rm -f "$tmp"; return 3; }
+  sha=$(_vault_file_dec "$tmp" | sha256sum | cut -d' ' -f1)
+  [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || { rm -f "$tmp"; return 1; }
+  chmod 600 "$tmp"; chown root:root "$tmp" 2>/dev/null || true
+  _saved_lock; _saved_migrate
+  mv -f "$tmp" "$(_saved_doc_file "$key")" || { rm -f "$tmp"; _saved_unlock; return 1; }
+  _saved_put "^${key}(__(${SAVED_FIELDS}))?=" "$key" "DOC=$mime $n $sha" \
+    || { rm -f "$(_saved_doc_file "$key")"; _saved_unlock; return 1; }
+  _saved_unbind "$key" || true
+  _saved_unlock
+}
+# ROOT: a saved document's bytes as a data: URL on stdout, after its sha256 is
+# checked against the item's line. rc 1 = unreadable here (no file, another
+# box's key, changed). <KEY> <v2 value of KEY__DOC>
+_saved_doc_data_url() {
+  local key="$1" meta mime n sha f
+  meta=$(_vault_dec "$2") || return 1
+  read -r mime n sha <<<"$meta"
+  [[ "$mime" =~ ^(application/pdf|image/(jpeg|png|heic))$ && "$sha" =~ ^[0-9a-f]{64}$ ]] || return 1
+  f=$(_saved_doc_file "$key"); [[ -f "$f" && ! -L "$f" ]] || return 1
+  [[ "$(_vault_file_dec "$f" | sha256sum | cut -d' ' -f1)" == "$sha" ]] || return 1
+  printf 'data:%s;base64,' "$mime"
+  _vault_file_dec "$f" | base64 -w0
+}
+
 # DIVE-6973: a pair item from the save page, on stdin: login, password and the
 # 2FA setup key (may be empty), one per line. All of it or nothing; the host the
 # name was bound to is freed (a new login may be for a new site). rc 3 = refused.
@@ -579,7 +658,7 @@ _saved_write_pair() {
 _saved_items() {
   local f; f=$(_saved_file)
   [[ -r "$f" ]] || return 0
-  local -A one=() lg=() pw=() tf=() cn=() ce=() cc=() ch=() si=() host=() at=() by=()
+  local -A one=() lg=() pw=() tf=() cn=() ce=() cc=() ch=() si=() dc=() host=() at=() by=()
   local line k base
   while IFS= read -r line; do
     [[ "$line" =~ ^([A-Z][A-Z0-9_]*)=(.*)$ ]] || continue
@@ -590,6 +669,7 @@ _saved_items() {
         LOGIN) lg[$base]="${line#*=}" ;; PASSWORD) pw[$base]=1 ;; 2FA) tf[$base]=1 ;;
         NUMBER) cn[$base]="${line#*=}" ;; EXP) ce[$base]=1 ;; CVC) cc[$base]=1 ;; HOLDER) ch[$base]=1 ;;
         IMAGE) si[$base]="${si[$base]:-}image" ;; SIGNER) si[$base]="${si[$base]:-}signer" ;; TITLE) si[$base]="${si[$base]:-}title" ;;
+        DOC) dc[$base]=1 ;;
       esac
     else
       one[$k]=1
@@ -609,11 +689,15 @@ _saved_items() {
     done < "$uf"
   fi
   local keys name fields login last4
-  keys=$(printf '%s\n' "${!one[@]}" "${!lg[@]}" "${!pw[@]}" "${!tf[@]}" "${!cn[@]}" "${!ce[@]}" "${!cc[@]}" "${!ch[@]}" "${!si[@]}" | sed '/^$/d' | sort -u)
+  keys=$(printf '%s\n' "${!one[@]}" "${!lg[@]}" "${!pw[@]}" "${!tf[@]}" "${!cn[@]}" "${!ce[@]}" "${!cc[@]}" "${!ch[@]}" "${!si[@]}" "${!dc[@]}" | sed '/^$/d' | sort -u)
   while IFS= read -r k; do
     [[ -n "$k" ]] || continue
     name=$(_saved_name_of "$k"); login="" last4=""
-    if [[ -n "${si[$k]+x}" ]]; then
+    if [[ -n "${dc[$k]+x}" ]]; then
+      # DIVE-10699: a document is listed by its name only: never its type, size
+      # or anything in it.
+      fields="doc"
+    elif [[ -n "${si[$k]+x}" ]]; then
       # DIVE-10570: a signature is listed by its name only: never the picture,
       # and not the name under it either.
       fields="image,signer"; [[ "${si[$k]}" == *title* ]] && fields+=",title"
@@ -672,6 +756,7 @@ _secret_saved() {
         while IFS=$'\x1f' read -r n fl lo ho wa wb l4; do
           [[ -n "$l4" ]] && lo="card ending $l4"
           [[ ",$fl," == *,image,* ]] && lo="signature"
+          [[ ",$fl," == *,doc,* ]] && lo="document"
           printf '%s%s, %s\n' "$n" "${lo:+ ($lo)}" \
             "$([[ -n "$wa" ]] && printf 'used by %s %s' "${wb:-an agent}" "$(_saved_ago "$wa")" || printf 'not used yet')"
         done <<<"$recs"
@@ -691,6 +776,7 @@ _secret_saved() {
       chown root:claude "$tmp" 2>/dev/null || true
       chmod 600 "$tmp"
       mv -f "$tmp" "$f"
+      rm -f -- "$(_saved_doc_file "$key")"   # DIVE-10699: a document's file goes with it
       _saved_unbind "$key" || true
       # Its usage lines go with it: a new item under the name starts "not used yet".
       if [[ -f "$uf" ]]; then
@@ -708,7 +794,9 @@ _secret_saved() {
 # one-value item) | <name>.login | <name>.password | <name>.2fa (the base32
 # seed: the hop turns it into the current code, and only the code leaves root)
 # | a card's <name>.number | .exp (MM/YY) | .cvc | .holder (DIVE-7381)
-# | a signature's <name>.image (PNG, base64) | .signer | .title (DIVE-10570).
+# | a signature's <name>.image (PNG, base64) | .signer | .title (DIVE-10570)
+# | a document's <name>.doc (DIVE-10699): `data:<mime>;base64,<bytes>`, after its
+#   sha256 is checked. The browser asks the owner before it asks for one.
 # stdout: ONE JSON object {"<ref>": "<plaintext>"}, built on a pipe (never a
 # --arg, which `ps` shows every seat). One usage line per distinct item name.
 # A missing or unreadable ref: an error naming it on stderr, NOTHING on stdout
@@ -726,13 +814,13 @@ _secret_reveal() {
     esac
   done
   require_root secret _reveal
-  (( ${#refs[@]} )) || fail "$E_USAGE" "usage: 5dive secret _reveal --agent=<seat> --host=<host> <name>[.login|.password|.2fa|.number|.exp|.cvc|.holder|.image|.signer|.title]..."
+  (( ${#refs[@]} )) || fail "$E_USAGE" "usage: 5dive secret _reveal --agent=<seat> --host=<host> <name>[.login|.password|.2fa|.number|.exp|.cvc|.holder|.image|.signer|.title|.doc]..."
   [[ "$agent" =~ ^[a-z0-9][a-z0-9_.-]{0,63}$ ]] || fail "$E_USAGE" "--agent=<seat> is required (the seat the value is typed for)"
   [[ -z "$host" || "$host" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,252})(:[0-9]{1,5})?$ ]] || fail "$E_VALIDATION" "--host '$host' is not a host name"
   local r name
   for r in "${refs[@]}"; do
-    [[ "$r" =~ ^[a-z][a-z0-9-]{0,39}(\.(login|password|2fa|number|exp|cvc|holder|image|signer|title))?$ ]] && _saved_name_ok "${r%%.*}" \
-      || fail "$E_VALIDATION" "'$r' is not a saved name (<name>, <name>.login, <name>.password, <name>.2fa, a card's <name>.number, .exp, .cvc or .holder, or a signature's <name>.image, .signer or .title)"
+    [[ "$r" =~ ^[a-z][a-z0-9-]{0,39}(\.(login|password|2fa|number|exp|cvc|holder|image|signer|title|doc))?$ ]] && _saved_name_ok "${r%%.*}" \
+      || fail "$E_VALIDATION" "'$r' is not a saved name (<name>, <name>.login, <name>.password, <name>.2fa, a card's <name>.number, .exp, .cvc or .holder, a signature's <name>.image, .signer or .title, or a document's <name>.doc)"
   done
   _saved_lock; _saved_migrate
   local f; f=$(_saved_file)
@@ -757,7 +845,11 @@ _secret_reveal() {
   local -a vals=() unread=()
   local i v
   for i in "${!refs[@]}"; do
-    v=$(_vault_dec "${enc[${keys[$i]}]}") || { unread+=("${refs[$i]}"); continue; }
+    if [[ "${refs[$i]}" == *.doc ]]; then
+      v=$(_saved_doc_data_url "${keys[$i]%__DOC}" "${enc[${keys[$i]}]}") || { unread+=("${refs[$i]}"); continue; }
+    else
+      v=$(_vault_dec "${enc[${keys[$i]}]}") || { unread+=("${refs[$i]}"); continue; }
+    fi
     vals[i]="$v"
   done
   v=""
@@ -884,6 +976,8 @@ _secret_write() {
     else
       sdrop="^${key}(__(${SAVED_FIELDS}))?="
     fi
+    # DIVE-10699: a document is a file, saved only through its own page.
+    [[ "$sfld" != DOC ]] || fail "$E_VALIDATION" "a document is saved through its page: 5dive secret link --save=${sbase,,} --document; nothing was saved"
     if [[ "$sfld" == 2FA ]]; then
       local sseed; sseed=$(_saved_2fa_seed "$value")
       [[ -n "$sseed" ]] || fail "$E_VALIDATION" "that is not a 2FA setup key (letters A-Z and digits 2-7, as the site shows it); nothing was saved"
