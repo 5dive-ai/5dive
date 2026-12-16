@@ -130,6 +130,68 @@ echo '{not json' > "$H5/.gemini/config/hooks.json"
 run_block "$H5"
 if schema_ok "$H5/.gemini/config/hooks.json"; then ok "garbage: rewritten into agy's schema"; else bad "garbage: still broken"; fi
 
+# --- DIVE-10800: the step label for the working message, on both chats ---
+# 6. Telegram: once the staged plugin ships hooks/status-label.ts, PreToolUse runs it.
+touch "$PLUGIN/hooks/status-label.ts"
+run_block "$H1"
+check "label: telegram PreToolUse gains status-label.ts once the plugin ships it" \
+  "$(jq -r '[.["5dive-telegram"].PreToolUse[].hooks[].command] | map(select(endswith("/hooks/status-label.ts"))) | length' "$F1" 2>/dev/null)" 1
+check "label: silence-watchdog.ts is kept beside it" \
+  "$(jq -r '[.["5dive-telegram"].PreToolUse[].hooks[].command] | map(select(endswith("/hooks/silence-watchdog.ts"))) | length' "$F1" 2>/dev/null)" 1
+if schema_ok "$F1"; then ok "label: still in agy's schema"; else bad "label: not in agy's schema"; fi
+agy_validate "$F1" label
+
+# The web chat: the dashboard MCP block and the hook block after it, run together.
+DBLOCK="$TMP/dblock.sh"
+awk '/^# DIVE-7351: the web chat for an antigravity agent/ || /^# DIVE-10800: the web chat.s "working/ { on=1 }
+     on { print }
+     on && $0 == "fi" { on=0 }' "$START" > "$DBLOCK"
+grep -q '5dive-dashboard' "$DBLOCK" || bad "web chat hook block not found in $START"
+DASH="$TMP/dashboard"
+mkdir -p "$DASH/hooks"
+touch "$DASH/server.ts" "$DASH/hooks/codex-turn-end.ts"
+echo 'const payload = await readPayload()  // predates DIVE-10800' > "$DASH/hooks/status-label.ts"
+run_dblock() { # <home> <channels>
+  # shellcheck disable=SC2034 # read by the sourced block
+  ( HOME="$1" TYPE=antigravity CHANNELS="$2" NAME=t DASHBOARD_PLUGIN_DIR="$DASH"
+    # shellcheck disable=SC1090
+    . "$DBLOCK" ) 2>>"$TMP/stderr"
+}
+# 7. A staged dashboard that cannot read agy's payload yet: no hook written.
+H7="$TMP/h7"; mkdir -p "$H7"
+run_dblock "$H7" dashboard
+check "web chat: no hook while the staged status-label.ts predates agy's payload" \
+  "$(jq -r 'has("5dive-dashboard")' "$H7/.gemini/config/hooks.json" 2>/dev/null || echo absent)" absent
+# 8. Once it can: PreToolUse runs the dashboard's status-label.ts, Stop its turn-end stamp.
+echo 'const payload = fromAgyPayload(await readPayload(), p)' > "$DASH/hooks/status-label.ts"
+run_dblock "$H7" dashboard
+F7="$H7/.gemini/config/hooks.json"
+check "web chat: PreToolUse runs the dashboard status-label.ts" \
+  "$(jq -r '.["5dive-dashboard"].PreToolUse[0].hooks[0].command' "$F7" 2>/dev/null)" "bun $DASH/hooks/status-label.ts"
+check "web chat: Stop stamps the turn end" \
+  "$(jq -r '.["5dive-dashboard"].Stop[0].command' "$F7" 2>/dev/null)" "bun $DASH/hooks/codex-turn-end.ts"
+check "web chat: the MCP entry is still written" \
+  "$(jq -r '.mcpServers.dashboard.args[1]' "$H7/.gemini/config/mcp_config.json" 2>/dev/null)" "--runtime=antigravity"
+if schema_ok "$F7"; then ok "web chat: in agy's schema"; else bad "web chat: not in agy's schema: $(cat "$F7")"; fi
+check "web chat: file mode 600" "$(stat -c %a "$F7" 2>/dev/null)" 600
+agy_validate "$F7" webchat
+# 9. Idempotent.
+before="$(stat -c %i "$F7" 2>/dev/null) $(md5sum < "$F7" 2>/dev/null)"
+run_dblock "$H7" dashboard
+check "web chat: rerun leaves the file untouched" "$(stat -c %i "$F7" 2>/dev/null) $(md5sum < "$F7" 2>/dev/null)" "$before"
+# 10. Both chats on one agent: each block keeps the other's key.
+H10="$TMP/h10"; mkdir -p "$H10"
+run_block "$H10"; run_dblock "$H10" telegram,dashboard; run_block "$H10"
+check "both chats: both named hooks present after either rewrites" \
+  "$(jq -r '[has("5dive-telegram"), has("5dive-dashboard")] | map(tostring) | join(",")' "$H10/.gemini/config/hooks.json" 2>/dev/null)" "true,true"
+if schema_ok "$H10/.gemini/config/hooks.json"; then ok "both chats: in agy's schema"; else bad "both chats: not in agy's schema"; fi
+agy_validate "$H10/.gemini/config/hooks.json" both
+# 11. Dashboard leaves CHANNELS: its hook goes, the telegram one and the owner's stay.
+jq '. + {"mine": {"PreInvocation": [{"command": "echo {}"}]}}' "$H10/.gemini/config/hooks.json" > "$TMP/m.json" && cp "$TMP/m.json" "$H10/.gemini/config/hooks.json"
+run_dblock "$H10" telegram
+check "dashboard off: its hook is removed, the others kept" \
+  "$(jq -r '[has("5dive-telegram"), has("5dive-dashboard"), has("mine")] | map(tostring) | join(",")' "$H10/.gemini/config/hooks.json" 2>/dev/null)" "true,false,true"
+
 [[ -s "$TMP/stderr" ]] && { echo "--- block stderr:"; cat "$TMP/stderr"; }
 if (( fail )); then echo "RESULT: FAIL ($fail)"; else echo "RESULT: PASS"; fi
 [[ "$fail" -eq 0 ]]

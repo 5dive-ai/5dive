@@ -2306,9 +2306,14 @@ MCPJSON
     AGY_HOOKS="$AGY_CONFIG_DIR/hooks.json"
     AGY_RELAY=false
     grep -q 'terminationReason' "$AGY_PLUGIN_DIR/hooks/notification-relay.ts" 2>/dev/null && AGY_RELAY=true
-    AGY_HOOK=$(jq -cn --arg dir "$AGY_PLUGIN_DIR" --argjson relay "$AGY_RELAY" '{
-      PreToolUse: [{matcher: "*", hooks: [
-        {type: "command", command: "bun \($dir)/hooks/silence-watchdog.ts", timeout: 5}]}],
+    # DIVE-10800: the step label for the "⏳ Working on it" message, once the
+    # staged plugin ships the hook (the CLI and plugin merge in either order).
+    AGY_LABEL=false
+    [[ -f "$AGY_PLUGIN_DIR/hooks/status-label.ts" ]] && AGY_LABEL=true
+    AGY_HOOK=$(jq -cn --arg dir "$AGY_PLUGIN_DIR" --argjson relay "$AGY_RELAY" --argjson label "$AGY_LABEL" '{
+      PreToolUse: [{matcher: "*", hooks: ([
+        {type: "command", command: "bun \($dir)/hooks/silence-watchdog.ts", timeout: 5}]
+        + if $label then [{type: "command", command: "bun \($dir)/hooks/status-label.ts", timeout: 5}] else [] end)}],
       Stop: ([{type: "command", command: "bun \($dir)/hooks/notify-stop.ts", timeout: 10}]
         + if $relay then [{type: "command", command: "bun \($dir)/hooks/notification-relay.ts", timeout: 10}] else [] end)
     }' 2>/dev/null)
@@ -2376,6 +2381,44 @@ if [[ "$TYPE" == "antigravity" ]]; then
     else
       rm -f "$AGY_MCP_TMP"
       echo "warn: could not write the web chat into $AGY_MCP for antigravity agent '$NAME' (jq failed)" >&2
+    fi
+  fi
+fi
+
+# DIVE-10800: the web chat's "working: <step>" on an antigravity agent, as on a
+# Claude or Codex one. agy runs the dashboard's own status-label.ts on PreToolUse
+# and codex-turn-end.ts on Stop (agy's payload is read as Claude's), under one
+# named hook, "5dive-dashboard", in its hooks.json. Written only while dashboard
+# is in CHANNELS and the staged plugin reads agy's payload (fromAgyPayload), so
+# the CLI and plugin merge in either order; removed when dashboard leaves.
+if [[ "$TYPE" == "antigravity" ]]; then
+  AGY_CONFIG_DIR="$HOME/.gemini/config"
+  AGY_HOOKS="$AGY_CONFIG_DIR/hooks.json"
+  AGY_DASH_HOOK=""
+  if [[ -n "${AGY_DASH_SERVER:-}" ]]; then
+    AGY_DASH_DIR="${AGY_DASH_SERVER%/server.ts}"
+    if grep -q 'fromAgyPayload' "$AGY_DASH_DIR/hooks/status-label.ts" 2>/dev/null \
+       && [[ -f "$AGY_DASH_DIR/hooks/codex-turn-end.ts" ]]; then
+      AGY_DASH_HOOK=$(jq -cn --arg dir "$AGY_DASH_DIR" '{
+        PreToolUse: [{matcher: "*", hooks: [
+          {type: "command", command: "bun \($dir)/hooks/status-label.ts", timeout: 5}]}],
+        Stop: [{type: "command", command: "bun \($dir)/hooks/codex-turn-end.ts", timeout: 5}]
+      }' 2>/dev/null)
+    fi
+  fi
+  if [[ -n "$AGY_DASH_HOOK" ]] || jq -e 'has("5dive-dashboard")' "$AGY_HOOKS" >/dev/null 2>&1; then
+    install -d -m 700 "$HOME/.gemini" "$AGY_CONFIG_DIR"
+    HOOKS_TMP=$(mktemp -p "$AGY_CONFIG_DIR" .hooks.json.XXXXXX)
+    # Same rules as the telegram hook above: only our key moves, a top-level
+    # "hooks" key (which agy cannot parse) is dropped, an unreadable file starts fresh.
+    if { jq -e 'type == "object"' "$AGY_HOOKS" >/dev/null 2>&1 && cat "$AGY_HOOKS" || echo '{}'; } \
+        | jq --arg want "$AGY_DASH_HOOK" \
+          'del(.hooks) | if $want == "" then del(.["5dive-dashboard"]) else .["5dive-dashboard"] = ($want | fromjson) end' \
+          > "$HOOKS_TMP" 2>/dev/null && [[ -s "$HOOKS_TMP" ]]; then
+      if cmp -s "$HOOKS_TMP" "$AGY_HOOKS"; then rm -f "$HOOKS_TMP"; else chmod 600 "$HOOKS_TMP"; mv "$HOOKS_TMP" "$AGY_HOOKS"; fi
+    else
+      rm -f "$HOOKS_TMP"
+      echo "warn: could not write the web chat status hook into $AGY_HOOKS for antigravity agent '$NAME' (jq failed)" >&2
     fi
   fi
 fi
