@@ -120,8 +120,11 @@ seat_up() {
 # quota reads "You've hit your weekly limit · resets ..." / "Usage limit
 # reached": funding too, so those words skip as well (QUOTA_RE names them, to
 # word the skip).
+# DIVE-10793: OpenClaw words an empty Anthropic balance as "anthropic
+# (claude-haiku-5-5) returned a billing error — check your account's balance
+# ..."; the pane wraps after "check", so only the first line's words match.
 QUOTA_RE='hit your [a-z0-9 -]*limit|usage limit reached'
-CREDIT_RE='credit balance is too low|insufficient credits|requires more credits|key limit exceeded|out of credits|credits, or account entitlement is exhausted|hit your [a-z0-9 -]*limit|usage limit reached'
+CREDIT_RE='credit balance is too low|insufficient credits|requires more credits|key limit exceeded|out of credits|credits, or account entitlement is exhausted|hit your [a-z0-9 -]*limit|usage limit reached|returned a billing error'
 
 show_seat() {
   echo "--- pane (agent-$NAME) ---"
