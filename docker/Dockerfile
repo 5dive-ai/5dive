@@ -15,7 +15,15 @@
 # To HOST it (a Mac mini, a home server) use docker/compose.yaml instead: it
 # runs the published image with the state on named volumes and restarts it
 # after a reboot (DIVE-6802, docker/README.md).
-FROM ubuntu:22.04
+# DIVE-10815: BASE_IMAGE, CI only — the same move as APT_MIRROR below, for the base
+# image. On 2026-12-16 GitHub's runners got `401 incorrect username or password` from
+# auth.docker.io on every pull of ubuntu:22.04 (three runs, 13 min apart) while Docker
+# Hub's own status read operational, which froze the release cut on a red main. CI
+# passes --build-arg BASE_IMAGE=mirror.gcr.io/library/ubuntu:22.04 (Google's public
+# Docker Hub mirror, the same image, no sign-in). The empty-handed default keeps the
+# published image and every hand build exactly as before.
+ARG BASE_IMAGE=ubuntu:22.04
+FROM ${BASE_IMAGE}
 
 # DIVE-7266: the package page on ghcr.io shows the description and links to the
 # guide. The multi-arch tag ghcr shows is an index, which has no labels of its own,

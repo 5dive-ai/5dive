@@ -202,7 +202,10 @@ jobs:
           # CI only: docker-image.yml publishes without it.
           # DIVE-8088: net-retry runs it again only when it failed on a download (a mirror 404,
           # a dropped connection, a 429); any other failure fails at once, as before.
-          scripts/net-retry.sh docker build -f docker/Dockerfile --build-arg APT_MIRROR=http://azure.archive.ubuntu.com/ubuntu -t 5dive-smoke .
+          # DIVE-10815: the base image comes from Google's Docker Hub mirror, because a
+          # Docker Hub sign-in refusal (401) on GitHub's runners is not a download failure
+          # net-retry may retry, and it held main red. Same image; docker/Dockerfile says why.
+          scripts/net-retry.sh docker build -f docker/Dockerfile --build-arg BASE_IMAGE=mirror.gcr.io/library/ubuntu:22.04 --build-arg APT_MIRROR=http://azure.archive.ubuntu.com/ubuntu -t 5dive-smoke .
       - name: The CI build fetched from the Azure mirror, not Ubuntu's archive (DIVE-9560)
         run: |
           # The control for the build-arg above: if the base image's sources ever change
@@ -351,7 +354,7 @@ jobs:
           # CI only: docker-image.yml publishes without it.
           # DIVE-8088: net-retry runs it again only when it failed on a download (a mirror 404,
           # a dropped connection, a 429); any other failure fails at once, as before.
-          scripts/net-retry.sh docker build -f docker/Dockerfile --build-arg APT_MIRROR=http://azure.archive.ubuntu.com/ubuntu -t 5dive-contract .
+          scripts/net-retry.sh docker build -f docker/Dockerfile --build-arg BASE_IMAGE=mirror.gcr.io/library/ubuntu:22.04 --build-arg APT_MIRROR=http://azure.archive.ubuntu.com/ubuntu -t 5dive-contract .
       # Everything docker-install asserts is that the bundle lays down and
       # reports a version. Nothing there ever installed a published plugin,
       # resolved a team template, or asked a verb for its usage — so v0.28.0
