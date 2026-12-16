@@ -53,6 +53,11 @@
 # registry/send/audit, no root, no network.
 # Run: bash tests/people_unit.sh
 set -uo pipefail
+# DIVE-10801: a run under sudo (the computed grade, a seat's own run) inherits SUDO_UID, and
+# _people_caller_seat then reads the CALLER as that seat: every unattributed `knock file` below
+# is refused ("a seat files knocks for itself only"). The arms that test a seat caller (K7-K9)
+# set SUDO_UID themselves; everything else runs as root with no seat.
+unset SUDO_UID SUDO_USER
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib/grading_tree.sh" \
   || printf 'grading tree: UNRESOLVED (tests/lib/grading_tree.sh not reachable; no tree named)\n' >&2
