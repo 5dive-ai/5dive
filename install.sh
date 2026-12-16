@@ -1341,7 +1341,8 @@ TOOLENV
   # past the tag that ships it. scripts/install-pin-compat.sh grades that on
   # every PR that touches this file, so "the pin has caught up" is a check
   # result and not a memory.
-  for hook in stop-browser-teardown.sh; do
+  # DIVE-10752: stop-a2a-drain.sh is newer than the fleet pin.
+  for hook in stop-browser-teardown.sh stop-a2a-drain.sh; do
     if fetch_optional_at_pin "hooks/$hook" "$LIB_DIR/$hook"; then
       chmod 755 "$LIB_DIR/$hook"
       ok "$hook"
@@ -1350,6 +1351,14 @@ TOOLENV
     fi
   done
   # <<< DIVE-4349/DIVE-4350
+  # DIVE-10752: wire the turn-end a2a drain into every existing claude seat, now
+  # that the hook file is in place (new seats get it at create). Guarded on the
+  # bundle carrying the verb, like _float_models; a seat it changes restarts
+  # onto it through the self-update fingerprint.
+  if [[ -x "$LIB_DIR/stop-a2a-drain.sh" ]] && grep -q 'cmd_agent_wire_a2a_drain' "$BIN_DIR/5dive" 2>/dev/null \
+     && ! "$BIN_DIR/5dive" agent _wire_a2a_drain >/dev/null 2>&1; then
+    echo "warn: the turn-end a2a drain was not wired on every claude seat; spooled messages there wait for the heartbeat ('sudo 5dive agent _wire_a2a_drain' retries)" >&2
+  fi
   # DIVE-4919: notify-user is staged FROM THE TELEGRAM PLUGIN, not from this
   # repo — core's own skills/notify-user copy was stale and is gone. This staged
   # file is only the fallback for a channel plugin that ships no copy of its own

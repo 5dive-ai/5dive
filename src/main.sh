@@ -252,6 +252,8 @@ Agents:
                                                      # A capture, never an attach: the agent's size never changes.
   5dive agent peek <name> [--lines=N]                # a TEAMMATE's live pane (default 80 lines, max 500); works
                                                      # from a standard seat: a team you share, or one manages the other.
+  5dive agent spool [<name>] [--json]                # messages sent while the seat was busy, not yet typed in;
+                                                     # read-only. No name = your own seat.
   5dive agent send <name> --message-file=<path>|--message-file=-|--message=<text>|<text...>
                                     [--from=<sender>] [--raw] [--wake] [--urgent]
                                     [--reply-to-chat=<id> [--reply-to-msg=<id>]]
@@ -785,6 +787,12 @@ _agent_verb_dispatch() {
         # Reached via the scoped render_standard_sudoers grant so a standard
         # agent's /restart + /model work without a raw systemd-run/sudo grant.
         _self_restart) cmd_self_restart "$@" ;;
+        # DIVE-10752: hidden privileged primitive, fired DETACHED by the seat's
+        # Stop hook (hooks/stop-a2a-drain.sh): deliver ONE spooled a2a message
+        # once the CALLER'S OWN turn has ended. Seat from SUDO_USER, no argv.
+        _a2a_turn_end) cmd_agent_a2a_turn_end "$@" ;;
+        # DIVE-10752: read-only — what is waiting in a seat's a2a spool.
+        spool)   cmd_agent_spool "$@" ;;
         # DIVE-7143: a standard seat's three narrow root verbs (src/cmd_agent_rights.sh).
         # peek is public: root reads in-process, any other seat crosses _peek.
         # _peek / _skill_give are hidden, reached only through their exact sudoers
@@ -828,6 +836,11 @@ _agent_verb_dispatch() {
         _float_models)
           AUDIT_CMD="agent _float_models"; AUDIT_ARGS=()
           cmd_agent_float_models "$@" ;;
+        # DIVE-10752: hidden installer migration — the turn-end a2a drain Stop
+        # hook into every existing claude seat's settings.json.
+        _wire_a2a_drain)
+          AUDIT_CMD="agent _wire_a2a_drain"; AUDIT_ARGS=()
+          cmd_agent_wire_a2a_drain "$@" ;;
         # DIVE-4081: hidden installer migration. Refresh managed standard-seat
         # sudoers after a bundle upgrade so existing routed reviewers gain the
         # narrow _task_answer path already rendered for newly-created seats.

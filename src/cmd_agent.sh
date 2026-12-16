@@ -277,7 +277,7 @@ _agent_list_table() {
   if [[ -n "$_sp_named" ]]; then
     echo
     echo "N spooled — sent while the seat was busy, waiting in its spool: ${_sp_named}"
-    echo "      the message landed: it is typed in at the seat's next idle tick, whatever the row's idle label says. Do not re-send it (DIVE-7307)."
+    echo "      the message landed: it is typed in when the seat's turn ends (claude seats), or at its next idle tick. Do not re-send it (DIVE-7307). The seat reads its own with: 5dive agent spool"
   fi
 }
 
@@ -1051,6 +1051,7 @@ def classify_sudo(text, measurable):
                   command == "/usr/local/lib/5dive/agent-list-snapshot" or
                   command.startswith("/usr/local/bin/5dive agent buzz inbound") or
                   command.startswith("/usr/local/bin/5dive agent _self_restart") or
+                  command == "/usr/local/bin/5dive agent _a2a_turn_end" or
                   command.startswith("/usr/local/bin/5dive _audit_append") or
                   command.startswith("/usr/local/bin/5dive _push_do") or
                   command.startswith("/usr/local/bin/5dive _gh_do") or
@@ -2183,6 +2184,39 @@ cmd_agent_heal_effort() {
   done < <(registry_read | jq -r '.agents // {} | to_entries[] | select((.value.type // "claude") == "claude") | .key')
   (( failed == 0 )) || { warn "per-model effort heal failed for $failed agent(s)"; return 1; }
   ok "per-model effort healed on $healed_n agent(s)"
+}
+
+# DIVE-10752: hidden installer migration. Wire the turn-end a2a drain
+# (hooks/stop-a2a-drain.sh) into every existing claude seat's settings.json —
+# new seats get it from preseed_claude_agent, with the same jq filter. A file
+# that already names the hook is not rewritten (parsed compare, like
+# _heal_effort), so the self-update fingerprint only moves on a seat that
+# changed. A no-op when the hook is not installed on this box.
+cmd_agent_wire_a2a_drain() {
+  local usage="usage: 5dive agent _wire_a2a_drain   # no arguments; installer migration, root only"
+  [[ $# -eq 0 ]] || fail "$E_USAGE" "$usage (takes no arguments)"
+  require_root
+  [[ -x "$A2A_DRAIN_HOOK" ]] || { ok "turn-end a2a drain hook not installed here; nothing to wire"; return 0; }
+  local name file cur out own tmp wired=0 failed=0
+  while IFS= read -r name; do
+    [[ -n "$name" ]] || continue
+    file="${AGENT_HOME_ROOT:-/home}/agent-${name}/.claude/settings.json"
+    [[ -f "$file" ]] || continue
+    cur=$(cat "$file" 2>/dev/null) || { failed=$((failed + 1)); continue; }
+    jq -e 'type == "object"' >/dev/null 2>&1 <<<"$cur" || continue
+    out=$(jq --arg c "$A2A_DRAIN_HOOK" "$A2A_DRAIN_HOOK_JQ" <<<"$cur" 2>/dev/null) \
+      || { failed=$((failed + 1)); continue; }
+    jq -n -e --argjson x "$cur" --argjson y "$out" '$x == $y' >/dev/null 2>&1 && continue
+    own=$(stat -c '%U:%G' "$file")
+    tmp=$(mktemp -p "$(dirname "$file")" .a2adrain.XXXXXX) || { failed=$((failed + 1)); continue; }
+    printf '%s\n' "$out" >"$tmp"
+    chown "$own" "$tmp" 2>/dev/null || true
+    chmod 600 "$tmp"
+    mv -f "$tmp" "$file"
+    wired=$((wired + 1))
+  done < <(registry_read | jq -r '.agents // {} | to_entries[] | select((.value.type // "claude") == "claude") | .key')
+  (( failed == 0 )) || { warn "turn-end a2a drain not wired on $failed agent(s)"; return 1; }
+  ok "turn-end a2a drain wired on $wired agent(s)" '{wired:($w|tonumber)}' --arg w "$wired"
 }
 
 # DIVE-6788: hidden installer migration. A claude seat whose model is one WE

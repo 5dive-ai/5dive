@@ -623,6 +623,7 @@ classify_sudo_grant() {
         "/usr/local/lib/5dive/agent-list-snapshot"|\
         "/usr/local/bin/5dive agent buzz inbound"*|\
         "/usr/local/bin/5dive agent _self_restart"*|"/usr/local/bin/5dive _audit_append"*|\
+        "/usr/local/bin/5dive agent _a2a_turn_end"|\
         "/usr/local/bin/5dive _push_do"*|\
         "/usr/local/bin/5dive _deploy_do"*|\
         "/usr/local/bin/5dive _gh_do"*|\
@@ -784,6 +785,10 @@ ${user} ALL=(root) NOPASSWD: /usr/local/bin/5dive _audit_append
 # inside _self_restart, never from argv, so it can restart ONLY itself, never a
 # peer. Deferred internally; needs no raw systemd-run/systemctl grant.
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/5dive agent _self_restart
+# DIVE-10752: let this agent's Stop hook drain its OWN a2a spool at turn end.
+# EXACT path, NO args: the seat is derived from SUDO_USER inside _a2a_turn_end,
+# so it can type into ONLY its own pane, never a peer's.
+${user} ALL=(root) NOPASSWD: /usr/local/bin/5dive agent _a2a_turn_end
 # DIVE-3160: let this agent's LEAD-CLEAR land SIGNED. A cli-scoped seat can clear
 # a gate it is routed and cannot sign it (signing needs the root-only key), so its
 # closure stores unsigned and a delegated push or deploy is refused later, on
