@@ -18,6 +18,20 @@
 # below no longer wires either of them.
 AGENT_SKILLS_DIR="/usr/local/lib/5dive/skills"
 
+# DIVE-10752: the turn-end a2a drain (hooks/stop-a2a-drain.sh). One jq filter
+# for both writers — a new seat (preseed_claude_agent) and the installer pass
+# over existing seats (cmd_agent_wire_a2a_drain) — so they cannot drift. It
+# APPENDS a Stop entry and keeps every other one; a settings file already naming
+# the script (by any path) is returned unchanged, so the pass is idempotent.
+A2A_DRAIN_HOOK="${A2A_DRAIN_HOOK:-/usr/local/lib/5dive/stop-a2a-drain.sh}"
+A2A_DRAIN_HOOK_JQ='
+  if ([(.hooks // {}).Stop // [] | .[]? | .hooks // [] | .[]? | .command? // ""
+       | select(type == "string" and test("stop-a2a-drain\\.sh"))] | length) > 0
+  then .
+  else .hooks = ((.hooks // {}) + {Stop: (((.hooks // {}).Stop // []) + [{
+         hooks: [{type: "command", command: $c, timeout: 10}]}])})
+  end'
+
 # DIVE-4667: every seat commits through the same git hook, independent of the
 # coding tool it runs.  The hook reads identity from the seat's GLOBAL git
 # config, while the box-wide switch remains in root-owned box.json.
@@ -609,6 +623,14 @@ JSON
       matcher: "AskUserQuestion|ExitPlanMode",
       hooks: [{type: "command", command: "/usr/local/lib/5dive/pretool-headless-question.sh", timeout: 10}]
     }])})}' <<<"$settings")
+  fi
+
+  # DIVE-10752: drain the seat's a2a spool at its own turn end. Every claude
+  # seat, every channel: a peer's message waits in the spool whatever channel
+  # the owner talks on. Guarded on the shared copy existing, same pattern as
+  # SessionStart above. Existing seats get it from `agent _wire_a2a_drain`.
+  if [[ -x "$A2A_DRAIN_HOOK" ]]; then
+    settings=$(jq --arg c "$A2A_DRAIN_HOOK" "$A2A_DRAIN_HOOK_JQ" <<<"$settings")
   fi
 
   printf '%s\n' "$settings" | sudo -u "$user" tee "$home/.claude/settings.json" >/dev/null

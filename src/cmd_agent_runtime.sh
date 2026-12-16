@@ -1854,7 +1854,33 @@ _a2a_spool_held() {
 # green the arm against the wrong function — the assertion would still pass and
 # would have stopped grading what it names. Renaming here keeps the control
 # pointed at cmd_send rather than widening the control to admit this line.
+# DIVE-10752: two drains now reach the same spool — the heartbeat sweep and the
+# seat's own turn-end drain (_a2a_turn_end) — so the drain is serialised per
+# seat. Without it both could read "idle" in the same instant and type two
+# messages back to back, the second into the turn the first just started (the
+# defect DIVE-4214 exists to prevent). Non-blocking: the loser reports "nothing
+# delivered" (rc 1) and its caller's next poll sees the turn the winner started.
+# FAILS OPEN when the lock cannot be taken at all (no flock, or a harness with no
+# writable state dir): one drain at a time is the only caller shape there, same
+# as before this row.
 a2a_queue_flush_one() {
+  local seat="$1" _lk _lfd="" _rc=0
+  _lk="$(_a2a_spool_mark_dir)/.${seat}.flush.lock"
+  if command -v flock >/dev/null 2>&1 && mkdir -p "${_lk%/*}" 2>/dev/null \
+     && { exec {_lfd}>>"$_lk"; } 2>/dev/null; then
+    if ! flock -n "$_lfd" 2>/dev/null; then
+      exec {_lfd}>&-
+      return 1
+    fi
+  else
+    _lfd=""
+  fi
+  _a2a_queue_flush_one_unlocked "$seat" || _rc=$?
+  [[ -n "$_lfd" ]] && exec {_lfd}>&-
+  return "$_rc"
+}
+
+_a2a_queue_flush_one_unlocked() {
   local seat="$1" dir f msg _rc=0 reason i guard grc
   dir="$(_a2a_queue_dir "$seat")"
   # DIVE-4296 iteration 2: the WHOLE spool in delivery order, not just its head.
@@ -1922,6 +1948,152 @@ a2a_queue_flush_one() {
   # now empty (or holds only what a failed unlink left) — rc 1, same as an empty
   # spool, so the sweep records no delivery and re-reads the depth.
   return 1
+}
+
+# --- DIVE-10752: the seat drains its own spool at TURN END -------------------
+#
+# The heartbeat sweep above only catches a seat idle INSIDE its drain budget, so
+# a seat its owner is chatting with — busy at nearly every tick — carried its
+# spool for hours (box report 3661: two sends spooled 17:53Z, delivered 19:25Z
+# and ~19:45Z while the owner talked to the seat the whole time). DIVE-4296 named
+# this residual: "draining at the seat's own turn end needs a Stop hook".
+#
+# THE RAIL: hooks/stop-a2a-drain.sh fires on Stop as the seat's own uid, and when
+# the seat's spool holds a message it starts `sudo -n 5dive agent _a2a_turn_end`
+# DETACHED and returns at once (the turn is not over until the hook returns, so
+# the drain cannot run inside it). This verb then waits for the turn to really be
+# over and delivers ONE message through a2a_queue_flush_one — the same stale-
+# nudge drop, guard sidecar, vouch marker and held-account check as the sweep.
+# One per turn end, never more: the message it types starts a turn, whose own
+# end fires the hook again, so a backlog drains one per turn.
+#
+# THE OWNER'S DRAFT WINS. A turn end is exactly when the owner starts typing the
+# next prompt, and the injector clears the composer before it types. So this
+# drain never types into a composer that holds text (_hb_composer_unsent). It
+# waits for the draft to be sent or cleared, and gives up at the deadline; the
+# heartbeat sweep is still there.
+#
+# WHO: derived from SUDO_USER, never argv (the _self_restart shape), so a seat
+# can only drain its OWN spool. A sandboxed seat has no sudoers line for it and
+# keeps the heartbeat drain alone.
+# How long the detached drain waits for the turn to be over (and for a draft to
+# leave the composer), and how often it looks: FIVE_A2A_TURN_END_WAIT_SEC (45)
+# and FIVE_A2A_TURN_END_POLL_SEC (1), read at call time.
+
+# <seat> — the drain itself, without the caller derivation (tests drive this).
+# rc 0 = one delivered; 1 = nothing delivered by the deadline (or nothing to do).
+_a2a_turn_end_drain() {
+  local seat="$1" deadline depth irc frc draft
+  local wait="${FIVE_A2A_TURN_END_WAIT_SEC:-45}" poll="${FIVE_A2A_TURN_END_POLL_SEC:-1}"
+  deadline=$(( $(date +%s) + wait ))
+  while :; do
+    depth="$(_a2a_queue_depth "$seat" 2>/dev/null || true)"
+    [[ "$depth" =~ ^[0-9]+$ ]] && (( depth > 0 )) || return 1
+    irc=0; _hb_agent_idle "$seat" "${FIVE_A2A_QUEUE_IDLE_GAP:-0.4}" || irc=$?
+    if (( irc == 0 )); then
+      draft=""
+      declare -F _hb_composer_unsent >/dev/null 2>&1 && draft="$(_hb_composer_unsent "$seat" 2>/dev/null || true)"
+      if [[ -z "${draft//[[:space:]]/}" ]]; then
+        frc=0; a2a_queue_flush_one "$seat" || frc=$?
+        depth="$(_a2a_queue_depth "$seat" 2>/dev/null || true)"
+        [[ "$depth" =~ ^[0-9]+$ ]] && _a2a_spool_mark "$seat" "$depth"
+        if (( frc == 0 )); then
+          declare -F _hb_log >/dev/null 2>&1 \
+            && _hb_log "[$seat] delivered 1 queued a2a message at turn end (${depth:-?} still spooled)"
+          return 0
+        fi
+        # rc 2: the seat's account is refusing turns (DIVE-7807) — waiting will
+        # not clear it, only the owner's fix does.
+        (( frc == 2 )) && return 1
+      fi
+    fi
+    (( $(date +%s) + poll <= deadline )) || return 1
+    sleep "$poll"
+  done
+}
+
+cmd_agent_a2a_turn_end() {
+  require_root "agent _a2a_turn_end"
+  [[ $# -eq 0 ]] || fail "$E_USAGE" "agent _a2a_turn_end takes no arguments (the seat is derived from the sudo caller)"
+  local caller="${SUDO_USER:-}"
+  [[ "$caller" =~ ^agent-([A-Za-z0-9_.-]+)$ ]] \
+    || fail "$E_PERMISSION" "agent _a2a_turn_end must be invoked via sudo by an agent-* user"
+  local name="${BASH_REMATCH[1]}"
+  require_agent "$name"
+  [[ "${FIVE_A2A_QUEUE:-on}" == "on" ]] || return 0
+  _a2a_turn_end_drain "$name" || true
+  return 0
+}
+
+# --- DIVE-10752: read your own spool ----------------------------------------
+# `5dive agent spool [<name>] [--json]` — what is waiting in a seat's spool, in
+# delivery order. READ-ONLY: it never deletes, never delivers. A seat reads its
+# own spool with no sudo (the files are its own); reading another seat's spool is
+# root's, because what one seat was sent is not another seat's to read.
+_a2a_spool_list_json() { # <seat> -> JSON array on stdout
+  local seat="$1" dir f id ts body guard vouch self=0
+  dir="$(_a2a_queue_dir "$seat")"
+  [[ "$(id -un 2>/dev/null)" == "agent-${seat}" ]] && self=1
+  _spool_rd() { if (( self )); then "$@"; else sudo -u "agent-${seat}" "$@"; fi; }
+  local -a files=()
+  while IFS= read -r f; do [[ -n "$f" ]] && files+=("$f"); done \
+    < <(_spool_rd find "$dir" -maxdepth 1 -name '*.msg' 2>/dev/null | LC_ALL=C sort)
+  local out='[]'
+  for f in "${files[@]+"${files[@]}"}"; do
+    id="${f##*/}"; id="${id%.msg}"
+    ts="${id%%-*}"; [[ "$ts" =~ ^[0-9]{10,}$ ]] && ts=$(( ts / 1000000000 )) || ts=0
+    body="$(_spool_rd cat "$f" 2>/dev/null || true)"
+    guard="$(_spool_rd cat "${f%.msg}.guard" 2>/dev/null || true)"
+    vouch=false; _spool_rd test -e "${f%.msg}.vouch" 2>/dev/null && vouch=true
+    out=$(jq -c --arg id "$id" --argjson ts "$ts" --arg body "$body" --arg guard "$guard" \
+      --argjson vouch "$vouch" '. + [{id: $id,
+        spooledAt: (if $ts > 0 then ($ts | todate) else null end),
+        guard: (if $guard == "" then null else $guard end),
+        vouched: $vouch, message: $body}]' <<<"$out")
+  done
+  unset -f _spool_rd
+  printf '%s\n' "$out"
+}
+
+cmd_agent_spool() {
+  local name="" me
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --json) JSON_MODE=1 ;;
+      -h|--help)
+        printf '%s\n' "usage: 5dive agent spool [<name>] [--json]" \
+          "  Messages sent to a seat while it was busy, waiting to be typed in at its next turn end or idle tick." \
+          "  Read-only: nothing is delivered or deleted. Without <name>, your own seat."
+        return 0 ;;
+      -*) fail "$E_USAGE" "unknown flag '$1' — usage: 5dive agent spool [<name>] [--json]" ;;
+      *)  [[ -z "$name" ]] && name="$1" || fail "$E_USAGE" "usage: 5dive agent spool [<name>] [--json]" ;;
+    esac
+    shift
+  done
+  me="$(id -un 2>/dev/null)"
+  if [[ -z "$name" ]]; then
+    [[ "$me" =~ ^agent-([A-Za-z0-9_.-]+)$ ]] \
+      || fail "$E_USAGE" "name a seat: 5dive agent spool <name> (you are not an agent seat)"
+    name="${BASH_REMATCH[1]}"
+  fi
+  [[ "$name" =~ ^[A-Za-z0-9_.-]+$ ]] || fail "$E_VALIDATION" "invalid agent name '$name'"
+  require_agent "$name"
+  if [[ "$me" != "agent-${name}" && "$(id -u)" -ne 0 ]]; then
+    fail "$E_PERMISSION" "only seat '$name' (or root) can read its spool"
+  fi
+  local list n
+  list="$(_a2a_spool_list_json "$name")"
+  n="$(jq 'length' <<<"$list")"
+  if (( ${JSON_MODE:-0} )); then
+    ok "$n message(s) spooled for '$name'" '{name:$n, spooled:$list}' --arg n "$name" --argjson list "$list"
+    return 0
+  fi
+  if (( n == 0 )); then
+    printf 'nothing spooled for %s\n' "$name"
+    return 0
+  fi
+  printf '%s message(s) waiting for %s, oldest first. Each is typed in at the seat'"'"'s next turn end or idle tick.\n' "$n" "$name"
+  jq -r '.[] | "\n— " + (.spooledAt // "?") + (if .guard then "  (dropped if no longer true: " + .guard + ")" else "" end) + "\n" + .message' <<<"$list"
 }
 
 # DIVE-5098 — A LONG PAYLOAD MUST NOT ARRIVE AS A BARE PASTE.

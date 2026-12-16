@@ -512,8 +512,10 @@ _hb_autosleep_sweep() {
 #
 # RESIDUAL, named: a seat whose turns run longer than the remaining budget still
 # carries its backlog into the next tick — bounded now by the seat's own turn
-# length rather than by cron. Draining at the seat's own turn end needs a Stop
-# hook in the agent scaffold, which is a different rail and not in this diff.
+# length rather than by cron. DIVE-10752 closed it for claude seats: a Stop hook
+# drains at the seat's own turn end (hooks/stop-a2a-drain.sh -> _a2a_turn_end).
+# This sweep stays the drain for every other runtime and the backstop for that
+# hook (a sandboxed seat, an owner's draft that outlived the hook's wait).
 #
 # ORDERED BEFORE THE AUTOSLEEP SWEEP in the tick: a seat with mail waiting must
 # not be stopped with it still spooled. The spool survives a stop (it is a file
@@ -603,10 +605,16 @@ _a2a_stale_nudge_reason() {
   return 1
 }
 
+# DIVE-10752: seats this tick's sweep left with mail still spooled because they
+# never read idle (space-padded list). The dispatch loop reads it so a seat with
+# no board work but a live turn is recorded `mid-turn`, not `idle (no work)` —
+# box report 3661: `idle (no work), 2 spooled` for 3h while the owner chatted.
+_HB_A2A_BUSY_SEATS=" "
 _hb_a2a_queue_sweep() {
   local reg name depth deadline rounds=0
   local -a seats=() remaining=()
   _HB_A2A_FLUSHED=0
+  _HB_A2A_BUSY_SEATS=" "
   declare -F a2a_queue_flush_one >/dev/null 2>&1 || return 0
   reg=$(registry_read) || return 0
   for name in $(jq -r '.agents | keys[]' <<<"$reg" 2>/dev/null); do
@@ -643,6 +651,10 @@ _hb_a2a_queue_sweep() {
       # the owner's fix does), so polling it would spend the whole budget.
       (( _frc == 2 )) && continue
       [[ "$depth" =~ ^[0-9]+$ ]] && (( depth > 0 )) && remaining+=("$name")
+      # Last word per seat wins: a later round that delivered removes it.
+      _HB_A2A_BUSY_SEATS="${_HB_A2A_BUSY_SEATS// ${name} / }"
+      (( _frc == 1 )) && [[ "$depth" =~ ^[0-9]+$ ]] && (( depth > 0 )) \
+        && _HB_A2A_BUSY_SEATS+="${name} "
     done
     seats=( ${remaining[@]+"${remaining[@]}"} )
     (( ${#seats[@]} > 0 )) || break
@@ -12436,6 +12448,14 @@ cmd_heartbeat_tick() {
       task_id=""; task_ident=""
       if (( _cand_n == 0 )); then
         sk_nowork=$((sk_nowork + 1)); _hb_log "[$name] no todo — stay idle"
+        # DIVE-10752: no board work is not an idle pane. When this tick's a2a
+        # sweep could not deliver to the seat because it never read idle, the
+        # honest label is the pane's, so a sender reading `agent list` sees
+        # `mid-turn` beside `N spooled`, not `idle (no work)`.
+        if [[ "${_HB_A2A_BUSY_SEATS:- }" == *" ${name} "* ]]; then
+          with_registry_lock _hb_mark_seen "$name" "$now" "mid-turn" >/dev/null 2>&1 || true
+          continue
+        fi
         # DIVE-4278: a decision, and a WEAKER one than the two above — it says
         # the tick had nothing to dispatch, NOT that anyone saw this seat work.
         # Recorded (and labelled `idle` so the row and the legend say so) because
