@@ -599,7 +599,11 @@ _owner_ask_gate_settle() {
   esac
   local ask seat nonce
   ask=$(jq -r '.ask // ""' "$f" 2>/dev/null); seat=$(jq -r '.seat // ""' "$f" 2>/dev/null); nonce=$(jq -r '.nonce // ""' "$f" 2>/dev/null)
-  if [[ "$by" != human:* || ! "+${ev}+" =~ \+(nonce|sudo-uid|drop-link)\+ ]]; then
+  # DIVE-10780: `owner-app` is the owner's own Approve on the 5dive app's Tasks
+  # card (DIVE-10673: admitted only from the box's reporter unit, on an open
+  # non-secret gate). It was missing here, so on a box whose owner answers in the
+  # app the Approve read "You approved" and the browser ask stayed blocked.
+  if [[ "$by" != human:* || ! "+${ev}+" =~ \+(nonce|sudo-uid|drop-link|owner-app)\+ ]]; then
     warn "$ident: browser ask $ask was NOT approved — only the owner's own answer approves a browser step (this one: ${by:-unrecorded}, evidence ${ev:-none}). The ask stays open: sudo 5dive browser approve $ask"
     [[ "$verdict" == deny ]] || _owner_ask_gate_card "$f" "$ident" "$ask" "$seat" "it came as ${ev:-an answer with no proof}, which approves no browser step"
     return 0

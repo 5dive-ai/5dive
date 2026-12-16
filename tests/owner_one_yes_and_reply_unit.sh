@@ -178,6 +178,16 @@ settle_as DIVE-43 human:lodar nonce+channel-session ok
 [[ "$(grep -c '^browser approve' "$RUNLOG")" == 1 ]] \
   && ok_t "Y11 the owner's tap (nonce) approves" || bad_t "Y11 tap" "run=$(cat "$RUNLOG")"
 
+# DIVE-10780: the owner's Approve on the 5dive app's Tasks card (owner-app) approves.
+bindrow DIVE-44 2222222222b4
+settle_as DIVE-44 human:owner owner-app approve
+[[ "$(grep -c '^browser approve' "$RUNLOG")" == 1 && "$(grep '^browser approve' "$RUNLOG")" != *"--deny"* ]] \
+  && ok_t "Y11b the owner's Approve in the 5dive app (owner-app) approves the browser ask" || bad_t "Y11b owner-app" "run=$(cat "$RUNLOG") err=$(cat "$TMP/err")"
+bindrow DIVE-45 2222222222b5
+settle_as DIVE-45 lead:clip owner-app approve
+! grep -q '^browser approve' "$RUNLOG" \
+  && ok_t "Y11c owner-app on a row a non-person answered approves nothing" || bad_t "Y11c owner-app non-human" "run=$(cat "$RUNLOG")"
+
 bindrow DIVE-8 6666666666ff
 ( _owner_ask_is_root() { return 1; }; settle_as DIVE-8 human:lodar sudo-uid approve )
 [[ ! -s "$RUNLOG" && "$(cat "$TMP/err")" == *"browser ask is still open"* ]] \
