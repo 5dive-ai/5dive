@@ -117,7 +117,12 @@ jobs:
           # a dropped connection, a 429); any other failure fails at once, as before.
           # This job checks out a release TAG; a tag cut before DIVE-8088 has no wrapper.
           retry=(); [[ -x scripts/net-retry.sh ]] && retry=(scripts/net-retry.sh)
-          "${retry[@]}" docker build -f docker/Dockerfile -t "$IMAGE:$TAG" .
+          # DIVE-10815: the base comes from Google's public Docker Hub mirror, the same
+          # library/ubuntu:22.04. Docker Hub refused GitHub's runners at its sign-in
+          # (auth.docker.io 401/429) on 2026-12-16, and net-retry does not retry that.
+          # A tag cut before the Dockerfile's BASE_IMAGE arg ignores it with a warning.
+          "${retry[@]}" docker build -f docker/Dockerfile \
+            --build-arg BASE_IMAGE=mirror.gcr.io/library/ubuntu:22.04 -t "$IMAGE:$TAG" .
           docker run --rm --entrypoint /usr/local/bin/5dive "$IMAGE:$TAG" --version
       - name: Saved state survives recreate, Docker restart and update
         run: docker/persistence-test.sh "$TAG"
