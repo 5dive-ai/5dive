@@ -124,14 +124,15 @@ systemd-run() { printf 'restart\n' >>"$TMP/restarts"; }
 # The channel installer is recorded, and writes the token where the real one does.
 install_channel_for_agent() {
   printf 'channel %s\n' "$*" >>"$TMP/calls"
-  local d="$SWITCH_HOME_ROOT/agent-$3/.$1/channels/telegram"
+  local dd=".$1"; [[ "$1" == antigravity ]] && dd=.gemini   # agy's bridge lives under ~/.gemini
+  local d="$SWITCH_HOME_ROOT/agent-$3/$dd/channels/telegram"
   [[ "$2" == telegram ]] && { mkdir -p "$d"; printf 'TELEGRAM_BOT_TOKEN=%s\n' "$4" >"$d/.env"; }
   return 0
 }
 set_claude_telegram_env_key() { # DIVE-9659: <name> <key> <val> [type], as the real one (empty val removes)
   local f="$SWITCH_HOME_ROOT/agent-$1/.${4:-claude}/channels/telegram/.env"
   mkdir -p "${f%/.env}"
-  grep -v "^$2=" "$f" >"$f.t" 2>/dev/null; [[ -z "$3" ]] || printf '%s=%s\n' "$2" "$3" >>"$f.t"; mv "$f.t" "$f"
+  grep -v "^$2=" "$f" >"$f.t" 2>/dev/null || true; [[ -z "$3" ]] || printf '%s=%s\n' "$2" "$3" >>"$f.t"; mv "$f.t" "$f"
 }
 TYPE_BIN[claude]=/bin/true; TYPE_BIN[codex]=/bin/true
 FIVEDIVE_SELF=/bin/false   # handoff "send" fails -> state unreachable, no wait
@@ -948,6 +949,152 @@ rc=$( FIVEDIVE_SWITCH_MOVE_HANDOFF_WAIT=6; cmd_agent_switch() { printf '%s\n' "$
 grep -q -- '--handoff-wait=6$' "$TMP/sw-args" 2>/dev/null \
   && ok_t "E4 the move's handoff wait follows FIVEDIVE_SWITCH_MOVE_HANDOFF_WAIT" \
   || bad_t "E4 override" "rc=$rc args=$(cat "$TMP/sw-args" 2>&1)"
+
+# =========================================================== Y: Antigravity (DIVE-10805)
+# Ada is a Claude agent; the owner adds a Google AI (Antigravity) sign-in and
+# moves her onto it from the app, then back. agy reads ~/.gemini/GEMINI.md (a
+# file of its own, like Codex's AGENTS.md), runs its bot from
+# ~/.gemini/channels/telegram, keeps skills in ~/.agents/skills and loads no
+# MEMORY.md. On origin/main antigravity is no switch side: a plain account move
+# BINDS a Claude seat to the Google login (Y1 is red there).
+mkdir -p "$AUTH_PROFILES_DIR/agyacct/antigravity/.gemini/antigravity-cli"
+: >"$AUTH_PROFILES_DIR/agyacct/combined.env"
+printf 'agy-oauth-blob-ada\n' >"$AUTH_PROFILES_DIR/agyacct/antigravity/.gemini/antigravity-cli/antigravity-oauth-token"
+antigravity_plugin_dir() { [[ -f "$TMP/agy-off" ]] && return 1; echo "$TMP/telegram-agy"; }
+preseed_antigravity_agent() { printf 'preseed-agy %s\n' "$*" >>"$TMP/calls"; }
+TYPE_BIN[antigravity]=/bin/true
+YH="$SWITCH_HOME_ROOT/agent-ada"; YMEM="$YH/.claude/projects/-home-claude-projects/memory"
+TOKEN_Y='7000000005:AAyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy'
+LY='Ada answers in haiku — owner-written line LY.'
+mkdir -p "$YH/.claude/channels/telegram" "$YH/.claude/skills/haiku-helper" "$YH/.claude/plugins/cache/5dive-plugins/telegram" "$YMEM"
+printf -- '---\nname: haiku-helper\n---\nCount syllables.\n' >"$YH/.claude/skills/haiku-helper/SKILL.md"
+{ cat "$TELEGRAM_AGENT_CLAUDE_MD"; printf '\n<!-- 5dive:browser:begin -->\n## Browser\nclaude-side plugin section\n<!-- 5dive:browser:end -->\n\n%s\n' "$LY"; } >"$YH/.claude/CLAUDE.md"
+printf '{}\n' >"$YH/.claude/settings.json"
+printf 'TELEGRAM_BOT_TOKEN=%s\n' "$TOKEN_Y" >"$YH/.claude/channels/telegram/.env"
+printf '{"dmPolicy":"allowlist","allowFrom":["777"],"groups":{},"pending":{}}\n' >"$YH/.claude/channels/telegram/access.json"
+printf -- '---\nname: ada-reads-poetry\ndescription: "the owner likes short poems"\nmetadata:\n  type: user\n---\n\nPoems.\n' >"$YMEM/user_ada_reads_poetry.md"
+printf '# Memory Index\n\n- [ada-reads-poetry](user_ada_reads_poetry.md) — the owner likes short poems\n' >"$YMEM/MEMORY.md"
+jq '.agents.ada = {"type":"claude","channels":"telegram","authProfile":"claudeacct","isolation":"standard"}' "$TMP/reg" >"$TMP/reg.t" && mv "$TMP/reg.t" "$TMP/reg"
+YG="$YH/.gemini/GEMINI.md"
+ysnap() { printf '%s|%s' "$(sha256sum <"$TMP/reg")" "$(find "$YH" -type f -exec sha256sum {} + | sort | sha256sum)"; }
+
+[[ "$(switch_account_types agyacct)" == antigravity && "$(switch_target_for_account claude agyacct)" == antigravity \
+   && "$(switch_target_for_account antigravity claudeacct)" == claude && "$(switch_target_for_account antigravity chatgpt)" == codex \
+   && -z "$(switch_target_for_account antigravity agyacct)" && -z "$(switch_account_harness agyacct)" ]] \
+  && ok_t "Y0 a Google AI (Antigravity) account is read as one; a move onto it or off it is a switch; compose's claude/codex answer is unchanged" \
+  || bad_t "Y0 agy account kinds" "types=$(switch_account_types agyacct) c->a=$(switch_target_for_account claude agyacct) a->c=$(switch_target_for_account antigravity claudeacct)"
+s0=$(ysnap)
+rc=$(run cmd_config ada set auth-profile=agyacct)
+[[ "$rc" != 0 ]] && grep -q 'Moving ada to your Google AI plan switches it from Claude Code to Antigravity' "$TMP/err" && [[ "$(ysnap)" == "$s0" ]] \
+  && ok_t "Y1 a plain move of a Claude agent onto a Google AI account is refused with the sentence, nothing changes (RED on main: it binds)" \
+  || bad_t "Y1 agy rebind not refused" "rc=$rc err=$(<"$TMP/err")"
+
+# The app's confirmed form names the harness; one that does not match is refused.
+rc=$(run agent_account_move_switch config ada set auth-profile=claudeacct --switch-harness=antigravity)
+[[ "$rc" != 0 ]] && grep -q 'would leave it on Claude Code, not Antigravity' "$TMP/err" && [[ "$(ysnap)" == "$s0" ]] \
+  && ok_t "Y2 --switch-harness=antigravity onto an account that would not land on Antigravity is refused, nothing changes" \
+  || bad_t "Y2 mismatch" "rc=$rc err=$(<"$TMP/err")"
+: >"$TMP/agy-off"
+rc=$(run cmd_agent_switch ada --to=antigravity --account=agyacct)
+[[ "$rc" != 0 ]] && grep -q 'telegram-agy' "$TMP/err" && [[ "$(ysnap)" == "$s0" ]] \
+  && ok_t "Y3 no Antigravity bridge on the box: refused before anything changes" \
+  || bad_t "Y3 no bridge" "rc=$rc err=$(<"$TMP/err")"
+rm -f "$TMP/agy-off"
+rc=$(run cmd_agent_switch ada --to=antigravity --account=claudeacct)
+[[ "$rc" != 0 ]] && grep -q 'no Antigravity sign-in' "$TMP/err" && [[ "$(ysnap)" == "$s0" ]] \
+  && ok_t "Y4 to Antigravity onto an account with no Google sign-in is refused, nothing changes" \
+  || bad_t "Y4 no agy login" "rc=$rc err=$(<"$TMP/err")"
+
+# claude -> antigravity, the app's argv
+: >"$TMP/active"; : >"$TMP/calls"
+rc=$(run agent_account_move_switch config ada set auth-profile=agyacct --switch-harness=antigravity)
+[[ "$rc" == 0 && "$(jq -r .agents.ada.type "$TMP/reg")" == antigravity && "$(jq -r .agents.ada.authProfile "$TMP/reg")" == agyacct ]] \
+  && grep -q '^AGENT_TYPE=antigravity$' "$ENV_DIR/ada.env" && [[ -f "$TMP/active" ]] \
+  && jq -e '.data.from == "claude" and .data.to == "antigravity" and .data.running == true' "$TMP/out" >/dev/null \
+  && ok_t "Y5 claude -> antigravity: same agent, now an Antigravity agent on the Google account, started" \
+  || bad_t "Y5 claude->agy" "rc=$rc err=$(tail -5 "$TMP/err") reg=$(jq -c .agents.ada "$TMP/reg")"
+grep -q "^channel antigravity telegram ada $TOKEN_Y  777$" "$TMP/calls" \
+  && [[ "$(sed -n 's/^TELEGRAM_BOT_TOKEN=//p' "$YH/.gemini/channels/telegram/.env")" == "$TOKEN_Y" ]] \
+  && jq -e '.allowFrom == ["777"]' "$YH/.gemini/channels/telegram/access.json" >/dev/null 2>&1 \
+  && ok_t "Y6 claude -> antigravity: the SAME bot token and allowlist on agy's bridge (~/.gemini/channels/telegram)" \
+  || bad_t "Y6 bridge" "calls=$(cat "$TMP/calls") $(ls -R "$YH/.gemini" 2>&1 | head -20)"
+cmp -s "$AUTH_PROFILES_DIR/agyacct/antigravity/.gemini/antigravity-cli/antigravity-oauth-token" "$YH/.gemini/antigravity-cli/antigravity-oauth-token" \
+  && grep -q '^preseed-agy ada$' "$TMP/calls" \
+  && ok_t "Y7 claude -> antigravity: the Google sign-in is put in Ada's own ~/.gemini (as create does) and the default skills are seeded" \
+  || bad_t "Y7 token/preseed" "$(ls -la "$YH/.gemini/antigravity-cli" 2>&1) calls=$(cat "$TMP/calls")"
+[[ "$(grep -cF "$LY" "$YG")" == 1 && "$(blocks "$YG")" == 1 ]] && grep -q 'from=claude' "$YG" \
+  && grep -q '^## Memory' "$YG" && grep -q 'ada-reads-poetry' "$YG" \
+  && ! grep -q 'Reply through mcp reply' "$YG" && ! grep -q 'claude-side plugin section' "$YG" \
+  && grep -q "$SWITCH_HANDOFF_FILE" "$YG" \
+  && ok_t "Y8 claude -> antigravity: GEMINI.md gets LY once in one block, with the memory index (agy loads no MEMORY.md); neither Claude's own fragments nor its plugin section are carried" \
+  || bad_t "Y8 GEMINI.md" "$(cat "$YG" 2>&1)"
+[[ -f "$YH/.agents/skills/haiku-helper/SKILL.md" && -f "$YMEM/user_ada_reads_poetry.md" && -f "$YH/.claude/CLAUDE.md" ]] \
+  && jq -e '.data.memory.direction == "claude->antigravity" and .data.memory.indexCarried == true and (.data.copied | index("haiku-helper"))' "$TMP/out" >/dev/null \
+  && ok_t "Y9 claude -> antigravity: the owner's skill is copied to ~/.agents/skills; the atoms and the Claude side stay" \
+  || bad_t "Y9 skills/memory" "$(<"$TMP/out")"
+w=$(switch_harness_warning Ada claude antigravity); w2=$(switch_harness_warning Ada antigravity claude)
+[[ "$w" == "Moving Ada to your Google AI plan switches it from Claude Code to Antigravity. Its memory and instructions are converted; this chat's history is not. You can switch back any time." \
+   && "$w2" == "Moving Ada to your Claude plan switches it from Antigravity to Claude Code. Its memory and instructions are converted; this chat's history is not. You can switch back any time." ]] \
+  && ok_t "Y10 the sentence names Antigravity and the Google AI plan, both ways" || bad_t "Y10 warning" "$w | $w2"
+
+# What agy adds while it runs: an owner line, and 5dive's own plugin section in its file.
+mkdir -p "$YH/.agents/skills/use-browser"; printf -- '---\nname: use-browser\n---\nplugin copy\n' >"$YH/.agents/skills/use-browser/SKILL.md"
+printf 'browser\n' >"$YH/.agents/skills/use-browser/.5dive-plugin"   # put there by the browser plugin (plugin_seat_skills_install)
+printf '\nAgy-era Ada line.\n\n<!-- 5dive:browser:begin -->\n## Browser\nagy-side plugin section\n<!-- 5dive:browser:end -->\n' >>"$YG"
+s1=$(ysnap)
+rc=$(run cmd_config ada set auth-profile=claudeacct)
+[[ "$rc" != 0 ]] && grep -q 'switches it from Antigravity to Claude Code' "$TMP/err" && [[ "$(ysnap)" == "$s1" ]] \
+  && ok_t "Y11 a plain move of the Antigravity agent onto a Claude account is refused with the sentence (RED on main: it binds)" \
+  || bad_t "Y11" "rc=$rc err=$(<"$TMP/err")"
+: >"$TMP/calls"
+rc=$(run agent_account_move_switch config ada set auth-profile=claudeacct --switch-harness=claude)
+YC="$YH/.claude/CLAUDE.md"
+[[ "$rc" == 0 && "$(jq -r .agents.ada.type "$TMP/reg")" == claude && "$(jq -r .agents.ada.authProfile "$TMP/reg")" == claudeacct ]] \
+  && [[ "$(sed -n 's/^TELEGRAM_BOT_TOKEN=//p' "$YH/.claude/channels/telegram/.env")" == "$TOKEN_Y" ]] \
+  && ok_t "Y12 antigravity -> claude: Claude agent again on the Claude account, the same bot token" \
+  || bad_t "Y12 agy->claude" "rc=$rc err=$(tail -5 "$TMP/err")"
+[[ "$(grep -cF "$LY" "$YC")" == 1 && "$(blocks "$YC")" == 1 ]] && grep -q 'Agy-era Ada line' "$YC" \
+  && [[ "$(grep -c 'plugin section' "$YC")" == 1 ]] && ! grep -q '^## Memory' "$YC" \
+  && jq -e '.data.memory.direction == "antigravity->claude"' "$TMP/out" >/dev/null \
+  && [[ ! -e "$YH/.claude/skills/use-browser" ]] && ! jq -e '(.data.copied + .data.dropped) | index("use-browser")' "$TMP/out" >/dev/null \
+  && ok_t "Y13 antigravity -> claude: the line the owner added on agy is carried, LY once, one block; neither agy's plugin section nor a plugin's skill is stacked on Claude's" \
+  || bad_t "Y13 CLAUDE.md" "$(cat "$YC")"
+rc=$(run cmd_agent_switch ada --to=antigravity --account=agyacct)
+[[ "$rc" == 0 && "$(blocks "$YG")" == 1 && "$(grep -c 'Agy-era Ada line' "$YG")" == 1 && "$(grep -cF "$LY" "$YG")" == 1 ]] \
+  && [[ "$(grep -c 'plugin section' "$YG")" == 1 ]] \
+  && ok_t "Y14 and to Antigravity again: GEMINI.md has one block, no line twice (a round trip does not stack)" \
+  || bad_t "Y14 round trip" "rc=$rc $(cat "$YG")"
+rc=$(run cmd_agent_switch ada --to=codex --account=chatgpt)
+[[ "$rc" == 0 && "$(jq -r .agents.ada.type "$TMP/reg")" == codex ]] && grep -q 'Agy-era Ada line' "$YH/.codex/AGENTS.md" \
+  && grep -q 'ada-reads-poetry' "$YH/.codex/AGENTS.md" \
+  && [[ "$(sed -n 's/^TELEGRAM_BOT_TOKEN=//p' "$YH/.codex/channels/telegram/.env")" == "$TOKEN_Y" ]] \
+  && ok_t "Y15 antigravity -> codex: GEMINI.md's text and the memory index carried into AGENTS.md, same bot token" \
+  || bad_t "Y15 agy->codex" "rc=$rc err=$(tail -5 "$TMP/err")"
+mkdir -p "$YH/.codex/memories"
+printf '# Task Group: haiku\n\n## Reusable knowledge\n\nSeventeen syllables.\n' >"$YH/.codex/memories/MEMORY.md"
+rc=$(run cmd_agent_switch ada --to=antigravity --account=agyacct)
+[[ "$rc" == 0 && "$(jq -r .agents.ada.type "$TMP/reg")" == antigravity ]] && ls "$YMEM"/codex-tg-*haiku*.md >/dev/null 2>&1 \
+  && grep -q 'codex-tg-.*haiku' "$YG" && [[ "$(blocks "$YG")" == 1 ]] \
+  && jq -e '.data.memory.direction == "codex->antigravity"' "$TMP/out" >/dev/null \
+  && ok_t "Y16 codex -> antigravity: the Codex memory becomes atoms and their index reaches GEMINI.md" \
+  || bad_t "Y16 codex->agy" "rc=$rc $(ls "$YMEM") $(<"$TMP/out")"
+
+# Fail closed on an OLD box. The app sends `--switch-harness=<harness>` for a
+# move to or from Antigravity. A CLI from before this row has no route for that
+# form (its main.sh matches only the bare flag) and its switch knows no agy:
+# simulated here by the old SWITCH_TYPES. The bare flag there BINDS an agy seat
+# to the Claude account (the dead seat); the named form is refused unwritten.
+jq '.agents.ada.authProfile = "agyacct" | .agents.ada.type = "antigravity"' "$TMP/reg" >"$TMP/reg.t" && mv "$TMP/reg.t" "$TMP/reg"
+s2=$(sha256sum <"$TMP/reg"); : >"$TMP/restarts"
+rc=$( SWITCH_TYPES=(claude codex grok); run cmd_config ada set auth-profile=claudeacct --switch-harness=claude )
+[[ "$rc" != 0 ]] && grep -q 'unknown config key: --switch-harness' "$TMP/err" \
+  && [[ "$(sha256sum <"$TMP/reg")" == "$s2" && ! -s "$TMP/restarts" ]] \
+  && ok_t "Y17 on an old CLI the named form is refused by the config parser before any write (the app says: update the server)" \
+  || bad_t "Y17 old box named form" "rc=$rc err=$(<"$TMP/err")"
+rc=$( SWITCH_TYPES=(claude codex grok); run agent_account_move_switch config ada set auth-profile=claudeacct --switch-harness )
+[[ "$rc" == 0 && "$(jq -r .agents.ada.type "$TMP/reg")" == antigravity && "$(jq -r .agents.ada.authProfile "$TMP/reg")" == claudeacct ]] \
+  && ok_t "Y18 control: on an old CLI the BARE flag binds the Antigravity agent to the Claude account unswitched (why the app must not send it for agy)" \
+  || bad_t "Y18 control" "rc=$rc reg=$(jq -c .agents.ada "$TMP/reg") err=$(tail -3 "$TMP/err")"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

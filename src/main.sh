@@ -331,7 +331,7 @@ Agents:
                                                      # check (DIVE-6169). agent import does it for an adopted key.
   5dive agent stats <name>                           # state, restart count, last exit
   5dive agent install <type> [--upgrade] [--detach|--status]  # install the CLI for a type if missing (--upgrade forces a reinstall; --detach runs it as a background job, --status reads that job)
-  5dive agent set-account <agent> <account|default> [--switch-harness]  # rebind to a named account; "default" clears.
+  5dive agent set-account <agent> <account|default> [--switch-harness[=<harness>]]  # rebind to a named account; "default" clears.
   5dive agent recover <agent> [--to=<account|default>]  # restart a stuck seat, or move it to another login; the admin (lead) seat may run it without sudo.
                                                      # An account for ANOTHER harness (Claude, ChatGPT, Grok) is refused
                                                      # unless --switch-harness, which runs 'agent switch' below
@@ -928,7 +928,7 @@ _agent_verb_dispatch() {
           with_registry_lock cmd_rm "$@" ;;
         config)
           AUDIT_CMD="agent config"; AUDIT_ARGS=("$@")
-          if [[ " $* " == *" --switch-harness "* ]]; then
+          if [[ " $* " == *" --switch-harness "* || " $* " == *" --switch-harness="* ]]; then
             agent_account_move_switch config "$@"; return
           fi
           with_registry_lock cmd_config "$@" ;;

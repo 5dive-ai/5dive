@@ -3117,7 +3117,8 @@ _self_account_cross() {
 # stays on the root path, where a standard seat is refused.
 agent_set_account_dispatch() {
   # DIVE-5501: the confirmed cross-harness form (root only; it runs `agent switch`).
-  if [[ " $* " == *" --switch-harness "* ]]; then
+  # DIVE-10805: --switch-harness=<harness> too (the form that names the target).
+  if [[ " $* " == *" --switch-harness "* || " $* " == *" --switch-harness="* ]]; then
     agent_account_move_switch set-account "$@"
     return
   fi

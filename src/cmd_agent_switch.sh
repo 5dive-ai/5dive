@@ -45,13 +45,21 @@
 # harness's own Telegram poller first (one token polled twice = Telegram 409).
 # The move is onto the owner's Claude plan: pre-flight refuses without a Claude
 # sign-in, and the result says the harness's own scheduled jobs did not move.
+#
+# DIVE-10805: Antigravity (Google's agy) both ways, like Codex. Its own files:
+# instructions ~/.gemini/GEMINI.md (a file of its own, so it is carried through
+# the marker block like AGENTS.md), the bot under ~/.gemini/channels/telegram,
+# skills in ~/.agents/skills, the sign-in a plain token file the switch seeds
+# as root (a standard seat cannot read the account's copy itself, the same
+# reason create seeds it). Its memory is the 5dive store, as for Grok: agy
+# loads no MEMORY.md, so the index rides in the carried block.
 
 SWITCH_CARRY_MARKER="5dive:carried-instructions"
 SWITCH_CODEX_MEM_MARKER="5dive:codex-memory"
 SWITCH_HANDOFF_FILE=".5dive-handoff.md"
 # The harnesses this verb moves between, in the order an account that serves
 # several of them is read (claude first: it is the one every box can run).
-SWITCH_TYPES=(claude codex grok)
+SWITCH_TYPES=(claude codex grok antigravity)
 # Carried memory index budget: AGENTS.md is loaded every turn, so the index is
 # cut at a byte budget and the rest is reached by search (DIVE-3821's lesson).
 SWITCH_INDEX_BUDGET="${FIVEDIVE_SWITCH_INDEX_BUDGET:-8000}"
@@ -67,11 +75,20 @@ _switch_home() { printf '%s/agent-%s\n' "${SWITCH_HOME_ROOT:-/home}" "$1"; }
 _switch_label() {
   case "$1" in
     claude) printf 'Claude Code' ;; codex) printf 'Codex' ;; grok) printf 'Grok' ;;
+    antigravity) printf 'Antigravity' ;;
     hermes) printf 'Hermes' ;; openclaw) printf 'OpenClaw' ;; *) printf '%s' "$1" ;;
   esac
 }
 
 _switch_is_type() { [[ " ${SWITCH_TYPES[*]} " == *" ${1:-} "* ]]; }
+
+# The dot-dir under the seat's home that holds <type>'s Telegram bridge state
+# (.env + access.json). Every harness names it after itself except agy, whose
+# bridge reuses Google's ~/.gemini parent (install_channel_for_antigravity_agent).
+# Same answer as _tg_access_state_dir, relative to SWITCH_HOME_ROOT's home.
+_switch_tg_dir() { # <type>
+  case "$1" in antigravity) printf '.gemini' ;; *) printf '.%s' "$1" ;; esac
+}
 
 # DIVE-8672: harnesses an agent can move OFF, one way, onto Claude Code (and so
 # onto the owner's Claude plan). Never a target: switching back is a later row.
@@ -99,7 +116,7 @@ _switch_grok_on() { [[ ! -e "${FIVE_GROK_OFF_MARKER:-/etc/5dive/arm/grok-off}" ]
 # CLI refusal, the Mini App and the dashboard cannot drift apart.
 switch_harness_warning() { # <name> <from> <to> [kept-provider]
   local plan
-  case "$3" in codex) plan="ChatGPT" ;; grok) plan="Grok" ;; *) plan="Claude" ;; esac
+  case "$3" in codex) plan="ChatGPT" ;; grok) plan="Grok" ;; antigravity) plan="Google AI" ;; *) plan="Claude" ;; esac
   # DIVE-8675: --keep-model is not a plan, it is the seat's own key.
   local onto="your $plan plan"
   [[ -n "${4:-}" ]] && onto="$(_switch_label "$3") on its own ${BYO_PROVIDER_LABEL[$4]:-$4} model"
@@ -182,6 +199,21 @@ _switch_strip_block() { # <id>
     { print }'
 }
 
+# DIVE-10805: every other <!-- 5dive:<id>:begin --> .. <!-- 5dive:<id>:end -->
+# block is 5dive's own per-seat text too (each enabled plugin's section, e.g.
+# 5dive:browser and 5dive:a2a in an agy seat's GEMINI.md): the target harness
+# gets its own copy from plugin_seat_backfill, so carrying the source's put the
+# same section in twice. An id with a colon in it (5dive:app-note:<app>:...) is
+# not this shape and is carried as before.
+_switch_strip_5dive_blocks() {
+  awk '
+    !skip && match($0, /^<!-- 5dive:[a-z0-9-]+:begin/) {
+      id = substr($0, 6, RLENGTH - 11); skip = 1; next
+    }
+    skip { if (index($0, "<!-- " id ":end")) skip = 0; next }
+    { print }'
+}
+
 # Pure: the TARGET instruction document after carrying <src> into it.
 #   src  the source harness's instruction file (may be missing)
 #   dst  the target harness's instruction file (may be missing)
@@ -200,6 +232,7 @@ switch_carry_doc() { # <src> <dst> <from> <to> <memidx|""> [frag...]
       | _switch_strip_block "$SWITCH_CODEX_MEM_MARKER" \
       | _switch_strip_block 5dive:owner-rules \
       | _switch_strip_block 5dive:team \
+      | _switch_strip_5dive_blocks \
       | python3 -c '
 import sys
 text = sys.stdin.read()
@@ -442,6 +475,11 @@ _switch_carry_skills() { # <name> <from> <to>
     a=$(dirname "$sd"); s=$(basename "$sd")
     [[ "$a" != "$b" ]] || continue
     [[ -d "$b/$s" ]] && continue
+    # DIVE-10805: a skill an enabled plugin put on the seat (marked by
+    # plugin_seat_skills_install) reaches the target from the plugin itself —
+    # a Claude seat through its plugin, any other through plugin_seat_backfill
+    # above. A copy would be a second, never-updated one under the same name.
+    [[ -f "$sd/${PLUGIN_SEAT_SKILL_MARK:-.5dive-plugin}" ]] && continue
     if _switch_source_builtin_skill "$home" "$2" "$s"; then builtin=$((builtin + 1)); continue; fi
     if [[ -e "$b/$s" || -L "$b/$s" ]] || _switch_harness_owned_skill "$s" \
        || ! valid_skill_id "$s" || [[ ! -f "$sd/SKILL.md" ]]; then
@@ -463,7 +501,22 @@ _switch_carry_skills() { # <name> <from> <to>
 }
 
 _switch_tg_token() { # <home> <type>
-  { sed -n 's/^TELEGRAM_BOT_TOKEN=//p' "$1/.$2/channels/telegram/.env" 2>/dev/null || true; } | head -1
+  { sed -n 's/^TELEGRAM_BOT_TOKEN=//p' "$1/$(_switch_tg_dir "$2")/channels/telegram/.env" 2>/dev/null || true; } | head -1
+}
+
+# DIVE-10805: put the account's agy sign-in in the seat's own home, as root,
+# the way `agent create` does. 5dive-agent-start copies it at boot too, but by
+# reading the account's copy as the seat, which a standard seat may not be able
+# to do; without this the seat would come up on agy's login screen and its bot
+# would stay silent. Nothing to copy (no sign-in file) is left to the boot.
+_switch_seed_agy_token() { # <name> <account|"">
+  local name="$1" user="agent-$1" home src dir
+  home=$(_switch_home "$name"); dir="$home/.gemini/antigravity-cli"
+  src=$(profile_type_auth_path "${2:-}" antigravity 2>/dev/null) || return 0
+  [[ -n "$src" && -s "$src" && ! -L "$src" ]] || return 0
+  _switch_no_symlink "$dir/antigravity-oauth-token" "$home" || return 1
+  install -d -o "$user" -g "$user" -m 700 "$home/.gemini" "$dir" 2>/dev/null || true
+  install -o "$user" -g "$user" -m 600 "$src" "$dir/antigravity-oauth-token"
 }
 
 # Refuse <path> when it, or any directory between <base> and it, is a symlink.
@@ -1032,10 +1085,10 @@ cmd_agent_switch() {
     shift
   done
   [[ -n "$name" && -n "$to" ]] \
-    || fail "$E_USAGE" "usage: 5dive agent switch <name> --to=claude|codex|grok [--account=<account|default>] [--no-handoff] [--handoff-wait=<seconds>]  (a hermes or openclaw agent: --to=claude [--keep-model])"
+    || fail "$E_USAGE" "usage: 5dive agent switch <name> --to=claude|codex|grok|antigravity [--account=<account|default>] [--no-handoff] [--handoff-wait=<seconds>]  (a hermes or openclaw agent: --to=claude [--keep-model])"
   [[ "$handoff_wait" =~ ^[0-9]+$ ]] || fail "$E_VALIDATION" "--handoff-wait must be a number of seconds"
   _switch_is_type "$to" \
-    || fail "$E_VALIDATION" "--to must be claude, codex or grok (got '$to')"
+    || fail "$E_VALIDATION" "--to must be claude, codex, grok or antigravity (got '$to')"
   ensure_state
   local reg from channels workdir prev_profile isolation
   reg=$(registry_read)
@@ -1054,7 +1107,7 @@ cmd_agent_switch() {
       || fail "$E_VALIDATION" "agent '$name' runs $(_switch_label "$from"), which can move to Claude Code only for now (--to=claude)"
   else
     _switch_is_type "$from" \
-      || fail "$E_VALIDATION" "agent '$name' is type $from — switch moves between claude, codex and grok, and from hermes or openclaw to claude"
+      || fail "$E_VALIDATION" "agent '$name' is type $from — switch moves between claude, codex, grok and antigravity, and from hermes or openclaw to claude"
   fi
   # DIVE-8675: --keep-model is the Hermes/OpenClaw seat's own key and model,
   # so it names its own account; --account would be a second answer to that.
@@ -1153,6 +1206,10 @@ cmd_agent_switch() {
     if [[ "$to" == grok ]]; then
       grok_plugin_dir >/dev/null \
         || fail "$E_NOT_INSTALLED" "the Grok Telegram bridge (telegram-grok) is not deployed on this box"
+    fi
+    if [[ "$to" == antigravity ]]; then
+      antigravity_plugin_dir >/dev/null \
+        || fail "$E_NOT_INSTALLED" "the Antigravity Telegram bridge (telegram-agy) is not deployed on this box"
     fi
   fi
   # ---- DIVE-8371: a seat switching ITSELF hands the rest to a detached unit ----
@@ -1310,7 +1367,7 @@ _agent_switch_apply() {
   # Channels on the target bridge, same token, merged allowlist.
   local allow_n=0 tg_note=""
   if channel_in_list telegram "$channels"; then
-    local sa="$home/.$from/channels/telegram/access.json" da="$home/.$to/channels/telegram/access.json"
+    local sa="$home/$(_switch_tg_dir "$from")/channels/telegram/access.json" da="$home/$(_switch_tg_dir "$to")/channels/telegram/access.json"
     local allow_csv
     allow_csv=$(jq -r '(.allowFrom // []) | join(",")' "$sa" 2>/dev/null || true)
     (( src_only )) && allow_csv=$(_switch_source_tg_allow "$home" "$from")
@@ -1333,7 +1390,7 @@ _agent_switch_apply() {
     if telegram_profile_type "$from" && telegram_profile_type "$to"; then
       local _tg_k _tg_v
       for _tg_k in TELEGRAM_PROFILE TELEGRAM_ACCOUNT_URL; do
-        _tg_v=$(_switch_env_value "$home" "$home/.$from/channels/telegram/.env" "$_tg_k")
+        _tg_v=$(_switch_env_value "$home" "$home/$(_switch_tg_dir "$from")/channels/telegram/.env" "$_tg_k")
         set_claude_telegram_env_key "$name" "$_tg_k" "$_tg_v" "$to"
       done
     elif [[ "$to" != claude ]] && grep -q '^TELEGRAM_PROFILE=lite' "$home/.claude/channels/telegram/.env" 2>/dev/null; then
@@ -1348,6 +1405,13 @@ _agent_switch_apply() {
   if [[ "$to" == codex ]]; then
     preseed_codex_return_channel "$name" >/dev/null \
       || warn "could not reconcile the Codex operating baseline for $user"
+  fi
+  # DIVE-10805: what `agent create --type=antigravity` gives a seat with no
+  # channel (default skills; idempotent), and its sign-in in its own home.
+  if [[ "$to" == antigravity ]]; then
+    preseed_antigravity_agent "$name" >&2 || warn "could not seed the default skills for $user on Antigravity"
+    _switch_seed_agy_token "$name" "$account" \
+      || warn "could not put the Antigravity sign-in into $home/.gemini (a symlink is in the way): $name may come up on agy's login screen"
   fi
   if declare -F plugin_seat_backfill >/dev/null 2>&1; then
     plugin_seat_backfill "$name" "$to" || true
@@ -1483,11 +1547,25 @@ _agent_switch_apply() {
 # move. Crossing Claude <-> Codex runs `agent switch`; the same harness binds as
 # it always did, so a surface can pass the flag after its confirm without first
 # working out which case it is in.
+#
+# DIVE-10805: --switch-harness=<harness> names the harness the surface showed
+# the owner. It is how the app confirms a move to or from Antigravity: a CLI
+# from before DIVE-10805 does not know agy as a switch side, so the bare flag
+# there would BIND the seat to the other harness's account (DIVE-5432's dead
+# seat), while this form is an unknown config key to its parser and is refused
+# before anything is written. Here, a move that would land anywhere else than
+# the named harness is refused, unchanged.
 agent_account_move_switch() { # config|set-account <args...>
   require_root
   local form="$1"; shift
-  local -a rest=() ; local a name="" acct=""
-  for a in "$@"; do [[ "$a" == --switch-harness ]] || rest+=("$a"); done
+  local -a rest=() ; local a name="" acct="" expect=""
+  for a in "$@"; do
+    case "$a" in
+      --switch-harness) ;;
+      --switch-harness=*) expect="${a#--switch-harness=}" ;;
+      *) rest+=("$a") ;;
+    esac
+  done
   if [[ "$form" == config ]]; then
     (( ${#rest[@]} == 3 )) && [[ "${rest[1]}" == set ]] \
       && [[ "${rest[2]}" == auth-profile=* || "${rest[2]}" == auth.profile=* ]] \
@@ -1501,6 +1579,9 @@ agent_account_move_switch() { # config|set-account <args...>
   type=$(registry_read | jq -r --arg n "$name" '.agents[$n].type // ""')
   [[ -n "$type" ]] || fail "$E_NOT_FOUND" "no agent named '$name'"
   target=$(switch_target_for_account "$type" "$acct")
+  if [[ -n "$expect" && "${target:-$type}" != "$expect" ]]; then
+    fail "$E_CONFLICT" "moving '$name' to account '${acct:-default}' would leave it on $(_switch_label "${target:-$type}"), not $(_switch_label "$expect") as confirmed — nothing was changed"
+  fi
   if [[ -n "$target" ]]; then
     # DIVE-9497: a short handoff wait. A surface calls this inside its own exec
     # window (the partner API's is 90s), and the seat being moved is often one
