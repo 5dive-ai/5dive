@@ -3576,7 +3576,10 @@ MIG
   # writes OUT, receive* = an address writes IN), for stores whose knocks table
   # predates it. NULL on old rows and on teams/telegram knocks: the apps read
   # NULL as today's inbound card, so this is additive byte for byte.
-  if ! sqlite3 -cmd ".timeout 5000" "$TASKS_DB" "SELECT name FROM pragma_table_info('knocks');" 2>/dev/null | grep -qx kind; then
+  # Capture first, then test: a pipe into grep -q is an EPIPE site (census).
+  local _knock_cols
+  _knock_cols=$(sqlite3 -cmd ".timeout 5000" "$TASKS_DB" "SELECT name FROM pragma_table_info('knocks');" 2>/dev/null)
+  if ! grep -qx kind <<<"$_knock_cols"; then
     sqlite3 -cmd ".timeout 5000" "$TASKS_DB" "ALTER TABLE knocks ADD COLUMN kind TEXT;" >/dev/null 2>&1 || true
   fi
   # DIVE-10767: the guard's tables (src/cmd_guard.sh), for EXISTING stores. All
