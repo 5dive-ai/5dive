@@ -489,11 +489,13 @@ _guard_target_words() {  # <step> <canon>
 
 # Every address that must never be blocked, one "<reason> <address>" per line.
 _guard_protected_addrs() {
-  local a
-  while IFS= read -r a; do [[ -n "$a" ]] && printf 'own %s\n' "$a"; done < <(_guard_own_addrs)
-  while IFS= read -r a; do [[ -n "$a" ]] && printf 'live %s\n' "$a"; done < <(_guard_live_ssh_sources)
-  while IFS= read -r a; do [[ -n "$a" ]] && printf 'recent %s\n' "$a"; done < <(_guard_recent_login_sources)
-  while IFS= read -r a; do [[ -n "$a" ]] && printf 'service %s\n' "$a"; done < <(_guard_service_addrs)
+  local a own live recent service
+  own=$(_guard_own_addrs) || own=""; live=$(_guard_live_ssh_sources) || live=""
+  recent=$(_guard_recent_login_sources) || recent=""; service=$(_guard_service_addrs) || service=""
+  while IFS= read -r a; do [[ -z "$a" ]] || printf 'own %s\n' "$a"; done <<<"$own"
+  while IFS= read -r a; do [[ -z "$a" ]] || printf 'live %s\n' "$a"; done <<<"$live"
+  while IFS= read -r a; do [[ -z "$a" ]] || printf 'recent %s\n' "$a"; done <<<"$recent"
+  while IFS= read -r a; do [[ -z "$a" ]] || printf 'service %s\n' "$a"; done <<<"$service"
   return 0
 }
 
@@ -549,13 +551,14 @@ _guard_check_ip() {
 _guard_check_key() {  # <fp> <baseline json>
   local fp="$1" baseline="$2"
   [[ "$fp" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || fail "$E_VALIDATION" "A key is named by its fingerprint, SHA256: and 43 characters."
-  local acct file kfp comment found=0
+  local acct file kfp comment found=0 keys
+  keys=$(_guard_key_lines) || keys=""
   while IFS=$'\t' read -r acct file kfp comment; do
     [[ "$kfp" == "$fp" ]] || continue
     _guard_protected_account "$acct" && fail "$E_PERMISSION" "That key opens an account 5dive runs on ($acct), so it is never switched off."
     [[ "${comment,,}" == *5dive* ]] && fail "$E_PERMISSION" "That key belongs to 5dive, so it is never switched off."
     found=1
-  done < <(_guard_key_lines)
+  done <<<"$keys"
   (( found )) || fail "$E_NOT_FOUND" "No person on this server has that key."
   _guard_in_baseline "$baseline" "$fp" && fail "$E_PERMISSION" "That key was already here when the step was turned on, so it is not touched."
   G_CANON="$fp"
@@ -587,7 +590,8 @@ _guard_check_port() {  # <n[/tcp|udp]> <baseline json>
   (( port >= 1 && port <= 65535 )) || fail "$E_VALIDATION" "A port is a number from 1 to 65535."
   local canon="$port/$proto"
   grep -qx "$port" <<<"$(_guard_sshd_ports)" && fail "$E_PERMISSION" "Port $port is how people log in to this server, so it is never closed."
-  local lp names pids pid owner
+  local lp names pids pid owner listen
+  listen=$(_guard_listen) || listen=""
   while IFS=$'\t' read -r lp names pids; do
     [[ "$lp" == "$canon" ]] || continue
     [[ "${names,,}" =~ (5dive|shelld|connectord|sshd) ]] && fail "$E_PERMISSION" "Port $canon is used by 5dive itself, so it is never closed."
@@ -595,7 +599,7 @@ _guard_check_port() {  # <n[/tcp|udp]> <baseline json>
       owner=$(_guard_pid_owner "$pid")
       [[ "$owner" == claude || "$owner" == agent-* ]] && fail "$E_PERMISSION" "Port $canon belongs to an agent, so it is never closed."
     done
-  done < <(_guard_listen)
+  done <<<"$listen"
   _guard_in_baseline "$baseline" "$canon" && fail "$E_PERMISSION" "Port $canon was already open when the step was turned on, so it is not touched."
   G_CANON="$canon"
 }
@@ -672,11 +676,12 @@ _guard_fw_has() {  # <backend> <step> <canon> <id>
 _guard_fw_add() {  # <backend> <step> <canon> <id>
   local tag="5dive-guard:$4"
   if [[ "$1" == nft ]]; then
+    local match; match=$(_guard_nft_match "$2" "$3") || return 1
     nft -f - <<NFT || return 1
 table inet ${GUARD_NFT_TABLE} {
   chain input { type filter hook input priority -5; policy accept; }
 }
-add rule inet ${GUARD_NFT_TABLE} input $(_guard_nft_match "$2" "$3") counter drop comment "${tag}"
+add rule inet ${GUARD_NFT_TABLE} input ${match} counter drop comment "${tag}"
 NFT
   else
     local t spec; spec=$(_guard_ipt_spec "$2" "$3")
@@ -717,12 +722,13 @@ _guard_apply() {  # <step> <canon> <id>
       _guard_fw_add "$be" "$step" "$t" "$id" >/dev/null 2>&1 || { _guard_fw_del "$be" "$step" "$t" "$id" >/dev/null 2>&1; return 1; }
       jq -cn --arg b "$be" '{backend:$b}' ;;
     key)
-      local acct file kfp comment files=() f
+      local acct file kfp comment files=() f keys
+      keys=$(_guard_key_lines) || keys=""
       while IFS=$'\t' read -r acct file kfp comment; do
         [[ "$kfp" == "$t" ]] || continue
         _guard_protected_account "$acct" && return 1
         [[ " ${files[*]-} " == *" $file "* ]] || files+=("$file")
-      done < <(_guard_key_lines)
+      done <<<"$keys"
       (( ${#files[@]} )) || return 1
       for f in "${files[@]}"; do _guard_key_rewrite "$f" "$t" "$id" off || return 1; done
       printf '%s\n' "${files[@]}" | jq -Rcs '{files: (split("\n") | map(select(length>0)))}' ;;
@@ -749,11 +755,12 @@ _guard_lift() {  # <step> <canon> <id> <undo data json>
       [[ -n "$be" ]] || be=$(_guard_fw_backend) || return 1
       _guard_fw_del "$be" "$step" "$t" "$id" >/dev/null 2>&1 ;;
     key)
-      local f
+      local f files
+      files=$(jq -r '.files[]? // empty' <<<"$data" 2>/dev/null) || files=""
       while IFS= read -r f; do
         [[ -n "$f" ]] || continue
         _guard_key_rewrite "$f" "$t" "$id" on || return 1
-      done < <(jq -r '.files[]? // empty' <<<"$data" 2>/dev/null)
+      done <<<"$files"
       return 0 ;;
     user)
       local locked exp
@@ -778,7 +785,8 @@ _guard_key_rewrite() {  # <file> <fp> <id> on|off
   local out="" line n=0 hit=0
   if [[ "$how" == off ]]; then
     local -A mark=()
-    while IFS=$'\t' read -r n _; do mark[$n]=1; done < <(_guard_key_fp_lines "$f" | awk -F'\t' -v fp="$fp" '$2==fp {print $1"\t"}')
+    local marks; marks=$(_guard_key_fp_lines "$f" | awk -F'\t' -v fp="$fp" '$2==fp {print $1"\t"}') || marks=""
+    while IFS=$'\t' read -r n _; do [[ -z "$n" ]] || mark[$n]=1; done <<<"$marks"
     n=0
     while IFS= read -r line || [[ -n "$line" ]]; do
       n=$((n + 1))
@@ -879,6 +887,9 @@ _guard_sweep() {
   [[ $# -eq 0 ]] || fail "$E_USAGE" "usage: 5dive guard _sweep"
   local now; now=$(_guard_now)
   local undone=() reapplied=() failed=() id step target data be
+  local due live
+  due=$(db "SELECT id||x'1f'||step||x'1f'||target||x'1f'||COALESCE(undo_data,'') FROM guard_blocks
+            WHERE status='active' AND undo_at IS NOT NULL AND undo_at <= $now ORDER BY id;") || due=""
   # 1. lift every block past its time
   while IFS=$'\x1f' read -r id step target data; do
     [[ "$id" =~ ^[0-9]+$ ]] || continue
@@ -889,9 +900,10 @@ _guard_sweep() {
     else
       failed+=("$id")
     fi
-  done < <(db "SELECT id||x'1f'||step||x'1f'||target||x'1f'||COALESCE(undo_data,'') FROM guard_blocks
-               WHERE status='active' AND undo_at IS NOT NULL AND undo_at <= $now ORDER BY id;")
+  done <<<"$due"
   # 2. put back firewall rules a reboot dropped
+  live=$(db "SELECT id||x'1f'||step||x'1f'||target||x'1f'||COALESCE(undo_data,'') FROM guard_blocks
+             WHERE status='active' AND step IN ('ip','port') ORDER BY id;") || live=""
   while IFS=$'\x1f' read -r id step target data; do
     [[ "$id" =~ ^[0-9]+$ ]] || continue
     [[ -n "$data" ]] || data='{}'
@@ -899,8 +911,7 @@ _guard_sweep() {
     [[ -n "$be" ]] || be=$(_guard_fw_backend) || continue
     _guard_fw_has "$be" "$step" "$target" "$id" && continue
     if _guard_fw_add "$be" "$step" "$target" "$id" >/dev/null 2>&1; then reapplied+=("$id"); else failed+=("$id"); fi
-  done < <(db "SELECT id||x'1f'||step||x'1f'||target||x'1f'||COALESCE(undo_data,'') FROM guard_blocks
-               WHERE status='active' AND step IN ('ip','port') ORDER BY id;")
+  done <<<"$live"
   local n=$(( ${#undone[@]} + ${#reapplied[@]} + ${#failed[@]} ))
   if (( JSON_MODE )); then
     jq -cn --arg u "${undone[*]-}" --arg r "${reapplied[*]-}" --arg f "${failed[*]-}" \
@@ -1048,7 +1059,8 @@ _guard_groups_of() {  # <user> — supplementary groups, from /etc/group (never 
 
 # Every authorized_keys line on the box: "<account>\t<file>\t<SHA256:fp>\t<comment>".
 _guard_key_lines() {
-  local name home f
+  local name home f pw
+  pw=$(_guard_passwd_lines) || pw=""
   while IFS=: read -r name _ _ _ _ home _; do
     [[ -n "$home" && -d "$home/.ssh" && ! -L "$home/.ssh" ]] || continue
     for f in "$home/.ssh/authorized_keys" "$home/.ssh/authorized_keys2"; do
@@ -1057,7 +1069,7 @@ _guard_key_lines() {
         printf '%s\t%s\t%s\t%s\n' "$name" "$f" "$fp" "$comment"
       done
     done
-  done < <(_guard_passwd_lines)
+  done <<<"$pw"
   return 0
 }
 
@@ -1134,9 +1146,11 @@ _guard_recent_login_sources() {
 # https/wss host in the box's connector env.
 _guard_service_addrs() {
   local h hosts
+  # A box with no connector env is normal: the grep's no-match must not
+  # empty the fixed list above (pipefail), so it is tolerated in place.
   hosts=$( { five_api_base 2>/dev/null; printf '\nhttps://my.5dive.ai\nhttps://a2a.5dive.ai\nhttps://install.5dive.ai\n'
-             grep -hoE '(https?|wss?)://[A-Za-z0-9.-]+' /etc/5dive/connectord.env 2>/dev/null; } \
-           | sed -nE 's#^[a-z]+://([A-Za-z0-9.-]+).*#\1#p' | sort -u)
+             grep -hoE '(https?|wss?)://[A-Za-z0-9.-]+' /etc/5dive/connectord.env 2>/dev/null || :; } \
+           | sed -nE 's#^[a-z]+://([A-Za-z0-9.-]+).*#\1#p' | sort -u) || hosts=""
   for h in $hosts; do
     getent ahosts "$h" 2>/dev/null | awk '{print $1}' | sort -u
   done
