@@ -635,6 +635,7 @@ classify_sudo_grant() {
         "/usr/local/bin/5dive reflex pick-ref"|"/usr/local/bin/5dive reflex pick-ref *"|\
         "/usr/local/bin/5dive reflex login-marker"|"/usr/local/bin/5dive reflex login-marker *"|\
         "/usr/local/bin/5dive _self_account"*|\
+        "/usr/local/bin/5dive _guard"|\
         "/usr/local/bin/5dive _seat_secret"|\
         "/usr/local/bin/5dive browser _connect"|\
         "/usr/local/bin/5dive agent _telegram_open"|\
@@ -838,6 +839,13 @@ ${user} ALL=(root) NOPASSWD: /usr/local/bin/5dive _chat_e2e
 # _self_account, so there is no target to name and no other seat to reach. It
 # cannot add, sign in, rename or remove an account, and nothing box-wide.
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/5dive _self_account
+# DIVE-10767: let this seat use the guard (5dive guard). EXACT path, NO args, NO
+# wildcard: the operation travels NUL-separated on stdin and the seat is derived
+# from SUDO_UID. Root allows only the fixed steps, only once the owner turned
+# that step on for THIS seat, never on the box's own access (its addresses, live
+# and recent logins, the SSH port, the keys and users 5dive runs on), and every
+# block lifts by itself after 24 hours unless the owner keeps it.
+${user} ALL=(root) NOPASSWD: /usr/local/bin/5dive _guard
 # DIVE-7168: let this seat save an API key it made itself (the browser seat
 # signs up for a supplier and makes the key). EXACT path, NO args, NO wildcard:
 # the key name and value travel on stdin, the seat is derived from SUDO_UID, and

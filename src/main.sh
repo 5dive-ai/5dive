@@ -451,6 +451,11 @@ Human accounts (who may CLEAR a gate — one identity, all transports):
   5dive human ls | show <id> | owner <agent> | recipient <ident> | rm <id>
   # With NO human accounts, gate delivery is unchanged. full surface: 5dive human --help
 
+Guard (steps an agent may take on its own to stop an attack, each lifting after 24 hours):
+  5dive guard steps | ls | look <view>               # what is on, what was blocked, read-only views for a watcher
+  5dive guard ask <step> · block <step> <target> --why="..." · undo <id>   # ip, key, user, port
+  sudo 5dive guard on <step> --seat=<agent> | off <step> | keep <id>       # the owner; full surface: 5dive guard --help
+
 Owner asks (a browser step only the owner may allow, answered on Telegram):
   5dive owner-ask browser <request-file>             # send the ask to the owner with Approve / Decline (the browser plugin runs it)
   5dive owner-ask tap <bap|bdn>:<12hex>:<nonce> --tap-uid=<id>   # root: apply the owner's tap (the team-bot listener runs it)
@@ -1453,6 +1458,13 @@ main() {
       # SUDO_UID. Not audited HERE: the parent verb is. Never advertised.
       cmd_seat_secret_write "$@"
       exit $? ;;
+    _guard)
+      # DIVE-10767: hidden root half of `5dive guard` for a seat. Reachable ONLY
+      # via the exact-path NOPASSWD line render_standard_sudoers writes; the
+      # operation travels NUL-separated on stdin, the seat is derived from
+      # SUDO_UID (src/cmd_guard.sh). Audited root-side per act. Never advertised.
+      cmd_guard_delegated "$@"
+      exit $? ;;
     _self_account)
       # DIVE-5367: hidden, privileged, self-scoped account rail for a standard
       # seat. Reachable ONLY via the exact-path NOPASSWD line render_standard_sudoers
@@ -1775,6 +1787,11 @@ main() {
       # config and the roles file. Reads open; writes take root themselves; a
       # seat reaches only `knock file` / `knock answer` (narrow sudoers lines).
       cmd_people "$@" ;;
+    guard)
+      # DIVE-10767: the fixed steps a security seat may take on its own once the
+      # owner turns one on (src/cmd_guard.sh). A non-root caller re-runs itself
+      # through the one `_guard` sudoers line; every act is audited root-side.
+      cmd_guard "$@" ;;
     owner-ask)
       # DIVE-4982: a browser ask the owner answers from Telegram. `browser` sends it
       # (the seat's run re-runs itself as root, where the proof is written); `tap`

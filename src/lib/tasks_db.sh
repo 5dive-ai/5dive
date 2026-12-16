@@ -201,7 +201,7 @@ require_sqlite() {
 # block, and a store stamped '3932-1' has never seen the triggers block, so
 # either literal skips one population's migration entirely. A THIRD value that
 # no store carries is the only resolution that re-migrates both.
-_TASKS_SCHEMA_EPOCH='9510-1'  # DIVE-9510: +loop_runs.params_json (on top of 8035-1: DIVE-8035: +humans.role/teams_id/email, +human_access, +knocks (on top of 5769-1: +team_members, 4911-1: +tasks.gate_renag_failed_at/_via)
+_TASKS_SCHEMA_EPOCH='10767-1'  # DIVE-10767: +guard_steps/requests/blocks/log/seen (on top of 9510-1: DIVE-9510: +loop_runs.params_json (on top of 8035-1: DIVE-8035: +humans.role/teams_id/email, +human_access, +knocks (on top of 5769-1: +team_members, 4911-1: +tasks.gate_renag_failed_at/_via))
 
 # DIVE-3931: Event -> Task ingress lives in the task store because ingress ends
 # at the queue. One SQL emitter serves fresh stores and migrations so the two
@@ -1184,6 +1184,62 @@ CREATE TABLE IF NOT EXISTS knocks (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS knocks_one_pending ON knocks(agent, channel, sender_id) WHERE status='pending';
 CREATE UNIQUE INDEX IF NOT EXISTS humans_teams_id_uq ON humans(teams_id) WHERE teams_id IS NOT NULL;
+-- DIVE-10767: 5dive guard (src/cmd_guard.sh). Root writes these only. A step
+-- row present = that step is on for that seat; baseline is what was already on
+-- the box when it was turned on (JSON array). Proof columns hold SHA-256 of the
+-- nonce on the owner's button; the raw nonce lives only in the button.
+CREATE TABLE IF NOT EXISTS guard_steps (
+  step      TEXT PRIMARY KEY,
+  seat      TEXT NOT NULL,
+  on_at     INTEGER NOT NULL,
+  on_by     TEXT,
+  baseline  TEXT NOT NULL DEFAULT '[]'
+);
+CREATE TABLE IF NOT EXISTS guard_requests (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  seat        TEXT NOT NULL,
+  step        TEXT NOT NULL,
+  why         TEXT,
+  nonce_hash  TEXT NOT NULL,
+  status      TEXT NOT NULL DEFAULT 'pending',
+  created_at  INTEGER NOT NULL,
+  answered_at INTEGER,
+  answered_by TEXT
+);
+CREATE TABLE IF NOT EXISTS guard_blocks (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  step        TEXT NOT NULL,
+  target      TEXT NOT NULL,
+  seat        TEXT NOT NULL,
+  why         TEXT NOT NULL,
+  sign        TEXT,
+  status      TEXT NOT NULL DEFAULT 'active',
+  created_at  INTEGER NOT NULL,
+  undo_at     INTEGER,
+  undo_hash   TEXT NOT NULL,
+  keep_hash   TEXT NOT NULL,
+  undo_data   TEXT,
+  ended_at    INTEGER,
+  ended_by    TEXT
+);
+CREATE INDEX IF NOT EXISTS guard_blocks_status_idx ON guard_blocks(status, undo_at);
+CREATE TABLE IF NOT EXISTS guard_log (
+  id      INTEGER PRIMARY KEY AUTOINCREMENT,
+  at      INTEGER NOT NULL,
+  act     TEXT NOT NULL,
+  step    TEXT,
+  target  TEXT,
+  block   INTEGER,
+  seat    TEXT,
+  by      TEXT,
+  why     TEXT
+);
+CREATE TABLE IF NOT EXISTS guard_seen (
+  kind        TEXT NOT NULL,
+  item        TEXT NOT NULL,
+  first_seen  INTEGER NOT NULL,
+  PRIMARY KEY (kind, item)
+);
 
 -- DIVE-5769: TEAM MEMBERSHIP, many-to-many. One character is one agent per box,
 -- and a team that needs a persona already here ADDS that agent instead of
@@ -3513,6 +3569,67 @@ CREATE TABLE IF NOT EXISTS knocks (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS knocks_one_pending ON knocks(agent, channel, sender_id) WHERE status='pending';
 CREATE UNIQUE INDEX IF NOT EXISTS humans_teams_id_uq ON humans(teams_id) WHERE teams_id IS NOT NULL;
+MIG
+  # DIVE-10767: the guard's tables (src/cmd_guard.sh), for EXISTING stores. All
+  # new and empty on arrival: no step is on until the owner turns one on. Keep
+  # byte-identical to the copies in _tasks_schema above (tests/schema_sync_unit.sh).
+  sqlite3 -cmd ".timeout 5000" "$TASKS_DB" <<'MIG' >/dev/null 2>&1 || true
+-- DIVE-10767: 5dive guard (src/cmd_guard.sh). Root writes these only. A step
+-- row present = that step is on for that seat; baseline is what was already on
+-- the box when it was turned on (JSON array). Proof columns hold SHA-256 of the
+-- nonce on the owner's button; the raw nonce lives only in the button.
+CREATE TABLE IF NOT EXISTS guard_steps (
+  step      TEXT PRIMARY KEY,
+  seat      TEXT NOT NULL,
+  on_at     INTEGER NOT NULL,
+  on_by     TEXT,
+  baseline  TEXT NOT NULL DEFAULT '[]'
+);
+CREATE TABLE IF NOT EXISTS guard_requests (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  seat        TEXT NOT NULL,
+  step        TEXT NOT NULL,
+  why         TEXT,
+  nonce_hash  TEXT NOT NULL,
+  status      TEXT NOT NULL DEFAULT 'pending',
+  created_at  INTEGER NOT NULL,
+  answered_at INTEGER,
+  answered_by TEXT
+);
+CREATE TABLE IF NOT EXISTS guard_blocks (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  step        TEXT NOT NULL,
+  target      TEXT NOT NULL,
+  seat        TEXT NOT NULL,
+  why         TEXT NOT NULL,
+  sign        TEXT,
+  status      TEXT NOT NULL DEFAULT 'active',
+  created_at  INTEGER NOT NULL,
+  undo_at     INTEGER,
+  undo_hash   TEXT NOT NULL,
+  keep_hash   TEXT NOT NULL,
+  undo_data   TEXT,
+  ended_at    INTEGER,
+  ended_by    TEXT
+);
+CREATE INDEX IF NOT EXISTS guard_blocks_status_idx ON guard_blocks(status, undo_at);
+CREATE TABLE IF NOT EXISTS guard_log (
+  id      INTEGER PRIMARY KEY AUTOINCREMENT,
+  at      INTEGER NOT NULL,
+  act     TEXT NOT NULL,
+  step    TEXT,
+  target  TEXT,
+  block   INTEGER,
+  seat    TEXT,
+  by      TEXT,
+  why     TEXT
+);
+CREATE TABLE IF NOT EXISTS guard_seen (
+  kind        TEXT NOT NULL,
+  item        TEXT NOT NULL,
+  first_seen  INTEGER NOT NULL,
+  PRIMARY KEY (kind, item)
+);
 MIG
   # DIVE-5769: team membership (see _tasks_schema). A brand-new table, never
   # referenced by tasks/projects, and EMPTY on arrival — which is the signal every
