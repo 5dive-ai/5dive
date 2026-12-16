@@ -28,6 +28,10 @@
 #   K1-K3  key: baseline key refused (fresh rule), a key in a seat's home and a
 #          5dive-marked key refused (never-touch), a new key is switched off by
 #          prefix and undo restores the file byte for byte.
+#   K4     DIVE-10817: the key file is read and rewritten AS the account whose
+#          home holds it (uid:gid from passwd), never by a root redirect; trailing
+#          blank lines survive block + undo; an over-cap file is refused, untouched;
+#          a file no passwd home claims is not rewritten.
 #   U2     user: system user, agent user, baseline user, a logged-in user and
 #          the caller are refused; a new user is locked and unlocked.
 #   T1     port: the sshd port, a baseline port, an agent's and 5dive's listener
@@ -103,6 +107,8 @@ agent-root:x:1001:1000::$H/agent-root:/bin/bash
 bob:x:1002:1002::$H/bob:/bin/bash
 EOF
 _guard_passwd_lines() { cat "$PASSWD"; }
+ASLOG="$TMP/as.log"; : >"$ASLOG"
+_guard_as() { printf '%s:%s %s %s\n' "$1" "$2" "$3" "${*: -1}" >>"$ASLOG"; shift 2; "$@"; }  # setpriv needs root: log who, run as us
 _guard_group_lines() { printf 'sudo:x:27:bob\nusers:x:100:bob,claude\n'; }
 for u in root claude agent-root bob; do mkdir -p "$H/$u/.ssh"; done
 printf 'ssh-ed25519 ROOTKEY root@laptop\n' >"$H/root/.ssh/authorized_keys"
@@ -319,6 +325,25 @@ NL=$'\n'
 check "K3 a new key's line is switched off by prefix; undo restores the file byte for byte" \
   '[[ "$K3F" == *"#5dive-guard:$K3ID no-pty ssh-ed25519 BOBNEW mallory"* && "$K3F" == *"${NL}ssh-ed25519 BOBOLD bob@laptop${NL}"* \
      && "$(cat "$H/bob/.ssh/authorized_keys")" == "$BEFORE" ]]' "$K3 / $K3F"
+
+# ---------------------------------------------------------------- K4 — as the account (DIVE-10817)
+BF="$H/bob/.ssh/authorized_keys"
+check "K4a bob's file is read and rewritten as bob (1002:1002), root's as root (0:0), every read and write through the account" \
+  '[[ $(grep -c "^1002:1002 timeout $BF\$" "$ASLOG") -ge 1 && $(grep -c "^1002:1002 tee $BF\$" "$ASLOG") -ge 2 \
+     && $(grep -c "^0:0 tee $H/root/.ssh/authorized_keys\$" "$ASLOG") -ge 1 \
+     && -z $(grep " $BF\$" "$ASLOG" | grep -v "^1002:1002 ") ]]' "$(cat "$ASLOG")"
+check "K4b no root redirect writes or reads a key file: the rewrite and the listing touch it only through _guard_as" \
+  '! declare -f _guard_key_rewrite _guard_key_lines | grep -Eq "[<>] *\"?\\\$f"'
+printf 'no-pty ssh-ed25519 BOBNL mallory\n\n\n' >>"$BF"; cp "$BF" "$TMP/bf.before"
+K4=$(out_of root block key "$(fp_of BOBNL)" --why=x); K4ID=$(jq -r .data.id <<<"$K4")
+grep -q "#5dive-guard:$K4ID no-pty ssh-ed25519 BOBNL" "$BF"; K4OFF=$?
+( G "" undo "$K4ID" ) >/dev/null 2>&1
+check "K4c block + undo keeps the file byte for byte, trailing blank lines included" \
+  '(( K4OFF == 0 )) && cmp -s "$BF" "$TMP/bf.before"' "$K4 / $(od -c "$BF" | tail -3)"
+printf 'ssh-ed25519 BOBBIG mallory\n' >>"$BF"; cp "$BF" "$TMP/bf.before"
+check "K4d an over-cap key file is refused and left untouched; a file no passwd home claims is not rewritten" \
+  '[[ $(GUARD_KEY_MAX_BYTES=20; rc_of root block key "$(fp_of BOBBIG)" --why=x) != 0 ]] && cmp -s "$BF" "$TMP/bf.before" \
+     && ! _guard_key_owner "$TMP/elsewhere/.ssh/authorized_keys" && [[ $(_guard_key_owner "$BF") == 1002:1002 ]]'
 
 # ================================================================ U2 — user
 ( G "" on user --seat=root ) >/dev/null 2>&1

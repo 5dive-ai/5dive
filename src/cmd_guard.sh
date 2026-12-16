@@ -777,28 +777,75 @@ _guard_lift() {  # <step> <canon> <id> <undo data json>
 }
 
 # Switch one key's lines off (prefix) or back on (strip the prefix). Only a
-# regular file in a real .ssh directory, never through a symlink; rewritten in
-# place so its owner and mode stay as they were.
+# regular file in a real .ssh directory; rewritten in place so its owner and
+# mode stay as they were.
+#
+# Never read or written as root (DIVE-10817): the file sits in a home its
+# account controls, and that account is the one being blocked. A root write
+# after the `-L` check follows a symlink planted in the gap and lands anywhere
+# (/root/.ssh/authorized_keys, /etc/sudoers.d/…). So the read and the rewrite
+# run AS THE ACCOUNT whose home holds the file (uid/gid from passwd, never from
+# the file), and a planted link can only reach what that account could already
+# write. The lines are numbered from the one read the rewrite uses, so a swap
+# between the fingerprint pass and the rewrite cannot shift the marks.
 _guard_key_rewrite() {  # <file> <fp> <id> on|off
   local f="$1" fp="$2" id="$3" how="$4" tag="#5dive-guard:$3 "
   [[ -f "$f" && ! -L "$f" && ! -L "${f%/*}" ]] || return 1
+  local who raw; who=$(_guard_key_owner "$f") || return 1
+  _guard_key_read "${who%%:*}" "${who#*:}" "$f" || return 1
+  raw=$GUARD_KEY_RAW
   local out="" line n=0 hit=0
   if [[ "$how" == off ]]; then
     local -A mark=()
-    local marks; marks=$(_guard_key_fp_lines "$f" | awk -F'\t' -v fp="$fp" '$2==fp {print $1"\t"}') || marks=""
+    local marks; marks=$(_guard_key_fp_lines /dev/stdin < <(printf '%s' "$raw") | awk -F'\t' -v fp="$fp" '$2==fp {print $1"\t"}') || marks=""
     while IFS=$'\t' read -r n _; do [[ -z "$n" ]] || mark[$n]=1; done <<<"$marks"
     n=0
     while IFS= read -r line || [[ -n "$line" ]]; do
       n=$((n + 1))
       if [[ -n "${mark[$n]:-}" ]]; then out+="${tag}${line}"$'\n'; hit=1; else out+="${line}"$'\n'; fi
-    done <"$f"
+    done < <(printf '%s' "$raw")
   else
     while IFS= read -r line || [[ -n "$line" ]]; do
       if [[ "$line" == "$tag"* ]]; then out+="${line#"$tag"}"$'\n'; hit=1; else out+="${line}"$'\n'; fi
-    done <"$f"
+    done < <(printf '%s' "$raw")
   fi
   (( hit )) || { [[ "$how" == on ]] && return 0; return 1; }
-  printf '%s' "$out" >"$f"
+  printf '%s' "$out" | _guard_as "${who%%:*}" "${who#*:}" tee -- "$f" >/dev/null
+}
+
+# "<uid>:<gid>" of the account whose ~/.ssh holds <file>, from passwd: the
+# same pairing _guard_key_lines found the file by. No account, no rewrite.
+_guard_key_owner() {  # <file>
+  local name uid gid home pw
+  pw=$(_guard_passwd_lines) || return 1
+  while IFS=: read -r name _ uid gid _ home _; do
+    [[ -n "$home" && "$uid" =~ ^[0-9]+$ && "$gid" =~ ^[0-9]+$ ]] || continue
+    if [[ "$1" == "$home/.ssh/authorized_keys" || "$1" == "$home/.ssh/authorized_keys2" ]]; then
+      printf '%s:%s' "$uid" "$gid"; return 0
+    fi
+  done <<<"$pw"
+  return 1
+}
+
+# Read a key file AS its account, bounded: a link swapped in for a FIFO or
+# /dev/zero cannot hang or flood root. Over the cap is refused, never cut
+# (a cut file written back would lose keys). Sets GUARD_KEY_RAW to the bytes
+# exactly, trailing newlines kept (a $(…) would drop them and undo would not
+# restore the file byte for byte).
+GUARD_KEY_MAX_BYTES=1048576
+_guard_key_read() {  # <uid> <gid> <file>
+  local raw LC_ALL=C
+  GUARD_KEY_RAW=""
+  raw=$(_guard_as "$1" "$2" timeout 10 head -c "$((GUARD_KEY_MAX_BYTES + 1))" -- "$3" && printf x) || return 1
+  raw=${raw%x}
+  (( ${#raw} <= GUARD_KEY_MAX_BYTES )) || return 1
+  GUARD_KEY_RAW=$raw
+}
+
+# Run a command as <uid>:<gid> with that account's groups and no way back up.
+_guard_as() {  # <uid> <gid> <cmd...>
+  local u="$1" g="$2"; shift 2
+  setpriv --reuid="$u" --regid="$g" --init-groups --no-new-privs -- "$@"
 }
 
 # ---------------------------------------------------------------------------
@@ -1059,13 +1106,15 @@ _guard_groups_of() {  # <user> — supplementary groups, from /etc/group (never 
 
 # Every authorized_keys line on the box: "<account>\t<file>\t<SHA256:fp>\t<comment>".
 _guard_key_lines() {
-  local name home f pw
+  local name uid gid home f pw
   pw=$(_guard_passwd_lines) || pw=""
-  while IFS=: read -r name _ _ _ _ home _; do
+  while IFS=: read -r name _ uid gid _ home _; do
     [[ -n "$home" && -d "$home/.ssh" && ! -L "$home/.ssh" ]] || continue
+    [[ "$uid" =~ ^[0-9]+$ && "$gid" =~ ^[0-9]+$ ]] || continue
     for f in "$home/.ssh/authorized_keys" "$home/.ssh/authorized_keys2"; do
       [[ -f "$f" && ! -L "$f" ]] || continue
-      _guard_key_fp_lines "$f" | while IFS=$'\t' read -r _ fp comment; do
+      _guard_key_read "$uid" "$gid" "$f" || continue  # as the account, never root (DIVE-10817)
+      _guard_key_fp_lines /dev/stdin < <(printf '%s' "$GUARD_KEY_RAW") | while IFS=$'\t' read -r _ fp comment; do
         printf '%s\t%s\t%s\t%s\n' "$name" "$f" "$fp" "$comment"
       done
     done
