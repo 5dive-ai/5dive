@@ -459,7 +459,7 @@ _guard_block() {
   db "UPDATE guard_blocks SET undo_data=$(sqlq "$data") WHERE id=$id;" >/dev/null
   _guard_log block "$step" "$canon" "$id" "$who" "$who" "$why"
 
-  local name="${sign:-${who^}}" what; [[ -z "$sign" && "$who" == owner ]] && name="You"; what=$(_guard_target_words "$step" "$canon")
+  local name="${who^}" what; [[ "$who" == owner ]] && name="You"; what=$(_guard_target_words "$step" "$canon")
   local w="${why%.}"
   local plain="${name} blocked ${what}: ${w}. It lifts by itself in 24 hours."
   local html; html="<b>$(_guard_html "$name")</b> blocked $(_guard_html "$what"): $(_guard_html "$w"). It lifts by itself in 24 hours."
