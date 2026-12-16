@@ -1436,7 +1436,14 @@ r=$( (JSON_MODE=0; _secret_reveal --agent=tess --host=stripe.com company-papers.
   && grep -qE '^company-papers stripe.com tess ' "$USAGE" \
   && ok_t "L20g _reveal answers company-papers.doc as a data: URL of the exact file and logs who used it where" \
   || bad_t "L20g document reveal" "rc=$rc err=$(cat "$TMP/rv10.err")"
-cp "$DF" "$TMP/doc.enc.bak"; printf 'X' | dd of="$DF" bs=1 seek=40 conv=notrunc status=none
+# DIVE-10757: FLIP the byte, never overwrite it with a constant. Offset 40 is
+# random CBC ciphertext, so a fixed 'X' left the file unchanged 1 run in 256 and
+# reds main on a coin toss (run 49694694121: L20h green on pristine, red on
+# installed-host at the same sha). XOR 0xff always changes it.
+cp "$DF" "$TMP/doc.enc.bak"
+b=$(od -An -tu1 -j40 -N1 "$DF" | tr -d ' ')
+printf "\\$(printf '%03o' $(( b ^ 255 )))" | dd of="$DF" bs=1 seek=40 conv=notrunc status=none
+cmp -s "$DF" "$TMP/doc.enc.bak" && bad_t "L20h precondition: the tamper changed no byte" "offset 40 = $b"
 r=$( (JSON_MODE=0; _secret_reveal --agent=tess --host=stripe.com company-papers.doc) 2>"$TMP/rv11.err" ); rc=$?
 cp "$TMP/doc.enc.bak" "$DF"
 [[ $rc -ne 0 && -z "$r" ]] && grep -q 'save it again' "$TMP/rv11.err" \
