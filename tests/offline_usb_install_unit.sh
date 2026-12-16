@@ -201,8 +201,10 @@ else bad_t "S5 wrong reason" "$(cat "$WORK/s.out")"; fi
 rm -f "$WORK/out/claude"
 # One byte changed in the payload: refused before dpkg runs.
 rm -f "$WORK/dpkgdb/fivedive-fake-a" "$WORK/dpkgdb/fivedive-fake-dep"
+# Invert the byte (DIVE-10760): a constant 'Z' over a compressed byte that already is 'Z' changes nothing.
 cp "$RUN" "$WORK/out/bad.run"; sz=$(stat -c %s "$WORK/out/bad.run")
-printf 'Z' | dd of="$WORK/out/bad.run" bs=1 seek=$((sz - 4000)) conv=notrunc 2>/dev/null
+b=$(od -An -tu1 -j$((sz - 4000)) -N1 "$WORK/out/bad.run" | tr -d ' ')
+printf "\\$(printf %03o $(( b ^ 255 )))" | dd of="$WORK/out/bad.run" bs=1 seek=$((sz - 4000)) conv=notrunc 2>/dev/null
 start "$WORK/out/bad.run" >"$WORK/s.out" 2>&1; rc=$?
 if (( rc != 0 )) && grep -q 'damaged or was changed' "$WORK/s.out" && [[ ! -e "$WORK/dpkg.calls" && ! -e "$WORK/cli.args" ]]; then
   ok_t "S6 one changed byte: refused before any package or 5dive step"

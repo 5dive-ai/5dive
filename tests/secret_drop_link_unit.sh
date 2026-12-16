@@ -1436,7 +1436,11 @@ r=$( (JSON_MODE=0; _secret_reveal --agent=tess --host=stripe.com company-papers.
   && grep -qE '^company-papers stripe.com tess ' "$USAGE" \
   && ok_t "L20g _reveal answers company-papers.doc as a data: URL of the exact file and logs who used it where" \
   || bad_t "L20g document reveal" "rc=$rc err=$(cat "$TMP/rv10.err")"
-cp "$DF" "$TMP/doc.enc.bak"; printf 'X' | dd of="$DF" bs=1 seek=40 conv=notrunc status=none
+# Invert the byte, never overwrite it with a constant: ciphertext byte 40 already equal to
+# the constant (1 in 256) leaves the file unchanged and the refusal untested (DIVE-10760).
+cp "$DF" "$TMP/doc.enc.bak"; b=$(od -An -tu1 -j40 -N1 "$DF" | tr -d ' ')
+printf "\\$(printf %03o $(( b ^ 255 )))" | dd of="$DF" bs=1 seek=40 conv=notrunc status=none
+! cmp -s "$DF" "$TMP/doc.enc.bak" || bad_t "L20h tamper precondition" "byte 40 did not change"
 r=$( (JSON_MODE=0; _secret_reveal --agent=tess --host=stripe.com company-papers.doc) 2>"$TMP/rv11.err" ); rc=$?
 cp "$TMP/doc.enc.bak" "$DF"
 [[ $rc -ne 0 && -z "$r" ]] && grep -q 'save it again' "$TMP/rv11.err" \
