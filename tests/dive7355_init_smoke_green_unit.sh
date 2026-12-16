@@ -120,6 +120,14 @@ printf '%s\n' "  ⎿  Credit balance is too low" >"$TMP/credit"
 run_grade "$TMP/credit" ""
 [[ "$RES" == skip && "$DETAIL" == *"test key is out of credit"* ]] \
   && ok_t "an empty balance still skips as out of credit" || bad_t "an empty balance gave $RES" "$DETAIL"
+# DIVE-10793: OpenClaw's pane on run 49760859545 (the openclaw cells, 12-16).
+printf '%s\n' "❯ What is 2 + 3? Reply with just the number." \
+  "run error: ⚠️  anthropic (claude-haiku-5-5) returned a billing error — check" \
+  "your account's balance and usage limits before trying again." >"$TMP/billing"
+run_grade "$TMP/billing" "ask: no idle reply in 300s"
+[[ "$RES" == skip && "$DETAIL" == *"test key is out of credit"* ]] \
+  && ok_t "OpenClaw's 'returned a billing error' pane skips as out of credit" \
+  || bad_t "an OpenClaw billing error gave $RES" "$DETAIL"
 printf '%s\n' "❯ What is 2 + 3? Reply with just the number." "✻ Thinking… (esc to interrupt)" >"$TMP/stuck"
 run_grade "$TMP/stuck" "ask: no idle reply in 300s"
 [[ "$RES" == fail && "$DETAIL" == "asked 2 + 3, the reply did not say 5"* ]] \
