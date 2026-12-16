@@ -1051,6 +1051,7 @@ def classify_sudo(text, measurable):
                   command == "/usr/local/lib/5dive/agent-list-snapshot" or
                   command.startswith("/usr/local/bin/5dive agent buzz inbound") or
                   command.startswith("/usr/local/bin/5dive agent _self_restart") or
+                  command == "/usr/local/bin/5dive agent _a2a_turn_end" or
                   command.startswith("/usr/local/bin/5dive _audit_append") or
                   command.startswith("/usr/local/bin/5dive _push_do") or
                   command.startswith("/usr/local/bin/5dive _gh_do") or
@@ -2192,7 +2193,8 @@ cmd_agent_heal_effort() {
 # _heal_effort), so the self-update fingerprint only moves on a seat that
 # changed. A no-op when the hook is not installed on this box.
 cmd_agent_wire_a2a_drain() {
-  [[ $# -eq 0 ]] || fail "$E_USAGE" "agent _wire_a2a_drain takes no arguments"
+  local usage="usage: 5dive agent _wire_a2a_drain   # no arguments; installer migration, root only"
+  [[ $# -eq 0 ]] || fail "$E_USAGE" "$usage (takes no arguments)"
   require_root
   [[ -x "$A2A_DRAIN_HOOK" ]] || { ok "turn-end a2a drain hook not installed here; nothing to wire"; return 0; }
   local name file cur out own tmp wired=0 failed=0

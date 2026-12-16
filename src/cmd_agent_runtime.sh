@@ -2014,7 +2014,8 @@ _a2a_turn_end_drain() {
 
 cmd_agent_a2a_turn_end() {
   require_root "agent _a2a_turn_end"
-  [[ $# -eq 0 ]] || fail "$E_USAGE" "agent _a2a_turn_end takes no arguments (the seat is derived from the sudo caller)"
+  local usage="usage: 5dive agent _a2a_turn_end   # no arguments; fired by the Stop hook of the calling seat"
+  [[ $# -eq 0 ]] || fail "$E_USAGE" "$usage (takes no arguments: the seat is derived from the sudo caller)"
   local caller="${SUDO_USER:-}"
   [[ "$caller" =~ ^agent-([A-Za-z0-9_.-]+)$ ]] \
     || fail "$E_PERMISSION" "agent _a2a_turn_end must be invoked via sudo by an agent-* user"

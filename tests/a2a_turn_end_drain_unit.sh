@@ -231,8 +231,9 @@ _HB_A2A_DRAIN_BUDGET_SEC=0; _HB_A2A_DRAIN_POLL_SEC=0
 QD=1; _hb_a2a_queue_sweep
 has "B1: a seat the sweep could not deliver to is recorded busy" " derek " "$_HB_A2A_BUSY_SEATS"
 [[ "$_HB_A2A_BUSY_SEATS" != *" quinn "* ]] && ok_t "B2: a seat it delivered to is not" || bad_t "B2" "[$_HB_A2A_BUSY_SEATS]"
-grep -q 'if \[\[ "${_HB_A2A_BUSY_SEATS:- }" == \*" ${name} "\* \]\]; then' src/cmd_heartbeat.sh \
-  && ok_t "B3: the no-work branch reads the busy record" || bad_t "B3: the no-work branch reads the busy record"
+{ grep -q '\[\[ "${_HB_A2A_BUSY_SEATS:- }" == \*" ${name} "\* \]\] && _nw_label="mid-turn"' src/cmd_heartbeat.sh \
+  && grep -q '_hb_mark_seen "$name" "$now" "$_nw_label"' src/cmd_heartbeat.sh; } \
+  && ok_t "B3: the no-work branch reads the busy record (one stamp, label chosen)" || bad_t "B3: the no-work branch reads the busy record"
 
 echo
 echo "TESTS pass=$PASS fail=$FAIL"

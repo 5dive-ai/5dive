@@ -12451,18 +12451,17 @@ cmd_heartbeat_tick() {
         # DIVE-10752: no board work is not an idle pane. When this tick's a2a
         # sweep could not deliver to the seat because it never read idle, the
         # honest label is the pane's, so a sender reading `agent list` sees
-        # `mid-turn` beside `N spooled`, not `idle (no work)`.
-        if [[ "${_HB_A2A_BUSY_SEATS:- }" == *" ${name} "* ]]; then
-          with_registry_lock _hb_mark_seen "$name" "$now" "mid-turn" >/dev/null 2>&1 || true
-          continue
-        fi
+        # `mid-turn` beside `N spooled`, not `idle (no work)`. One stamp call
+        # either way: the label is the only thing that differs.
+        local _nw_label="idle (no work)"
+        [[ "${_HB_A2A_BUSY_SEATS:- }" == *" ${name} "* ]] && _nw_label="mid-turn"
         # DIVE-4278: a decision, and a WEAKER one than the two above — it says
         # the tick had nothing to dispatch, NOT that anyone saw this seat work.
         # Recorded (and labelled `idle` so the row and the legend say so) because
         # ageing a seat the heartbeat deliberately left alone is what produced
         # "4 of 4 OVERDUE, 0 stalled". Proof of life for an idle seat is
         # `5dive liveness`, and the legend points there.
-        with_registry_lock _hb_mark_seen "$name" "$now" "idle (no work)" >/dev/null 2>&1 || true
+        with_registry_lock _hb_mark_seen "$name" "$now" "$_nw_label" >/dev/null 2>&1 || true
         continue
       fi
       # Every candidate we looked at was held. Not silent, and it names the cap:
