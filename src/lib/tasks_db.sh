@@ -201,7 +201,7 @@ require_sqlite() {
 # block, and a store stamped '3932-1' has never seen the triggers block, so
 # either literal skips one population's migration entirely. A THIRD value that
 # no store carries is the only resolution that re-migrates both.
-_TASKS_SCHEMA_EPOCH='10767-1'  # DIVE-10767: +guard_steps/requests/blocks/log/seen (on top of 9510-1: DIVE-9510: +loop_runs.params_json (on top of 8035-1: DIVE-8035: +humans.role/teams_id/email, +human_access, +knocks (on top of 5769-1: +team_members, 4911-1: +tasks.gate_renag_failed_at/_via))
+_TASKS_SCHEMA_EPOCH='10801-1'  # DIVE-10801: +knocks.kind (on top of 10767-1: DIVE-10767: +guard_steps/requests/blocks/log/seen (on top of 9510-1: DIVE-9510: +loop_runs.params_json (on top of 8035-1: DIVE-8035: +humans.role/teams_id/email, +human_access, +knocks (on top of 5769-1: +team_members, 4911-1: +tasks.gate_renag_failed_at/_via)))
 
 # DIVE-3931: Event -> Task ingress lives in the task store because ingress ends
 # at the queue. One SQL emitter serves fresh stores and migrations so the two
@@ -1175,6 +1175,7 @@ CREATE TABLE IF NOT EXISTS knocks (
   sender_id   TEXT NOT NULL,
   name        TEXT,
   email       TEXT,
+  kind        TEXT,
   status      TEXT NOT NULL DEFAULT 'pending',
   nonce_hash  TEXT,
   human_id    TEXT,
@@ -3560,6 +3561,7 @@ CREATE TABLE IF NOT EXISTS knocks (
   sender_id   TEXT NOT NULL,
   name        TEXT,
   email       TEXT,
+  kind        TEXT,
   status      TEXT NOT NULL DEFAULT 'pending',
   nonce_hash  TEXT,
   human_id    TEXT,
@@ -3570,6 +3572,13 @@ CREATE TABLE IF NOT EXISTS knocks (
 CREATE UNIQUE INDEX IF NOT EXISTS knocks_one_pending ON knocks(agent, channel, sender_id) WHERE status='pending';
 CREATE UNIQUE INDEX IF NOT EXISTS humans_teams_id_uq ON humans(teams_id) WHERE teams_id IS NOT NULL;
 MIG
+  # DIVE-10801: which way a plugin channel's knock points (send = the agent
+  # writes OUT, receive* = an address writes IN), for stores whose knocks table
+  # predates it. NULL on old rows and on teams/telegram knocks: the apps read
+  # NULL as today's inbound card, so this is additive byte for byte.
+  if ! sqlite3 -cmd ".timeout 5000" "$TASKS_DB" "SELECT name FROM pragma_table_info('knocks');" 2>/dev/null | grep -qx kind; then
+    sqlite3 -cmd ".timeout 5000" "$TASKS_DB" "ALTER TABLE knocks ADD COLUMN kind TEXT;" >/dev/null 2>&1 || true
+  fi
   # DIVE-10767: the guard's tables (src/cmd_guard.sh), for EXISTING stores. All
   # new and empty on arrival: no step is on until the owner turns one on. Keep
   # byte-identical to the copies in _tasks_schema above (tests/schema_sync_unit.sh).
