@@ -600,8 +600,12 @@ _guard_check_port() {  # <n[/tcp|udp]> <baseline json>
   G_CANON="$canon"
 }
 
+# The accounts 5dive and its agents run as. root is NOT here: a key planted on
+# root after the step was turned on is the most likely way a break-in stays, and
+# the owner's own root keys are in the baseline (fresh rule), so they are never
+# touched. The user step already refuses uid 0.
 _guard_protected_account() {  # <account name>
-  [[ "$1" == root || "$1" == claude || "$1" == agent-* ]]
+  [[ "$1" == claude || "$1" == agent-* ]]
 }
 
 _guard_in_baseline() {  # <baseline json array> <item>

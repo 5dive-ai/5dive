@@ -307,6 +307,11 @@ check "K2 a key in a seat's home and a 5dive-marked key are never switched off; 
   '[[ $(err_of root block key "$(fp_of SNEAKY)" --why=x) == *"account 5dive runs on (claude)"* \
      && $(err_of root block key "$(fp_of SUPPORT)" --why=x) == *"belongs to 5dive"* \
      && $(rc_of root block key "$(fp_of NOPE)" --why=x) == "$E_NOT_FOUND" && $(rc_of root block key SHA256:short --why=x) == "$E_VALIDATION" ]]'
+printf 'ssh-ed25519 ROOTNEW mallory\n' >>"$H/root/.ssh/authorized_keys"
+check "K2b a key on root that was there at turn-on is not touched; one planted on root since is switched off" \
+  '[[ $(err_of root block key "$(fp_of ROOTKEY)" --why=x) == *"already here"* \
+     && $(out_of root block key "$(fp_of ROOTNEW)" --why=x | jq -r .data.step) == key \
+     && "$(cat "$H/root/.ssh/authorized_keys")" == *"#5dive-guard:"*"ssh-ed25519 ROOTNEW mallory"* ]]'
 K3=$(out_of root block key "$BOBNEW" --why="added from a new place"); K3ID=$(jq -r .data.id <<<"$K3")
 K3F=$(cat "$H/bob/.ssh/authorized_keys")
 ( G "" undo "$K3ID" ) >/dev/null 2>&1
