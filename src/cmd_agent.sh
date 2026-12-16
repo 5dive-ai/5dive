@@ -1063,6 +1063,7 @@ def classify_sudo(text, measurable):
                               "/usr/local/bin/5dive reflex pick-ref", "/usr/local/bin/5dive reflex pick-ref *",
                               "/usr/local/bin/5dive reflex login-marker", "/usr/local/bin/5dive reflex login-marker *") or
                   command.startswith("/usr/local/bin/5dive _self_account") or
+                  command == "/usr/local/bin/5dive _guard" or
                   command == "/usr/local/bin/5dive browser _connect" or
                   command == "/usr/local/bin/5dive agent _telegram_open" or
                   command in ("/usr/local/bin/5dive people knock file *", "/usr/local/bin/5dive people knock answer *") or

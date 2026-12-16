@@ -1,0 +1,1205 @@
+# shellcheck shell=bash disable=SC2016  # jq programs in single quotes, as everywhere ok() is used
+# -------- 5dive guard — fixed guardrails a security seat may use (DIVE-10767) --------
+#
+# lodar's scope: Root builds his OWN per-box watch after he is hired (a skill in
+# his pack). What ships in code is only this: a FIXED list of steps Root may take
+# on his own once the owner turns a step on, each one lifting by itself after 24
+# hours unless the owner taps Keep, every one undoable from one Telegram tap.
+#
+# THE FIXED LIST is the `case` in _guard_step below. It is the only list: no
+# flag, file or environment variable adds to it.
+#
+#   ip    drop all inbound from one address (nftables table inet fivedive_guard,
+#         iptables/ip6tables when nft is missing)
+#   key   switch off one login key in a person's authorized_keys
+#         (the line gets the prefix "#5dive-guard:<id> ")
+#   user  lock one user (usermod -L and -e 1; the old expiry is kept for undo)
+#   port  drop inbound to one tcp/udp port
+#   url   listed, refused in v1: blocking one web address needs a change to the
+#         site's own web server config, per server (iteration 2)
+#
+# WHO MAY DO WHAT. Every verb runs as root. A non-root caller is re-run through
+# ONE exact-path sudoers line (`5dive _guard`, render_standard_sudoers): the
+# operation travels NUL-separated on stdin and the seat is derived root-side
+# from SUDO_UID (_people_caller_seat), never from argv. The owner is the caller
+# _people_caller_seat names as nobody: root's own shell, a login session, the
+# app's exec. A step turns on only by the owner: from the owner's surfaces, or
+# from a seat carrying the nonce that rode the owner's Turn on button (only its
+# SHA-256 is stored). Undo and Keep work the same way, one nonce per button.
+#
+# NEVER-TOUCH rules are computed here, root-side, at block time: the box's own
+# and private addresses, every live SSH source and every address that logged in
+# successfully in 30 days, 5dive's own service hosts, sshd's ports, the keys and
+# users 5dive runs on, anyone logged in now and the caller. FRESH: key, user and
+# port blocks act only on something that was not there when the step was turned
+# on (the baseline), so a step can never take away what the owner already had.
+#
+# THE RESIDUAL, stated plainly: on an ADMIN seat (sudo ALL) this binds the
+# seat's tools and instructions, not the kernel, because that seat could run
+# iptables itself. On a STANDARD seat the sudoers line is the boundary.
+#
+# STATE lives in the tasks DB (guard_steps, guard_requests, guard_blocks,
+# guard_log, guard_seen; src/lib/tasks_db.sh) and in audit_log. Since DIVE-9001
+# no seat can open that DB except through the CLI, and only root writes these
+# tables.
+
+GUARD_HOLD_SECS=86400       # a block lifts by itself after 24 hours
+GUARD_RATE_HOUR=10          # at most 10 blocks in any hour
+GUARD_RATE_ACTIVE=30        # at most 30 blocks in force at once
+GUARD_NFT_TABLE="fivedive_guard"
+
+_guard_usage() {
+  cat <<'USAGE'
+5dive guard — steps an agent may take on its own to stop an attack (DIVE-10767)
+
+  5dive guard steps [--json]                 each step: on or off, for which agent, since when
+  5dive guard ask <step> [--why="<one line>"]  an agent asks the owner to turn a step on
+  5dive guard on <step> --seat=<agent>       the owner turns a step on for one agent
+  5dive guard off <step>                     the owner, or that agent, turns it off
+  5dive guard block <step> <target> --why="<one line>" [--sign=<name>]
+  5dive guard undo <id>                      the block is lifted now
+  5dive guard keep <id>                      the block stays until someone undoes it
+  5dive guard ls [--all] [--json]            every block, undo, keep, on and off: who, when, why
+  5dive guard look auth-fails|logins|ports|users|keys|cron [--since=<unix time>] [--json]
+
+  The steps (a fixed list, nothing adds to it):
+    ip    <address>       drop everything coming in from one address
+    key   SHA256:<fp>     switch off one login key a person added
+    user  <name>          lock one user
+    port  <n>[/tcp|udp]   drop everything coming in to one port
+    url                   not available on this box yet
+
+  Every block lifts by itself after 24 hours, and the owner gets a card with
+  Undo and Keep. Never blocked: the box's own and private addresses, anyone
+  logged in now or in the last 30 days, 5dive's own servers, the SSH port,
+  the keys and users 5dive runs on. Key, user and port blocks reach only what
+  appeared after the step was turned on; that includes something the owner
+  added later, and the owner gets the Undo card for it.
+
+  look is read-only: what the watcher needs, without key bodies, passwords or
+  secrets. An agent runs every verb without sudo; the box checks who it is.
+USAGE
+}
+
+# THE FIXED LIST. <step> -> "<available 1|0>|<what it does>"; rc 1 = not a step.
+_guard_step() {
+  case "$1" in
+    ip)   printf '1|drop all inbound from one address' ;;
+    key)  printf '1|switch off one login key' ;;
+    user) printf '1|lock one user' ;;
+    port) printf '1|drop all inbound to one port' ;;
+    url)  printf '0|block one web address (not available on this box yet)' ;;
+    *)    return 1 ;;
+  esac
+}
+_GUARD_STEP_ORDER="ip key user port url"   # display order only; _guard_step decides
+
+# The words on the owner's ask card, per step.
+_guard_ask_words() {
+  case "$1" in
+    ip)   printf 'block attacking addresses' ;;
+    key)  printf 'switch off a login key that appears from nowhere' ;;
+    user) printf 'lock a user account that appears from nowhere' ;;
+    port) printf 'close a port that opens from nowhere' ;;
+  esac
+}
+
+_guard_now() { date +%s; }
+_guard_when() { date -u -d "@${1:-0}" +%Y-%m-%dT%H:%MZ 2>/dev/null || printf '%s' "${1:-}"; }
+_guard_clean() {  # <text> <max> — one line, no control characters, capped
+  local t; t=$(printf '%s' "$1" | tr -d '\000-\037\177')
+  printf '%s' "${t:0:$2}"
+}
+_guard_html() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+
+# ---------------------------------------------------------------------------
+# entry points
+# ---------------------------------------------------------------------------
+
+cmd_guard() {
+  case "${1:-}" in
+    ""|-h|--help|help) _guard_usage; return 0 ;;
+  esac
+  # A non-root caller crosses the one sudoers line; root runs here.
+  if ! _gate_is_root; then
+    sudo -n -l /usr/local/bin/5dive _guard >/dev/null 2>&1 \
+      || fail "$E_PERMISSION" "This agent cannot use the guard; the owner can run it with sudo."
+    local mode=text rc=0
+    (( ${JSON_MODE:-0} )) && mode=json
+    printf '%s\0' "$mode" "$@" | sudo -n /usr/local/bin/5dive _guard || rc=$?
+    (( rc == 0 )) || mark_reported
+    exit "$rc"
+  fi
+  local seat; seat=$(_people_caller_seat)
+  _guard_run "$seat" "$@"
+}
+
+# Root half of the sudoers line. No argv: mode + operation come on stdin.
+cmd_guard_delegated() {
+  _gate_is_root || fail "$E_PERMISSION" "_guard is reached only through its sudoers line."
+  [[ $# -eq 0 ]] || fail "$E_USAGE" "_guard takes no arguments; the operation comes on stdin."
+  local -a wire=(); local a
+  while IFS= read -r -d '' a; do wire+=("$a"); (( ${#wire[@]} <= 16 )) || break; done
+  (( ${#wire[@]} >= 2 && ${#wire[@]} <= 16 )) || fail "$E_VALIDATION" "_guard needs an output mode and an operation on stdin."
+  case "${wire[0]}" in
+    json) JSON_MODE=1 ;;
+    text) JSON_MODE=0 ;;
+    *) fail "$E_VALIDATION" "_guard output mode must be json or text." ;;
+  esac
+  local seat; seat=$(_people_caller_seat)
+  _guard_run "$seat" "${wire[@]:1}"
+}
+
+# _guard_run <caller> <verb> [args…]. <caller>: "" = the owner, "-" = a sudo
+# caller that is not a seat, else the seat's name.
+_guard_run() {
+  local caller="$1"; shift
+  local sub="${1:-}"; shift || true
+  case "$sub" in
+    -h|--help|help) _guard_usage; return 0 ;;
+  esac
+  tasks_db_init
+  case "$sub" in
+    steps)  _guard_steps "$@" ;;
+    ls)     _guard_ls "$@" ;;
+    look)   _guard_look "$@" ;;
+    ask)    _guard_write_ok "$caller"; _guard_ask "$caller" "$@" ;;
+    on)     _guard_write_ok "$caller"; _guard_on "$caller" "$@" ;;
+    off)    _guard_write_ok "$caller"; _guard_off "$caller" "$@" ;;
+    block)  _guard_write_ok "$caller"; _guard_block "$caller" "$@" ;;
+    undo)   _guard_write_ok "$caller"; _guard_undo "$caller" "$@" ;;
+    keep)   _guard_write_ok "$caller"; _guard_keep "$caller" "$@" ;;
+    _sweep)
+      [[ -z "$caller" ]] || fail "$E_PERMISSION" "Only the box's own timer runs the sweep."
+      _guard_sweep "$@" ;;
+    *) fail "$E_USAGE" "Unknown guard command: $sub (try: 5dive guard --help)." ;;
+  esac
+}
+
+_guard_write_ok() {
+  [[ "$1" != "-" ]] || fail "$E_PERMISSION" "Only the owner or an agent can change the guard."
+}
+
+# ---------------------------------------------------------------------------
+# reads
+# ---------------------------------------------------------------------------
+
+_guard_steps() {
+  [[ $# -eq 0 ]] || fail "$E_USAGE" "usage: 5dive guard steps [--json]"
+  local s info avail what row seat since json="[]" text=""
+  for s in $_GUARD_STEP_ORDER; do
+    info=$(_guard_step "$s") || continue
+    avail="${info%%|*}"; what="${info#*|}"
+    row=$(db "SELECT seat||x'1f'||on_at FROM guard_steps WHERE step=$(sqlq "$s");")
+    seat=""; since=""
+    [[ -n "$row" ]] && { seat="${row%%$'\x1f'*}"; since="${row#*$'\x1f'}"; }
+    json=$(jq -c --arg s "$s" --arg a "$avail" --arg w "$what" --arg seat "$seat" --arg since "$since" \
+      '. + [{step:$s, available:($a=="1"), on:($seat!=""), seat:(if $seat=="" then null else $seat end),
+             since:(if $since=="" then null else ($since|tonumber) end), what:$w}]' <<<"$json")
+    if [[ "$avail" != 1 ]]; then text+=$(printf '%-5s %s' "$s" "not available on this box yet")$'\n'
+    elif [[ -n "$seat" ]]; then text+=$(printf '%-5s on for %s since %s — %s' "$s" "$seat" "$(_guard_when "$since")" "$what")$'\n'
+    else text+=$(printf '%-5s off — %s' "$s" "$what")$'\n'; fi
+  done
+  if (( JSON_MODE )); then jq -cn --argjson s "$json" '{ok:true, data:{steps:$s}}'
+  else printf '%s' "$text"; fi
+}
+
+_guard_ls() {
+  local all=0 a
+  for a in "$@"; do
+    case "$a" in
+      --all) all=1 ;;
+      *) fail "$E_USAGE" "usage: 5dive guard ls [--all] [--json]" ;;
+    esac
+  done
+  local lim="LIMIT 50"; (( all )) && lim=""
+  local log blocks
+  log=$(db "SELECT COALESCE(json_group_array(json_object('id',id,'at',at,'act',act,'step',step,'target',target,
+              'block',block,'seat',seat,'by',by,'why',why)),'[]')
+            FROM (SELECT * FROM guard_log ORDER BY id DESC $lim);")
+  blocks=$(db "SELECT COALESCE(json_group_array(json_object('id',id,'step',step,'target',target,'seat',seat,
+                 'why',why,'created_at',created_at,'undo_at',undo_at,'kept',CASE WHEN undo_at IS NULL THEN 1 ELSE 0 END)),'[]')
+               FROM guard_blocks WHERE status='active';")
+  [[ -n "$log" ]] || log="[]"; [[ -n "$blocks" ]] || blocks="[]"
+  if (( JSON_MODE )); then
+    jq -cn --argjson l "$log" --argjson b "$blocks" '{ok:true, data:{active:$b, log:$l}}'
+    return 0
+  fi
+  if [[ "$blocks" == "[]" ]]; then echo "No blocks in force."
+  else
+    echo "In force:"
+    jq -r '.[] | "  #\(.id) \(.step) \(.target) by \(.seat)" + (if .undo_at == null then ", kept" else ", lifts at \(.undo_at|todate)" end)' <<<"$blocks"
+  fi
+  [[ "$log" == "[]" ]] && return 0
+  echo "Log (newest first):"
+  jq -r '.[] | "  \(.at|todate) \(.act)" + (if .step then " \(.step)" else "" end) + (if .target then " \(.target)" else "" end)
+             + (if .block then " #\(.block)" else "" end) + " by \(.by // .seat // "?")" + (if .why then ": \(.why)" else "" end)' <<<"$log"
+}
+
+# ---------------------------------------------------------------------------
+# ask / on / off
+# ---------------------------------------------------------------------------
+
+_guard_step_usable() {  # <step> — refuse a step not in the list, and url
+  local info; info=$(_guard_step "$1") || fail "$E_VALIDATION" "'$1' is not a guard step (ip, key, user, port)."
+  [[ "${info%%|*}" == 1 ]] || fail "$E_VALIDATION" "The $1 step is not available on this box yet."
+}
+
+_guard_log() {  # <act> <step> <target> <block> <seat> <by> <why>
+  db "INSERT INTO guard_log (at, act, step, target, block, seat, by, why)
+      VALUES ($(_guard_now), $(sqlq "$1"), $(sqlq_or_null "$2"), $(sqlq_or_null "$3"), ${4:-NULL},
+              $(sqlq_or_null "$5"), $(sqlq_or_null "$6"), $(sqlq_or_null "$7"));" >/dev/null
+  audit_log "guard $1" ok 0 -- "step=${2:-}" "target=${3:-}" "block=${4:-}" "seat=${5:-}" "by_claimed=${6:-}" || true
+}
+
+# A card to the owner: the seat's own bot, else the box's gate notifier.
+_guard_card() {  # <seat> <html text> <plain text> <markup json>
+  local seat="$1"
+  { [[ -n "$seat" && "$seat" != owner ]] && _task_agent_channel "$seat" 2>/dev/null; } \
+    || { local nt; nt=$(_task_resolve_gate_notifier 2>/dev/null) && [[ -n "$nt" ]] && _task_agent_channel "$nt" 2>/dev/null; } \
+    || return 1
+  FIVEDIVE_NOTIFY_HTML=1 _task_send_owner "$2" "$4" "" "$3" >/dev/null 2>&1 || true
+  [[ "${TASK_SEND_DELIVERED:-0}" == 1 ]]
+}
+
+_guard_ask() {
+  local caller="$1"; shift
+  local step="" why="" seat="$caller" a
+  for a in "$@"; do
+    case "$a" in
+      --why=*)  why=$(_guard_clean "${a#*=}" 200) ;;
+      --seat=*) [[ -z "$caller" ]] || fail "$E_PERMISSION" "An agent asks for itself only."; seat="${a#*=}" ;;
+      -*) fail "$E_USAGE" "unknown flag: $a" ;;
+      *) [[ -z "$step" ]] || fail "$E_USAGE" "usage: 5dive guard ask <step> [--why=\"<one line>\"]"; step="$a" ;;
+    esac
+  done
+  [[ -n "$step" ]] || fail "$E_USAGE" "usage: 5dive guard ask <step> [--why=\"<one line>\"]"
+  _guard_step_usable "$step"
+  [[ -n "$seat" ]] || fail "$E_USAGE" "Name the agent that asks with --seat=<agent>."
+  valid_sender_label "$seat" || fail "$E_VALIDATION" "'$seat' is not an agent name."
+  local cur; cur=$(db "SELECT seat FROM guard_steps WHERE step=$(sqlq "$step");")
+  if [[ "$cur" == "$seat" ]]; then
+    ok "The $step step is already on for $seat." '{request:null, step:$s, status:"on", carded:false}' --arg s "$step"
+    return 0
+  fi
+  local prev; prev=$(db "SELECT id FROM guard_requests WHERE seat=$(sqlq "$seat") AND step=$(sqlq "$step") AND status='pending' ORDER BY id DESC LIMIT 1;")
+  if [[ -n "$prev" ]]; then
+    ok "Request #$prev is already waiting for the owner." '{request:($r|tonumber), step:$s, status:"pending", carded:false}' --arg r "$prev" --arg s "$step"
+    return 0
+  fi
+  local nonce rid
+  nonce=$(_human_nonce_mint) || fail "$E_GENERIC" "Could not make the owner's button."
+  rid=$(db "INSERT INTO guard_requests (seat, step, why, nonce_hash, created_at)
+            VALUES ($(sqlq "$seat"), $(sqlq "$step"), $(sqlq_or_null "$why"), $(sqlq "$(_human_nonce_sha "$nonce")"), $(_guard_now));
+            SELECT last_insert_rowid();")
+  [[ "$rid" =~ ^[0-9]+$ ]] || fail "$E_GENERIC" "The request was not recorded."
+  _guard_log ask "$step" "" "" "$seat" "$seat" "$why"
+  local name="${seat^}" words; words=$(_guard_ask_words "$step")
+  local plain="${name} asks: may he ${words} on his own?"$'\n'"Each block lifts by itself after 24 hours, and you get an Undo button."
+  local html; html="<b>$(_guard_html "$name")</b> asks: may he ${words} on his own?"$'\n'"Each block lifts by itself after 24 hours, and you get an Undo button."
+  [[ -n "$why" ]] && { plain+=$'\n'"Why: $why"; html+=$'\n'"Why: $(_guard_html "$why")"; }
+  local markup; markup=$(jq -cn --arg c "gon:${rid}:${nonce}" '{inline_keyboard:[[{text:"Turn on", callback_data:$c}]]}')
+  local carded=0; _guard_card "$seat" "$html" "$plain" "$markup" && carded=1
+  ok "Asked the owner (request #$rid)." '{request:($r|tonumber), step:$s, status:"pending", carded:($c=="1")}' \
+    --arg r "$rid" --arg s "$step" --arg c "$carded"
+}
+
+_guard_on() {
+  local caller="$1"; shift
+  local step="" seat="" rid="" proof="" by="" a
+  for a in "$@"; do
+    case "$a" in
+      --seat=*)    seat="${a#*=}" ;;
+      --request=*) rid="${a#*=}" ;;
+      --proof=*)   proof="${a#*=}" ;;
+      --by=*)      by=$(_guard_clean "${a#*=}" 64) ;;
+      -*) fail "$E_USAGE" "unknown flag: $a" ;;
+      *) [[ -z "$step" ]] || fail "$E_USAGE" "usage: 5dive guard on <step> --seat=<agent>"; step="$a" ;;
+    esac
+  done
+  if [[ -n "$rid" ]]; then
+    [[ "$rid" =~ ^[0-9]{1,12}$ ]] || fail "$E_VALIDATION" "The request id must be a number."
+    local row; row=$(db "SELECT seat||x'1f'||step||x'1f'||status||x'1f'||nonce_hash FROM guard_requests WHERE id=$rid;")
+    [[ -n "$row" ]] || fail "$E_NOT_FOUND" "There is no request #$rid."
+    local rseat rstep rstatus rhash
+    IFS=$'\x1f' read -r rseat rstep rstatus rhash <<<"$row"
+    # A seat turns a step on only with the owner's tap proof for THIS request.
+    if [[ -n "$caller" ]]; then
+      [[ "$proof" =~ ^[0-9a-f]{32}$ && "$(_human_nonce_sha "$proof")" == "$rhash" ]] \
+        || fail "$E_PERMISSION" "Only the owner's tap can turn a step on."
+    fi
+    [[ -z "$step" || "$step" == "$rstep" ]] || fail "$E_VALIDATION" "Request #$rid is for the $rstep step."
+    [[ -z "$seat" || "$seat" == "$rseat" ]] || fail "$E_VALIDATION" "Request #$rid is from $rseat."
+    step="$rstep"; seat="$rseat"
+    if [[ "$rstatus" != pending ]]; then
+      local now_on; now_on=$(db "SELECT seat FROM guard_steps WHERE step=$(sqlq "$step");")
+      if [[ "$now_on" == "$seat" ]]; then
+        ok "The $step step is already on for $seat." '{step:$s, seat:$a, changed:false}' --arg s "$step" --arg a "$seat"
+        return 0
+      fi
+      fail "$E_CONFLICT" "Request #$rid was already answered."
+    fi
+  else
+    [[ -z "$caller" ]] || fail "$E_PERMISSION" "Only the owner can turn a step on; ask with: 5dive guard ask <step>."
+  fi
+  [[ -n "$step" ]] || fail "$E_USAGE" "usage: 5dive guard on <step> --seat=<agent>"
+  _guard_step_usable "$step"
+  if [[ -z "$seat" ]]; then
+    seat=$(db "SELECT seat FROM guard_requests WHERE step=$(sqlq "$step") AND status='pending' ORDER BY id DESC LIMIT 1;")
+    [[ -n "$seat" ]] || fail "$E_USAGE" "Name the agent with --seat=<agent>."
+  fi
+  valid_sender_label "$seat" || fail "$E_VALIDATION" "'$seat' is not an agent name."
+  [[ -z "$by" ]] && by="${SUDO_USER:-root}"
+  local cur; cur=$(db "SELECT seat FROM guard_steps WHERE step=$(sqlq "$step");")
+  if [[ "$cur" == "$seat" ]]; then
+    [[ -n "$rid" ]] && db "UPDATE guard_requests SET status='on', answered_at=$(_guard_now), answered_by=$(sqlq "$by") WHERE id=$rid AND status='pending';" >/dev/null
+    ok "The $step step is already on for $seat." '{step:$s, seat:$a, changed:false}' --arg s "$step" --arg a "$seat"
+    return 0
+  fi
+  [[ -z "$cur" ]] || fail "$E_CONFLICT" "The $step step is on for $cur; turn it off first."
+  local baseline; baseline=$(_guard_baseline "$step")
+  local won
+  won=$(db "INSERT OR IGNORE INTO guard_steps (step, seat, on_at, on_by, baseline)
+            VALUES ($(sqlq "$step"), $(sqlq "$seat"), $(_guard_now), $(sqlq "$by"), $(sqlq "$baseline"));
+            SELECT changes();")
+  [[ "$won" == 1 ]] || fail "$E_CONFLICT" "The $step step was turned on meanwhile."
+  [[ -n "$rid" ]] && db "UPDATE guard_requests SET status='on', answered_at=$(_guard_now), answered_by=$(sqlq "$by") WHERE id=$rid AND status='pending';" >/dev/null
+  _guard_log on "$step" "" "" "$seat" "$by" ""
+  _guard_timer_ensure || warn "the guard's timer could not be set up; blocks will not lift by themselves until it is (systemctl status 5dive-guard.timer)"
+  ok "The $step step is on for $seat." '{step:$s, seat:$a, changed:true}' --arg s "$step" --arg a "$seat"
+}
+
+_guard_off() {
+  local caller="$1"; shift
+  [[ $# -eq 1 && "$1" != -* ]] || fail "$E_USAGE" "usage: 5dive guard off <step>"
+  local step="$1"
+  _guard_step "$step" >/dev/null || fail "$E_VALIDATION" "'$step' is not a guard step (ip, key, user, port)."
+  local cur; cur=$(db "SELECT seat FROM guard_steps WHERE step=$(sqlq "$step");")
+  if [[ -z "$cur" ]]; then
+    ok "The $step step is already off." '{step:$s, changed:false}' --arg s "$step"; return 0
+  fi
+  [[ -z "$caller" || "$caller" == "$cur" ]] || fail "$E_PERMISSION" "Only the owner or $cur can turn the $step step off."
+  db "DELETE FROM guard_steps WHERE step=$(sqlq "$step");" >/dev/null
+  _guard_log off "$step" "" "" "$cur" "${caller:-${SUDO_USER:-root}}" ""
+  ok "The $step step is off. Blocks already in force still lift by themselves." '{step:$s, changed:true}' --arg s "$step"
+}
+
+# ---------------------------------------------------------------------------
+# block
+# ---------------------------------------------------------------------------
+
+_guard_block() {
+  local caller="$1"; shift
+  local step="" target="" why="" sign="" a
+  for a in "$@"; do
+    case "$a" in
+      --why=*)  why=$(_guard_clean "${a#*=}" 200) ;;
+      --sign=*) sign="${a#*=}" ;;
+      -*) fail "$E_USAGE" "unknown flag: $a" ;;
+      *) if [[ -z "$step" ]]; then step="$a"; elif [[ -z "$target" ]]; then target="$a"
+         else fail "$E_USAGE" "usage: 5dive guard block <step> <target> --why=\"<one line>\""; fi ;;
+    esac
+  done
+  [[ -n "$step" && -n "$target" ]] || fail "$E_USAGE" "usage: 5dive guard block <step> <target> --why=\"<one line>\""
+  # 1. the step is in the list (and available)
+  _guard_step_usable "$step"
+  # 2. the step is on for this caller (the owner may always block)
+  local srow sseat="" baseline="[]"
+  srow=$(db "SELECT seat||x'1f'||baseline FROM guard_steps WHERE step=$(sqlq "$step");")
+  [[ -n "$srow" ]] && { sseat="${srow%%$'\x1f'*}"; baseline="${srow#*$'\x1f'}"; }
+  if [[ -n "$caller" ]]; then
+    [[ -n "$sseat" ]] || fail "$E_PERMISSION" "The $step step is off; ask the owner first with: 5dive guard ask $step."
+    [[ "$sseat" == "$caller" ]] || fail "$E_PERMISSION" "The $step step is on for $sseat, not for you."
+  fi
+  [[ -n "$why" ]] || fail "$E_USAGE" "Say why in one line with --why=\"…\"."
+  if [[ -n "$sign" ]]; then
+    [[ "$sign" =~ ^[A-Za-z][A-Za-z0-9\ ._-]{0,31}$ ]] || fail "$E_VALIDATION" "The --sign name must be a short plain name."
+  fi
+  # 3. well-formed, 4. never-touch, 5. fresh — per step; prints the canonical target
+  # (not in a $(…): a refusal must reach the caller in its own output mode)
+  G_CANON=""
+  case "$step" in
+    ip)   _guard_check_ip "$target" ;;
+    key)  _guard_check_key "$target" "$baseline" ;;
+    user) _guard_check_user "$target" "$baseline" "$caller" ;;
+    port) _guard_check_port "$target" "$baseline" ;;
+  esac
+  local canon="$G_CANON"
+  [[ -n "$canon" ]] || fail "$E_VALIDATION" "'$target' is not something the $step step can block."
+  # already blocked: the same block, no second card
+  local prev; prev=$(db "SELECT id FROM guard_blocks WHERE step=$(sqlq "$step") AND target=$(sqlq "$canon") AND status='active' LIMIT 1;")
+  if [[ -n "$prev" ]]; then
+    ok "$canon is already blocked (#$prev)." '{id:($i|tonumber), step:$s, target:$t, existing:true, carded:false}' \
+      --arg i "$prev" --arg s "$step" --arg t "$canon"
+    return 0
+  fi
+  # 6. rate cap
+  local now; now=$(_guard_now)
+  local n_hour n_active
+  n_hour=$(db "SELECT COUNT(*) FROM guard_blocks WHERE created_at > $((now - 3600)) AND status != 'failed';")
+  n_active=$(db "SELECT COUNT(*) FROM guard_blocks WHERE status='active';")
+  (( n_hour < GUARD_RATE_HOUR )) || fail "$E_CONFLICT" "That is $GUARD_RATE_HOUR blocks in the last hour, the most allowed; ask the owner."
+  (( n_active < GUARD_RATE_ACTIVE )) || fail "$E_CONFLICT" "$GUARD_RATE_ACTIVE blocks are in force, the most allowed; ask the owner."
+
+  local who="${caller:-owner}"
+  local n_undo n_keep id
+  if ! n_undo=$(_human_nonce_mint) || ! n_keep=$(_human_nonce_mint); then
+    fail "$E_GENERIC" "Could not make the owner's buttons."
+  fi
+  id=$(db "INSERT INTO guard_blocks (step, target, seat, why, sign, created_at, undo_at, undo_hash, keep_hash)
+           VALUES ($(sqlq "$step"), $(sqlq "$canon"), $(sqlq "$who"), $(sqlq "$why"), $(sqlq_or_null "$sign"),
+                   $now, $((now + GUARD_HOLD_SECS)), $(sqlq "$(_human_nonce_sha "$n_undo")"), $(sqlq "$(_human_nonce_sha "$n_keep")"));
+           SELECT last_insert_rowid();")
+  [[ "$id" =~ ^[0-9]+$ ]] || fail "$E_GENERIC" "The block was not recorded."
+  local data
+  if ! data=$(_guard_apply "$step" "$canon" "$id"); then
+    db "UPDATE guard_blocks SET status='failed', ended_at=$now WHERE id=$id;" >/dev/null
+    fail "$E_GENERIC" "The block could not be applied, so nothing changed."
+  fi
+  db "UPDATE guard_blocks SET undo_data=$(sqlq "$data") WHERE id=$id;" >/dev/null
+  _guard_log block "$step" "$canon" "$id" "$who" "$who" "$why"
+
+  local name="${who^}" what; [[ "$who" == owner ]] && name="You"; what=$(_guard_target_words "$step" "$canon")
+  local w="${why%.}"
+  local plain="${name} blocked ${what}: ${w}. It lifts by itself in 24 hours."
+  local html; html="<b>$(_guard_html "$name")</b> blocked $(_guard_html "$what"): $(_guard_html "$w"). It lifts by itself in 24 hours."
+  local markup; markup=$(jq -cn --arg u "gu:${id}:${n_undo}" --arg k "gk:${id}:${n_keep}" \
+    '{inline_keyboard:[[{text:"Undo", callback_data:$u}, {text:"Keep", callback_data:$k}]]}')
+  local carded=0; _guard_card "$who" "$html" "$plain" "$markup" && carded=1
+  if (( JSON_MODE )); then
+    jq -cn --arg i "$id" --arg s "$step" --arg t "$canon" --arg u "$((now + GUARD_HOLD_SECS))" --arg c "$carded" \
+      '{ok:true, data:{id:($i|tonumber), step:$s, target:$t, undo_at:($u|tonumber), existing:false, carded:($c=="1")}}'
+  else
+    printf '%s\n' "$id"
+  fi
+}
+
+_guard_target_words() {  # <step> <canon>
+  case "$1" in
+    ip)   printf '%s' "$2" ;;
+    key)  printf 'the login key %s' "$2" ;;
+    user) printf 'the user %s' "$2" ;;
+    port) printf 'port %s' "$2" ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
+# never-touch + fresh, per step. Each sets G_CANON to the canonical target, or fails.
+# ---------------------------------------------------------------------------
+
+# Every address that must never be blocked, one "<reason> <address>" per line.
+_guard_protected_addrs() {
+  local a own live recent service
+  own=$(_guard_own_addrs) || own=""; live=$(_guard_live_ssh_sources) || live=""
+  recent=$(_guard_recent_login_sources) || recent=""; service=$(_guard_service_addrs) || service=""
+  while IFS= read -r a; do [[ -z "$a" ]] || printf 'own %s\n' "$a"; done <<<"$own"
+  while IFS= read -r a; do [[ -z "$a" ]] || printf 'live %s\n' "$a"; done <<<"$live"
+  while IFS= read -r a; do [[ -z "$a" ]] || printf 'recent %s\n' "$a"; done <<<"$recent"
+  while IFS= read -r a; do [[ -z "$a" ]] || printf 'service %s\n' "$a"; done <<<"$service"
+  return 0
+}
+
+# The address classifier. Prints one word: bad | private | own | live | recent |
+# service | ok:<canonical address>.
+_GUARD_IP_PY='
+import ipaddress, sys
+def canon(s):
+    s = s.strip().strip("[]")
+    if "%" in s: s = s.split("%", 1)[0]
+    a = ipaddress.ip_address(s)
+    if a.version == 6 and a.ipv4_mapped: a = a.ipv4_mapped
+    return a
+try:
+    t = canon(sys.argv[1])
+except ValueError:
+    print("bad"); sys.exit(0)
+nets = ["0.0.0.0/8","10.0.0.0/8","100.64.0.0/10","127.0.0.0/8","169.254.0.0/16","172.16.0.0/12",
+        "192.168.0.0/16","224.0.0.0/4","240.0.0.0/4","::/128","::1/128","fe80::/10","fc00::/7","ff00::/8"]
+for n in nets:
+    n = ipaddress.ip_network(n)
+    if t.version == n.version and t in n:
+        print("private"); sys.exit(0)
+for line in sys.stdin:
+    p = line.split()
+    if len(p) != 2: continue
+    try:
+        if canon(p[1]) == t:
+            print(p[0]); sys.exit(0)
+    except ValueError:
+        pass
+print("ok:" + str(t))
+'
+_guard_check_ip() {
+  local t="$1"
+  [[ "$t" =~ ^[0-9A-Fa-f:.]{2,45}$ ]] || fail "$E_VALIDATION" "'$t' is not an IP address."
+  command -v python3 >/dev/null 2>&1 || fail "$E_NOT_INSTALLED" "Blocking an address needs python3 on this box."
+  # Collected first: the classifier stops reading at its first match, and a
+  # writer still feeding a pipe would die of SIGPIPE and read as "bad".
+  local verdict prot; prot=$(_guard_protected_addrs)
+  verdict=$(python3 -I -c "$_GUARD_IP_PY" "$t" <<<"$prot" 2>/dev/null) || verdict="bad"
+  case "$verdict" in
+    ok:*)    G_CANON="${verdict#ok:}" ;;
+    private) fail "$E_PERMISSION" "$t is a private or local address, and those are never blocked." ;;
+    own)     fail "$E_PERMISSION" "$t is this server's own address." ;;
+    live)    fail "$E_PERMISSION" "$t is where someone is logged in from right now." ;;
+    recent)  fail "$E_PERMISSION" "$t logged in successfully in the last 30 days, so it is never blocked." ;;
+    service) fail "$E_PERMISSION" "$t is one of 5dive's own servers." ;;
+    *)       fail "$E_VALIDATION" "'$t' is not an IP address." ;;
+  esac
+}
+
+_guard_check_key() {  # <fp> <baseline json>
+  local fp="$1" baseline="$2"
+  [[ "$fp" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || fail "$E_VALIDATION" "A key is named by its fingerprint, SHA256: and 43 characters."
+  local acct file kfp comment found=0 keys
+  keys=$(_guard_key_lines) || keys=""
+  while IFS=$'\t' read -r acct file kfp comment; do
+    [[ "$kfp" == "$fp" ]] || continue
+    _guard_protected_account "$acct" && fail "$E_PERMISSION" "That key opens an account 5dive runs on ($acct), so it is never switched off."
+    [[ "${comment,,}" == *5dive* ]] && fail "$E_PERMISSION" "That key belongs to 5dive, so it is never switched off."
+    found=1
+  done <<<"$keys"
+  (( found )) || fail "$E_NOT_FOUND" "No person on this server has that key."
+  _guard_in_baseline "$baseline" "$fp" && fail "$E_PERMISSION" "That key was already here when the step was turned on, so it is not touched."
+  G_CANON="$fp"
+}
+
+_guard_check_user() {  # <name> <baseline json> <caller seat>
+  local u="$1" baseline="$2" caller="$3"
+  [[ "$u" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || fail "$E_VALIDATION" "'$u' is not a user name."
+  local uid
+  uid=$(_guard_passwd_lines | awk -F: -v u="$u" '$1==u {print $3; exit}')
+  [[ "$uid" =~ ^[0-9]+$ ]] || fail "$E_NOT_FOUND" "There is no user $u on this server."
+  (( uid >= 1000 && uid != 65534 )) || fail "$E_PERMISSION" "$u is a system user, and those are never locked."
+  _guard_protected_account "$u" && fail "$E_PERMISSION" "5dive runs on $u, so it is never locked."
+  [[ "$u" == "${SUDO_USER:-}" || ( -n "$caller" && ( "$u" == "agent-$caller" || "$u" == "$caller" ) ) ]] \
+    && fail "$E_PERMISSION" "You cannot lock yourself."
+  grep -qxF "$u" <<<"$(_guard_live_users)" && fail "$E_PERMISSION" "$u is logged in right now, so it is not locked."
+  _guard_in_baseline "$baseline" "$u" && fail "$E_PERMISSION" "$u was already here when the step was turned on, so it is not touched."
+  G_CANON="$u"
+}
+
+_guard_check_port() {  # <n[/tcp|udp]> <baseline json>
+  local t="$1" baseline="$2" port proto=tcp
+  if [[ "$t" =~ ^([0-9]{1,5})(/(tcp|udp))?$ ]]; then
+    port="${BASH_REMATCH[1]}"; [[ -n "${BASH_REMATCH[3]}" ]] && proto="${BASH_REMATCH[3]}"
+  else
+    fail "$E_VALIDATION" "A port is a number, optionally with /tcp or /udp."
+  fi
+  port=$((10#$port))
+  (( port >= 1 && port <= 65535 )) || fail "$E_VALIDATION" "A port is a number from 1 to 65535."
+  local canon="$port/$proto"
+  grep -qx "$port" <<<"$(_guard_sshd_ports)" && fail "$E_PERMISSION" "Port $port is how people log in to this server, so it is never closed."
+  local lp names pids pid owner listen
+  listen=$(_guard_listen) || listen=""
+  while IFS=$'\t' read -r lp names pids; do
+    [[ "$lp" == "$canon" ]] || continue
+    [[ "${names,,}" =~ (5dive|shelld|connectord|sshd) ]] && fail "$E_PERMISSION" "Port $canon is used by 5dive itself, so it is never closed."
+    for pid in ${pids//,/ }; do
+      owner=$(_guard_pid_owner "$pid")
+      [[ "$owner" == claude || "$owner" == agent-* ]] && fail "$E_PERMISSION" "Port $canon belongs to an agent, so it is never closed."
+    done
+  done <<<"$listen"
+  _guard_in_baseline "$baseline" "$canon" && fail "$E_PERMISSION" "Port $canon was already open when the step was turned on, so it is not touched."
+  G_CANON="$canon"
+}
+
+# The accounts 5dive and its agents run as. root is NOT here: a key planted on
+# root after the step was turned on is the most likely way a break-in stays, and
+# the owner's own root keys are in the baseline (fresh rule), so they are never
+# touched. The user step already refuses uid 0.
+_guard_protected_account() {  # <account name>
+  [[ "$1" == claude || "$1" == agent-* ]]
+}
+
+_guard_in_baseline() {  # <baseline json array> <item>
+  jq -e --arg i "$2" 'index($i) != null' <<<"${1:-[]}" >/dev/null 2>&1
+}
+
+# The baseline a step takes when it is turned on: what is already there.
+_guard_baseline() {
+  case "$1" in
+    key)  _guard_key_lines | cut -f3 | sort -u | jq -Rcs 'split("\n") | map(select(length>0))' ;;
+    user) _guard_passwd_lines | cut -d: -f1 | sort -u | jq -Rcs 'split("\n") | map(select(length>0))' ;;
+    port) _guard_listen | cut -f1 | sort -u | jq -Rcs 'split("\n") | map(select(length>0))' ;;
+    *)    printf '[]' ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
+# apply / undo
+# ---------------------------------------------------------------------------
+
+_guard_fw_backend() {
+  if command -v nft >/dev/null 2>&1; then printf 'nft'
+  elif command -v iptables >/dev/null 2>&1; then printf 'iptables'
+  else return 1; fi
+}
+
+# The nft match for a block: "ip saddr X" / "ip6 saddr X" / "tcp dport N".
+_guard_nft_match() {  # <step> <canon>
+  case "$1" in
+    ip)   if [[ "$2" == *:* ]]; then printf 'ip6 saddr %s' "$2"; else printf 'ip saddr %s' "$2"; fi ;;
+    port) printf '%s dport %s' "${2#*/}" "${2%/*}" ;;
+  esac
+}
+# The iptables arguments for a block, before the -j.
+_guard_ipt_spec() {  # <step> <canon>
+  case "$1" in
+    ip)   printf -- '-s %s' "$2" ;;
+    port) printf -- '-p %s --dport %s' "${2#*/}" "${2%/*}" ;;
+  esac
+}
+_guard_ipt_tools() {  # <step> <canon> — which of iptables/ip6tables the rule goes into
+  if [[ "$1" == ip ]]; then
+    if [[ "$2" == *:* ]]; then printf 'ip6tables'; else printf 'iptables'; fi
+  else
+    printf 'iptables'; command -v ip6tables >/dev/null 2>&1 && printf ' ip6tables'
+  fi
+  return 0
+}
+
+_guard_fw_has() {  # <backend> <step> <canon> <id>
+  local tag="5dive-guard:$4"
+  if [[ "$1" == nft ]]; then
+    local rules; rules=$(nft -a list chain inet "$GUARD_NFT_TABLE" input 2>/dev/null) || return 1
+    grep -qF "comment \"$tag\"" <<<"$rules"
+  else
+    local t spec; spec=$(_guard_ipt_spec "$2" "$3")
+    for t in $(_guard_ipt_tools "$2" "$3"); do
+      # shellcheck disable=SC2086  # spec is our own fixed words
+      "$t" -w -C INPUT $spec -m comment --comment "$tag" -j DROP >/dev/null 2>&1 || return 1
+    done
+  fi
+}
+
+_guard_fw_add() {  # <backend> <step> <canon> <id>
+  local tag="5dive-guard:$4"
+  if [[ "$1" == nft ]]; then
+    local match; match=$(_guard_nft_match "$2" "$3") || return 1
+    nft -f - <<NFT || return 1
+table inet ${GUARD_NFT_TABLE} {
+  chain input { type filter hook input priority -5; policy accept; }
+}
+add rule inet ${GUARD_NFT_TABLE} input ${match} counter drop comment "${tag}"
+NFT
+  else
+    local t spec; spec=$(_guard_ipt_spec "$2" "$3")
+    for t in $(_guard_ipt_tools "$2" "$3"); do
+      # shellcheck disable=SC2086
+      "$t" -w -I INPUT $spec -m comment --comment "$tag" -j DROP || return 1
+    done
+  fi
+}
+
+_guard_fw_del() {  # <backend> <step> <canon> <id>
+  local tag="5dive-guard:$4" h n
+  if [[ "$1" == nft ]]; then
+    for h in $(nft -a list chain inet "$GUARD_NFT_TABLE" input 2>/dev/null \
+                 | grep -F "comment \"$tag\"" | sed -n 's/.*# handle \([0-9]\{1,\}\).*/\1/p'); do
+      nft delete rule inet "$GUARD_NFT_TABLE" input handle "$h" || return 1
+    done
+  else
+    local t spec; spec=$(_guard_ipt_spec "$2" "$3")
+    for t in $(_guard_ipt_tools "$2" "$3"); do
+      for n in 1 2 3 4 5; do
+        # shellcheck disable=SC2086
+        "$t" -w -C INPUT $spec -m comment --comment "$tag" -j DROP >/dev/null 2>&1 || break
+        # shellcheck disable=SC2086
+        "$t" -w -D INPUT $spec -m comment --comment "$tag" -j DROP || return 1
+      done
+    done
+  fi
+  return 0
+}
+
+# Apply a block. Prints the JSON its undo needs; rc != 0 = nothing changed.
+_guard_apply() {  # <step> <canon> <id>
+  local step="$1" t="$2" id="$3"
+  case "$step" in
+    ip|port)
+      local be; be=$(_guard_fw_backend) || { warn "no nft or iptables on this server"; return 1; }
+      _guard_fw_add "$be" "$step" "$t" "$id" >/dev/null 2>&1 || { _guard_fw_del "$be" "$step" "$t" "$id" >/dev/null 2>&1; return 1; }
+      jq -cn --arg b "$be" '{backend:$b}' ;;
+    key)
+      local acct file kfp comment files=() f keys
+      keys=$(_guard_key_lines) || keys=""
+      while IFS=$'\t' read -r acct file kfp comment; do
+        [[ "$kfp" == "$t" ]] || continue
+        _guard_protected_account "$acct" && return 1
+        [[ " ${files[*]-} " == *" $file "* ]] || files+=("$file")
+      done <<<"$keys"
+      (( ${#files[@]} )) || return 1
+      for f in "${files[@]}"; do _guard_key_rewrite "$f" "$t" "$id" off || return 1; done
+      printf '%s\n' "${files[@]}" | jq -Rcs '{files: (split("\n") | map(select(length>0)))}' ;;
+    user)
+      local sh pass exp locked=0
+      sh=$(_guard_shadow_line "$t") || return 1
+      [[ -n "$sh" ]] || return 1
+      pass=$(cut -d: -f2 <<<"$sh"); exp=$(cut -d: -f8 <<<"$sh")
+      [[ "$pass" == '!'* ]] && locked=1
+      usermod -L "$t" >/dev/null 2>&1 || return 1
+      usermod -e 1 "$t" >/dev/null 2>&1 || { (( locked )) || usermod -U "$t" >/dev/null 2>&1; return 1; }
+      jq -cn --arg l "$locked" --arg e "$exp" '{was_locked:($l=="1"), expire:$e}' ;;
+    *) return 1 ;;
+  esac
+}
+
+# Lift a block. rc != 0 = it could not be lifted (the row stays active).
+_guard_lift() {  # <step> <canon> <id> <undo data json>
+  local step="$1" t="$2" id="$3" data="${4:-}"
+  [[ -n "$data" ]] || data='{}'
+  case "$step" in
+    ip|port)
+      local be; be=$(jq -r '.backend // empty' <<<"$data" 2>/dev/null)
+      [[ -n "$be" ]] || be=$(_guard_fw_backend) || return 1
+      _guard_fw_del "$be" "$step" "$t" "$id" >/dev/null 2>&1 ;;
+    key)
+      local f files
+      files=$(jq -r '.files[]? // empty' <<<"$data" 2>/dev/null) || files=""
+      while IFS= read -r f; do
+        [[ -n "$f" ]] || continue
+        _guard_key_rewrite "$f" "$t" "$id" on || return 1
+      done <<<"$files"
+      return 0 ;;
+    user)
+      local locked exp
+      locked=$(jq -r '.was_locked // false' <<<"$data" 2>/dev/null)
+      exp=$(jq -r '.expire // ""' <<<"$data" 2>/dev/null)
+      if [[ "$locked" != true ]]; then usermod -U "$t" >/dev/null 2>&1 || return 1; fi
+      if [[ "$exp" =~ ^[0-9]+$ ]]; then
+        usermod -e "$(date -u -d "@$((exp * 86400))" +%F)" "$t" >/dev/null 2>&1 || return 1
+      else
+        usermod -e "" "$t" >/dev/null 2>&1 || return 1
+      fi ;;
+    *) return 1 ;;
+  esac
+}
+
+# Switch one key's lines off (prefix) or back on (strip the prefix). Only a
+# regular file in a real .ssh directory, never through a symlink; rewritten in
+# place so its owner and mode stay as they were.
+_guard_key_rewrite() {  # <file> <fp> <id> on|off
+  local f="$1" fp="$2" id="$3" how="$4" tag="#5dive-guard:$3 "
+  [[ -f "$f" && ! -L "$f" && ! -L "${f%/*}" ]] || return 1
+  local out="" line n=0 hit=0
+  if [[ "$how" == off ]]; then
+    local -A mark=()
+    local marks; marks=$(_guard_key_fp_lines "$f" | awk -F'\t' -v fp="$fp" '$2==fp {print $1"\t"}') || marks=""
+    while IFS=$'\t' read -r n _; do [[ -z "$n" ]] || mark[$n]=1; done <<<"$marks"
+    n=0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      n=$((n + 1))
+      if [[ -n "${mark[$n]:-}" ]]; then out+="${tag}${line}"$'\n'; hit=1; else out+="${line}"$'\n'; fi
+    done <"$f"
+  else
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      if [[ "$line" == "$tag"* ]]; then out+="${line#"$tag"}"$'\n'; hit=1; else out+="${line}"$'\n'; fi
+    done <"$f"
+  fi
+  (( hit )) || { [[ "$how" == on ]] && return 0; return 1; }
+  printf '%s' "$out" >"$f"
+}
+
+# ---------------------------------------------------------------------------
+# undo / keep
+# ---------------------------------------------------------------------------
+
+_guard_proof_args() {  # parse <id> [--proof=] [--by=] into G_ID G_PROOF G_BY
+  G_ID="" G_PROOF="" G_BY=""
+  local a
+  for a in "$@"; do
+    case "$a" in
+      --proof=*) G_PROOF="${a#*=}" ;;
+      --by=*)    G_BY=$(_guard_clean "${a#*=}" 64) ;;
+      -*) fail "$E_USAGE" "unknown flag: $a" ;;
+      *) [[ -z "$G_ID" ]] || fail "$E_USAGE" "Give one block number."; G_ID="$a" ;;
+    esac
+  done
+  [[ "$G_ID" =~ ^[0-9]{1,12}$ ]] || fail "$E_USAGE" "Give the block's number."
+}
+
+_guard_undo() {
+  local caller="$1"; shift
+  _guard_proof_args "$@"
+  local id="$G_ID"
+  local row; row=$(db "SELECT step||x'1f'||target||x'1f'||seat||x'1f'||status||x'1f'||undo_hash||x'1f'||COALESCE(undo_data,'')
+                       FROM guard_blocks WHERE id=$id;")
+  [[ -n "$row" ]] || fail "$E_NOT_FOUND" "There is no block #$id."
+  local step target bseat status uhash data
+  IFS=$'\x1f' read -r step target bseat status uhash data <<<"$row"
+  # The owner, the seat that made it, or anyone carrying the Undo button's proof.
+  if [[ -n "$caller" && "$caller" != "$bseat" ]]; then
+    [[ "$G_PROOF" =~ ^[0-9a-f]{32}$ && "$(_human_nonce_sha "$G_PROOF")" == "$uhash" ]] \
+      || fail "$E_PERMISSION" "Only the owner's Undo tap or the agent that made it can undo block #$id."
+  fi
+  local by="${G_BY:-${caller:-${SUDO_USER:-root}}}"
+  if [[ "$status" != active ]]; then
+    ok "Block #$id is already undone." '{id:($i|tonumber), status:$s, target:$t, changed:false}' --arg i "$id" --arg s "$status" --arg t "$target"
+    return 0
+  fi
+  _guard_lift "$step" "$target" "$id" "$data" || fail "$E_GENERIC" "Block #$id could not be lifted; it is still in force."
+  local won; won=$(db "UPDATE guard_blocks SET status='undone', undo_at=NULL, ended_at=$(_guard_now), ended_by=$(sqlq "$by")
+                       WHERE id=$id AND status='active'; SELECT changes();")
+  if [[ "$won" == 1 ]]; then _guard_log undo "$step" "$target" "$id" "$bseat" "$by" ""; fi
+  local words; words=$(_guard_undo_words "$step" "$target")
+  ok "$words" '{id:($i|tonumber), status:"undone", target:$t, changed:true, words:$w}' --arg i "$id" --arg t "$target" --arg w "$words"
+}
+
+_guard_undo_words() {
+  case "$1" in
+    ip)   printf 'Undone: %s can reach the server again.' "$2" ;;
+    key)  printf 'Undone: the login key %s works again.' "$2" ;;
+    user) printf 'Undone: %s can log in again.' "$2" ;;
+    port) printf 'Undone: port %s is open again.' "$2" ;;
+  esac
+}
+
+_guard_keep() {
+  local caller="$1"; shift
+  _guard_proof_args "$@"
+  local id="$G_ID"
+  local row; row=$(db "SELECT step||x'1f'||target||x'1f'||seat||x'1f'||status||x'1f'||keep_hash||x'1f'||COALESCE(undo_at,'')
+                       FROM guard_blocks WHERE id=$id;")
+  [[ -n "$row" ]] || fail "$E_NOT_FOUND" "There is no block #$id."
+  local step target bseat status khash undo_at
+  IFS=$'\x1f' read -r step target bseat status khash undo_at <<<"$row"
+  # Keep makes a block permanent: the owner only, or the Keep button's proof.
+  if [[ -n "$caller" ]]; then
+    [[ "$G_PROOF" =~ ^[0-9a-f]{32}$ && "$(_human_nonce_sha "$G_PROOF")" == "$khash" ]] \
+      || fail "$E_PERMISSION" "Only the owner's Keep tap can keep block #$id."
+  fi
+  [[ "$status" == active ]] || fail "$E_CONFLICT" "Block #$id is already undone, so there is nothing to keep."
+  if [[ -z "$undo_at" ]]; then
+    ok "Kept." '{id:($i|tonumber), status:"kept", changed:false}' --arg i "$id"; return 0
+  fi
+  local by="${G_BY:-${caller:-${SUDO_USER:-root}}}"
+  db "UPDATE guard_blocks SET undo_at=NULL WHERE id=$id AND status='active';" >/dev/null
+  _guard_log keep "$step" "$target" "$id" "$bseat" "$by" ""
+  ok "Kept." '{id:($i|tonumber), status:"kept", changed:true}' --arg i "$id"
+}
+
+# ---------------------------------------------------------------------------
+# the timer's sweep
+# ---------------------------------------------------------------------------
+
+_guard_sweep() {
+  [[ $# -eq 0 ]] || fail "$E_USAGE" "usage: 5dive guard _sweep"
+  local now; now=$(_guard_now)
+  local undone=() reapplied=() failed=() id step target data be
+  local due live
+  due=$(db "SELECT id||x'1f'||step||x'1f'||target||x'1f'||COALESCE(undo_data,'') FROM guard_blocks
+            WHERE status='active' AND undo_at IS NOT NULL AND undo_at <= $now ORDER BY id;") || due=""
+  # 1. lift every block past its time
+  while IFS=$'\x1f' read -r id step target data; do
+    [[ "$id" =~ ^[0-9]+$ ]] || continue
+    if _guard_lift "$step" "$target" "$id" "$data"; then
+      db "UPDATE guard_blocks SET status='undone', undo_at=NULL, ended_at=$now, ended_by='timer' WHERE id=$id AND status='active';" >/dev/null
+      _guard_log undo "$step" "$target" "$id" "" "timer" "24 hours passed"
+      undone+=("$id")
+    else
+      failed+=("$id")
+    fi
+  done <<<"$due"
+  # 2. put back firewall rules a reboot dropped
+  live=$(db "SELECT id||x'1f'||step||x'1f'||target||x'1f'||COALESCE(undo_data,'') FROM guard_blocks
+             WHERE status='active' AND step IN ('ip','port') ORDER BY id;") || live=""
+  while IFS=$'\x1f' read -r id step target data; do
+    [[ "$id" =~ ^[0-9]+$ ]] || continue
+    [[ -n "$data" ]] || data='{}'
+    be=$(jq -r '.backend // empty' <<<"$data" 2>/dev/null) || be=""
+    [[ -n "$be" ]] || be=$(_guard_fw_backend) || continue
+    _guard_fw_has "$be" "$step" "$target" "$id" && continue
+    if _guard_fw_add "$be" "$step" "$target" "$id" >/dev/null 2>&1; then reapplied+=("$id"); else failed+=("$id"); fi
+  done <<<"$live"
+  local n=$(( ${#undone[@]} + ${#reapplied[@]} + ${#failed[@]} ))
+  if (( JSON_MODE )); then
+    jq -cn --arg u "${undone[*]-}" --arg r "${reapplied[*]-}" --arg f "${failed[*]-}" \
+      'def ids: split(" ") | map(select(length>0) | tonumber);
+       {ok:true, data:{undone:($u|ids), reapplied:($r|ids), failed:($f|ids)}}'
+  elif (( n > 0 )); then
+    (( ${#undone[@]} )) && echo "Lifted: ${undone[*]}"
+    (( ${#reapplied[@]} )) && echo "Put back after a restart: ${reapplied[*]}"
+    (( ${#failed[@]} )) && echo "Could not change: ${failed[*]}"
+  fi
+  (( ${#failed[@]} == 0 )) || return 1
+  return 0
+}
+
+_guard_unit_dir() { printf '%s' /etc/systemd/system; }
+
+# The every-minute timer, written and enabled on the first `guard on`.
+_guard_timer_ensure() {
+  local d; d=$(_guard_unit_dir)
+  [[ -f "$d/5dive-guard.timer" && -f "$d/5dive-guard.service" ]] && return 0
+  command -v systemctl >/dev/null 2>&1 || return 1
+  cat >"$d/5dive-guard.service" <<'UNIT' || return 1
+[Unit]
+Description=5dive guard: lift blocks after 24 hours, put them back after a restart (DIVE-10767)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/5dive guard _sweep
+UNIT
+  cat >"$d/5dive-guard.timer" <<'UNIT' || return 1
+[Unit]
+Description=5dive guard: lift blocks after 24 hours, put them back after a restart (DIVE-10767)
+
+[Timer]
+OnBootSec=20s
+OnCalendar=*-*-* *:*:00
+AccuracySec=5s
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  systemctl enable --now 5dive-guard.timer >/dev/null 2>&1
+}
+
+# ---------------------------------------------------------------------------
+# look — read-only views
+# ---------------------------------------------------------------------------
+
+_guard_look() {
+  local view="${1:-}"; shift || true
+  local since="" a
+  for a in "$@"; do
+    case "$a" in
+      --since=*) since="${a#*=}"; [[ "$since" =~ ^[0-9]{1,12}$ ]] || fail "$E_VALIDATION" "--since is a unix time in seconds." ;;
+      *) fail "$E_USAGE" "usage: 5dive guard look auth-fails|logins|ports|users|keys|cron [--since=<unix time>] [--json]" ;;
+    esac
+  done
+  local now; now=$(_guard_now)
+  local items
+  case "$view" in
+    auth-fails)
+      [[ -n "$since" ]] || since=$((now - 3600))
+      items=$(_guard_auth_lines "$since" | awk -v s="$since" '
+        $1 < s { next }
+        / Failed [a-z-]+ for / && !/ for invalid user / { ip=""; if (match($0, / from [0-9A-Fa-f:.]+ port /)) ip=substr($0, RSTART+6, RLENGTH-12) }
+        / Invalid user .* from / { ip=""; if (match($0, / from [0-9A-Fa-f:.]+ port /)) ip=substr($0, RSTART+6, RLENGTH-12) }
+        (/ Failed [a-z-]+ for / && !/ for invalid user /) || / Invalid user .* from / {
+          if (ip != "") { n[ip]++; if ($1 > last[ip]) last[ip]=$1 }
+        }
+        END { for (i in n) printf "%s\t%d\t%d\n", i, n[i], last[i] }' \
+        | sort -t$'\t' -k2,2nr | awk 'NR <= 500' \
+        | jq -Rcs 'split("\n") | map(select(length>0) | split("\t") | {ip:.[0], fails:(.[1]|tonumber), last:(.[2]|tonumber)})') || items="[]" ;;
+    logins)
+      [[ -n "$since" ]] || since=$((now - 86400))
+      items=$(_guard_auth_lines "$since" | awk -v s="$since" '
+        $1 < s { next }
+        / Accepted [a-z-]+ for [^ ]+ from [0-9A-Fa-f:.]+ port / {
+          for (i=1; i<=NF; i++) if ($i=="Accepted") { printf "%s\t%s\t%s\t%s\n", $(i+3), $(i+5), $1, $(i+1); break }
+        }' | tail -n 500 \
+        | jq -Rcs 'split("\n") | map(select(length>0) | split("\t") | {user:.[0], ip:.[1], at:(.[2]|tonumber), method:.[3]})') || items="[]" ;;
+    ports)
+      items=$(_guard_listen | sort -u | jq -Rcs 'split("\n") | map(select(length>0) | split("\t")
+               | {port:(.[0]|split("/")[0]|tonumber), proto:(.[0]|split("/")[1]), process:(.[1]|split(",")|map(select(length>0))|unique)})') || items="[]" ;;
+    users)
+      local u
+      u=$(_guard_passwd_lines | awk -F: '$3==0 || ($3>=1000 && $3!=65534) {print $1"\t"$3"\t"$7}') || u=""
+      items=$(while IFS=$'\t' read -r name uid shell; do
+                [[ -n "$name" ]] || continue
+                printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$uid" "$(_guard_groups_of "$name")" "$shell" "$(_guard_seen user "$name" "$now")"
+              done <<<"$u" | jq -Rcs 'split("\n") | map(select(length>0) | split("\t")
+                | {name:.[0], uid:(.[1]|tonumber), groups:(.[2]|split(",")|map(select(length>0))), shell:.[3], first_seen:(.[4]|tonumber)})') || items="[]" ;;
+    keys)
+      items=$(_guard_key_lines | while IFS=$'\t' read -r acct file fp comment; do
+                [[ -n "$fp" ]] || continue
+                printf '%s\t%s\t%s\t%s\t%s\n' "$acct" "$fp" "$(_guard_mask "$comment")" "$file" "$(_guard_seen key "$acct:$fp" "$now")"
+              done | jq -Rcs 'split("\n") | map(select(length>0) | split("\t")
+                | {account:.[0], sha256:.[1], comment:.[2], file:.[3], first_seen:(.[4]|tonumber)})') || items="[]" ;;
+    cron)
+      items=$(_guard_cron_lines | while IFS=$'\t' read -r where h; do
+                [[ -n "$h" ]] || continue
+                printf '%s\t%s\t%s\n' "$where" "$h" "$(_guard_seen cron "$where:$h" "$now")"
+              done | jq -Rcs 'split("\n") | map(select(length>0) | split("\t") | {where:.[0], line_hash:.[1], first_seen:(.[2]|tonumber)})') || items="[]" ;;
+    *) fail "$E_USAGE" "usage: 5dive guard look auth-fails|logins|ports|users|keys|cron [--since=<unix time>] [--json]" ;;
+  esac
+  [[ -n "$items" ]] || items="[]"
+  # for the inventories, --since keeps only what was first seen at or after it
+  if [[ -n "$since" && "$view" =~ ^(users|keys|cron)$ ]]; then
+    items=$(jq -c --argjson s "$since" 'map(select(.first_seen >= $s))' <<<"$items")
+  fi
+  if (( JSON_MODE )); then
+    jq -cn --arg v "$view" --arg s "$since" --argjson i "$items" \
+      '{ok:true, data:{view:$v, since:(if $s=="" then null else ($s|tonumber) end), items:$i}}'
+  else
+    jq -r '.[] | [.[] | if type=="array" then join(",") else tostring end] | join("\t")' <<<"$items"
+  fi
+}
+
+# first-seen bookkeeping for the inventories (root-only writes).
+_guard_seen() {  # <kind> <item> <now> — prints the first time this item was seen
+  db "INSERT OR IGNORE INTO guard_seen (kind, item, first_seen) VALUES ($(sqlq "$1"), $(sqlq "$2"), $3);
+      SELECT first_seen FROM guard_seen WHERE kind=$(sqlq "$1") AND item=$(sqlq "$2");"
+}
+
+# A key's comment, never in full: the first two characters, then a mark.
+_guard_mask() {
+  local c="${1:-}"
+  [[ -z "$c" || "$c" == "no comment" ]] && { printf ''; return 0; }
+  printf '%s…' "${c:0:2}"
+}
+
+# ---------------------------------------------------------------------------
+# what the box looks like — each of these is a seam the unit test replaces
+# ---------------------------------------------------------------------------
+
+_guard_passwd_lines() { cat /etc/passwd; }
+_guard_group_lines()  { cat /etc/group; }
+_guard_shadow_line()  { getent shadow "$1"; }
+_guard_pid_owner()    { stat -c %U "/proc/$1" 2>/dev/null || true; }
+
+_guard_groups_of() {  # <user> — supplementary groups, from /etc/group (never `id`)
+  _guard_group_lines | awk -F: -v u="$1" '{ n=split($4, m, ","); for (i=1;i<=n;i++) if (m[i]==u) { printf "%s%s", sep, $1; sep="," } }'
+}
+
+# Every authorized_keys line on the box: "<account>\t<file>\t<SHA256:fp>\t<comment>".
+_guard_key_lines() {
+  local name home f pw
+  pw=$(_guard_passwd_lines) || pw=""
+  while IFS=: read -r name _ _ _ _ home _; do
+    [[ -n "$home" && -d "$home/.ssh" && ! -L "$home/.ssh" ]] || continue
+    for f in "$home/.ssh/authorized_keys" "$home/.ssh/authorized_keys2"; do
+      [[ -f "$f" && ! -L "$f" ]] || continue
+      _guard_key_fp_lines "$f" | while IFS=$'\t' read -r _ fp comment; do
+        printf '%s\t%s\t%s\t%s\n' "$name" "$f" "$fp" "$comment"
+      done
+    done
+  done <<<"$pw"
+  return 0
+}
+
+# One file's keys: "<line number>\t<SHA256:fp>\t<comment>". Lines already
+# switched off (#…) and blank lines are skipped.
+_guard_key_fp_lines() {  # <file>
+  local f="$1" line n=0 tmp out
+  tmp=$(mktemp) || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    n=$((n + 1))
+    [[ -n "${line// /}" && "$line" != \#* ]] || continue
+    printf '%s\n' "$line" >"$tmp"
+    out=$(ssh-keygen -l -E sha256 -f "$tmp" 2>/dev/null | awk 'NR == 1') || out=""
+    [[ "$out" =~ ^[0-9]+\ (SHA256:[A-Za-z0-9+/]{43})\ (.*)\ \([A-Z0-9-]+\)$ ]] || continue
+    printf '%s\t%s\t%s\n' "$n" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+  done <"$f"
+  rm -f "$tmp"
+  return 0
+}
+
+# Listening sockets: "<port>/<proto>\t<process names, comma>\t<pids, comma>".
+_guard_listen() {
+  ss -Hlntup 2>/dev/null | awk '
+    {
+      proto=$1; local=$5; n=split(local, p, ":"); port=p[n]
+      if (port !~ /^[0-9]+$/) next
+      names=""; pids=""; rest=$0
+      while (match(rest, /\("[^"]+",pid=[0-9]+/)) {
+        seg=substr(rest, RSTART+2, RLENGTH-2); rest=substr(rest, RSTART+RLENGTH)
+        split(seg, q, "\",pid=")
+        names=names (names==""?"":",") q[1]; pids=pids (pids==""?"":",") q[2]
+      }
+      printf "%s/%s\t%s\t%s\n", port, proto, names, pids
+    }'
+  return 0
+}
+
+_guard_sshd_ports() {
+  local p
+  p=$(sshd -T 2>/dev/null | awk '$1=="port" {print $2}')
+  [[ -n "$p" ]] || p=22
+  printf '%s\n' "$p"
+  _guard_listen | awk -F'\t' '$2 ~ /sshd/ { split($1, a, "/"); print a[1] }'
+  return 0
+}
+
+_guard_own_addrs() {
+  ip -o addr show 2>/dev/null | awk '{ split($4, a, "/"); print a[1] }'
+  return 0
+}
+
+_guard_live_ssh_sources() {
+  # the peers of every established sshd connection, and every `who` host
+  ss -Htnp state established 2>/dev/null | awk '/sshd/ {
+      for (i=NF; i>0; i--) if ($i ~ /:[0-9]+$/ && $i !~ /^users:/) { print $i; break } }' \
+    | sed -E 's/:[0-9]+$//; s/^\[//; s/\]$//'
+  who --ips 2>/dev/null | sed -n 's/.*(\([^)]*\)).*/\1/p'
+  return 0
+}
+
+_guard_live_users() {
+  who 2>/dev/null | awk '{print $1}' | sort -u
+  return 0
+}
+
+_guard_recent_login_sources() {
+  local since; since=$(( $(_guard_now) - 30 * 86400 ))
+  _guard_auth_lines "$since" | awk '/ Accepted [a-z-]+ for / { for (i=1;i<NF;i++) if ($i=="from") { print $(i+1); break } }'
+  last -i -s -30days 2>/dev/null | awk 'NF>=3 && $3 ~ /^[0-9A-Fa-f:.]+$/ && $3 != "0.0.0.0" {print $3}'
+  return 0
+}
+
+# 5dive's own servers: the API base, the app, a2a, the installer, and every
+# https/wss host in the box's connector env.
+_guard_service_addrs() {
+  local h hosts
+  # A box with no connector env is normal: the grep's no-match must not
+  # empty the fixed list above (pipefail), so it is tolerated in place.
+  hosts=$( { five_api_base 2>/dev/null; printf '\nhttps://my.5dive.ai\nhttps://a2a.5dive.ai\nhttps://install.5dive.ai\n'
+             grep -hoE '(https?|wss?)://[A-Za-z0-9.-]+' /etc/5dive/connectord.env 2>/dev/null || :; } \
+           | sed -nE 's#^[a-z]+://([A-Za-z0-9.-]+).*#\1#p' | sort -u) || hosts=""
+  for h in $hosts; do
+    getent ahosts "$h" 2>/dev/null | awk '{print $1}' | sort -u
+  done
+  return 0
+}
+
+# sshd's log lines since <unix time>, as "<unix time> <message>".
+_guard_auth_lines() {  # <since>
+  local since="$1" out=""
+  if command -v journalctl >/dev/null 2>&1; then
+    out=$(journalctl -q --no-pager -o short-unix --since "@$since" -t sshd -t sshd-session 2>/dev/null \
+            | awk '{ t=int($1); $1=""; $2=""; $3=""; sub(/^ +/, ""); print t" "$0 }') || out=""
+  fi
+  if [[ -z "$out" ]]; then
+    local f
+    for f in /var/log/auth.log /var/log/secure; do
+      [[ -r "$f" ]] || continue
+      out=$(python3 -I -c '
+import sys, datetime, re
+year = datetime.datetime.now().year
+for line in open(sys.argv[1], errors="replace"):
+    if "sshd" not in line: continue
+    p = line.split(None, 1)
+    try:
+        t = datetime.datetime.fromisoformat(p[0]).timestamp()
+    except Exception:
+        try:
+            t = datetime.datetime.strptime(str(year) + " " + line[:15], "%Y %b %d %H:%M:%S").timestamp()
+        except Exception:
+            continue
+    m = re.search(r"sshd(?:-session)?\[\d+\]: (.*)", line)
+    if m: print(int(t), m.group(1))
+' "$f" 2>/dev/null) || out=""
+      break
+    done
+  fi
+  [[ -n "$out" ]] && printf '%s\n' "$out"
+  return 0
+}
+
+# Cron entries: "<where>\t<sha256 of the line, 16 hex>". Never the line itself.
+_guard_cron_lines() {
+  local f line
+  for f in /etc/crontab /etc/cron.d/* /var/spool/cron/crontabs/* /var/spool/cron/*; do
+    [[ -f "$f" && -r "$f" ]] || continue
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      [[ -n "${line// /}" && "$line" != \#* ]] || continue
+      printf '%s\t%s\n' "$f" "$(printf '%s' "$line" | sha256sum | cut -c1-16)"
+    done <"$f"
+  done
+  return 0
+}
