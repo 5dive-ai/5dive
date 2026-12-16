@@ -198,7 +198,11 @@ cmd_people_ls() {
       (SELECT group_concat(agent, ',') FROM (SELECT agent FROM human_access a WHERE a.human_id=h.id ORDER BY agent)) AS agents
     FROM humans h
     ORDER BY CASE COALESCE(h.role,'member') WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, h.id;")
-  knocks=$(dbfmt -json "SELECT id, agent, channel, sender_id, name, email, created_at FROM knocks
+  # DIVE-10801: kind says which way a plugin channel's knock points (send: the
+  # agent wants to write OUT to sender_id; receive*: sender_id wants to write IN;
+  # null: teams/telegram, a person asking in). An app that drops it draws an
+  # agent's own outgoing mail as a stranger writing in.
+  knocks=$(dbfmt -json "SELECT id, agent, channel, sender_id, name, email, kind, created_at FROM knocks
     WHERE status='pending' ORDER BY created_at, id;")
   people=$(jq -c 'map(.agents = (if .role == "owner" then ["*"] else ((.agents // "") | split(",") | map(select(length>0))) end))' <<<"${people:-[]}")
   [[ -n "$knocks" ]] || knocks="[]"
@@ -220,7 +224,8 @@ cmd_people_ls() {
     echo; echo "Wants to talk to your agents:"
     # DIVE-8315: a plugin channel's knock is about an address, not a person.
     jq -r --arg pc " $(plugin_channel_names) " '.[] | .channel as $c | if ($pc | contains(" " + $c + " "))
-          then "  #\(.id) \(.agent) ↔ \(.sender_id) (\(.channel), first time: allow or no)"
+          then (if .kind == "send" then "  #\(.id) \(.agent) wants to write to \(.sender_id) (\(.channel), first time: allow or no)"
+                else "  #\(.id) \(.agent) ↔ \(.sender_id) (\(.channel), first time: allow or no)" end)
           else "  #\(.id) \(.name // "someone") → \(.agent) (\(.channel)\(if .email then ", " + .email else "" end))" end' <<<"$knocks"
     echo "Answer: sudo 5dive people knock answer <number> allow   (or admin, or no)"
   fi
@@ -645,9 +650,12 @@ cmd_people_knock_file() {
   hashes=$(jq -cn --arg a "$(_human_nonce_sha "$n_allow")" --arg d "$(_human_nonce_sha "$n_admin")" \
              --arg n "$(_human_nonce_sha "$n_no")" '{allow:$a, admin:$d, no:$n}') \
     || fail "$E_GENERIC" "could not record a knock proof"
-  kid=$(db "INSERT INTO knocks (agent, channel, sender_id, name, email, nonce_hash)
+  # DIVE-10801: the kind is stored only for a plugin channel, where the manifest
+  # has already vetted it above; on teams/telegram --kind names no card and is NULL.
+  local kind_sql=NULL; [[ -n "$pce" ]] && kind_sql=$(sqlq "$kind")
+  kid=$(db "INSERT INTO knocks (agent, channel, sender_id, name, email, kind, nonce_hash)
             VALUES ($(sqlq "$agent"), $(sqlq "$channel"), $(sqlq "$sender"), $(sqlq_or_null "$name"),
-                    $(sqlq_or_null "$email"), $(sqlq "$hashes"));
+                    $(sqlq_or_null "$email"), ${kind_sql}, $(sqlq "$hashes"));
             SELECT last_insert_rowid();")
   [[ "$kid" =~ ^[0-9]+$ ]] || fail "$E_GENERIC" "knock was not recorded"
   audit_log "people knock file" ok 0 -- "knock=$kid" "agent=$agent" "channel=$channel" "by_claimed=${SUDO_USER:-root}"

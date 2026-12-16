@@ -53,6 +53,11 @@
 # registry/send/audit, no root, no network.
 # Run: bash tests/people_unit.sh
 set -uo pipefail
+# DIVE-10801: a run under sudo (the computed grade, a seat's own run) inherits SUDO_UID, and
+# _people_caller_seat then reads the CALLER as that seat: every unattributed `knock file` below
+# is refused ("a seat files knocks for itself only"). The arms that test a seat caller (K7-K9)
+# set SUDO_UID themselves; everything else runs as root with no seat.
+unset SUDO_UID SUDO_USER
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib/grading_tree.sh" \
   || printf 'grading tree: UNRESOLVED (tests/lib/grading_tree.sh not reachable; no tree named)\n' >&2
@@ -112,6 +117,26 @@ M_EP=$(sqlite3 "$TASKS_DB" "SELECT value FROM task_prefs WHERE key='schema_epoch
    && "$M_ROW" == "tg-1234567893:NULL" && "$M_EP" == "$_TASKS_SCHEMA_EPOCH" ]] \
   && ok_t "M1 a pre-8035 live-shape store migrates: columns, tables, indexes, row kept, epoch $M_EP" \
   || bad_t "M1 migration incomplete" "cols=$M_COLS tabs=$M_TABS row=$M_ROW epoch=$M_EP"
+M1K=$(sqlite3 "$TASKS_DB" "SELECT COUNT(*) FROM pragma_table_info('knocks') WHERE name='kind';")
+[[ "$M1K" == 1 ]] && ok_t "M1b the pre-8035 store's new knocks table carries kind (DIVE-10801)" || bad_t "M1b knocks.kind on a pre-8035 store" "kind cols=$M1K"
+# M2 — DIVE-10801: a 10767-era store already HAS knocks, without kind. The
+# CREATE IF NOT EXISTS skips it, so only the ALTER can add the column; its
+# pending row must survive and read kind NULL (today's inbound card).
+(
+  TASKS_DIR="$TMP/m2"; TASKS_DB="$TASKS_DIR/tasks.db"; mkdir -p "$TASKS_DIR"
+  cp "$STATE_DIR/tasks/tasks.db" "$TASKS_DB"
+  sqlite3 "$TASKS_DB" "DROP TABLE knocks;
+    CREATE TABLE knocks (id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, channel TEXT NOT NULL,
+      sender_id TEXT NOT NULL, name TEXT, email TEXT, status TEXT NOT NULL DEFAULT 'pending', nonce_hash TEXT,
+      human_id TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), answered_at TEXT, answered_by TEXT);
+    INSERT INTO knocks (agent, channel, sender_id) VALUES ('otto','teams','old-row');
+    UPDATE task_prefs SET value='10767-1' WHERE key='schema_epoch';"
+  tasks_db_init >/dev/null 2>&1
+  M2=$(sqlite3 "$TASKS_DB" "SELECT COALESCE(kind,'NULL')||':'||sender_id FROM knocks;")
+  M2E=$(sqlite3 "$TASKS_DB" "SELECT value FROM task_prefs WHERE key='schema_epoch';")
+  [[ "$M2" == "NULL:old-row" && "$M2E" == "$_TASKS_SCHEMA_EPOCH" ]]
+) && ok_t "M2 a 10767-era knocks table gains kind by ALTER; its pending row is kept with kind NULL (DIVE-10801)" \
+  || bad_t "M2 knocks.kind migration on an existing table" "see sqlite above"
 
 # =============================================================================
 # fixtures: two agents, vesper (telegram + teams) and otto (telegram)
@@ -432,6 +457,19 @@ PCRE=$( cmd_people_knock_file --agent=otto --channel=chatx --kind=receive --send
    && "$(db "SELECT COUNT(*) FROM humans;")" == "$NH0" ]] \
   && ok_t "PC3 No: denied, dropped as no; the address stays refused for either kind; still no person" \
   || bad_t "PC3 plugin no" "no=$PCNO re=$PCRE"
+# PC6 — DIVE-10801: the knock remembers which way it points, and people ls
+# returns it, so an app can draw "otto wants to write to X" instead of "X wants
+# to talk to otto". Teams/telegram store NULL even when --kind is passed.
+PCS6=$(cmd_people_knock_file --agent=otto --channel=chatx --kind=send --sender=user9@example.com 2>&1 | jq -r .data.id)
+PCR6=$(cmd_people_knock_file --agent=otto --channel=chatx --kind=receive --sender=user10@example.com 2>&1 | jq -r .data.id)
+PCT6=$(cmd_people_knock_file --agent=vesper --channel=teams --kind=send --sender=12121212-1111-2222-3333-444444444444 2>&1 | jq -r .data.id)
+PCL6=$(cmd_people_ls | jq -c --arg s "$PCS6" --arg r "$PCR6" --arg t "$PCT6" \
+  '[.data.knocks[] | select((.id|tostring) == $s or (.id|tostring) == $r or (.id|tostring) == $t) | [.sender_id, .kind]]')
+PCX6=$(JSON_MODE=0 cmd_people_ls 2>&1)
+[[ "$PCL6" == '[["user9@example.com","send"],["user10@example.com","receive"],["12121212-1111-2222-3333-444444444444",null]]' \
+   && "$PCX6" == *"#$PCS6 otto wants to write to user9@example.com (chatx"* && "$PCX6" == *"#$PCR6 otto ↔ user10@example.com (chatx"* ]] \
+  && ok_t "PC6 kind is stored (send/receive; null on teams) and people ls returns it; the text list says the agent writes out" \
+  || bad_t "PC6 knock kind" "ls=$PCL6 text=$PCX6"
 ( cmd_people_knock_file --agent=otto --channel=chatx --sender=user7@example.com ) >/dev/null 2>&1; PCNK=$?
 ( cmd_people_knock_file --agent=otto --channel=chatx --kind=other --sender=user7@example.com ) >/dev/null 2>&1; PCBK=$?
 ( cmd_people_knock_file --agent=otto --channel=chatx --kind=send --sender=not-an-address ) >/dev/null 2>&1; PCBA=$?
