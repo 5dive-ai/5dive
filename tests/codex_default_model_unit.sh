@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# DIVE-5503: a new codex agent starts on the current GPT Sol, not whatever the
+# DIVE-5503: a new codex agent starts on a pinned GPT, not whatever the
 # Codex CLI defaults to (it was gpt-6-astra on poke-two), and an existing agent's
 # model is never rewritten. Three pieces, each graded here against the SHIPPED
 # code, extracted rather than copied:
@@ -62,8 +62,10 @@ seed_codex_model emptyseed ""; _rc=$?
 # The codex branch of cmd_create seeds --model when given, else the default, and
 # validates --model before anything is created.
 _branch="$(awk '/preseed_codex_return_channel "\$name"/ { on = 1 } on { print } on && /^  fi$/ { exit }' "$CREATE")"
-grep -qF '_codex_model="${byo_model:-${byo_provider:+openai/}$(codex_model_default)}"' <<<"$_branch" \
-  && ok_t "create: codex seeds --model, else codex_model_default" \
+# DIVE-10882: the default is the newest GPT on Codex's own list
+# (codex_model_newest), and codex_model_default is its offline fallback.
+grep -qF '_codex_model="${byo_model:-${byo_provider:+openai/}$(codex_model_newest)}"' <<<"$_branch" \
+  && ok_t "create: codex seeds --model, else codex_model_newest" \
   || bad_t "create: the codex branch does not choose --model-else-default"
 grep -q 'seed_codex_model "$name" "$_codex_model"' <<<"$_branch" \
   && ok_t "create: the chosen model is seeded" \

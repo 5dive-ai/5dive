@@ -382,7 +382,7 @@ _init_ai_step() { # <type> <label>
             create_provider="openrouter"
             _init_secret create_key "openrouter API key"
             [[ -n "$create_key" ]] || fail "$E_VALIDATION" "empty API key"
-            _init_text create_model "Model" "openai/$(codex_model_default)"
+            _init_text create_model "Model" "openai/$(codex_model_newest)"
             [[ -n "$create_model" ]] || fail "$E_VALIDATION" "openrouter needs a model (none given)"
             auth_summary="openrouter API key"
             ;;

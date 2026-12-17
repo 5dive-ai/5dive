@@ -2306,6 +2306,64 @@ cmd_agent_float_models() {
     '{moved:($m|tonumber), repaired:($r | if . == "" then [] else split(" ") end)}' --arg m "$moved" --arg r "$rep_list"
 }
 
+# DIVE-10882: hidden installer migration, run by every self-update. A codex seat
+# on a DEFAULTED model moves to the newest GPT on Codex's own model list
+# (codex_model_newest's list, src/lib/model_catalog.sh); a CHOSEN model is never
+# touched. Defaulted means the registry's modelSource says so (every create and
+# `agent config set model=` records it from now on), or, for a seat created
+# before that was recorded, a model in the flagship family (gpt-<ver>-<name>)
+# or none at all: a -luna/-mini/-pro seat was somebody's choice of price. Only a
+# seat that talks to OpenAI itself is moved; one on another provider (the
+# included OpenRouter AI, DIVE-9656) runs that provider's id and its bill. Never
+# a downgrade: a seat already on a version the list does not reach keeps it.
+# With no list readable nothing moves. Each move is one audit row
+# (`agent model-move`, shown in the seat's activity) and one "moved:" line on
+# stderr for the update log; config.toml is in the self-update fingerprint, so
+# idle seats restart onto it and busy ones at their next task boundary.
+cmd_agent_float_provider_models() {
+  [[ $# -eq 0 ]] || fail "$E_USAGE" "agent _float_provider_models takes no arguments"
+  require_root
+  local newest rows name src file cur p moved=0 failed=0
+  local -a moved_names=()
+  if ! newest=$(provider_model_latest codex) || [[ -z "$newest" ]]; then
+    ok "no Codex model list readable on this box; no seat moved" '{moved:0, newest:null}'
+    return 0
+  fi
+  rows=$(registry_read | jq -r '.agents // {} | to_entries[] | select(.value.type == "codex")
+                               | [.key, (.value.modelSource // "")] | join("|")')
+  while IFS='|' read -r name src; do
+    [[ -n "$name" && "$src" != chosen ]] || continue
+    file="${AGENT_HOME_ROOT:-/home}/agent-${name}/.codex/config.toml"
+    [[ -f "$file" ]] || continue
+    cur=$(_codex_toml_top_key "$file" model)
+    p=$(_codex_toml_top_key "$file" model_provider)
+    [[ -z "$p" || "$p" == openai ]] || continue
+    if [[ -z "$src" && -n "$cur" ]] && ! codex_model_is_flagship "$cur"; then continue; fi
+    [[ "$cur" != "$newest" ]] || continue
+    # Never backwards: sort -V puts the higher version last.
+    if [[ -n "$cur" && "$(printf '%s\n%s\n' "$cur" "$newest" | sort -V | tail -1)" == "$cur" ]]; then continue; fi
+    if ( write_runtime_model codex "$name" "$newest" ) >/dev/null 2>&1; then
+      registry_read | jq --arg n "$name" '.agents[$n].modelSource = "default"' | registry_write
+      audit_log "agent model-move" ok 0 -- "$name" "from=${cur:-codex-default}" "to=$newest"
+      printf 'moved: %s %s -> %s (newest on the Codex model list)\n' "$name" "${cur:-codex-default}" "$newest" >&2
+      moved_names+=("$name"); moved=$((moved + 1))
+    else
+      failed=$((failed + 1))
+    fi
+  done <<<"$rows"
+  (( failed == 0 )) || { warn "model move failed for $failed codex seat(s)"; return 1; }
+  ok "moved $moved codex seat(s) onto $newest" \
+    '{moved:($m|tonumber), newest:$n, agents:($a | if . == "" then [] else split(" ") end)}' \
+    --arg m "$moved" --arg n "$newest" --arg a "${moved_names[*]-}"
+}
+
+# _codex_toml_top_key <config.toml> <key> -> the document-root string value of
+# <key> (before the first [table]), or "".
+_codex_toml_top_key() {
+  awk -v k="$2" '/^[[:space:]]*\[/ { exit }
+    $0 ~ "^[[:space:]]*" k "[[:space:]]*=" { sub(/^[^=]*=[[:space:]]*"?/, ""); sub(/"?[[:space:]]*(#.*)?$/, ""); print; exit }' "$1" 2>/dev/null
+}
+
 # Atomically replace one document-root Codex TOML string key while preserving
 # every table and unrelated setting. The provisioned config must already exist.
 write_runtime_codex_setting() {

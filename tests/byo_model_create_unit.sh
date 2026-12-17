@@ -23,6 +23,11 @@ source src/lib/validation.sh
 # shellcheck disable=SC1091
 source src/lib/models.sh
 # shellcheck disable=SC1091
+source src/lib/model_catalog.sh
+# DIVE-10882: the defaults now read the provider's live model list; this
+# harness grades the literal fallback, so no list is reachable here.
+export FIVEDIVE_MODEL_CATALOG_OFFLINE=1 MODEL_CATALOG_DIR=/nonexistent/model-catalog
+# shellcheck disable=SC1091
 source src/lib/agent_setup.sh
 # shellcheck disable=SC1091
 source src/cmd_agent_create.sh

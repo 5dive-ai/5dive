@@ -90,18 +90,17 @@ if declare -p OPENCLAW_PROVIDER_MODEL >/dev/null 2>&1; then
   OPENCLAW_PROVIDER_MODEL["anthropic"]="anthropic/$(model_latest sonnet)"
 fi
 
-# codex_model_default -> the model a new codex agent starts on when its create
-# names none (DIVE-5503). THE ONE PLACE: `agent create`, `agent import` (pack and
-# team rosters), the Mini App / dashboard hire and the Stars hire all reach
-# cmd_create, which seeds this; the app and the api never pick a codex model.
-# Codex has no floating "latest Sol" alias (its model/list returns concrete ids
-# only, measured on codex 0.153.3), so this is a pinned id that must not rot
-# silently: .github/workflows/codex-model-latest.yml checks OpenRouter's public
-# catalog daily (same ids, keyless) and opens an issue when a newer
-# `gpt-<n>-sol` ships. The bump is this one line. Existing agents keep the model
-# in their config.toml; only a new seat's FIRST start reads the seed. `5dive
-# usage` prices Codex tokens at this id's rates (CODEX_RATES in cmd_usage.sh):
-# re-check them on a bump; tests/usage_codex_cache_estimate_unit.sh goes red until you do.
+# codex_model_default -> the OFFLINE FALLBACK for a new codex seat's model
+# (DIVE-10882). A create seeds codex_model_newest (src/lib/model_catalog.sh):
+# the newest GPT on Codex's own model list, which every codex seat's Codex CLI
+# keeps in ~/.codex/models_cache.json, else OpenRouter's catalog. This literal is
+# read only when no list can be (no codex seat on the box and no network), and
+# by `5dive usage`, which prices Codex tokens at this id's rates (CODEX_RATES in
+# cmd_usage.sh; tests/usage_codex_cache_estimate_unit.sh pins the id).
+# .github/workflows/codex-model-latest.yml still opens an issue when a newer
+# `gpt-<n>-sol` ships, so the fallback does not rot either. Every create path
+# (`agent create`, `agent import`, the Mini App / dashboard and Stars hires)
+# reaches cmd_create; the app and the api never pick a codex model.
 codex_model_default() { printf '%s' "gpt-6.2-sol"; }
 
 # codex_model_light -> the fast and middle tiers of Auto model on a Codex seat

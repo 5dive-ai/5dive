@@ -18,7 +18,10 @@ set -uo pipefail
 trap 'rc=$?; echo "HARNESS-RC=$rc"' EXIT   # DIVE-2692: fires on every exit path (incl. SKIP/precondition-fail early-exits); folds in tempdir cleanup so the two EXIT traps don't clobber each other.
 cd "$(dirname "$0")/.."
 SRC=src
-for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh cmd_auth.sh cmd_agent_create.sh; do
+# DIVE-10882: the defaults now read the provider's live model list; this
+# harness grades the literal fallback, so no list is reachable here.
+export FIVEDIVE_MODEL_CATALOG_OFFLINE=1 MODEL_CATALOG_DIR=/nonexistent/model-catalog
+for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh lib/models.sh lib/model_catalog.sh cmd_auth.sh cmd_agent_create.sh; do
   # shellcheck source=/dev/null
   source "$SRC/$f" 2>/dev/null || { echo "source FAIL: $f"; exit 7; }
 done
@@ -44,7 +47,7 @@ h=$(declare -f _apply_byo_hermes)
 grep -q 'override_model="${5:-}"' <<<"$h" \
   && ok_t "_apply_byo_hermes binds override_model=\$5" \
   || bad_t "hermes missing override_model param" "$h"
-[[ $(grep -c 'override_model:-\${HERMES_PROVIDER_MODEL' <<<"$h") -eq 2 ]] \
+[[ $(grep -c 'override_model:-$(byo_runtime_default_model hermes' <<<"$h") -eq 2 ]] \
   && ok_t "_apply_byo_hermes override wins on both model paths" \
   || bad_t "hermes override not applied on both paths" "$h"
 
@@ -53,7 +56,7 @@ o=$(declare -f _apply_byo_openclaw)
 grep -q 'override_model="${5:-}"' <<<"$o" \
   && ok_t "_apply_byo_openclaw binds override_model=\$5" \
   || bad_t "openclaw missing override_model param" "$o"
-grep -q 'override_model:-\${OPENCLAW_PROVIDER_MODEL' <<<"$o" \
+grep -qF 'override_model:-$(byo_runtime_default_model openclaw' <<<"$o" \
   && ok_t "_apply_byo_openclaw override wins over catalog default" \
   || bad_t "openclaw override not applied" "$o"
 
