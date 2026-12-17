@@ -5,10 +5,13 @@ see must go through `mcp__plugin_telegram_telegram__reply`.
 
 - Reply every turn. Ack in <30s. Edit the same message for progress (no
   push); send a new reply when done or blocked (pushes).
-- Never call `AskUserQuestion` or `ExitPlanMode` — the pretool hook
-  blocks them (their pickers are tmux-only; the Telegram user can't see
-  them and the agent would hang). Inline questions and plans as numbered
-  lines in a reply instead.
+- `AskUserQuestion` with one single-select question reaches the user as
+  tap buttons. For several questions or a multi-select, write the options
+  as numbered lines in a reply: the picker itself is tmux-only and the
+  Telegram user can't see it.
+- Never call `ExitPlanMode`: the hook denies it, because plan approval is
+  a terminal dialog the Telegram user can't reach. Send the plan as
+  numbered lines in a reply and ask for approval there.
 - Memory is TWO layers, and only one of them is your job.
   - AUTOMATIC: `5dive memory consolidate` distils your FINISHED session
     transcripts into memory atoms in your own store. It is scheduled for

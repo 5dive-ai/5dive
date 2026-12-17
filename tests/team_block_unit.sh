@@ -61,19 +61,46 @@ SUDO_LOG="$TMP/sudo.log"; : > "$SUDO_LOG"
 sudo(){ [[ "$1" == -u ]] || return 9; printf '%s\n' "$2" >> "$SUDO_LOG"; shift 2; "$@"; }
 
 # An old seat file: the telegram fragment, the OLD model-tiering text, comms.
+# The text every seat carried before DIVE-10869 (frozen here: the current file
+# has moved on), then turned back into the pre-rename original.
+MT6635="$TMP/mt-6635.md"
+cat > "$MT6635" <<'MT6635_EOF'
+# Subagent model choice (Fable sessions only)
+
+This section applies ONLY when the session model is Fable — on any other model, ignore this section entirely.
+
+On Fable, plan, decide, verify, and talk to the user in the main thread; delegate the actual work to subagent minions, passing `model` explicitly in each Agent call:
+
+- **sonnet** — self-contained, mechanical work: web research, codebase exploration, doc lookups, routine well-specified edits, running tests
+- **opus** — judgment-heavy implementation: multi-file features, tricky refactors, debugging that needs real reasoning
+
+Sonnet is the model floor — never pin haiku. Keep in the main thread only what needs full conversation context: architecture decisions, plan approval, final verification, user communication. Minions must return compact syntheses (findings, diffs, summaries), never raw page or file dumps.
+MT6635_EOF
 OLDMT="$TMP/old-mt.md"
 sed -e "s/^# Subagent model choice (Fable sessions only)\$/$OLD_HEAD/" \
-    -e "s/^On Fable, plan, decide/$OLD_LINE/" prompts/model-tiering-CLAUDE.md > "$OLDMT"
+    -e "s/^On Fable, plan, decide/$OLD_LINE/" "$MT6635" > "$OLDMT"
 grep -qxF "$OLD_HEAD" "$OLDMT" && grep -qF "$OLD_LINE" "$OLDMT" \
-  || bad "b2 fixture" "the current file no longer carries the two lines the migration targets"
+  || bad "b2 fixture" "the frozen file no longer carries the two lines the migration targets"
 SEAT="$TMP/seat.md"
 { printf '# Telegram-paired agent\n\nReply every turn.\n\n'; cat "$OLDMT"; printf '\n# Working comms\n\nLead with the answer.\n'; } > "$SEAT"
 cp "$SEAT" "$TMP/seat.orig"
 sync_seat_claudemd "$SEAT" agent-maya "$TEAM"; rc=$?
 (( rc == 0 )) && ok "b2 the sync succeeds on an old seat file" || bad "b2 sync rc=$rc"
-grep -qF "$(cat prompts/model-tiering-CLAUDE.md)" "$SEAT" && ! grep -qF "orchestrator" "$SEAT" \
+# A substring test, not grep -F: grep reads a multi-line pattern as one pattern per line.
+NEWMT="$(cat prompts/model-tiering-CLAUDE.md)"
+[[ "$(cat "$SEAT")" == *"$NEWMT"* ]] && ! grep -qF "orchestrator" "$SEAT" \
   && ok "b3 the migrated text equals the new model-tiering file byte for byte" \
   || bad "b3 migrated text differs from model-tiering-CLAUDE.md" "$(grep -n 'Model\|orchestrator\|Fable' "$SEAT" | head -4)"
+
+# DIVE-10869: a seat already on the renamed text (no hand-off rewrite yet).
+SEAT2="$TMP/seat2.md"
+{ printf '# Telegram-paired agent\n\nReply every turn.\n\n'; cat "$MT6635"; } > "$SEAT2"
+sync_seat_claudemd "$SEAT2" agent-maya "$TEAM" \
+  && [[ "$(cat "$SEAT2")" == *"$NEWMT"* ]] && ! grep -qiF "minions" "$SEAT2" \
+  && ok "b4 a seat on the pre-hand-off text migrates to the new file byte for byte" \
+  || bad "b4 pre-hand-off seat not migrated" "$(grep -n 'Fable\|minions\|floor' "$SEAT2" | head -4)"
+grep -qiF "minions" prompts/model-tiering-CLAUDE.md && bad "b5 the new text never says minions" \
+  || ok "b5 the new text never says minions"
 
 echo "# (c) the seat sync"
 [[ $(grep -c '^<!-- 5dive:team:begin' "$SEAT") == 1 ]] && grep -qF "$(cat "$TEAM")" "$SEAT" \
