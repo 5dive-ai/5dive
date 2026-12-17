@@ -2618,7 +2618,8 @@ install_channel_for_antigravity_agent() {
   local user="agent-${name}"
   id -u "$user" &>/dev/null || fail "$E_GENERIC" "agent user missing: $user"
   [[ "$plugin" == "telegram" || "$plugin" == "dashboard" ]] \
-    || fail "$E_VALIDATION" "antigravity channel plugin unsupported: $plugin (telegram and dashboard only)"
+    || { declare -F plugin_channel_runs_on >/dev/null && plugin_channel_runs_on "$plugin" antigravity; } \
+    || fail "$E_VALIDATION" "antigravity channel plugin unsupported: $plugin (telegram, dashboard, or a plugin channel with an Antigravity adapter)"
   if [[ "$plugin" == "dashboard" ]]; then
     # DIVE-7351: the web chat. agy spawns the dashboard server from
     # ~/.gemini/config/mcp_config.json (written at boot by 5dive-agent-start);
@@ -2633,6 +2634,15 @@ install_channel_for_antigravity_agent() {
     fi
     step "Preparing dashboard inbox for $user"
     dashboard_inbox_prepare "$user"
+    return 0
+  fi
+  if [[ "$plugin" != "telegram" ]]; then
+    # DIVE-10826: plugin-declared channel with an Antigravity adapter. 5dive-agent-start
+    # wires its MCP server + optional PreToolUse guard hook into ~/.gemini/config/ at boot.
+    if ! ensure_bun_for_agent "$user"; then
+      fail "$E_NOT_INSTALLED" \
+        "bun unavailable for $user (required by $plugin channel) and automatic install failed. Check network access to bun.sh, or install bun to /usr/local/bin manually, then retry."
+    fi
     return 0
   fi
   [[ -n "$token" ]] || fail "$E_VALIDATION" "antigravity telegram channel requires a bot token"

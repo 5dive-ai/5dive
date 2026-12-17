@@ -42,6 +42,9 @@ bad()  { FAIL=$((FAIL+1)); echo "  FAIL — $1"; }
 check(){ if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (want '$3', got '$2')"; fi; }
 
 export HOME="$TMP/home"
+# Never read the box's live registry (a non-claude dev seat like agent-codex or
+# agent-neon would resolve its own harness instead of this Claude fixture).
+export REGISTRY="$TMP/no-registry.json"
 PROJ="$HOME/.claude/projects/proj"
 STORE="$PROJ/memory"
 mkdir -p "$STORE"; : > "$STORE/MEMORY.md"

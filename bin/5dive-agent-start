@@ -337,6 +337,85 @@ codex_adapter_add() {      # codex_adapter_add <channel> <plugin dir>
   return 0
 }
 
+# DIVE-10826: plugin-declared channels on an Antigravity seat. Mirrors
+# codex_adapter_add (DIVE-8464): reads fivedive.channel.antigravity_adapter
+# (and optional antigravity_hook) as relative paths inside the plugin's enabled
+# dir, stages a seat-owned copy into ~/.5dive/antigravity-adapters/<ch>
+# (preserving node_modules across restarts), and records the MCP server + guard
+# hook to sync into ~/.gemini/config/{mcp_config.json,hooks.json} below.
+AGY_PLUGIN_ADAPTERS_JSON='{}'
+AGY_PLUGIN_HOOKS_JSON='{}'
+antigravity_adapter_add() {      # antigravity_adapter_add <channel> <plugin dir>
+  local ch="$1" dir="$2" mf="" e rel hook
+  for e in .claude-plugin .5dive-plugin .codex-plugin; do
+    [[ -r "$dir/$e/plugin.json" ]] && { mf="$dir/$e/plugin.json"; break; }
+  done
+  [[ -n "$mf" ]] || return 1
+  rel=$(jq -r '(.fivedive.channel.antigravity_adapter // .fivedive.antigravity_adapter // empty) | strings' "$mf" 2>/dev/null)
+  [[ "$rel" =~ ^[A-Za-z0-9._/-]+$ && "$rel" != /* && "$rel" != *..* && -f "$dir/$rel" ]] || return 1
+  hook=$(jq -r '(.fivedive.channel.antigravity_hook // .fivedive.antigravity_hook // empty) | strings' "$mf" 2>/dev/null)
+  if [[ -n "$hook" ]] && { [[ ! "$hook" =~ ^[A-Za-z0-9._/-]+$ || "$hook" == /* || "$hook" == *..* || ! -f "$dir/$hook" ]]; }; then
+    echo "[5dive] agent=$NAME channels=$ch: its Antigravity guard ($hook) is missing — the channel is NOT started without it" >&2
+    return 1
+  fi
+  local run="$HOME/.5dive/antigravity-adapters/$ch"
+  mkdir -p "$run" 2>/dev/null \
+    && tar -C "$dir" --exclude=./node_modules -cf - . 2>/dev/null | tar -C "$run" --no-same-owner -xf - 2>/dev/null \
+    || { echo "[5dive] agent=$NAME channels=$ch: could not copy its plugin into $run — starting without it" >&2; return 1; }
+  AGY_PLUGIN_ADAPTERS_JSON=$(jq -c --arg c "$ch" --arg p "$run/$rel" '. + {($c): $p}' <<<"$AGY_PLUGIN_ADAPTERS_JSON")
+  if [[ -n "$hook" ]]; then
+    AGY_PLUGIN_HOOKS_JSON=$(jq -c --arg c "$ch" --arg h "$dir/$hook" '. + {($c): $h}' <<<"$AGY_PLUGIN_HOOKS_JSON")
+  fi
+  return 0
+}
+
+# Sync plugin-declared channel MCP servers and PreToolUse hooks into agy's
+# ~/.gemini/config/{mcp_config.json,hooks.json} under the "5dive-plugin-" prefix.
+# Stale "5dive-plugin-*" entries are pruned when a channel leaves CHANNELS;
+# built-in telegram/dashboard and user-managed entries are left untouched.
+antigravity_plugin_channels_sync() {   # <config-dir> <adapters-json> <hooks-json>
+  local cfg_dir="$1" adapters="${2:-}" hooks="${3:-}"
+  [[ -n "$adapters" ]] || adapters='{}'
+  [[ -n "$hooks" ]] || hooks='{}'
+  local mcp="$cfg_dir/mcp_config.json" hf="$cfg_dir/hooks.json" tmp
+  if [[ "$adapters" != "{}" ]] || grep -q '"5dive-plugin-' "$mcp" 2>/dev/null; then
+    install -d -m 700 "$(dirname "$cfg_dir")" "$cfg_dir"
+    tmp=$(mktemp -p "$cfg_dir" .mcp_config.json.XXXXXX)
+    if { jq -e 'type == "object"' "$mcp" >/dev/null 2>&1 && cat "$mcp" || echo '{}'; } \
+        | jq --argjson add "$adapters" '
+            .mcpServers = ((.mcpServers // {})
+              | with_entries(select(.key | startswith("5dive-plugin-") | not)))
+            | reduce ($add | to_entries[]) as $kv (.;
+                .mcpServers["5dive-plugin-" + $kv.key] = {command: "bun", args: [$kv.value]})
+          ' > "$tmp" 2>/dev/null && [[ -s "$tmp" ]]; then
+      if cmp -s "$tmp" "$mcp"; then rm -f "$tmp"; else chmod 600 "$tmp"; mv "$tmp" "$mcp"; fi
+    else
+      rm -f "$tmp"
+      echo "warn: could not sync plugin channels into $mcp for antigravity agent '${NAME:-}'" >&2
+    fi
+  fi
+  if [[ "$hooks" != "{}" ]] || grep -q '"5dive-plugin-' "$hf" 2>/dev/null; then
+    install -d -m 700 "$(dirname "$cfg_dir")" "$cfg_dir"
+    tmp=$(mktemp -p "$cfg_dir" .hooks.json.XXXXXX)
+    if { jq -e 'type == "object"' "$hf" >/dev/null 2>&1 && cat "$hf" || echo '{}'; } \
+        | jq --argjson add "$hooks" '
+            del(.hooks)
+            | with_entries(select(.key | startswith("5dive-plugin-") | not))
+            | reduce ($add | to_entries[]) as $kv (.;
+                .["5dive-plugin-" + $kv.key] = {
+                  PreToolUse: [{matcher: "*", hooks: [
+                    {type: "command", command: ("bun " + $kv.value), timeout: 10}
+                  ]}]
+                })
+          ' > "$tmp" 2>/dev/null && [[ -s "$tmp" ]]; then
+      if cmp -s "$tmp" "$hf"; then rm -f "$tmp"; else chmod 600 "$tmp"; mv "$tmp" "$hf"; fi
+    else
+      rm -f "$tmp"
+      echo "warn: could not sync plugin channel hooks into $hf for antigravity agent '${NAME:-}'" >&2
+    fi
+  fi
+}
+
 # DIVE-9646: a box plugin's own Codex hooks. Claude seats get a plugin's hooks
 # from its hooks/hooks.json through the plugin system; Codex has no plugin hook
 # loader (plugin_hooks = removed on 0.153.3), so a plugin that wants a hook on a
@@ -508,7 +587,7 @@ case "$CH" in
       continue
     fi
     PCH_DIR=""
-    [[ "$TYPE" == codex ]] && PCH_DIR=$(plugin_store_dir_for "$(sed -E 's/^plugin:([^@]+)@.*/\1/' <<<"$PCH")" || true)
+    [[ "$TYPE" == codex || "$TYPE" == antigravity ]] && PCH_DIR=$(plugin_store_dir_for "$(sed -E 's/^plugin:([^@]+)@.*/\1/' <<<"$PCH")" || true)
     case "$TYPE" in
       claude) ARGS+=(--channels "$PCH") ;;
       # DIVE-8464: a plugin that names a codex_adapter runs under the dispatcher.
@@ -517,7 +596,13 @@ case "$CH" in
         else
           echo "[5dive] agent=$NAME channels=$CH: its plugin has no Codex adapter — starting without it" >&2
         fi ;;
-      *) echo "channels=$CH runs on claude agents only for now (got type=$TYPE)" >&2; exit 2 ;;
+      # DIVE-10826: a plugin that names an antigravity_adapter runs as an MCP server.
+      antigravity)
+        if [[ -n "$PCH_DIR" ]] && antigravity_adapter_add "$CH" "$PCH_DIR"; then :
+        else
+          echo "[5dive] agent=$NAME channels=$CH: its plugin has no Antigravity adapter — starting without it" >&2
+        fi ;;
+      *) echo "channels=$CH runs on claude, codex and antigravity agents only for now (got type=$TYPE)" >&2; exit 2 ;;
     esac ;;
 esac
 done
@@ -2421,6 +2506,11 @@ if [[ "$TYPE" == "antigravity" ]]; then
       echo "warn: could not write the web chat status hook into $AGY_HOOKS for antigravity agent '$NAME' (jq failed)" >&2
     fi
   fi
+fi
+
+# DIVE-10826: plugin-declared channels on an antigravity seat (MCP server + optional guard hook).
+if [[ "$TYPE" == "antigravity" ]]; then
+  antigravity_plugin_channels_sync "$HOME/.gemini/config" "$AGY_PLUGIN_ADAPTERS_JSON" "$AGY_PLUGIN_HOOKS_JSON"
 fi
 
 # DIVE-7568: your own AI, written into this harness's config (hermes did it

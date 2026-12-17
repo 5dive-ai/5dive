@@ -6,13 +6,13 @@
 # questions.
 #
 # WHAT IS SETUP. The files that decide how the agent behaves, and nothing else:
-#   instructions  ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md
-#   skills        ~/.claude/skills/, ~/.codex/skills/ (node_modules/.git skipped)
-#   model         the model and effort keys of ~/.claude/settings.json and
-#                 ~/.codex/config.toml (the same files as settings; the split
-#                 is only how a change is NAMED)
-#   settings      the rest of those two files
-#   channels      ~/.claude/channels/*/access.json — who may write to it
+#   instructions  ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md, ~/.gemini/GEMINI.md
+#   skills        ~/.claude/skills/, ~/.codex/skills/, ~/.agents/skills/ (node_modules/.git skipped)
+#   model         the model and effort keys of ~/.claude/settings.json,
+#                 ~/.codex/config.toml and ~/.gemini/antigravity-cli/settings.json
+#                 (the same files as settings; the split is only how a change is NAMED)
+#   settings      the rest of those files
+#   channels      ~/.claude/channels/*/access.json, ~/.gemini/channels/*/access.json — who may write to it
 # NEVER memory, the work dir, chat logs, channel tokens (.env) or anything else
 # under the home. A rollback cannot touch what was never kept, so "memory and
 # work files are not touched" is a property of the list above, not a promise.
@@ -47,10 +47,10 @@ _ah_home()   { printf '%s/agent-%s' "${AGENT_HOME_ROOT:-/home}" "$1"; }
 # channel added or removed later is still put back or taken away by a rollback.
 _ah_paths() {
   local home="$1" f
-  printf 'instructions %s\n' .claude/CLAUDE.md .codex/AGENTS.md
-  printf 'skills %s\n' .claude/skills .codex/skills
-  printf 'settings %s\n' .claude/settings.json .codex/config.toml
-  for f in "$home"/.claude/channels/*/access.json; do
+  printf 'instructions %s\n' .claude/CLAUDE.md .codex/AGENTS.md .gemini/GEMINI.md
+  printf 'skills %s\n' .claude/skills .codex/skills .agents/skills
+  printf 'settings %s\n' .claude/settings.json .codex/config.toml .gemini/antigravity-cli/settings.json
+  for f in "$home"/.claude/channels/*/access.json "$home"/.gemini/channels/*/access.json; do
     [[ -e "$f" ]] && printf 'channels %s\n' "${f#"$home"/}"
   done
   return 0
@@ -118,13 +118,13 @@ _ah_changed_parts() {
   }
   _ah_model_keys() {   # the model/effort slice of a settings file, or "" if none
     case "$1" in
-      *.json) jq -cS '{model, effortLevel, modelSettings}' "$1" 2>/dev/null ;;
+      *.json) jq -cS '{model, selectedModel, effortLevel, modelSettings}' "$1" 2>/dev/null ;;
       *.toml) grep -E '^[[:space:]]*model' "$1" 2>/dev/null ;;
     esac
   }
   _ah_rest_keys() {
     case "$1" in
-      *.json) jq -cS 'del(.model, .effortLevel, .modelSettings)' "$1" 2>/dev/null ;;
+      *.json) jq -cS 'del(.model, .selectedModel, .effortLevel, .modelSettings)' "$1" 2>/dev/null ;;
       *.toml) grep -vE '^[[:space:]]*model' "$1" 2>/dev/null ;;
     esac
   }
@@ -236,7 +236,7 @@ _ah_restore() {
   home=$(_ah_home "$name"); store=$(_ah_store "$name")
   src="$store/$n/files"
   while read -r part rel; do
-    [[ "$rel" =~ ^\.(claude|codex)/[A-Za-z0-9._/-]+$ && "$rel" != *..* ]] || return 1
+    [[ "$rel" =~ ^\.(claude|codex|gemini|agents)/[A-Za-z0-9._/-]+$ && "$rel" != *..* ]] || return 1
     live="${home:?}/$rel"
     [[ "$(_ah_path_hash "$live")" == "$(_ah_path_hash "$src/$rel")" ]] && continue
     if [[ -d "$live" && ! -L "$live" ]] \
