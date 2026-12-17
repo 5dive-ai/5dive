@@ -50,6 +50,7 @@ cmd_stop() {
   local name="${1:-}"
   [[ -n "$name" ]] || fail "$E_USAGE" "usage: 5dive agent stop <name>"
   require_agent "$name"
+  rm -f "${STATE_DIR:-/var/lib/5dive}/restarting/${name}" 2>/dev/null || true
   systemctl stop "5dive-agent@${name}.service" >&2
   # DIVE-10520: the seat's next start hands back a turn this stop cut off,
   # unless the stop was this verb: "do not run" outlives a later `agent start`.

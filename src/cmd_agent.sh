@@ -335,6 +335,12 @@ _cmd_list_legacy() {
     local active sub
     active="${_active_map[$name]:-unknown}"
     sub="${_enabled_map[$name]:-unknown}"
+    if [[ "$active" == "deactivating" || "$active" == "inactive" ]]; then
+      local _ds; _ds=$(jq -r --arg n "$name" '.agents[$n].desiredState // ""' <<<"$reg")
+      if [[ "$_ds" != "stopped" ]] && _agent_is_restarting "$name"; then
+        active="activating"
+      fi
+    fi
     # Surface bot-to-bot status (DIVE-161) so the dashboard can flag which agents
     # can message bots outside the team — without N per-agent access fetches.
     # It lives in the agent's access.json, not the registry; read it here (root).
@@ -366,6 +372,10 @@ _cmd_list_legacy() {
       # DIVE-6888: only an unset model needs the live one (one read per such agent).
       # DIVE-9921: an unset effort too (codex then runs its own default effort).
       [[ -n "$amodel" && -n "$aeffort" ]] || alive=$(resolve_codex_live_model "$name" || true)
+    elif [[ "$ltype" == "antigravity" && -z "$amodel" ]]; then
+      # DIVE-10854: a fresh antigravity seat with no settings.json `.model`
+      # still logs its live selected model in cli.log.
+      alive=$(resolve_antigravity_live_model "$name" || true)
     fi
     # DIVE-1219: surface reachability/autonomy health so the dashboard can badge
     # agents that look up-and-running but are silently broken. Mirrors the
@@ -771,6 +781,7 @@ units = [f"5dive-agent@{name}.service" for name in agents]
 active = {}
 enabled = {}
 started = {}
+jobs = {}
 if units:
     try:
         # DIVE-7331: --timestamp=unix needs systemd 251. Ubuntu 22.04's 249
@@ -778,7 +789,7 @@ if units:
         # STATE unknown, so fall back to --timestamp=utc (247+).
         for ts_flag in ("--timestamp=unix", "--timestamp=utc"):
             cp = subprocess.run(
-                ["/usr/bin/systemctl", "show", "--property=Id,ActiveState,UnitFileState,ActiveEnterTimestamp", ts_flag, "--no-page", *units],
+                ["/usr/bin/systemctl", "show", "--property=Id,ActiveState,UnitFileState,ActiveEnterTimestamp,Job", ts_flag, "--no-page", *units],
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
             )
             if cp.returncode == 0 or cp.stdout.strip():
@@ -792,6 +803,7 @@ if units:
                     active[name] = block.get("ActiveState", "")
                     enabled[name] = block.get("UnitFileState", "")
                     started[name] = block.get("ActiveEnterTimestamp", "")
+                    jobs[name] = block.get("Job", "")
                 block = {}
             elif "=" in line:
                 key, value = line.split("=", 1)
@@ -1040,6 +1052,52 @@ def codex_live_model(name):
         return None, None
     effort = obj.get("threadEffort")
     return obj["threadModel"], effort if isinstance(effort, str) and effort else None
+
+AGY_OVERRIDE_RE = re.compile(r'Propagating selected model override to backend:\s*label="([^"]+)"')
+AGY_GEMINI_LABEL_RE = re.compile(r'^Gemini\s+(\d+(?:\.\d+)*)\s+([A-Za-z]+)(?:\s*\(([A-Za-z]+)\))?$', re.IGNORECASE)
+
+def antigravity_label_to_id(label):
+    s = (label or "").strip()
+    if not s:
+        return None
+    m = AGY_GEMINI_LABEL_RE.match(s)
+    if not m:
+        return s
+    ver, tier, eff = m.group(1), m.group(2).lower(), (m.group(3) or "").lower()
+    if eff == "extra":
+        eff = "xhigh"
+    return f"gemini-{ver}-{tier}" + (f"-{eff}" if eff else "")
+
+def antigravity_live_model(name):
+    # DIVE-10854: when settings.json names no model, agy still logs the active
+    # selected model to ~/.gemini/antigravity-cli/cli.log on every boot. Read
+    # the tail (and head fallback for long logs) so I/O stays O(1).
+    path = os.path.join(home_root, f"agent-{name}", ".gemini/antigravity-cli/cli.log")
+    chunk_size = 65536
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            if size > chunk_size:
+                fh.seek(-chunk_size, os.SEEK_END)
+            tail = fh.read().decode("utf-8", "replace")
+            matches = AGY_OVERRIDE_RE.findall(tail)
+            if not matches and size > chunk_size:
+                fh.seek(0)
+                head = fh.read(chunk_size).decode("utf-8", "replace")
+                matches = AGY_OVERRIDE_RE.findall(head)
+    except OSError:
+        return None
+    return antigravity_label_to_id(matches[-1]) if matches else None
+
+RESTARTING_DIR = os.path.join(os.path.dirname(registry_path), "restarting")
+
+def agent_is_restarting(name, now_epoch):
+    if not name or "/" in name or name.startswith("."):
+        return False
+    text = (read_text(os.path.join(RESTARTING_DIR, name)) or "").strip()
+    if not text.isdigit():
+        return False
+    return int(text) > now_epoch
 
 def classify_sudo(text, measurable):
     if not measurable:
@@ -1596,7 +1654,13 @@ for name, value in agents.items():
     model, effort = model_and_effort(name, agent_type)
     # DIVE-9921: an unset effort reads the live thread too (codex runs its own
     # default effort), so the Model sheet ticks what the seat runs on.
-    live_model, live_effort = codex_live_model(name) if agent_type == "codex" and not (model and effort) else (None, None)
+    # DIVE-10854: an unset antigravity model reads cli.log's selected model.
+    if agent_type == "codex" and not (model and effort):
+        live_model, live_effort = codex_live_model(name)
+    elif agent_type == "antigravity" and not model:
+        live_model, live_effort = antigravity_live_model(name), None
+    else:
+        live_model, live_effort = None, None
     b2b = False
     if channels == "telegram":
         state = access_dir(name, agent_type)
@@ -1628,6 +1692,15 @@ for name, value in agents.items():
         auth_state, auth_exp, auth_refresh = trouble, None, False
     startup_state, startup_reason = startup_health(name)
     live = active.get(name) or "unknown"
+    # DIVE-10854: a deferred `try-restart` (e.g. after `agent config set model=`)
+    # passes briefly through deactivating/inactive. Report activating instead of
+    # Stopped while the restart window or a systemd restart/start job is active
+    # (never masking `failed` or an operator `desiredState=stopped`).
+    if live in ("deactivating", "inactive") and value.get("desiredState") != "stopped":
+        now_epoch = int(dt.datetime.now(dt.timezone.utc).timestamp())
+        job = jobs.get(name, "")
+        if agent_is_restarting(name, now_epoch) or job.endswith(("/restart", "/start")):
+            live = "activating"
     unit_enabled = enabled.get(name) or "unknown"
     quota = quota_for_profile(profile)
     if live != "active":
@@ -2022,6 +2095,45 @@ resolve_codex_live_model() {
   f="${AGENT_HOME_ROOT:-/home}/agent-${name}/.codex/channels/dispatcher/health.json"
   { priv_read "$f" jq -r 'select(type == "object" and (.threadModel | type) == "string" and .threadModel != "")
     | "\(.threadModel)|\(.threadEffort // "")"' "$f"; } || true
+}
+
+# DIVE-10854: what an antigravity agent is actually running when settings.json
+# names no model: the last selected model logged in ~/.gemini/antigravity-cli/cli.log,
+# normalized to its slug id ("Gemini 4 Neon (High)" -> "gemini-4-neon-high").
+resolve_antigravity_live_model() {
+  local name="$1" f
+  f="${AGENT_HOME_ROOT:-/home}/agent-${name}/.gemini/antigravity-cli/cli.log"
+  { priv_read "$f" python3 -c '
+import os, re, sys
+p = sys.argv[1]
+r = re.compile(r"Propagating selected model override to backend:\s*label=\"([^\"]+)\"")
+g = re.compile(r"^Gemini\s+(\d+(?:\.\d+)*)\s+([A-Za-z]+)(?:\s*\(([A-Za-z]+)\))?$", re.I)
+sz = os.path.getsize(p)
+with open(p, "rb") as fh:
+    if sz > 65536: fh.seek(-65536, os.SEEK_END)
+    m = r.findall(fh.read().decode("utf-8", "replace"))
+    if not m and sz > 65536:
+        fh.seek(0)
+        m = r.findall(fh.read(65536).decode("utf-8", "replace"))
+if not m: sys.exit(0)
+s = m[-1].strip()
+mm = g.match(s)
+if mm:
+    eff = (mm.group(3) or "").lower()
+    if eff == "extra": eff = "xhigh"
+    print(f"gemini-{mm.group(1)}-{mm.group(2).lower()}" + (f"-{eff}" if eff else ""))
+elif s:
+    print(s)
+' "$f"; } || true
+}
+
+# DIVE-10854: true while the short deferred-restart window written by
+# `agent config set` is still live for <name>.
+_agent_is_restarting() {
+  local name="$1" f="${STATE_DIR:-/var/lib/5dive}/restarting/${1}" until=""
+  [[ -n "$name" && "$name" != */* && "$name" != .* && -r "$f" ]] || return 1
+  until=$(cat "$f" 2>/dev/null || true)
+  [[ "$until" =~ ^[0-9]+$ ]] && (( until > $(date +%s) ))
 }
 
 resolve_codex_setting() {
@@ -2603,7 +2715,7 @@ cmd_info() {
   local type
   type=$(jq -r --arg n "$name" '.agents[$n].type' <<<"$reg")
 
-  local cli_version model effort approval_policy="" sandbox_mode="" config_source=""
+  local cli_version model effort live_model="" approval_policy="" sandbox_mode="" config_source=""
   cli_version=$(resolve_cli_version "$type")
   # `|| true`: a best-effort per-agent config read must never abort `info` under
   # `set -e` when the file is absent (e.g. --defer-auth agy pre-boot — DIVE-230).
@@ -2613,6 +2725,8 @@ cmd_info() {
     approval_policy=$(resolve_codex_setting "$name" approval_policy || true)
     sandbox_mode=$(resolve_codex_setting "$name" sandbox_mode || true)
     config_source="/home/agent-${name}/.codex/config.toml"
+  elif [[ "$type" == "antigravity" && -z "$model" ]]; then
+    live_model=$(resolve_antigravity_live_model "$name" || true)
   fi
 
   # DIVE-3113: for openclaw, an absent model is not a neutral "unset" — it is a
@@ -2742,6 +2856,7 @@ cmd_info() {
     --arg cliName "$type" \
     --arg cliVersion "$cli_version" \
     --arg model "$model" \
+    --arg liveModel "$live_model" \
     --arg effort "$effort" \
     --arg approval "$approval_policy" --arg sandbox "$sandbox_mode" --arg configSource "$config_source" \
     --arg ocUnpinned "$oc_unpinned" \
@@ -2827,6 +2942,7 @@ cmd_info() {
       cliName: $cliName,
       cliVersion: (if $cliVersion == "" then null else $cliVersion end),
       model: (if $model == "" then null else $model end),
+      liveModel: (if $liveModel == "" then null else $liveModel end),
       effort: (if $effort == "" then null else $effort end),
       modelMode: ($a.modelMode // "manual"),
       approvalPolicy: (if $approval == "" then null else $approval end),
