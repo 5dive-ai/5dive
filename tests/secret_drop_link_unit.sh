@@ -1301,6 +1301,31 @@ code2=$(curl -s -o "$TMP/t5.html" -w '%{http_code}' --data-urlencode "k0=ACfixtu
   && grep -qx "export TWILIO_ACCOUNT_SID='ACfixture0123456789abcdef0123456789'" "$TOOLS_ENV_FILE" && grep -qx "export TWILIO_AUTH_TOKEN='tok-fixture-10569'" "$TOOLS_ENV_FILE" \
   && ok_t "L19h a two-key tool's page has one labelled box per variable, and one tap saves both" \
   || bad_t "L19h twilio page" "codes=$code $code2 tools=$(grep TWILIO "$TOOLS_ENV_FILE")"
+# --- L19j-m: DIVE-10823 — iCloud Calendar: an Apple ID and an app-specific password,
+# each box in plain words, the how-to line on the page, Apple's password shape checked.
+: > "$SKILLS_LOG"; sed -i '/ICLOUD_/d' "$TOOLS_ENV_FILE" 2>/dev/null
+oi=$(mint --tool=icloud-calendar); ti=$(tok_of "$oi"); hi=$(hash_of "$ti")
+code=$(curl -s -o "$TMP/t6.html" -w '%{http_code}' "$B9/$ti")
+[[ "$(jq -r '.data.key' <<<"$oi")" == ICLOUD_LOGIN,ICLOUD_APP_PASSWORD && "$code" == 200 ]] \
+  && grep -q 'Connect <b>iCloud Calendar</b>' "$TMP/t6.html" \
+  && grep -q '>Apple ID (email or phone)</label>' "$TMP/t6.html" && grep -q '>App-specific password</label>' "$TMP/t6.html" \
+  && grep -q 'account.apple.com' "$TMP/t6.html" && ! grep -q 'ICLOUD_' "$TMP/t6.html" \
+  && ok_t "L19j the iCloud page names iCloud Calendar, says Apple ID and App-specific password (no variable names) and carries the app-password how-to" \
+  || bad_t "L19j icloud page" "code=$code $(sed -n 's#.*<main>\(.*\)</main>.*#\1#p' "$TMP/t6.html" | head -c 600)"
+code=$(curl -s -o "$TMP/t7.html" -w '%{http_code}' --data-urlencode "k0=owner@icloud.com" --data-urlencode "k1=MyRealApplePassword1" "$B9/$ti")
+[[ "$code" == 400 && -f "$SECRET_DROP_DIR/$hi" ]] && grep -q 'app-specific password' "$TMP/t7.html" \
+  && ! grep -q ICLOUD_ "$TOOLS_ENV_FILE" && ! grep -qF MyRealApplePassword1 "$TMP/t7.html" "$TMP/server9.log" \
+  && ok_t "L19k a password that is not an app-specific one (the Apple ID's own) is refused: nothing saved, the link still works, never echoed" \
+  || bad_t "L19k icloud refused" "code=$code body=$(sed -n 's#.*<main>\(.*\)</main>.*#\1#p' "$TMP/t7.html" | head -c 400)"
+code=$(curl -s -o "$TMP/t8.html" -w '%{http_code}' --data-urlencode "k0=owner@icloud.com" --data-urlencode "k1=abcd-efgh-ijkl-mnop" "$B9/$ti")
+[[ "$code" == 200 ]] && grep -q '<b>iCloud Calendar</b> is on your server now' "$TMP/t8.html" \
+  && grep -qx "export ICLOUD_LOGIN='owner@icloud.com'" "$TOOLS_ENV_FILE" && grep -qx "export ICLOUD_APP_PASSWORD='abcd-efgh-ijkl-mnop'" "$TOOLS_ENV_FILE" \
+  && ! grep -qF abcd-efgh-ijkl-mnop "$TMP/t8.html" "$TMP/server9.log" \
+  && ok_t "L19l the Apple ID and an app-specific password save in one tap as tool set saves them, never echoed" \
+  || bad_t "L19l icloud save" "code=$code tools=$(grep -c ICLOUD "$TOOLS_ENV_FILE")"
+[[ "$(cat "$SKILLS_LOG")" == "tool _install_skills ICLOUD_LOGIN ICLOUD_APP_PASSWORD" ]] \
+  && ok_t "L19m the save installs the icloud-calendar skill on today's agents" \
+  || bad_t "L19m icloud skill install" "log=$(cat "$SKILLS_LOG")"
 kill "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null; SRV_PID=""
 rc=0; printf 'sk_live_member0123456789\n' | ( _TOOL_ENV_ARG="" _TOOL_ENV_GIVEN=0; _tool_set mailbox ) >/dev/null 2>&1 || rc=$?
 [[ $rc -ne 0 ]] && grep -qx "export MAILBOX_BOT_API_KEY='${AGENTKEY}'" "$TOOLS_ENV_FILE" \

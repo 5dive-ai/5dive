@@ -387,8 +387,12 @@ _secret_drop_peek() {
   local tool; tool=$(_secret_drop_tool_of "$f")
   if [[ -n "$tool" ]]; then
     local multi=0; [[ "$key" == *,* ]] && multi=1
-    ok "tool $tool" '{task: "", tool: $t, key: $k, keys: ($k | split(",")), connector: $c, ask: "", agent: "", expires: ($x|tonumber), rule: $r}' \
-       --arg t "$tool" --arg k "$key" --arg c "$connector" --arg x "$exp" \
+    # DIVE-10823: the page's words for the tool and each box (TOOL_NAME,
+    # TOOL_VAR_LABEL); a tool without them shows its id and variable names.
+    local v labels="" us=$'\x1f'
+    for v in ${key//,/ }; do labels+="${labels:+$us}${TOOL_VAR_LABEL[$v]:-$v}"; done
+    ok "tool $tool" '{task: "", tool: $t, name: $n, key: $k, keys: ($k | split(",")), labels: ($l | split("\u001f")), connector: $c, ask: "", agent: "", expires: ($x|tonumber), rule: $r}' \
+       --arg t "$tool" --arg n "${TOOL_NAME[$tool]:-$tool}" --arg l "$labels" --arg k "$key" --arg c "$connector" --arg x "$exp" \
        --arg r "${TOOL_KEY_HINT[$tool]:-$(_secret_drop_rule "$connector" 0 "$multi")}"
     return 0
   fi
@@ -548,7 +552,7 @@ _secret_drop_redeem() {
       || fail "$E_VALIDATION" "value refused: ${TOOL_KEY_HINT[$tool]:-$(_secret_drop_rule "$connector" 0 "$_multi")}"
     _secret_drop_burn_tool "$tool"
     exec 8>&-
-    ok "saved $tool" '{task: "", tool: $t, key: $k, connector: $c}' --arg t "$tool" --arg k "$key" --arg c "$connector"
+    ok "saved $tool" '{task: "", tool: $t, name: $n, key: $k, connector: $c}' --arg t "$tool" --arg n "${TOOL_NAME[$tool]:-$tool}" --arg k "$key" --arg c "$connector"
     return 0
   fi
   # DIVE-6844: a saved value has no gate to re-check, clear or tell. Write it
@@ -1495,17 +1499,22 @@ def keys_form(d, who, ask):
 # variable, saved for every agent as `tool set` saves it.
 def tool_form(d):
     keys = d.get("keys") or [d["key"]]
+    # DIVE-10823: plain words for each box where the CLI has them (iCloud's
+    # "Apple ID" and "App-specific password"), else the variable name.
+    labels = d.get("labels") or []
+    if len(labels) != len(keys): labels = keys
     if len(keys) > 1:
         boxes = "".join(
-            "<label for=f-%d>%s</label>" % (i, html.escape(k)) +
+            "<label for=f-%d>%s</label>" % (i, html.escape(labels[i])) +
             FIELD.replace("<textarea ", "<textarea id=f-%d " % i, 1)
-            % ("k%d" % i, "secret", 1, "required" + (" autofocus" if i == 0 else ""), html.escape(k))
+            % ("k%d" % i, "secret", 1, "required" + (" autofocus" if i == 0 else ""), html.escape(labels[i]))
             for i, k in enumerate(keys))
         form = "<form method=post autocomplete=off class=pair>" + boxes
     else:
         form = "<form method=post autocomplete=off>" + FIELD % ("value", "secret", 2, "required autofocus", "Paste the key")
-    return ("<h1>Connect <b>%s</b></h1>" % html.escape(d["tool"]) +
+    return ("<h1>Connect <b>%s</b></h1>" % html.escape(d.get("name") or d["tool"]) +
             "<p>Paste your key. Every agent on your server can use it. Nobody can see it again.</p>" +
+            ("<p><small>%s</small></p>" % html.escape(d["rule"]) if d.get("labels") and d.get("labels") != keys and d.get("rule") else "") +
             form + "<button type=submit>Save on the server</button></form>"
             "<p><small>This page is served by your own server. The key goes only there, and this "
             "link then stops working. Expires at %s UTC.</small></p>"
@@ -1517,7 +1526,7 @@ def link_form(d):
     if d.get("save"):
         return "Save %s" % d["save"], save_form(d)
     if d.get("tool"):
-        return "Connect %s" % d["tool"], tool_form(d)
+        return "Connect %s" % (d.get("name") or d["tool"]), tool_form(d)
     who = html.escape(d.get("agent") or "Your agent")
     ask = d.get("ask") or ""
     if len(d.get("keys") or []) > 1:
@@ -1718,7 +1727,7 @@ class Handler(BaseHTTPRequestHandler):
         if d.get("tool"):
             return self.send_page(200, page("Connected", "<h1>Connected</h1><p><b>%s</b> is on your server now. "
                 "Every agent can use it; nobody can see the key. You can close this tab.</p>"
-                % html.escape(d["tool"])))
+                % html.escape(d.get("name") or d["tool"])))
         if d.get("save") and sig:
             return self.send_page(200, page("Saved", "<h1>Saved</h1><p>Signature <b>%s</b> is on your server now. "
                 "Your agents sign with it only after you say yes to each document. You can close this tab.</p>"
