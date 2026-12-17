@@ -58,9 +58,10 @@ declare -A TYPE_AUTH=(
   [claude]="$TMP/connectors/anthropic.env:CLAUDE_CODE_OAUTH_TOKEN"
   [codex]="$TMP/home/claude/.codex/auth.json"
   [grok]="$TMP/home/claude/.grok/auth.json"
+  [antigravity]="$TMP/home/claude/.gemini/antigravity-cli/antigravity-oauth-token"
 )
 declare -A TYPE_API_FILE=([codex]="openai.env" [grok]="xai.env")
-is_known_type() { case "$1" in claude|codex|grok|opencode) return 0;; *) return 1;; esac; }
+is_known_type() { case "$1" in claude|codex|grok|antigravity|opencode) return 0;; *) return 1;; esac; }
 
 # shellcheck source=/dev/null
 source "$SRC/cmd_auth.sh"
@@ -143,6 +144,19 @@ mk "$AGENT_HOME_ROOT/agent-lapsed/.codex/auth.json" \
 # (k) a seat with NO file yet (first boot) has only the seed to go on.
 mkdir -p "$AGENT_HOME_ROOT/agent-firstboot"
 
+# (l) DIVE-10825: antigravity stores access/refresh/expiry nested under `.token`
+#     with nanosecond ISO-8601 expiry, plus a top-level `id_token` JWT that
+#     expires after 1h. The profile seed ages while the seat's own file in
+#     $HOME/.gemini/antigravity-cli/antigravity-oauth-token refreshes hourly.
+past_iso=$(date -u -d "@$past" '+%Y-%m-%dT%H:%M:%S.197501675Z')
+fut_iso=$(date -u -d "@$future" '+%Y-%m-%dT%H:%M:%S.197501675Z')
+mk "$AUTH_PROFILES_DIR/agyseed/antigravity/.gemini/antigravity-cli/antigravity-oauth-token" \
+   "{\"token\":{\"access_token\":\"ya29.old\",\"token_type\":\"Bearer\",\"refresh_token\":\"1//rt\",\"expiry\":\"${past_iso}\"},\"auth_method\":\"consumer\",\"id_token\":\"hdr.${jwt_pay}.sig\"}"
+mk "$AUTH_PROFILES_DIR/agynort/antigravity/.gemini/antigravity-cli/antigravity-oauth-token" \
+   "{\"token\":{\"access_token\":\"ya29.old\",\"token_type\":\"Bearer\",\"expiry\":\"${past_iso}\"},\"auth_method\":\"consumer\",\"id_token\":\"hdr.${jwt_pay}.sig\"}"
+mk "$AGENT_HOME_ROOT/agent-agyfresh/.gemini/antigravity-cli/antigravity-oauth-token" \
+   "{\"token\":{\"access_token\":\"ya29.new\",\"token_type\":\"Bearer\",\"refresh_token\":\"1//rt2\",\"expiry\":\"${fut_iso}\"},\"auth_method\":\"consumer\"}"
+
 # --- assertions -----------------------------------------------------------
 check "absent credential -> needs_login"                "$(state grok dead)"    needs_login
 check "expired, unrenewable -> expired"                 "$(state grok lapsed)"  expired
@@ -188,6 +202,66 @@ check "codex seat with no file yet -> graded from the seed, unchanged" \
   "$(seat codex codexseat firstboot)" "$(seat codex codexseat)"
 check "no name -> the seed, as before (callers that pass none are untouched)" \
   "$(seat codex codexseat | cut -d'|' -f2)" "$past"
+
+# --- antigravity (DIVE-10825): token.refresh_token + live seat file -------
+check "antigravity profile seed: past token.expiry + token.refresh_token -> ok" \
+  "$(seat antigravity agyseed)" "ok|${past}|true"
+check "antigravity profile seed: past token.expiry WITHOUT refresh_token -> expired" \
+  "$(seat antigravity agynort)" "expired|${past}|false"
+check "antigravity seat: live refreshed seat file wins over stale profile seed" \
+  "$(seat antigravity agyseed agyfresh)" "ok|${future}|true"
+check "antigravity seat with no live file yet -> graded from seed, still ok+refreshable" \
+  "$(seat antigravity agyseed firstboot)" "ok|${past}|true"
+
+# Also verify the Python fast-path in src/cmd_agent.sh (`agent list`) agrees
+# with bash `agent_auth_health` on all four antigravity cases.
+_py_agy=$(python3 - "$SRC/cmd_agent.sh" "$AUTH_PROFILES_DIR" "$CONNECTORS_DIR" "$AGENT_HOME_ROOT" "$past" "$future" <<'PY'
+import re, sys, os, json, base64, datetime as dt
+src = open(sys.argv[1]).read()
+m = re.search(r'(type_auth = \{.*?def _model_version_key)', src, re.S)
+assert m, "could not locate python auth_health block in cmd_agent.sh"
+ns = {"os": os, "re": re, "json": json, "base64": base64, "dt": dt,
+      "profiles_dir": sys.argv[2], "connectors_dir": sys.argv[3], "home_root": sys.argv[4]}
+def read_bytes(p):
+    try:
+        with open(p, "rb") as f: return f.read()
+    except OSError: return None
+def read_text(p):
+    b = read_bytes(p)
+    return b.decode("utf-8", errors="replace") if b is not None else None
+def read_json(p):
+    t = read_text(p)
+    if not t: return None
+    try: return json.loads(t)
+    except ValueError: return None
+ns.update(read_bytes=read_bytes, read_text=read_text, read_json=read_json)
+exec(m.group(1)[:-len("def _model_version_key")], ns)
+ah = ns["auth_health"]
+out = [
+    ah("antigravity", "agyseed", ""),
+    ah("antigravity", "agynort", ""),
+    ah("antigravity", "agyseed", "agyfresh"),
+    ah("antigravity", "agyseed", "firstboot"),
+]
+print("|".join(f"{s},{e},{str(r).lower()}" for s, e, r in out))
+PY
+)
+check "cmd_agent.sh Python fast-path agrees on all 4 antigravity auth cases" \
+  "$_py_agy" "ok,${past},true|expired,${past},false|ok,${future},true|ok,${past},true"
+
+# MUTANT (DIVE-10825): stripping `.token.refresh_token?` from `_cred_refreshable`
+# must flip the refreshable antigravity profile seed back to `expired`.
+_mut_agy=$(declare -f _cred_refreshable | sed 's/, \.token\.refresh_token?//')
+if [[ "$_mut_agy" == "$(declare -f _cred_refreshable)" ]]; then
+  echo "FAIL: MUTANT agy did not apply (_cred_refreshable missing .token.refresh_token?)"; fail=1
+else
+  _mut_agy_st=$( ( eval "$_mut_agy"; sudo() { return 1; }; agent_auth_health antigravity agyseed ) | cut -d'|' -f1)
+  if [[ "$_mut_agy_st" == "expired" ]]; then
+    echo "ok: MUTANT agy without .token.refresh_token? regresses to expired"
+  else
+    echo "FAIL: MUTANT agy did not regress (got $_mut_agy_st)"; fail=1
+  fi
+fi
 
 # MUTANT: the seed-only read (the 3rd argument ignored) must go red on the arm
 # above. The sed is checked to have bitten, or this arm would grade nothing.

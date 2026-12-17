@@ -1290,7 +1290,7 @@ _cred_expiry_epoch() {
   # Guarded on `type == "object"` because a credential file is not always one
   # (openclaw writes a map, antigravity writes a bare token blob).
   v=$(jq -r 'if type != "object" then empty else
-               first((.claudeAiOauth.expiresAt?, .expiresAt?, .expires_at?, .expiry?)
+               first((.claudeAiOauth.expiresAt?, .expiresAt?, .expires_at?, .expiry?, .token.expiry?)
                      | select(type == "number" or type == "string")) // empty
              end' <<<"$blob" 2>/dev/null) || v=""
   if [[ -n "$v" ]]; then
@@ -1315,7 +1315,7 @@ _cred_expiry_epoch() {
   # you need to trace it, trace around it.
   local jwt
   jwt=$(jq -r 'if type != "object" then empty else
-                 first((.tokens.id_token?, .tokens.access_token?, .id_token?, .access_token?)
+                 first((.tokens.id_token?, .tokens.access_token?, .token.id_token?, .token.access_token?, .id_token?, .access_token?)
                        | select(type == "string" and test("^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\."))) // empty
                end' <<<"$blob" 2>/dev/null) || jwt=""
   [[ -n "$jwt" ]] || return 1
@@ -1339,7 +1339,7 @@ _cred_refreshable() {
   local blob="$1" r
   r=$(jq -r 'if type != "object" then empty else
                first((.claudeAiOauth.refreshToken?, .refreshToken?, .refresh_token?,
-                      .tokens.refresh_token?)
+                      .tokens.refresh_token?, .token.refresh_token?)
                      | select(type == "string" and length > 0)) // empty
              end' <<<"$blob" 2>/dev/null) || r=""
   [[ -n "$r" ]]
@@ -1394,6 +1394,16 @@ agent_auth_health() {
     seat_path="${AGENT_HOME_ROOT:-/home}/agent-${name}/.codex/auth.json"
     seat_blob=$(cat "$seat_path" 2>/dev/null || sudo -n cat "$seat_path" 2>/dev/null || true)
     [[ -n "$seat_blob" ]] && { _auth_health_grade_blob "$seat_blob"; return 0; }
+  fi
+  # DIVE-10825: same for antigravity — 5dive seeds $HOME/.gemini/antigravity-cli/
+  # antigravity-oauth-token from the profile once, and agy refreshes that live
+  # file hourly while the profile seed ages. Grade the seat's live file when
+  # readable; fall through to the profile seed otherwise.
+  if [[ "$type" == antigravity && -n "$name" ]]; then
+    local agy_seat_path agy_seat_blob
+    agy_seat_path="${AGENT_HOME_ROOT:-/home}/agent-${name}/.gemini/antigravity-cli/antigravity-oauth-token"
+    agy_seat_blob=$(cat "$agy_seat_path" 2>/dev/null || sudo -n cat "$agy_seat_path" 2>/dev/null || true)
+    [[ -n "$agy_seat_blob" ]] && { _auth_health_grade_blob "$agy_seat_blob"; return 0; }
   fi
   # Sentinels are "<path>" or "<path>:<key>"; only the path half is needed here
   # (auth_creds_present owns the key half).
