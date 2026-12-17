@@ -27,7 +27,7 @@ TMP="$(mktemp -d /tmp/agy-model-10854.XXXXXX)"
 PASS=0
 FAIL=0
 ok()  { echo "ok   - $1"; PASS=$((PASS + 1)); }
-bad() { echo "FAIL - $1"; FAIL=$((FAIL + 1)); }
+bad() { echo "FAIL - $1"; FAIL=$((FAIL+1)); }
 eq()  { if [[ "$2" == "$3" ]]; then ok "$1"; else bad "$1 (want='$3' got='$2')"; fi; }
 
 # ── 1. bin/5dive-agent-start passes --model for antigravity ──────────────────
