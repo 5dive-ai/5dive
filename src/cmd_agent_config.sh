@@ -283,6 +283,13 @@ cmd_config() {
         esac
         new_model="$v"
         applied_keys+=("model")
+        # DIVE-10854: if this is an antigravity seat and `agy models` reports the
+        # account's available models, refuse a model/tier the Google plan lacks
+        # before writing settings.json or restarting. Fail-open when `agy models`
+        # cannot be queried (offline, missing binary, timeout).
+        if [[ "$type" == "antigravity" ]]; then
+          _antigravity_check_model_offered "$name" "$v"
+        fi
         # DIVE-5163: an explicit model is the seat's new intent. A family alias
         # is remembered for set-account; anything else is a pin and forgets it.
         if [[ "$type" == "claude" ]]; then
@@ -870,6 +877,10 @@ cmd_config() {
   local _cfg_restart=queued
   if systemctl is-active --quiet "5dive-agent@${name}.service" 2>/dev/null; then
     step "Restarting agent to apply (deferred ~1s)"
+    # DIVE-10854: mark a short restart window so `agent list` polling right as
+    # the ~1s deferred `try-restart` tears the unit down reports "activating"
+    # instead of a transient "deactivating"/"inactive" that apps render as Stopped.
+    _agent_mark_restarting "$name" 15
   else
     _cfg_restart=not-running
     step "Agent '$name' is not running: saved; applies at next start (not started)"
@@ -927,6 +938,66 @@ _config_move_abort() { # <name> <type> <prev> <target> <step> <saved-traps>
   trap - PIPE HUP TERM INT
   eval "$traps"
   fail "$E_GENERIC" "moving '$name' to account '${target:-default}' did not finish: the ${mstep} step did not land. Put back on '${prev:-default}' (registry, env file and auth link); no restart was queued, the seat keeps running '${prev:-default}'."
+}
+
+# DIVE-10854: record a short restart window (`<epoch>`) so `agent list` does
+# not misreport a deferred `try-restart` as Stopped. Best-effort; `agent stop`
+# removes this stamp immediately.
+_agent_mark_restarting() {
+  local name="$1" ttl="${2:-15}" dir="${STATE_DIR:-/var/lib/5dive}/restarting" until
+  [[ -n "$name" && "$name" != */* && "$name" != .* ]] || return 0
+  until=$(( $(date +%s) + ttl ))
+  mkdir -p "$dir" 2>/dev/null || return 0
+  chmod 755 "$dir" 2>/dev/null || true
+  printf '%s\n' "$until" > "${dir}/${name}.tmp.$$" 2>/dev/null || return 0
+  chmod 644 "${dir}/${name}.tmp.$$" 2>/dev/null || true
+  mv -f "${dir}/${name}.tmp.$$" "${dir}/${name}" 2>/dev/null || rm -f "${dir}/${name}.tmp.$$" 2>/dev/null || true
+}
+
+# DIVE-10854: verify an antigravity model/tier against the seat's `agy models`
+# list. Refuses with E_VALIDATION when the list is readable and omits the
+# requested model; fails open when `agy models` cannot be queried.
+_antigravity_check_model_offered() {
+  local name="$1" want="$2" raw="" bin="${AGY_BIN:-/home/claude/.local/bin/agy}"
+  if [[ -n "${ANTIGRAVITY_MODELS_CMD:-}" ]]; then
+    raw=$("$ANTIGRAVITY_MODELS_CMD" "$name" 2>/dev/null) || raw=""
+  elif [[ -x "$bin" ]]; then
+    raw=$(timeout 10 sudo -n -u "agent-${name}" -H "$bin" models 2>/dev/null) || raw=""
+  else
+    return 0
+  fi
+  local rc=0
+  _ANTIGRAVITY_WANT="$want" python3 -c '
+import os, re, sys
+want = os.environ["_ANTIGRAVITY_WANT"].strip()
+rows = []
+for line in sys.stdin:
+    if "\t" not in line:
+        continue
+    mid, lbl = line.split("\t", 1)
+    mid, lbl = mid.strip(), lbl.strip()
+    if mid:
+        rows.append((mid, lbl))
+if not rows:
+    sys.exit(0)  # unreadable/empty list: fail open
+suffix_re = re.compile(r"^" + re.escape(want) + r"-(?:low|medium|high|xhigh)$")
+for mid, lbl in rows:
+    if mid == want or lbl == want or suffix_re.match(mid):
+        sys.exit(0)
+sys.exit(42)
+' <<<"$raw" || rc=$?
+  if (( rc == 42 )); then
+    local label=""
+    case "$want" in
+      gemini-4-carbon|gemini-4-carbon-*)     label="Carbon" ;;
+      gemini-4-neon|gemini-4-neon-*)         label="Neon" ;;
+      gemini-4-hydrogen|gemini-4-hydrogen-*) label="Hydrogen" ;;
+    esac
+    if [[ -n "$label" ]]; then
+      fail "$E_VALIDATION" "$label isn't available on this Google plan (needs a higher Google plan)"
+    fi
+    fail "$E_VALIDATION" "model '$want' isn't available on this Google plan"
+  fi
 }
 
 # DIVE-6005: put the declared channel list back to its pre-call value, registry

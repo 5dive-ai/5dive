@@ -38,6 +38,11 @@ PASS=0; FAIL=0
 ok_t()  { PASS=$((PASS+1)); printf 'ok   - %s\n' "$1"; }
 bad_t() { FAIL=$((FAIL+1)); printf 'FAIL - %s\n   %s\n' "$1" "${2:-}"; }
 is() { if [[ "$3" == "$2" ]]; then ok_t "$1"; else bad_t "$1" "want=[$2] got=[$3]"; fi; }
+# Wall-clock in ms. `date +%s` is whole seconds, so a 20 ms call that crosses a
+# second tick reads as 1 s and "at once" goes red (DIVE-10886: D4 at
+# 15:46:43.988 -> 44.008). The poll is 1 s, so "< 900 ms" still catches a drain
+# that waits even one poll on an empty spool or a held account.
+now_ms() { local t=${EPOCHREALTIME//[.,]/}; echo $(( t / 1000 )); }
 has() { if [[ "$3" == *"$2"* ]]; then ok_t "$1"; else bad_t "$1" "want substring [$2] in [$3]"; fi; }
 
 command -v jq >/dev/null 2>&1 || { echo "SKIP: jq not available"; exit 0; }
@@ -137,8 +142,8 @@ is  "D3: rc 1 and both still spooled" "1:2" "$rc:$(_a2a_queue_depth derek | tr -
 DRAFT=""
 
 rm -rf "$TMPROOT/agent-derek"; : >"$TYPED"; printf '0\n' >"$IDLE_SEQ"
-t0=$(date +%s); _a2a_turn_end_drain derek; rc=$?; t1=$(date +%s)
-is  "D4: empty spool -> rc 1, at once" "1:0" "$rc:$((t1 - t0))"
+t0=$(now_ms); _a2a_turn_end_drain derek; rc=$?; t1=$(now_ms)
+is  "D4: empty spool -> rc 1, at once" "1:fast" "$rc:$( (( t1 - t0 < 900 )) && echo fast || echo "$((t1 - t0))ms")"
 
 # D5: the flush lock. A drain already holding it (the heartbeat sweep, say)
 # means this one types nothing.
@@ -153,8 +158,8 @@ is  "D5: lock released -> delivers" "first message" "$(cat "$TYPED")"
 # D6: a held account (flush rc 2) does not wait out the deadline.
 spool2; printf '0\n' >"$IDLE_SEQ"
 _a2a_spool_held() { return 0; }
-t0=$(date +%s); FIVE_A2A_TURN_END_WAIT_SEC=10 _a2a_turn_end_drain derek; rc=$?; t1=$(date +%s)
-is  "D6: held account -> rc 1 at once, nothing typed" "1:0:" "$rc:$((t1 - t0)):$(cat "$TYPED")"
+t0=$(now_ms); FIVE_A2A_TURN_END_WAIT_SEC=10 _a2a_turn_end_drain derek; rc=$?; t1=$(now_ms)
+is  "D6: held account -> rc 1 at once, nothing typed" "1:fast:" "$rc:$( (( t1 - t0 < 900 )) && echo fast || echo "$((t1 - t0))ms"):$(cat "$TYPED")"
 _a2a_spool_held() { return 1; }
 
 # ── M1: mutation — drop the draft check, D3 must go red ──────────────────────
