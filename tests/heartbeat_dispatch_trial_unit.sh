@@ -65,10 +65,14 @@ reg '{"agents":{"dev":{"heartbeat":{"dispatchTrial":"done-when"}}}}'; n=$(_hb_nu
 [[ "${n/"Before you close, $DW; fix or gate whatever it asks for that you have not shown. "/}" == "${base/"$SA "/}" ]] \
   && ok_t "2b done-when changes that one sentence and nothing else" || bad_t "2b done-when changed more than the sentence" "[$n]"
 
-# (3) deadline: default clocks (everyMin 30 -> stall 90, backstop 480), row started 60 min ago
+# (3) deadline: default clocks (everyMin 30 -> stall 90, backstop 480), row started 60 min ago.
+# The clock is PINNED: _hb_deadline_line reads now from _HB_NOW, and started_at is
+# written from that same epoch, so no wall-clock second between the write and the
+# call can floor 60 min to 59 (quinn, it1: 5/25 red on arm 3b).
+export _HB_NOW=$(date -u +%s)
 reg '{"agents":{"dev":{"heartbeat":{"everyMin":30,"dispatchTrial":"deadline"}}}}'
-db "UPDATE tasks SET status='in_progress', started_at='$(date -u -d '-60 min' '+%Y-%m-%d %H:%M:%S')' WHERE id=${P};"
-want=$(date -u -d "$(date -u -d '-60 min' '+%Y-%m-%d %H:%M:%S') UTC + 480 min" +%H:%M)
+db "UPDATE tasks SET status='in_progress', started_at='$(date -u -d "@$(( _HB_NOW - 3600 ))" '+%Y-%m-%d %H:%M:%S')' WHERE id=${P};"
+want=$(date -u -d "@$(( _HB_NOW - 3600 + 480 * 60 ))" +%H:%M)
 n=$(_hb_nudge_text dev "$P" "DIVE-$P")
 has "$n" "$SA" && has "$n" "$CUT ${want}Z (7h from now)" && has "$n" "nothing for 90 min" \
   && ok_t "3a deadline: backstop counted from started_at (${want}Z, 7h), stall 90 min" \
@@ -84,6 +88,11 @@ reg '{"agents":{"dev":{"heartbeat":{"everyMin":10,"dispatchTrial":"deadline"}}}}
 n=$(_hb_nudge_text dev "$P" "DIVE-$P")
 has "$n" "(8h from now)" && has "$n" "nothing for 45 min" \
   && ok_t "3c unstarted row: counted from now; stall floor 45 min" || bad_t "3c unstarted row wrong" "[$n]"
+
+unset _HB_NOW
+# 3d the override is the only thing pinned: a junk _HB_NOW falls back to the wall clock
+_HB_NOW=junk; n=$(_hb_nudge_text dev "$P" "DIVE-$P"); unset _HB_NOW
+has "$n" "(8h from now)" && ok_t "3d a non-numeric _HB_NOW falls back to the wall clock" || bad_t "3d junk _HB_NOW broke the line" "[$n]"
 
 # (4) both
 reg '{"agents":{"dev":{"heartbeat":{"dispatchTrial":"both"}}}}'; n=$(_hb_nudge_text dev "$P" "DIVE-$P")

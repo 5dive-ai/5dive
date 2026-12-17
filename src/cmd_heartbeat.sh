@@ -6262,7 +6262,10 @@ _hb_deadline_line() { # <agent> <task_id>
   if ! [[ "$maxTaskMin" =~ ^[0-9]+$ ]] || (( 10#${maxTaskMin:-0} == 0 )); then
     (( backstop < stall )) && backstop=$stall
   fi
-  now=$(date -u +%s)
+  # _HB_NOW: one overridable clock, so a test pins "now" next to its started_at
+  # write instead of racing the wall clock across a minute floor (quinn, it1).
+  now=${_HB_NOW:-$(date -u +%s)}
+  [[ "$now" =~ ^[0-9]+$ ]] || now=$(date -u +%s)
   started=$(db "SELECT COALESCE(started_at,'') FROM tasks WHERE id=${task_id};" 2>/dev/null)
   start_epoch=""
   [[ -n "$started" ]] && start_epoch=$(date -u -d "$started" +%s 2>/dev/null)
