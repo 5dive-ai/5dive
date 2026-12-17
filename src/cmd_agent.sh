@@ -781,7 +781,6 @@ units = [f"5dive-agent@{name}.service" for name in agents]
 active = {}
 enabled = {}
 started = {}
-jobs = {}
 if units:
     try:
         # DIVE-7331: --timestamp=unix needs systemd 251. Ubuntu 22.04's 249
@@ -789,7 +788,7 @@ if units:
         # STATE unknown, so fall back to --timestamp=utc (247+).
         for ts_flag in ("--timestamp=unix", "--timestamp=utc"):
             cp = subprocess.run(
-                ["/usr/bin/systemctl", "show", "--property=Id,ActiveState,UnitFileState,ActiveEnterTimestamp,Job", ts_flag, "--no-page", *units],
+                ["/usr/bin/systemctl", "show", "--property=Id,ActiveState,UnitFileState,ActiveEnterTimestamp", ts_flag, "--no-page", *units],
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
             )
             if cp.returncode == 0 or cp.stdout.strip():
@@ -803,13 +802,36 @@ if units:
                     active[name] = block.get("ActiveState", "")
                     enabled[name] = block.get("UnitFileState", "")
                     started[name] = block.get("ActiveEnterTimestamp", "")
-                    jobs[name] = block.get("Job", "")
                 block = {}
             elif "=" in line:
                 key, value = line.split("=", 1)
                 block[key] = value
     except OSError:
         pass
+
+_active_jobs = None
+def unit_job_types():
+    global _active_jobs
+    if _active_jobs is not None:
+        return _active_jobs
+    _active_jobs = {}
+    try:
+        cp = subprocess.run(
+            ["/usr/bin/systemctl", "list-jobs", "--no-legend", "--plain", "--no-pager", "5dive-agent@*.service"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
+        )
+        if cp.returncode == 0:
+            for line in cp.stdout.splitlines():
+                parts = line.split()
+                if len(parts) < 4:
+                    continue
+                unit, job_type = parts[1], parts[2]
+                if unit.startswith("5dive-agent@") and unit.endswith(".service"):
+                    uname = unit[len("5dive-agent@"):-len(".service")]
+                    _active_jobs.setdefault(uname, set()).add(job_type)
+    except OSError:
+        pass
+    return _active_jobs
 
 type_auth = {
     "claude": "/etc/5dive/connectors/anthropic.env:CLAUDE_CODE_OAUTH_TOKEN",
@@ -1698,8 +1720,7 @@ for name, value in agents.items():
     # (never masking `failed` or an operator `desiredState=stopped`).
     if live in ("deactivating", "inactive") and value.get("desiredState") != "stopped":
         now_epoch = int(dt.datetime.now(dt.timezone.utc).timestamp())
-        job = jobs.get(name, "")
-        if agent_is_restarting(name, now_epoch) or job.endswith(("/restart", "/start")):
+        if agent_is_restarting(name, now_epoch) or bool(unit_job_types().get(name, set()) & {"restart", "start"}):
             live = "activating"
     unit_enabled = enabled.get(name) or "unknown"
     quota = quota_for_profile(profile)

@@ -160,6 +160,7 @@ cat > "$TMP/state/registry.json" <<'JSON'
     "stopped":   {"type": "antigravity", "channels": "dashboard", "desiredState": "stopped", "createdAt": "2026-12-17T00:00:00Z"},
     "crashed":   {"type": "antigravity", "channels": "dashboard", "createdAt": "2026-12-17T00:00:00Z"},
     "jobrest":   {"type": "antigravity", "channels": "dashboard", "createdAt": "2026-12-17T00:00:00Z"},
+    "jobstop":   {"type": "antigravity", "channels": "dashboard", "createdAt": "2026-12-17T00:00:00Z"},
     "expired":   {"type": "antigravity", "channels": "dashboard", "createdAt": "2026-12-17T00:00:00Z"}
   }
 }
@@ -174,49 +175,63 @@ printf '%s\n' "$((NOW - 30))" > "$TMP/state/restarting/expired"
 # Patch /usr/bin/systemctl in our temp copy of snap.py to point at a fake script
 cat > "$STUB_BIN/systemctl" <<'SH'
 #!/usr/bin/env bash
-cat <<'OUT'
+case "${1:-}" in
+  show)
+    cat <<'OUT'
 Id=5dive-agent@agy.service
 ActiveState=active
 UnitFileState=enabled
 ActiveEnterTimestamp=1797480000
-Job=
 
 Id=5dive-agent@big.service
 ActiveState=active
 UnitFileState=enabled
 ActiveEnterTimestamp=1797480000
-Job=
 
 Id=5dive-agent@restarting.service
 ActiveState=deactivating
 UnitFileState=enabled
 ActiveEnterTimestamp=1797480000
-Job=
 
 Id=5dive-agent@stopped.service
 ActiveState=inactive
 UnitFileState=enabled
 ActiveEnterTimestamp=1797480000
-Job=
 
 Id=5dive-agent@crashed.service
 ActiveState=failed
 UnitFileState=enabled
 ActiveEnterTimestamp=1797480000
-Job=
 
 Id=5dive-agent@jobrest.service
 ActiveState=deactivating
 UnitFileState=enabled
 ActiveEnterTimestamp=1797480000
-Job=99 5dive-agent@jobrest.service/restart
+
+Id=5dive-agent@jobstop.service
+ActiveState=deactivating
+UnitFileState=enabled
+ActiveEnterTimestamp=1797480000
 
 Id=5dive-agent@expired.service
 ActiveState=inactive
 UnitFileState=enabled
 ActiveEnterTimestamp=1797480000
-Job=
 OUT
+    ;;
+  list-jobs)
+    # Real `systemctl list-jobs --no-legend --plain --no-pager 5dive-agent@*.service`
+    # prints 4 whitespace-separated columns: JOB UNIT TYPE STATE.
+    [[ " $* " == *" --no-legend "* && " $* " == *" --plain "* ]] || exit 2
+    cat <<'OUT'
+99 5dive-agent@jobrest.service restart running
+100 5dive-agent@jobstop.service stop running
+OUT
+    ;;
+  *)
+    exit 1
+    ;;
+esac
 SH
 chmod +x "$STUB_BIN/systemctl"
 
@@ -243,7 +258,8 @@ echo "== 4. Deferred restart state invariants =="
 eq "R1 active restart stamp turns deactivating into activating" "$(row_field restarting active)" "activating"
 eq "R2 NEGATIVE: desiredState=stopped stays inactive even with stamp" "$(row_field stopped active)" "inactive"
 eq "R3 NEGATIVE: ActiveState=failed stays failed even with stamp" "$(row_field crashed active)" "failed"
-eq "R4 systemd Job .../restart turns deactivating into activating without stamp" "$(row_field jobrest active)" "activating"
+eq "R4 systemd list-jobs restart job turns deactivating into activating without stamp" "$(row_field jobrest active)" "activating"
+eq "R4b NEGATIVE: systemd list-jobs stop job leaves deactivating as deactivating" "$(row_field jobstop active)" "deactivating"
 eq "R5 NEGATIVE: expired restart stamp leaves inactive as inactive" "$(row_field expired active)" "inactive"
 
 # Shell _agent_mark_restarting / _agent_is_restarting + cmd_stop cleanup
