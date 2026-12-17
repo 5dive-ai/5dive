@@ -1825,11 +1825,18 @@ sync_managed_block() {
 # what the seat itself could write. Returns 1 and changes nothing on any failure.
 sync_seat_claudemd() {
   local live="$1" user="$2" team="$3" tmp
+  # DIVE-10869: the Fable fragment no longer mandates delegating "the actual work";
+  # it says hand off what separates cleanly. Whole-line rewrites, so a seat that
+  # carries any other text on those lines is left as it is.
+  local MT_SCOPE_SED='s/^This section applies ONLY when the session model is Fable — on any other model, ignore this section entirely\.$/This section applies only when the session model is Fable./'
+  local MT_HANDOFF_SED=$'s/^On Fable, plan, decide, verify, and talk to the user in the main thread; delegate the actual work to subagent minions, passing `model` explicitly in each Agent call:$/On Fable, hand a piece of work to a subagent when it separates cleanly from the conversation and its result can come back as a short summary; do it in the main thread when it needs the conversation\'s context or is quicker than writing the brief. Pass `model` explicitly in each Agent call:/'
+  local MT_FLOOR_SED='s/^Sonnet is the model floor — never pin haiku\. Keep in the main thread only what needs full conversation context: architecture decisions, plan approval, final verification, user communication\. Minions must return compact syntheses (findings, diffs, summaries), never raw page or file dumps\.$/Sonnet is the model floor: never pin haiku. Architecture decisions, plan approval and user communication stay in the main thread. Subagents return compact syntheses (findings, diffs, summaries), never raw page or file dumps./'
   [[ -f "$live" && ! -L "$live" ]] || return 1
   tmp="$(mktemp)" || return 1
   cp "$live" "$tmp" || { rm -f "$tmp"; return 1; }
   sed -i -e 's/^# Model tiering (orchestrator + minions)$/# Subagent model choice (Fable sessions only)/' \
-         -e 's/^Fable acts as the orchestrator: plan, decide/On Fable, plan, decide/' "$tmp" \
+         -e 's/^Fable acts as the orchestrator: plan, decide/On Fable, plan, decide/' \
+         -e "$MT_SCOPE_SED" -e "$MT_HANDOFF_SED" -e "$MT_FLOOR_SED" "$tmp" \
     && sync_managed_block "$tmp" "$team" 5dive:team || { rm -f "$tmp"; return 1; }
   if ! cmp -s "$tmp" "$live"; then
     sudo -u "$user" tee "$live" < "$tmp" >/dev/null || { rm -f "$tmp"; return 1; }
