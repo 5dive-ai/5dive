@@ -98,10 +98,15 @@ _agent_home() {
 # node_modules), and the plugin store's installed.json (a channel plugin's
 # adapter and guard). Hashing config.toml alone would have skipped the restart
 # that ships a telegram-codex update. Every codex seat restarted every night.
+# DIVE-10826: `antigravity` is now, too. Its fingerprint adds
+# ~/.gemini/antigravity-cli/settings.json, the shared telegram-agy and dashboard
+# plugins install.sh re-stages under $LIB_DIR (sources, not node_modules), and
+# the plugin store's installed.json (matching codex's DIVE-9623 set; .agents/skills
+# and .gemini/GEMINI.md are already hashed via the installer maps).
 _agent_config_hashable() {
   case "${1:-}" in
-    claude|codex) return 0 ;;
-    *)            return 1 ;;
+    claude|codex|antigravity) return 0 ;;
+    *)                        return 1 ;;
   esac
 }
 
@@ -227,19 +232,23 @@ _agent_payload_fingerprint() {   # <home> [lib-dir] [type]
   done
   rels+=(".claude/skills" ".claude/CLAUDE.md" \
          ".claude/plugins/installed_plugins.json" ".claude/settings.json")
-  # DIVE-9623: a codex seat's own config and the shared plugins it runs (see
-  # _agent_config_hashable).
+  # DIVE-9623 / DIVE-10826: a codex or antigravity seat's own config and the
+  # shared plugins it runs (see _agent_config_hashable).
   [[ "$type" == codex ]] && rels+=(".codex/config.toml")
-  local -a paths=("$lib/skills") codex_dirs=()
+  [[ "$type" == antigravity ]] && rels+=(".gemini/antigravity-cli/settings.json")
+  local -a paths=("$lib/skills") plugin_dirs=()
   while IFS= read -r rel; do
     [[ -n "$rel" ]] && paths+=("$home/$rel")
   done < <(printf '%s\n' "${rels[@]}" | LC_ALL=C sort -u)
   if [[ "$type" == codex ]]; then
-    codex_dirs=("$lib/telegram-codex" "$lib/dashboard")
+    plugin_dirs=("$lib/telegram-codex" "$lib/dashboard")
+    paths+=("${FIVEDIVE_PLUGIN_STORE:-/var/lib/5dive/plugins}/installed.json")
+  elif [[ "$type" == antigravity ]]; then
+    plugin_dirs=("$lib/telegram-agy" "$lib/dashboard")
     paths+=("${FIVEDIVE_PLUGIN_STORE:-/var/lib/5dive/plugins}/installed.json")
   fi
   out=$({
-    for p in "${codex_dirs[@]+"${codex_dirs[@]}"}"; do
+    for p in "${plugin_dirs[@]+"${plugin_dirs[@]}"}"; do
       [[ -d "$p" ]] || continue
       find "$p" -name node_modules -prune -o -type f -print0 2>/dev/null | LC_ALL=C sort -z \
         | xargs -0 -r sha256sum 2>/dev/null

@@ -11004,12 +11004,16 @@ _hb_memory_consolidate_sweep() {
     local sharedenv="${CONNECTORS_DIR:-/etc/5dive/connectors}/anthropic.env"
     local authenv="${ENV_DIR:-${STATE_DIR:-/var/lib/5dive}/agents.d}/${name}-auth.env"
     local out="" rc=0
-    # DIVE-9653 — a Codex seat is distilled from its own session logs with its
-    # own CLI. Told here from the registry the heartbeat already holds, because
-    # a sandboxed seat cannot read the registry to find out for itself.
+    # DIVE-9653 / DIVE-10826 — a Codex or Antigravity seat is distilled from its
+    # own session logs with its own CLI. Told here from the registry the
+    # heartbeat already holds, because a sandboxed seat cannot read the registry
+    # to find out for itself.
     local -a harg=()
-    [[ "$(jq -r --arg n "$name" '.agents[$n].type // empty' <<<"$reg" 2>/dev/null)" == codex ]] \
-      && harg=(--harness=codex)
+    local _stype=""
+    _stype=$(jq -r --arg n "$name" '.agents[$n].type // empty' <<<"$reg" 2>/dev/null) || _stype=""
+    case "$_stype" in
+      codex|antigravity) harg=("--harness=$_stype") ;;
+    esac
     # One line, deliberately: a multi-line -c payload carries newlines into every
     # log, `ps` line and test recorder that echoes the argv back.
     #

@@ -343,7 +343,11 @@ else bad_t "claude reported unmeasurable" "the literal settings.json entry is in
 # the type is passed); graded in tests/codex_parity_dive9623_unit.sh.
 if ch codex; then ok_t "_agent_config_hashable: codex is measurable (~/.codex/config.toml is hashed)"
 else bad_t "codex reported unmeasurable" "DIVE-9623 hashes its config.toml and plugins"; fi
-for t in grok pi opencode antigravity ""; do
+# DIVE-10826: antigravity is measurable now (its settings.json and plugins are
+# hashed when the type is passed); graded in tests/antigravity_parity_dive10826_unit.sh.
+if ch antigravity; then ok_t "_agent_config_hashable: antigravity is measurable (~/.gemini/antigravity-cli/settings.json is hashed)"
+else bad_t "antigravity reported unmeasurable" "DIVE-10826 hashes its settings.json and plugins"; fi
+for t in grok pi opencode ""; do
   if ch "$t"; then
     bad_t "_agent_config_hashable: '${t:-<empty>}' claimed measurable" \
           "no map derives that type's config file, so it must not be treated as hashable"

@@ -115,7 +115,7 @@ _memory_usage() {
       existing memory in the same store — silence it with --no-dedup.
 
   5dive memory consolidate [--max-sessions=N] [--idle-min=M] [--max-chars=C]
-                           [--distiller=<cmd>] [--harness=claude|codex]
+                           [--distiller=<cmd>] [--harness=claude|codex|antigravity]
                            [--dry-run] [--force]
       ASYNC transcript -> memory atoms (DIVE-726 phase 1). Distils your own
       FINISHED session transcripts into durable atoms (facts, preferences,
@@ -134,11 +134,14 @@ _memory_usage() {
                         env FIVEDIVE_MEMORY_DISTILLER also sets it).
                         On a Codex seat the default is `codex exec`
                         (read-only sandbox, no MCP servers, --ephemeral when
-                        the CLI knows it)
+                        the CLI knows it). On an Antigravity seat the default
+                        is `agy --print` (sandboxed, slash commands disabled)
         --harness       which agent CLI this seat runs (default: the seat's
-                        type in the registry). codex also reads the Codex
-                        session logs (~/.codex/sessions) and makes the store
-                        on first use, since Codex never makes one (DIVE-9653)
+                        type in the registry). codex and antigravity also read
+                        their own session logs (~/.codex/sessions,
+                        ~/.gemini/antigravity-cli/brain) and make the store on
+                        first use, since neither CLI makes one (DIVE-9653,
+                        DIVE-10826)
         --dry-run       print the atoms, write nothing, leave the ledger alone
         --force         re-distil a transcript the ledger already records
       EXIT CODE IS THE ARTIFACT, NOT THE ATTEMPT (DIVE-3711): a pass whose every
@@ -348,6 +351,8 @@ _memory_seat_harness() {
   fi
   if [ -z "$t" ] && [ -d "$HOME/.codex" ] && [ ! -e "$HOME/.claude/projects" ]; then
     t=codex
+  elif [ -z "$t" ] && [ -d "$HOME/.gemini/antigravity-cli" ] && [ ! -e "$HOME/.claude/projects" ]; then
+    t=antigravity
   fi
   printf '%s\n' "${t:-claude}"
 }
@@ -355,10 +360,11 @@ _memory_seat_harness() {
 # The seat's own store: the dir that has a MEMORY.md index, else the first one.
 # `add`, `consolidate` and `doctor` agree on it through this one function.
 # A Claude seat's own CLI makes the store, so finding none there is an answer
-# ("never booted"), not a gap to fill. A Codex seat has nothing that ever will
-# (DIVE-9653): every `memory add` refused and every heartbeat pass filed it as
-# "no store", while seeding and proactive already wrote into this same path for
-# every type (DIVE-990, DIVE-4923). So on Codex the store is made here.
+# ("never booted"), not a gap to fill. A Codex or Antigravity seat has nothing
+# that ever will (DIVE-9653, DIVE-10826): every `memory add` refused and every
+# heartbeat pass filed it as "no store", while seeding and proactive already
+# wrote into this same path for every type (DIVE-990, DIVE-4923). So on Codex
+# and Antigravity the store is made here.
 _memory_own_store() {
   local d dir=""
   for d in "$HOME"/.claude/projects/*/memory; do
@@ -366,8 +372,10 @@ _memory_own_store() {
     [ -z "$dir" ] && dir="$d"
     [ -f "$d/MEMORY.md" ] && { dir="$d"; break; }
   done
-  if [ -z "$dir" ] && [ "$(_memory_seat_harness)" = codex ]; then
-    dir=$(_memory_make_codex_store) || dir=""
+  if [ -z "$dir" ]; then
+    case "$(_memory_seat_harness)" in
+      codex|antigravity) dir=$(_memory_make_codex_store) || dir="" ;;
+    esac
   fi
   [ -n "$dir" ] || return 1
   printf '%s\n' "$dir"
@@ -1738,10 +1746,12 @@ RULES
 # A byte that lands mid-record drops that partial record rather than guessing.
 _memory_consolidate_excerpt() {
   python3 - "$1" "$2" "${3:-0}" <<'PYEOF'
-import json, sys
+import json, re, sys
 path, cap, start = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 CODEX_INJECTED = ("<environment_context>", "<user_instructions>", "# AGENTS.md instructions",
                   "<permissions instructions>", "<turn_aborted>", "<user_shell_command>")
+AGY_META_RE = re.compile(r"<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>.*?</(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>", re.S)
+AGY_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
 out = []
 try:
     fh = open(path, "rb")
@@ -1778,7 +1788,36 @@ with fh:
             elif pt in ("function_call", "custom_tool_call", "local_shell_call"):
                 out.append("assistant: [tool: %s]" % (p.get("name") or "shell"))
             continue
-        if rec.get("type") not in ("user", "assistant"):
+        # DIVE-10826: an Antigravity session log (~/.gemini/antigravity-cli/
+        # brain/<id>/.system_generated/logs/transcript.jsonl). USER_INPUT carries
+        # the person's turn wrapped in <USER_REQUEST> plus injected metadata;
+        # PLANNER_RESPONSE carries assistant text and/or tool_calls (thinking
+        # and GENERIC tool outputs are skipped, same as Claude/Codex).
+        rt = rec.get("type")
+        if rt == "USER_INPUT":
+            raw_c = rec.get("content")
+            if not isinstance(raw_c, str):
+                continue
+            m_req = AGY_REQ_RE.search(raw_c)
+            txt = m_req.group(1) if m_req else AGY_META_RE.sub("", raw_c)
+            txt = txt.strip()
+            if txt:
+                out.append("user: %s" % txt)
+            continue
+        if rt == "PLANNER_RESPONSE":
+            parts = []
+            raw_c = rec.get("content")
+            if isinstance(raw_c, str) and raw_c.strip():
+                parts.append(raw_c.strip())
+            tcs = rec.get("tool_calls")
+            if isinstance(tcs, list):
+                for tc in tcs:
+                    if isinstance(tc, dict):
+                        parts.append("[tool: %s]" % (tc.get("name") or "?"))
+            if parts:
+                out.append("assistant: %s" % "\n".join(parts))
+            continue
+        if rt not in ("user", "assistant"):
             continue
         msg = rec.get("message") or {}
         content = msg.get("content")
@@ -1859,7 +1898,10 @@ REFUSAL = re.compile(
     r"|credit balance is too low"
     r"|invalid api key"
     r"|authentication[ _]error"
-    r"|oauth token (?:has )?expired",
+    r"|authentication required"
+    r"|eligibility check failed"
+    r"|not eligible for antigravity"
+    r"|oauth token (?:has )?(?:expired|revoked)",
     re.I)
 m = re.search(r'\{.*\}', raw, re.S)
 if not m:
@@ -1965,13 +2007,36 @@ if transcript and atoms:
     if fh is not None:
         with fh:
             for line in fh:
-                if '"tool_use"' not in line and '"function_call"' not in line:
+                if '"tool_use"' not in line and '"function_call"' not in line and '"tool_calls"' not in line:
                     continue
                 try:
                     rec = json.loads(line)
                 except ValueError:
                     continue
                 if not isinstance(rec, dict):
+                    continue
+                # DIVE-10826: an Antigravity PLANNER_RESPONSE carries tool_calls
+                # whose args values may themselves be JSON-encoded strings.
+                if rec.get("type") == "PLANNER_RESPONSE":
+                    tcs = rec.get("tool_calls")
+                    if isinstance(tcs, list):
+                        for tc in tcs:
+                            if not isinstance(tc, dict):
+                                continue
+                            for s in strings(tc.get("args")):
+                                cands = [s]
+                                if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+                                    try:
+                                        u = json.loads(s)
+                                        if isinstance(u, str):
+                                            cands.append(u)
+                                    except ValueError:
+                                        pass
+                                for cs in cands:
+                                    for m in file_re.finditer(cs):
+                                        touched.add(by_file[m.group(1)])
+                                    if "memory add" in cs:
+                                        touched.update(n for n in name_re.findall(cs) if n in names)
                     continue
                 # DIVE-9653: a Codex tool call carries its command in
                 # payload.arguments, a JSON string; scanned the same way.
@@ -2026,16 +2091,40 @@ _memory_codex_distiller() {
   printf '%s\n' "$d"
 }
 
+# DIVE-10826 — the default distiller on an Antigravity seat. An Antigravity seat
+# holds a Google OAuth token in ~/.gemini/antigravity-cli, not a Claude sign-in.
+# Measured on agy: `--print` requires the prompt as a flag argument (it refuses
+# empty `--print ""` and does not read stdin directly), so a short bash wrapper
+# passes stdin to `--print "$(cat)"` (bounded by --max-chars, well inside Linux
+# MAX_ARG_STRLEN). Each optional flag is probed from `agy --help`, not assumed.
+# `agy --print` saves a conversation under brain/, which the self-skip check in
+# _memory_consolidate catches on step 0's prompt first line.
+_memory_antigravity_distiller() {
+  local ag="" help flags=""
+  ag=$(command -v agy 2>/dev/null) || ag=""
+  if [ -z "$ag" ] && [ -x /home/claude/.local/bin/agy ]; then ag=/home/claude/.local/bin/agy; fi
+  [ -n "$ag" ] || return 1
+  help="$("$ag" --help </dev/null 2>/dev/null)" || true
+  if grep -qF -- '--sandbox' <<<"$help"; then flags+=" --sandbox"; fi
+  if grep -qF -- '--disable-slash-commands' <<<"$help"; then flags+=" --disable-slash-commands"; fi
+  if grep -qF -- '--output-format' <<<"$help"; then flags+=" --output-format text"; fi
+  printf "bash -c 'exec \"\$1\"%s --print \"\$(cat)\"' _ %q\n" "$flags" "$ag"
+}
+
 # The seat's session logs, newest first. Claude's are ~/.claude/projects/<slug>/
-# <session>.jsonl; on a Codex seat also Codex's own, ~/.codex/sessions/YYYY/MM/DD/
-# rollout-*.jsonl (DIVE-9653). Only a Codex seat reads the second set: a Claude
-# seat that once ran Codex by hand is not asked to pay for distilling it. Both
-# sets are merged by mtime, so a seat switched between the two keeps one order.
+# <session>.jsonl; on a Codex seat also ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl
+# (DIVE-9653); on an Antigravity seat also ~/.gemini/antigravity-cli/brain/<id>/
+# .system_generated/logs/transcript.jsonl (DIVE-10826). Only the matching seat
+# reads its extra set, so a seat that once ran another CLI by hand is not asked
+# to pay for distilling it. Sets are merged by mtime, so a switched seat keeps
+# one order.
 _memory_consolidate_transcripts() { # <harness>
   {
     find -L "$HOME/.claude/projects" -mindepth 2 -maxdepth 2 -type f -name '*.jsonl' -printf '%T@ %p\n' 2>/dev/null || :
     if [ "${1:-claude}" = codex ]; then
       find "$HOME/.codex/sessions" -type f -name 'rollout-*.jsonl' -printf '%T@ %p\n' 2>/dev/null || :
+    elif [ "${1:-claude}" = antigravity ]; then
+      find "$HOME/.gemini/antigravity-cli/brain" -mindepth 4 -maxdepth 4 -type f -path '*/.system_generated/logs/transcript.jsonl' -printf '%T@ %p\n' 2>/dev/null || :
     fi
   } | sort -t' ' -k1,1nr -k2 | cut -d' ' -f2-
 }
@@ -2060,7 +2149,7 @@ _memory_consolidate() {
   grep -qE '^[0-9]+$' <<<"$idle_min"     || fail "$E_VALIDATION" "--idle-min must be a number (minutes)"
   grep -qE '^[0-9]+$' <<<"$max_chars"    || fail "$E_VALIDATION" "--max-chars must be a number"
   [ "$max_chars" -ge 500 ] || fail "$E_VALIDATION" "--max-chars below 500 leaves nothing to distill"
-  case "${_MEM_HARNESS:-}" in ""|claude|codex) ;; *) _MEM_HARNESS="" ;; esac
+  case "${_MEM_HARNESS:-}" in ""|claude|codex|antigravity) ;; *) _MEM_HARNESS="" ;; esac
   local harness; harness=$(_memory_seat_harness)
 
   # Own store only. Same resolution rule as `memory add` so both verbs agree on
@@ -2096,6 +2185,10 @@ _memory_consolidate() {
   if [ -z "$distiller" ] && [ "$harness" = codex ]; then
     distiller=$(_memory_codex_distiller) \
       || fail "$E_NOT_FOUND" "no distiller: pass --distiller=<cmd> or install the codex CLI"
+  fi
+  if [ -z "$distiller" ] && [ "$harness" = antigravity ]; then
+    distiller=$(_memory_antigravity_distiller) \
+      || fail "$E_NOT_FOUND" "no distiller: pass --distiller=<cmd> or install the agy CLI"
   fi
   if [ -z "$distiller" ]; then
     command -v claude >/dev/null 2>&1 || [ -x /home/claude/.local/bin/claude ] \
@@ -2159,7 +2252,13 @@ _memory_consolidate() {
     [ -f "$t" ] || continue
     [ "$processed" -ge "$max_sessions" ] && break
     considered=$((considered+1))
-    local sid; sid=$(basename "$t" .jsonl)
+    local sid
+    case "$t" in
+      */.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl)
+        sid="${t%/.system_generated/logs/transcript.jsonl}"
+        sid="${sid##*/}" ;;
+      *) sid=$(basename "$t" .jsonl) ;;
+    esac
     local mt; mt=$(stat -c %Y "$t" 2>/dev/null || echo 0)
     local bytes; bytes=$(stat -c %s "$t" 2>/dev/null || echo 0)
     # (1) never the live session — including the one this pass is running in.
