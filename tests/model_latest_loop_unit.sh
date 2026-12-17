@@ -15,7 +15,7 @@ has()   { grep -qxF -- "$2" <<<"$3" && ok_t "$1" || bad_t "$1 — want line '$2'
 hasnt() { grep -qF -- "$2" <<<"$3" && bad_t "$1 — unexpected '$2' in: $(tr '\n' '|' <<<"$3")" || ok_t "$1"; }
 eq_t()  { [[ "$2" == "$3" ]] && ok_t "$1" || bad_t "$1 — want '$2', got '$3'"; }
 
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+TMP="$(mktemp -d)"; trap 'rc=$?; rm -rf "$TMP"; echo "HARNESS-RC=$rc"' EXIT
 fresh() { # a copy of the pins and a test that names them
   rm -rf "$TMP/r"; mkdir -p "$TMP/r/src/lib" "$TMP/r/tests"
   cp src/lib/models.sh "$TMP/r/src/lib/"; cp src/header.sh "$TMP/r/src/"

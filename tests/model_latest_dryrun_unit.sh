@@ -22,7 +22,7 @@ SRC="$PWD"
 PASS=0 FAIL=0
 ok_t()  { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }
 bad_t() { FAIL=$((FAIL + 1)); printf '  FAIL %s\n' "$1"; }
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+TMP="$(mktemp -d)"; trap 'rc=$?; rm -rf "$TMP"; echo "HARNESS-RC=$rc"' EXIT
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 
 # ---- the gh stand-in ------------------------------------------------------

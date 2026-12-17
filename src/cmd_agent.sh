@@ -2325,6 +2325,7 @@ cmd_agent_float_models() {
 # and one "moved:" line on stderr for the update log; config.toml is in the
 # self-update fingerprint, so idle seats restart onto it.
 cmd_agent_float_provider_models() {
+  local usage="usage: 5dive agent _float_provider_models [--enable|--disable]   # installer migration, root only"
   local flag_file="${FIVEDIVE_MODEL_FLOAT_FLAG:-/etc/5dive/model-float}"
   case "${1:-}" in
     --enable|--disable)
@@ -2335,7 +2336,7 @@ cmd_agent_float_provider_models() {
       ok "model float ${1#--}d on this box" '{flag:$f}' --arg f "${1#--}d"
       return 0 ;;
     "") ;;
-    *) fail "$E_USAGE" "agent _float_provider_models takes no arguments (or --enable / --disable)" ;;
+    *) fail "$E_USAGE" "$usage" ;;
   esac
   require_root
   if [[ "$(head -1 "$flag_file" 2>/dev/null)" != on ]]; then
