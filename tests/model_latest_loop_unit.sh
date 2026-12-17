@@ -8,9 +8,9 @@ set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib/grading_tree.sh" \
   || printf 'grading tree: UNRESOLVED (tests/lib/grading_tree.sh not reachable; no tree named)\n' >&2
 cd "$(dirname "$0")/.." || exit 1
-PASS=0 FAIL=0
-ok_t()  { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }
-bad_t() { FAIL=$((FAIL + 1)); printf '  FAIL %s\n' "$1"; }
+PASS=0; FAIL=0
+ok_t()  { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
+bad_t() { FAIL=$((FAIL+1)); printf '  FAIL %s\n' "$1"; }
 has()   { grep -qxF -- "$2" <<<"$3" && ok_t "$1" || bad_t "$1 — want line '$2' in: $(tr '\n' '|' <<<"$3")"; }
 hasnt() { grep -qF -- "$2" <<<"$3" && bad_t "$1 — unexpected '$2' in: $(tr '\n' '|' <<<"$3")" || ok_t "$1"; }
 eq_t()  { [[ "$2" == "$3" ]] && ok_t "$1" || bad_t "$1 — want '$2', got '$3'"; }
@@ -64,7 +64,7 @@ hasnt "mythos (fable's gated twin) is not a new family" "new-claude-family" "$ou
   eq_t "apply: model_latest opus is the new id" "claude-opus-5-7" "$(model_latest opus)"
   eq_t "apply: the old id heads model_previous opus" "claude-opus-5-5" "$(model_previous opus | head -1)"
   eq_t "apply: sonnet untouched" "claude-sonnet-5-5" "$(model_latest sonnet)"
-) | tee "$TMP/sub"; PASS=$((PASS + $(grep -c '^  ok' "$TMP/sub"))); FAIL=$((FAIL + $(grep -c '^  FAIL' "$TMP/sub")))
+) | tee "$TMP/sub"; n_ok=$(grep -c '^  ok' "$TMP/sub"); n_bad=$(grep -c '^  FAIL' "$TMP/sub"); PASS=$((PASS+n_ok)); FAIL=$((FAIL+n_bad))
 out="$(run --catalog="$(cat_of fam "${BASE[@]}" anthropic/claude-tempo-1)")"
 has "a Claude family we do not map is reported" "report new-claude-family anthropic/claude-tempo" "$out"
 
@@ -107,7 +107,7 @@ has "the light pin's own test line follows it" 'light="gpt-6.1-luna"' "$t"
 ( set +u; source "$TMP/r/src/lib/models.sh" 2>/dev/null
   eq_t "apply: codex_model_default" "gpt-6.4-sol" "$(codex_model_default)"
   eq_t "apply: codex_included_model is never bumped" "openai/gpt-6-luna" "$(codex_included_model)"
-) | tee "$TMP/sub"; PASS=$((PASS + $(grep -c '^  ok' "$TMP/sub"))); FAIL=$((FAIL + $(grep -c '^  FAIL' "$TMP/sub")))
+) | tee "$TMP/sub"; n_ok=$(grep -c '^  ok' "$TMP/sub"); n_bad=$(grep -c '^  FAIL' "$TMP/sub"); PASS=$((PASS+n_ok)); FAIL=$((FAIL+n_bad))
 has "second run against the same catalog: rc 0" "rc=0" "$(run --apply --catalog="$C")"
 bash -n "$TMP/r/src/lib/models.sh" && bash -n "$TMP/r/src/header.sh" \
   && ok_t "the edited files still parse" || bad_t "an edited file no longer parses"

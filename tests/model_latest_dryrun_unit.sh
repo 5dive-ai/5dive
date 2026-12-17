@@ -19,9 +19,9 @@ set -uo pipefail
   || printf 'grading tree: UNRESOLVED (tests/lib/grading_tree.sh not reachable; no tree named)\n' >&2
 cd "$(dirname "$0")/.." || exit 1
 SRC="$PWD"
-PASS=0 FAIL=0
-ok_t()  { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }
-bad_t() { FAIL=$((FAIL + 1)); printf '  FAIL %s\n' "$1"; }
+PASS=0; FAIL=0
+ok_t()  { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
+bad_t() { FAIL=$((FAIL+1)); printf '  FAIL %s\n' "$1"; }
 TMP="$(mktemp -d)"; trap 'rc=$?; rm -rf "$TMP"; echo "HARNESS-RC=$rc"' EXIT
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 
@@ -126,14 +126,14 @@ grep -q '^gh pr merge https://github.com/5dive-ai/5dive/pull/1 --auto --squash$'
 grep -q '^merged=https://github.com/5dive-ai/5dive/pull/1$' <<<"$out" && grep -q '^rc=0$' <<<"$out" \
   && ok_t "merged, rc 0" || bad_t "not merged"
 [[ "$(main_pin)" == gpt-6.4-sol ]] && ok_t "main now pins gpt-6.4-sol" || bad_t "main pins '$(main_pin)'"
-git --git-dir="$TMP/origin.git" show main:tests/pin_unit.sh | grep -q '^want="gpt-6.4-sol"' \
+grep -q '^want="gpt-6.4-sol"' <<<"$(git --git-dir="$TMP/origin.git" show main:tests/pin_unit.sh)" \
   && ok_t "the test naming the pin moved with it" || bad_t "the pin test was not rewritten"
-git --git-dir="$TMP/origin.git" ls-tree --name-only main changelog.d/ | grep -q '^changelog.d/model-latest-' \
+grep -q '^changelog.d/model-latest-' <<<"$(git --git-dir="$TMP/origin.git" ls-tree --name-only main changelog.d/)" \
   && ok_t "a changelog fragment rides the merge" || bad_t "no changelog fragment"
 ! grep -q 'Model bump is red' "$GHS/issues" && ok_t "no red issue, no row: nobody was asked for anything" || bad_t "a red issue was opened on a green bump"
 grep -q $'\tModel pins a person should weigh (DIVE-10882)\topen$' "$GHS/issues" \
   && ok_t "the report-only pin (openclaw moonshot k2.6 -> k3) goes to an informational issue, never a PR" || bad_t "no note issue"
-git --git-dir="$TMP/origin.git" log -1 --format=%s main | grep -q '^squash model-latest/' && ok_t "merged as one squash commit" || bad_t "merge shape"
+grep -q '^squash model-latest/' <<<"$(git --git-dir="$TMP/origin.git" log -1 --format=%s main)" && ok_t "merged as one squash commit" || bad_t "merge shape"
 
 echo "== B. red: the bump breaks a test -> PR stays open, ONE issue for dev, main untouched =="
 rm -rf "$GHS"; mkdir -p "$GHS"
