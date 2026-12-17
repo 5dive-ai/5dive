@@ -875,11 +875,19 @@ usage_agent_type() {
 # session rollout — so for a codex-typed seat the same shape is read from there
 # (src/lib/codex_quota.sh). The type comes from the registry, never from which
 # directories happen to exist (DIVE-4034).
+#
+# DIVE-10825: an ANTIGRAVITY seat likewise never writes a Claude statusline —
+# its Google plan limits (5h / weekly) come from `agy usage --json` via
+# src/lib/antigravity_quota.sh (cached per seat, run as the seat user).
 usage_read_ratelimits() {
   local agent="$1" type="${2:-}" cache mtime
   # DIVE-6985: a caller that already read the registry passes the type, so this
   # does not re-read it per seat.
   [[ -n "$type" ]] || type=$(usage_agent_type "$agent")
+  if [[ "$type" == "antigravity" ]] && declare -f antigravity_quota_read_seat >/dev/null 2>&1; then
+    antigravity_quota_read_seat "$agent" "$(usage_agent_home "$agent")"
+    return 0
+  fi
   if [[ "$type" == "codex" ]] && declare -f codex_quota_read >/dev/null 2>&1; then
     # DIVE-10584: a Codex seat on its own provider has no OpenAI window, so no
     # reading at all (unmeasured, like a non-claude type), never an old one.

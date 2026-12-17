@@ -98,6 +98,7 @@ CORE_FILES=(
   src/lib/quota_wall.sh
   src/lib/seat_refusal.sh
   src/lib/codex_quota.sh
+  src/lib/antigravity_quota.sh
   src/lib/codex_rollout.sh
   src/lib/codex_login_sync.sh
   src/lib/agent_env.sh

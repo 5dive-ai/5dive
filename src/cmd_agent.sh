@@ -890,17 +890,18 @@ def first_value(obj, paths):
 def expiry_epoch(obj):
     if not isinstance(obj, dict):
         return None
-    value = first_value(obj, [("claudeAiOauth", "expiresAt"), ("expiresAt",), ("expires_at",), ("expiry",)])
+    value = first_value(obj, [("claudeAiOauth", "expiresAt"), ("expiresAt",), ("expires_at",), ("expiry",), ("token", "expiry")])
     if value is not None:
         text = str(value)
         if re.fullmatch(r"[0-9]+", text):
             number = int(text)
             return number // 1000 if number > 100_000_000_000 else number
         try:
-            return int(dt.datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp())
+            iso = re.sub(r"\.[0-9]+(?=(?:Z|[+-][0-9:]+)$)", "", text).replace("Z", "+00:00")
+            return int(dt.datetime.fromisoformat(iso).timestamp())
         except (ValueError, OverflowError):
             pass
-    jwt = first_value(obj, [("tokens", "id_token"), ("tokens", "access_token"), ("id_token",), ("access_token",)])
+    jwt = first_value(obj, [("tokens", "id_token"), ("tokens", "access_token"), ("token", "id_token"), ("token", "access_token"), ("id_token",), ("access_token",)])
     if not isinstance(jwt, str) or not re.match(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.", jwt):
         return None
     try:
@@ -915,7 +916,7 @@ def expiry_epoch(obj):
 def refreshable(obj):
     if not isinstance(obj, dict):
         return False
-    val = first_value(obj, [("claudeAiOauth", "refreshToken"), ("refreshToken",), ("refresh_token",), ("tokens", "refresh_token")])
+    val = first_value(obj, [("claudeAiOauth", "refreshToken"), ("refreshToken",), ("refresh_token",), ("tokens", "refresh_token"), ("token", "refresh_token")])
     return isinstance(val, str) and bool(val)
 
 def codex_seat_route(name):
@@ -937,6 +938,21 @@ def auth_health(agent_type, profile, name=""):
     # included AI signs in with that route's key, not a ChatGPT auth.json.
     if agent_type == "codex" and name and codex_seat_route(name) in ("fivedive-custom", "fivedive-included"):
         return "ok", None, False
+    # DIVE-10825: same as agent_auth_health — an antigravity seat refreshes its
+    # own $HOME/.gemini/antigravity-cli/antigravity-oauth-token hourly while the
+    # profile seed stays at initial login time. Read the seat file when readable.
+    if agent_type == "antigravity" and name:
+        seat_raw = read_text(os.path.join(home_root, f"agent-{name}", ".gemini/antigravity-cli/antigravity-oauth-token"))
+        if seat_raw:
+            try:
+                seat_obj = json.loads(seat_raw)
+            except ValueError:
+                seat_obj = None
+            renew = refreshable(seat_obj)
+            exp = expiry_epoch(seat_obj)
+            if exp is not None and exp < int(dt.datetime.now(dt.timezone.utc).timestamp()) and not renew:
+                return "expired", exp, False
+            return "ok", exp, renew
     path = auth_path(agent_type, profile)
     ok, fallback = present(agent_type, profile, path)
     if not ok:
