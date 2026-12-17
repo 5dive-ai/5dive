@@ -27,8 +27,9 @@
 #
 # So the catalogue below matters for exactly three things: the first boot of a
 # new seat, the per-model effort keys, and recognising old defaults. A daily
-# check (.github/workflows/claude-model-latest.yml) opens an issue when
-# OpenRouter's catalogue lists a newer Claude than model_latest.
+# loop (.github/workflows/model-latest.yml, DIVE-10882) opens a PR that bumps a
+# family's line here and adds the old id to model_previous when OpenRouter's
+# catalogue lists a newer Claude of that family, and merges it once green.
 # ---------------------------------------------------------------------------
 
 # The families we map. Order is display order (`5dive models`).
@@ -90,18 +91,31 @@ if declare -p OPENCLAW_PROVIDER_MODEL >/dev/null 2>&1; then
   OPENCLAW_PROVIDER_MODEL["anthropic"]="anthropic/$(model_latest sonnet)"
 fi
 
-# codex_model_default -> the OFFLINE FALLBACK for a new codex seat's model
-# (DIVE-10882). A create seeds codex_model_newest (src/lib/model_catalog.sh):
-# the newest GPT on Codex's own model list, which every codex seat's Codex CLI
-# keeps in ~/.codex/models_cache.json, else OpenRouter's catalog. This literal is
-# read only when no list can be (no codex seat on the box and no network), and
-# by `5dive usage`, which prices Codex tokens at this id's rates (CODEX_RATES in
-# cmd_usage.sh; tests/usage_codex_cache_estimate_unit.sh pins the id).
-# .github/workflows/codex-model-latest.yml still opens an issue when a newer
-# `gpt-<n>-sol` ships, so the fallback does not rot either. Every create path
-# (`agent create`, `agent import`, the Mini App / dashboard and Stars hires)
-# reaches cmd_create; the app and the api never pick a codex model.
+# codex_model_default -> the model a new codex agent starts on when its create
+# names none (DIVE-5503). THE ONE PLACE: `agent create`, `agent import` (pack and
+# team rosters), the Mini App / dashboard hire and the Stars hire all reach
+# cmd_create, which seeds this; the app and the api never pick a codex model.
+# Codex has no floating "latest Sol" alias (its model/list returns concrete ids
+# only, measured on codex 0.153.3), so this is a pinned id, and the pin is box
+# truth: no box reads a catalog at create time. It does not rot because
+# .github/workflows/model-latest.yml (DIVE-10882) reads OpenRouter's public
+# catalog daily and, when a newer id of THIS FAMILY ships (sol -> newest sol),
+# opens a PR that bumps this line and merges itself once CI and the
+# create-an-agent smoke are green. When that bump reaches a box, `agent
+# _float_provider_models` moves defaulted seats on an older sol to it after a
+# live probe. `5dive usage` prices Codex tokens at this id's rates (CODEX_RATES
+# in cmd_usage.sh): tests/usage_codex_cache_estimate_unit.sh goes red on a bump
+# until they are re-checked, which holds the bump PR for a person.
 codex_model_default() { printf '%s' "gpt-6.2-sol"; }
+
+# codex_model_family_version <id> -> "<family> <version>" for a plain
+# gpt-<version>-<family> id (gpt-6.2-sol -> "sol 6.2"); rc 1 otherwise (a -pro,
+# a dated snapshot, a vendor slug, empty). The family is the price tier, so a
+# model move never crosses it (DIVE-10882).
+codex_model_family_version() {
+  [[ "${1:-}" =~ ^gpt-([0-9]+(\.[0-9]+)*)-([a-z]+)$ ]] || return 1
+  printf '%s %s\n' "${BASH_REMATCH[3]}" "${BASH_REMATCH[1]}"
+}
 
 # codex_model_light -> the fast and middle tiers of Auto model on a Codex seat
 # (DIVE-9622; Claude's are Sonnet). The lightest model Codex offers a ChatGPT

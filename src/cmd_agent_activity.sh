@@ -174,7 +174,7 @@ for f in logs:
 
 # ---- audit log: messages to teammates, browser uses, model moves ----
 # DIVE-10882: `agent model-move` is the update moving this seat's defaulted
-# model to the provider's newest; root writes it, so it is matched on the seat
+# model to a newer pin of its family (a failed probe is not a move); root writes it, so it is matched on the seat
 # it names (args[0]), not on the caller.
 team, browser, moves = {}, {}, []
 since_iso = dt.datetime.fromtimestamp(since_epoch, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
@@ -204,6 +204,8 @@ try:
                 continue
             args = d.get("args") or []
             if d.get("cmd") == "agent model-move":
+                if d.get("result") not in (None, "ok"):
+                    continue
                 e = utc_epoch(d.get("ts"))
                 if args[:1] == [name] and e and e >= since_epoch:
                     kv = dict(a.split("=", 1) for a in args[1:] if "=" in a)
@@ -308,7 +310,7 @@ PY
       elif .kind=="messaged_team" then "sent \(.count) message(s) to \(.to|join(", "))"
       elif .kind=="browser" then "used the browser \(.count) time(s)"
       elif .kind=="browser_step" then "browser: \(.label // .class) on \(.site)"
-      elif .kind=="model_moved" then "moved to the newest model, \(.to) (was \(.from))"
+      elif .kind=="model_moved" then "moved to a newer model, \(.to) (was \(.from))"
       elif .kind=="browser_ask" then "asked you first: \(.label // .class) on \(.site)\(if .approved then " (you said yes)" else "" end)"
       else .kind end;
     .days[] | "\(.date)" + (if .cost then "  — " + (if .cost.weekPct != null then "about \(.cost.weekPct)% of the weekly limit" else "\(.cost.tokens) tokens" end) else "" end),

@@ -2306,55 +2306,97 @@ cmd_agent_float_models() {
     '{moved:($m|tonumber), repaired:($r | if . == "" then [] else split(" ") end)}' --arg m "$moved" --arg r "$rep_list"
 }
 
-# DIVE-10882: hidden installer migration, run by every self-update. A codex seat
-# on a DEFAULTED model moves to the newest GPT on Codex's own model list
-# (codex_model_newest's list, src/lib/model_catalog.sh); a CHOSEN model is never
-# touched. Defaulted means the registry's modelSource says so (every create and
-# `agent config set model=` records it from now on), or, for a seat created
-# before that was recorded, a model in the flagship family (gpt-<ver>-<name>)
-# or none at all: a -luna/-mini/-pro seat was somebody's choice of price. Only a
-# seat that talks to OpenAI itself is moved; one on another provider (the
-# included OpenRouter AI, DIVE-9656) runs that provider's id and its bill. Never
-# a downgrade: a seat already on a version the list does not reach keeps it.
-# With no list readable nothing moves. Each move is one audit row
-# (`agent model-move`, shown in the seat's activity) and one "moved:" line on
-# stderr for the update log; config.toml is in the self-update fingerprint, so
-# idle seats restart onto it and busy ones at their next task boundary.
+# DIVE-10882: hidden installer migration, run by every self-update. When a
+# reviewed bump of codex_model_default (src/lib/models.sh, opened and merged by
+# .github/workflows/model-latest.yml) reaches this box, a codex seat on an OLDER
+# version of THE SAME FAMILY moves to it: gpt-6.1-sol -> gpt-6.2-sol, never
+# sol -> astra (a different price) and never backwards. The box makes no catalog
+# call: the pin it was shipped is the only target. Three guards, in order:
+#   1. The rollout flag (/etc/5dive/model-float, `on`): off by default, so test
+#      boxes first, then one real box, then the fleet (`--enable` / `--disable`).
+#   2. A CHOSEN model is never touched. Defaulted = the registry's modelSource
+#      says so (every create and `agent config set model=` records it), or no
+#      record at all (a seat made before it was recorded) on a same-family id.
+#      Only a seat that talks to OpenAI itself: one on another provider (the
+#      included OpenRouter AI, DIVE-9656) runs that provider's id and its bill.
+#   3. A live probe: one `codex exec -m <new id>` turn as the seat, on its own
+#      login, must answer. A probe that fails keeps the seat on its model.
+# Each move is one audit row (`agent model-move`, shown in the seat's activity)
+# and one "moved:" line on stderr for the update log; config.toml is in the
+# self-update fingerprint, so idle seats restart onto it.
 cmd_agent_float_provider_models() {
-  [[ $# -eq 0 ]] || fail "$E_USAGE" "agent _float_provider_models takes no arguments"
+  local flag_file="${FIVEDIVE_MODEL_FLOAT_FLAG:-/etc/5dive/model-float}"
+  case "${1:-}" in
+    --enable|--disable)
+      require_root
+      mkdir -p "$(dirname "$flag_file")" \
+        && printf '%s\n' "$([[ "$1" == --enable ]] && echo on || echo off)" >"$flag_file" \
+        || fail "$E_GENERIC" "cannot write $flag_file"
+      ok "model float ${1#--}d on this box" '{flag:$f}' --arg f "${1#--}d"
+      return 0 ;;
+    "") ;;
+    *) fail "$E_USAGE" "agent _float_provider_models takes no arguments (or --enable / --disable)" ;;
+  esac
   require_root
-  local newest rows name src file cur p moved=0 failed=0
-  local -a moved_names=()
-  if ! newest=$(provider_model_latest codex) || [[ -z "$newest" ]]; then
-    ok "no Codex model list readable on this box; no seat moved" '{moved:0, newest:null}'
+  if [[ "$(head -1 "$flag_file" 2>/dev/null)" != on ]]; then
+    ok "model float is off on this box (rollout flag $flag_file); no seat moved" '{moved:0, flag:"off"}'
     return 0
   fi
+  local pin pin_fam pin_ver rows name src prof file cur p cur_fam cur_ver moved=0 kept=0 failed=0
+  local -a moved_names=()
+  pin=$(codex_model_default)
+  read -r pin_fam pin_ver < <(codex_model_family_version "$pin") \
+    || { warn "codex_model_default '$pin' is not a gpt-<version>-<family> id; no seat moved"; return 0; }
   rows=$(registry_read | jq -r '.agents // {} | to_entries[] | select(.value.type == "codex")
-                               | [.key, (.value.modelSource // "")] | join("|")')
-  while IFS='|' read -r name src; do
+                               | [.key, (.value.modelSource // ""), (.value.authProfile // "")] | join("|")')
+  while IFS='|' read -r name src prof; do
     [[ -n "$name" && "$src" != chosen ]] || continue
     file="${AGENT_HOME_ROOT:-/home}/agent-${name}/.codex/config.toml"
     [[ -f "$file" ]] || continue
     cur=$(_codex_toml_top_key "$file" model)
     p=$(_codex_toml_top_key "$file" model_provider)
     [[ -z "$p" || "$p" == openai ]] || continue
-    if [[ -z "$src" && -n "$cur" ]] && ! codex_model_is_flagship "$cur"; then continue; fi
-    [[ "$cur" != "$newest" ]] || continue
+    read -r cur_fam cur_ver < <(codex_model_family_version "$cur") || continue
+    [[ "$cur_fam" == "$pin_fam" && "$cur" != "$pin" ]] || continue
     # Never backwards: sort -V puts the higher version last.
-    if [[ -n "$cur" && "$(printf '%s\n%s\n' "$cur" "$newest" | sort -V | tail -1)" == "$cur" ]]; then continue; fi
-    if ( write_runtime_model codex "$name" "$newest" ) >/dev/null 2>&1; then
+    [[ "$(printf '%s\n%s\n' "$cur_ver" "$pin_ver" | sort -V | tail -1)" == "$pin_ver" ]] || continue
+    if ! _codex_model_probe "$name" "$pin" "$prof"; then
+      printf 'kept: %s on %s (a live probe of %s did not answer)\n' "$name" "$cur" "$pin" >&2
+      audit_log "agent model-move" fail 1 -- "$name" "from=$cur" "to=$pin" "probe=failed"
+      kept=$((kept + 1)); continue
+    fi
+    if ( write_runtime_model codex "$name" "$pin" ) >/dev/null 2>&1; then
       registry_read | jq --arg n "$name" '.agents[$n].modelSource = "default"' | registry_write
-      audit_log "agent model-move" ok 0 -- "$name" "from=${cur:-codex-default}" "to=$newest"
-      printf 'moved: %s %s -> %s (newest on the Codex model list)\n' "$name" "${cur:-codex-default}" "$newest" >&2
+      audit_log "agent model-move" ok 0 -- "$name" "from=$cur" "to=$pin"
+      printf 'moved: %s %s -> %s (same family, probe answered)\n' "$name" "$cur" "$pin" >&2
       moved_names+=("$name"); moved=$((moved + 1))
     else
       failed=$((failed + 1))
     fi
   done <<<"$rows"
   (( failed == 0 )) || { warn "model move failed for $failed codex seat(s)"; return 1; }
-  ok "moved $moved codex seat(s) onto $newest" \
-    '{moved:($m|tonumber), newest:$n, agents:($a | if . == "" then [] else split(" ") end)}' \
-    --arg m "$moved" --arg n "$newest" --arg a "${moved_names[*]-}"
+  ok "moved $moved codex seat(s) onto $pin; $kept kept after a failed probe" \
+    '{moved:($m|tonumber), kept:($k|tonumber), pin:$n, agents:($a | if . == "" then [] else split(" ") end)}' \
+    --arg m "$moved" --arg k "$kept" --arg n "$pin" --arg a "${moved_names[*]-}"
+}
+
+# _codex_model_probe <seat> <model> [auth-profile] -> rc 0 when ONE `codex exec
+# -m <model>` turn, run as the seat on its own login, answers with the probe
+# word. FIVEDIVE_MODEL_PROBE_CMD is the harness seam (called with seat, model).
+_codex_model_probe() {
+  local seat="$1" model="$2" prof="${3:-}" user bin cmd out word=MODELPROBEOK
+  if [[ -n "${FIVEDIVE_MODEL_PROBE_CMD:-}" ]]; then
+    "$FIVEDIVE_MODEL_PROBE_CMD" "$seat" "$model" >/dev/null 2>&1; return $?
+  fi
+  valid_model "$model" || return 1
+  if getent passwd "agent-${seat}" >/dev/null 2>&1; then user="agent-${seat}"; else return 1; fi
+  bin="${TYPE_BIN[codex]:-/home/claude/.local/bin/codex}"
+  cmd="f=\$(mktemp) || exit 1; $(printf '%q' "$bin") exec --ephemeral --skip-git-repo-check --ignore-user-config"
+  cmd+=" --color never -s read-only -C /tmp -m $(printf '%q' "$model") -o \"\$f\""
+  cmd+=" $(printf '%q' "Reply with exactly this word and nothing else: $word") >/dev/null 2>&1;"
+  cmd+=" printf '@@REPLY@@\\n'; cat \"\$f\" 2>/dev/null; rm -f \"\$f\""
+  out=$(auth_probe_output codex "$prof" 120 "$cmd" "$user")
+  grep -q "$word" <<<"${out#*@@REPLY@@}"
 }
 
 # _codex_toml_top_key <config.toml> <key> -> the document-root string value of

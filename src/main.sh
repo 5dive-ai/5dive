@@ -842,7 +842,8 @@ _agent_verb_dispatch() {
           AUDIT_CMD="agent _float_models"; AUDIT_ARGS=()
           cmd_agent_float_models "$@" ;;
         # DIVE-10882: hidden installer migration — a codex seat on a defaulted
-        # model moves to the newest GPT on Codex's own list.
+        # model moves to a bumped pin of its own family, after a live probe,
+        # behind the rollout flag (--enable / --disable set it).
         _float_provider_models)
           AUDIT_CMD="agent _float_provider_models"; AUDIT_ARGS=()
           with_registry_lock cmd_agent_float_provider_models "$@" ;;

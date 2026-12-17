@@ -24,10 +24,7 @@ trap 'rc=$?; rm -rf "${TMPD:-}"; echo "HARNESS-RC=$rc"' EXIT
 cd "$(dirname "$0")/.."
 
 SRC=src
-# DIVE-10882: the defaults now read the provider's live model list; this
-# harness grades the literal fallback, so no list is reachable here.
-export FIVEDIVE_MODEL_CATALOG_OFFLINE=1 MODEL_CATALOG_DIR=/nonexistent/model-catalog
-for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh lib/models.sh lib/model_catalog.sh cmd_auth.sh cmd_agent_create.sh; do
+for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh cmd_auth.sh cmd_agent_create.sh; do
   # shellcheck source=/dev/null
   source "$SRC/$f" 2>/dev/null || { echo "source FAIL: $f"; exit 7; }
 done

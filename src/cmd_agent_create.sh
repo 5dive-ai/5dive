@@ -2290,11 +2290,9 @@ _apply_byo_claude() {
   # tiers with any slug the provider serves (OpenRouter translates every family;
   # the Chinese providers serve their own). The background/fast HAIKU slot stays
   # on the catalogue's caching-capable default so background turns stay cheap.
-  # DIVE-10882: moonshot's opus/sonnet tiers read Moonshot's newest model.
-  local opus_model sonnet_model haiku_model
-  opus_model=$(claude_provider_tier_default opus "$canonical" "$api_key")
-  sonnet_model=$(claude_provider_tier_default sonnet "$canonical" "$api_key")
-  haiku_model=$(claude_provider_tier_default haiku "$canonical" "$api_key")
+  local opus_model="${CLAUDE_PROVIDER_OPUS_MODEL[$canonical]:-}"
+  local sonnet_model="${CLAUDE_PROVIDER_SONNET_MODEL[$canonical]:-}"
+  local haiku_model="${CLAUDE_PROVIDER_HAIKU_MODEL[$canonical]:-}"
   if [[ -n "$override_model" ]]; then opus_model="$override_model"; sonnet_model="$override_model"; fi
   # DIVE-2757: a custom endpoint has no catalog row, so there is no per-tier
   # default to inherit and --model has to supply all three. The HAIKU slot is
@@ -2446,7 +2444,7 @@ KIMI_ENV
     sudo -u claude -H env HERMES_HOME="$hermes_home" \
       "$bin" config set model.provider "$native" >&2 \
       || warn "hermes config set model.provider=$native failed (user can pick the model in TUI)"
-    local model="${override_model:-$(byo_runtime_default_model hermes "$canonical" "$api_key")}"
+    local model="${override_model:-${HERMES_PROVIDER_MODEL[$canonical]:-}}"
     if [[ -n "$model" ]]; then
       sudo -u claude -H env HERMES_HOME="$hermes_home" \
         "$bin" config set model.default "$model" >&2 \
@@ -2503,7 +2501,7 @@ KIMI_ENV
   if [[ "$canonical" == "zai" ]]; then
     step "z.ai note: GLM coding models need your GLM Coding-Plan key; a prepaid API key may fail auth here"
   fi
-  local model="${override_model:-$(byo_runtime_default_model hermes "$canonical" "$api_key")}"
+  local model="${override_model:-${HERMES_PROVIDER_MODEL[$canonical]:-}}"
   if [[ -n "$model" ]]; then
     sudo -u claude -H env HERMES_HOME="$hermes_home" \
       "$bin" config set model.default "$model" >&2 \
@@ -2582,9 +2580,7 @@ _apply_byo_openclaw() {
   # operator a re-run with nothing written; a refusal after the credential write
   # costs them a profile that lies about being healthy.
   local openclaw_base_url="${OPENCLAW_PROVIDER_URL[$canonical]:-}"
-  # DIVE-10882: the provider's newest model openclaw can route, else the
-  # header.sh literal (byo_runtime_default_model, src/lib/model_catalog.sh).
-  local model="${override_model:-$(byo_runtime_default_model openclaw "$canonical" "$api_key")}"
+  local model="${override_model:-${OPENCLAW_PROVIDER_MODEL[$canonical]:-}}"
   # DIVE-3130: KEY WRITTEN + NO MODEL PIN IS A REFUSAL FOR EVERY PROVIDER, not
   # only for the ones the check below can reach. The DIVE-3113 block above fails
   # closed on a model id that names the WRONG provider — but it is guarded by
@@ -4602,9 +4598,7 @@ cmd_create() {
     # current Sol default. Before this nothing pinned it, so a new seat ran on
     # whatever the Codex CLI defaulted to (gpt-6-astra on poke-two).
     # DIVE-7417: on OpenRouter the same model goes by its openai/ slug.
-    # DIVE-10882: the newest GPT on Codex's own model list, not a pinned id;
-    # codex_model_default is only the offline fallback.
-    local _codex_model="${byo_model:-${byo_provider:+openai/}$(codex_model_newest)}"
+    local _codex_model="${byo_model:-${byo_provider:+openai/}$(codex_model_default)}"
     if [[ -n "$byo_provider" ]]; then
       step "Codex provider for agent-${name}: ${byo_provider} (applied on first start)"
       seed_codex_provider "$name" "$byo_provider" \
@@ -4785,8 +4779,9 @@ cmd_create() {
   [[ "$type" == "claude" ]] && model_latest "$byo_model" >/dev/null && _model_family="$byo_model"
   [[ "$type" == "claude" && -z "$_model_family" ]] && _model_family="${_claude_create_family:-}"
   # DIVE-10882: whether the model was CHOSEN (--model) or DEFAULTED. Only a
-  # defaulted seat is moved by `agent _float_provider_models` when the
-  # provider's newest model changes; a chosen one is never touched.
+  # defaulted seat is moved by `agent _float_provider_models`, and only within
+  # its family, when a reviewed bump of codex_model_default ships to the box.
+  # A chosen model is never touched.
   local _model_source=default
   [[ -n "$byo_model" ]] && _model_source=chosen
   jq --arg n "$name" --arg t "$type" --arg c "$channels" --arg w "$workdir" --arg p "$profile" --arg bu "$bot_username" --arg ts "$(date -Iseconds)" --arg iso "$isolation" --arg oid "$openagent_id" --arg mf "$_model_family" --arg ms "$_model_source" --argjson ns "$no_skills" \

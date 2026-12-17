@@ -107,46 +107,8 @@ source "$ROOT/src/lib/models.sh"
 is "hermes anthropic pin follows the catalogue"   "${HERMES_PROVIDER_MODEL[anthropic]}"   "$(model_latest sonnet)"
 is "openclaw anthropic pin follows the catalogue" "${OPENCLAW_PROVIDER_MODEL[anthropic]}" "anthropic/$(model_latest sonnet)"
 
-echo "== 6c. the daily release check (offline, through --catalog; DIVE-6788) =="
-TMPC=$(mktemp -d)
-cat_of() { jq -n --args '{data: [$ARGS.positional[] | {id: .}]}' "$@" >"$TMPC/c.json"; }
-latest() { bash scripts/claude-model-latest.sh --catalog="$TMPC/c.json" >"$TMPC/out" 2>/dev/null; echo "rc=$?"; }
-cur=()
-while read -r fam; do
-  v=$(model_latest "$fam"); v=${v#"claude-$fam-"}; v=$(sed -E 's/-[0-9]{8}$//; s/-/./g' <<<"$v")
-  cur+=("anthropic/claude-$fam-$v")
-done < <(model_families)
-cat_of "${cur[@]}" anthropic/claude-sonnet-5 anthropic/claude-haiku-4.5
-is "current table, current catalog: green"        "$(latest)" "rc=0"
-cat_of "${cur[@]}" anthropic/claude-sonnet-9.1
-is "a newer sonnet: red"                          "$(latest)" "rc=1"
-grep -q '^sonnet .*latest=anthropic/claude-sonnet-9.1$' "$TMPC/out" && ok "...and it names the newer slug" || no "the newer slug is not named: $(cat "$TMPC/out")"
-cat_of "${cur[@]}" anthropic/claude-sonnet-9.1:batch anthropic/claude-sonnet-9.1-fast
-is "only :batch / -fast variants newer: green"    "$(latest)" "rc=0"
-cat_of "${cur[@]}" anthropic/claude-tempo-1
-is "a family name we do not know: red"            "$(latest)" "rc=1"
-cat_of "${cur[@]}" anthropic/claude-mythos-5 anthropic/claude-mythos-5.2 anthropic/claude-mythos-9.9
-is "mythos (gated twin of fable) is not a family: green" "$(latest)" "rc=0"
-grep -qx 'mythos twin-of=fable' "$TMPC/out" && ok "...and it says whose twin" || no "mythos line: $(cat "$TMPC/out")"
-cat_of "${cur[@]}" anthropic/claude-mythos-5.2 anthropic/claude-tempo-1
-is "a twin does not hide a real new family: red"  "$(latest)" "rc=1"
-cat_of openai/gpt-6.1-sol
-is "no Claude in the catalog: could not check"    "$(latest)" "rc=2"
-# Negative control: the 2026-10-16 table (sonnet 5, haiku 4.5) against today's
-# catalog is what this check exists to catch.
-mkdir -p "$TMPC/old/scripts" "$TMPC/old/src/lib"
-cp scripts/claude-model-latest.sh "$TMPC/old/scripts/"
-sed -e 's/"claude-sonnet-5-5"/"claude-sonnet-5"/' -e 's/"claude-haiku-5-5"/"claude-haiku-4-5-20251001"/' \
-  src/lib/models.sh >"$TMPC/old/src/lib/models.sh"
-cat_of "${cur[@]}"
-bash "$TMPC/old/scripts/claude-model-latest.sh" --catalog="$TMPC/c.json" >"$TMPC/out" 2>/dev/null; rc=$?
-is "the old table goes red"                       "rc=$rc" "rc=1"
-grep -q '^haiku current=claude-haiku-4-5-20251001 latest=anthropic/claude-haiku-5.5$' "$TMPC/out" \
-  && ok "...reading a dated id as its version" || no "dated id misread: $(cat "$TMPC/out")"
-rm -rf "$TMPC"
-WF=.github/workflows/claude-model-latest.yml
-grep -q 'bash scripts/claude-model-latest.sh' "$WF" && grep -q "cron:" "$WF" \
-  && ok "workflow: daily, runs the shipped script" || no "workflow: not scheduled or not running the script"
+# 6c. the daily release check moved to scripts/model-latest.sh (DIVE-10882),
+# graded by tests/model_latest_loop_unit.sh (new family, twins, dated ids).
 
 echo "== 7. 5dive models --json emits the standard {ok,data} envelope =="
 if [[ -x "$ROOT/5dive" ]] && command -v jq >/dev/null 2>&1; then

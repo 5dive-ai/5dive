@@ -3052,9 +3052,7 @@ cmd_account_set_active_provider() {
     warn "no canonical id maps to hermes native provider '$provider' — check HERMES_PROVIDER_ID; leaving model.default unchanged"
     canonical_provider="$provider"
   fi
-  # DIVE-10882: the provider's newest model (no key here: the public list).
-  local model
-  model=$(byo_runtime_default_model hermes "$canonical_provider")
+  local model="${HERMES_PROVIDER_MODEL[$canonical_provider]:-}"
   if [[ -n "$model" ]]; then
     sudo -u claude -H env HERMES_HOME="$prof_hermes" \
       "$bin" config set model.default "$model" >&2 \

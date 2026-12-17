@@ -997,15 +997,15 @@ refresh_managed_files() {
     (( _float_rc == 0 )) \
       || echo "warn: some claude seats are still pinned to an old default model; they move at the next update, or now with 'sudo 5dive agent _float_models'" >&2
   fi
-  # DIVE-10882: a codex seat on a DEFAULTED model moves to the newest GPT on
-  # Codex's own model list (a chosen model is never touched). Same guard and
-  # same fingerprint restart as the float above; each "moved: <seat> …" line it
-  # prints is kept in the update log.
+  # DIVE-10882: a codex seat on a DEFAULTED model, on an older version of the
+  # pinned default's family, moves to the pin this update shipped, after a live
+  # probe of it answers, and only where the rollout flag is on. A chosen model is
+  # never touched. Each "moved:"/"kept:" line is kept in the update log.
   if grep -q 'cmd_agent_float_provider_models' "$BIN_DIR/5dive" 2>/dev/null; then
     _pfloat_out=$("$BIN_DIR/5dive" agent _float_provider_models 2>&1 >/dev/null) && _pfloat_rc=0 || _pfloat_rc=$?
-    grep '^moved: ' <<<"$_pfloat_out" >&2 || true
+    grep -E '^(moved|kept): ' <<<"$_pfloat_out" >&2 || true
     (( _pfloat_rc == 0 )) \
-      || echo "warn: some codex seats on a default model were not moved to the newest GPT; they move at the next update, or now with 'sudo 5dive agent _float_provider_models'" >&2
+      || echo "warn: some codex seats on a default model were not moved to the new default; they move at the next update" >&2
   fi
   # DIVE-4667: mint stable ids for old seats and install the hook immediately;
   # no agent restart is needed because git reads hooksPath on every commit.
