@@ -2306,6 +2306,23 @@ if [[ "$TYPE" == "antigravity" ]]; then
       || printf '{"enableTelemetry":false,"trustedWorkspaces":["%s"]}\n' "$WORKDIR" > "$AGY_SETTINGS"
     chmod 600 "$AGY_SETTINGS"
   fi
+  # DIVE-10854: agy's settings.json `.model` only matches display labels
+  # ("Gemini 4 Hydrogen (Medium)") and silently falls back slug ids such as
+  # "gemini-4-hydrogen" or "gemini-4-carbon" to "Gemini 4 Neon (High)".
+  # Passing --model on argv uses agy's CLI alias resolver, which resolves bare
+  # tier slugs, effort-suffixed ids, and display labels alike.
+  antigravity_configured_model() {
+    local f="${1:-}" m=""
+    [[ -r "$f" ]] || return 0
+    m=$(jq -r '(.model // .selectedModel // empty) | select(type == "string")' "$f" 2>/dev/null || true)
+    m="${m#"${m%%[![:space:]]*}"}"
+    m="${m%"${m##*[![:space:]]}"}"
+    [[ -n "$m" ]] && printf '%s\n' "$m"
+  }
+  AGY_MODEL=$(antigravity_configured_model "$AGY_SETTINGS")
+  if [[ -n "$AGY_MODEL" ]]; then
+    ARGS+=(--model "$AGY_MODEL")
+  fi
 fi
 
 # Wire the telegram-agy MCP server + lifecycle hooks for this antigravity agent
