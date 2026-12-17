@@ -172,8 +172,11 @@ for f in logs:
     except OSError:
         unread.append("messages")
 
-# ---- audit log: messages to teammates, browser uses ----
-team, browser = {}, {}
+# ---- audit log: messages to teammates, browser uses, model moves ----
+# DIVE-10882: `agent model-move` is the update moving this seat's defaulted
+# model to a newer pin of its family (a failed probe is not a move); root writes it, so it is matched on the seat
+# it names (args[0]), not on the caller.
+team, browser, moves = {}, {}, []
 since_iso = dt.datetime.fromtimestamp(since_epoch, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
 try:
     with open(os.environ["ACT_AUDIT"], "rb") as fh:
@@ -193,11 +196,20 @@ try:
         if lo:
             fh.readline()
         for raw in fh:
-            if b'"agent send"' not in raw and b'"plugin-verb"' not in raw:
+            if b'"agent send"' not in raw and b'"plugin-verb"' not in raw and b'"agent model-move"' not in raw:
                 continue
             try:
                 d = json.loads(raw)
             except ValueError:
+                continue
+            args = d.get("args") or []
+            if d.get("cmd") == "agent model-move":
+                if d.get("result") not in (None, "ok"):
+                    continue
+                e = utc_epoch(d.get("ts"))
+                if args[:1] == [name] and e and e >= since_epoch:
+                    kv = dict(a.split("=", 1) for a in args[1:] if "=" in a)
+                    moves.append((e, kv.get("from", ""), kv.get("to", "")))
                 continue
             if user not in (d.get("derived"), d.get("user")):
                 continue
@@ -221,6 +233,8 @@ for k, sends in team.items():
     put(max(e for e, _ in sends), {"kind": "messaged_team", "count": len(sends), "to": tos})
 for k, es in browser.items():
     put(max(es), {"kind": "browser", "count": len(es)})
+for e, frm, to in moves:
+    put(e, {"kind": "model_moved", "from": frm, "to": to})
 
 # ---- browser steps that spend, post, send or delete ----
 ad = os.path.join(home, ".5dive", "browser-approvals")
@@ -296,6 +310,7 @@ PY
       elif .kind=="messaged_team" then "sent \(.count) message(s) to \(.to|join(", "))"
       elif .kind=="browser" then "used the browser \(.count) time(s)"
       elif .kind=="browser_step" then "browser: \(.label // .class) on \(.site)"
+      elif .kind=="model_moved" then "moved to a newer model, \(.to) (was \(.from))"
       elif .kind=="browser_ask" then "asked you first: \(.label // .class) on \(.site)\(if .approved then " (you said yes)" else "" end)"
       else .kind end;
     .days[] | "\(.date)" + (if .cost then "  — " + (if .cost.weekPct != null then "about \(.cost.weekPct)% of the weekly limit" else "\(.cost.tokens) tokens" end) else "" end),

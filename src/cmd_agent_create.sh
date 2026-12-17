@@ -4778,9 +4778,15 @@ cmd_create() {
   local _model_family=""
   [[ "$type" == "claude" ]] && model_latest "$byo_model" >/dev/null && _model_family="$byo_model"
   [[ "$type" == "claude" && -z "$_model_family" ]] && _model_family="${_claude_create_family:-}"
-  jq --arg n "$name" --arg t "$type" --arg c "$channels" --arg w "$workdir" --arg p "$profile" --arg bu "$bot_username" --arg ts "$(date -Iseconds)" --arg iso "$isolation" --arg oid "$openagent_id" --arg mf "$_model_family" --argjson ns "$no_skills" \
+  # DIVE-10882: whether the model was CHOSEN (--model) or DEFAULTED. Only a
+  # defaulted seat is moved by `agent _float_provider_models`, and only within
+  # its family, when a reviewed bump of codex_model_default ships to the box.
+  # A chosen model is never touched.
+  local _model_source=default
+  [[ -n "$byo_model" ]] && _model_source=chosen
+  jq --arg n "$name" --arg t "$type" --arg c "$channels" --arg w "$workdir" --arg p "$profile" --arg bu "$bot_username" --arg ts "$(date -Iseconds)" --arg iso "$isolation" --arg oid "$openagent_id" --arg mf "$_model_family" --arg ms "$_model_source" --argjson ns "$no_skills" \
     '.agents[$n] = (
-      {type: $t, channels: $c, createdAt: $ts, isolation: $iso, openagentId: $oid}
+      {type: $t, channels: $c, createdAt: $ts, isolation: $iso, openagentId: $oid, modelSource: $ms}
       + (if $ns == 1 then {noSkills: true} else {} end)
       + (if $w == "" then {} else {workdir: $w} end)
       + (if $p == "" then {} else {authProfile: $p} end)

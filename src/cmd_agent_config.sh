@@ -248,6 +248,16 @@ cmd_config() {
         [[ -n "$v" ]] || fail "$E_VALIDATION" "model cannot be empty"
         valid_model "$v" \
           || fail "$E_VALIDATION" "invalid model '$v' (allowed chars: letters/digits/._:/-)"
+        # DIVE-10882: a model set here is the owner's CHOICE, and the update
+        # never moves a chosen model. `model=default` on a codex seat hands it
+        # back: it goes on the box's pinned default now and follows each
+        # reviewed bump of that pin within its family.
+        if [[ "$type" == codex && "$v" == default ]]; then
+          v=$(codex_model_default)
+          reg=$(jq --arg n "$name" '.agents[$n].modelSource = "default"' <<<"$reg")
+        else
+          reg=$(jq --arg n "$name" '.agents[$n].modelSource = "chosen"' <<<"$reg")
+        fi
         case "$type" in
           claude|codex|grok|antigravity) ;;
           openclaw|hermes)

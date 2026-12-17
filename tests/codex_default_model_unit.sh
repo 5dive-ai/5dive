@@ -8,8 +8,8 @@
 #      model a create chose (--model, else the default) is left as a one-shot seed.
 #   3. apply_codex_model_seed (5dive-agent-start): first start writes it as the
 #      top-level `model` only when config.toml names none, then drops the seed.
-# Plus scripts/codex-model-latest.sh, the daily check that keeps 1. from rotting,
-# driven offline through its --catalog seam.
+# The daily check that keeps 1. from rotting is scripts/model-latest.sh
+# (DIVE-10882), graded by tests/model_latest_loop_unit.sh.
 set -uo pipefail
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib/grading_tree.sh" \
@@ -140,42 +140,8 @@ eq_t "start: a malformed seed is not written" "$(cat "$TMP/evil.before")" "$(cat
 
 eq_t "start: the written file stays 0600" "600" "$(stat -c '%a' "$TMP/fresh/config.toml")"
 
-# ---------------------------------------------------------------------------
-# 4. The daily staleness check (offline, through --catalog).
-# ---------------------------------------------------------------------------
-cat_of() { local f="$TMP/cat-$1.json"; shift; jq -n --args '{data: [$ARGS.positional[] | {id: .}]}' "$@" > "$f"; printf '%s' "$f"; }
-_ver="${_def#gpt-}"; _ver="${_ver%-sol}"
-latest() { bash scripts/codex-model-latest.sh --catalog="$1" 2>/dev/null; echo "rc=$?"; }
-
-out="$(latest "$(cat_of same "openai/$_def" "openai/gpt-5.6-sol" "openai/gpt-6-astra")")"
-eq_t "check: the pin is the newest Sol -> rc 0" "current=$_def latest=$_def
-rc=0" "$out"
-out="$(latest "$(cat_of newer "openai/$_def" "openai/gpt-99.2-sol" "openai/gpt-99-sol")")"
-eq_t "check: a newer Sol -> rc 1 and names it" "current=$_def latest=gpt-99.2-sol
-rc=1" "$out"
-out="$(latest "$(cat_of variants "openai/$_def" "openai/gpt-99-sol-pro" "openai/gpt-99-sol:batch" "openai/gpt-99-sol-20990101" "openai/gpt-99-astra")")"
-eq_t "check: -pro, :batch, dated snapshots and Astra are not a new default" "current=$_def latest=$_def
-rc=0" "$out"
-out="$(latest "$(cat_of older "openai/gpt-5.6-sol")")"
-eq_t "check: a catalog that only has older Sols keeps the pin" "current=$_def latest=$_def
-rc=0" "$out"
-out="$(latest "$(cat_of none "openai/gpt-6-astra")")"
-eq_t "check: no Sol at all is unreadable (rc 2), never 'current'" "rc=2" "$out"
-printf 'not json' > "$TMP/garbage.json"
-out="$(latest "$TMP/garbage.json")"
-eq_t "check: garbage is rc 2" "rc=2" "$out"
-# Version order, not string order: 99.10 is newer than 99.9 (a lexical sort
-# picks 99.9 and would never flag 99.10).
-out="$(latest "$(cat_of order "openai/gpt-99.9-sol" "openai/gpt-99.10-sol" "openai/$_def")")"
-eq_t "check: versions compare numerically (99.10 > 99.9)" "current=$_def latest=gpt-99.10-sol
-rc=1" "$out"
-
-# The workflow runs the script and treats rc 2 as a failed run, not a pass.
-WF=.github/workflows/codex-model-latest.yml
-grep -q 'bash scripts/codex-model-latest.sh' "$WF" && ok_t "workflow: runs the shipped script" || bad_t "workflow: does not run the script"
-grep -q 'if \[ "$rc" -eq 2 \]; then' "$WF" && grep -q 'schedule:' "$WF" \
-  && ok_t "workflow: daily, and an unreadable catalog fails the run" \
-  || bad_t "workflow: not scheduled, or an unreadable catalog reads as current"
+# 4. The daily staleness check moved to scripts/model-latest.sh (DIVE-10882),
+# graded by tests/model_latest_loop_unit.sh.
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]
