@@ -6233,6 +6233,49 @@ _hb_grade_packet_available() {  # <task_id>
 # seat's transcript, writes nothing, injects nothing, so a harness can grade the
 # exact bytes a seat would receive (tests/heartbeat_dispatch_compaction_unit.sh).
 # Order is deliberate and load-bearing — see the comments on each enrichment.
+# DIVE-10869: a ONE-SEAT dispatch trial for the DIVE-10868 audit (findings #4/#5
+# and #8), measured on that seat before it lands fleet-wide. Off unless the
+# seat's registry entry carries .heartbeat.dispatchTrial (set by hand, on the
+# trial seat only); any other value, or none, leaves the dispatch exactly as it is.
+#   done-when  the maker dispatch drops "Self-audit before you close." and asks
+#              for a check against the row's own done-when / acceptance line
+#   deadline   the maker dispatch says when the reaper cuts the row off
+#   both       both
+_hb_dispatch_trial() { # <agent> -> prints done-when|deadline|both, or nothing
+  local reg v
+  reg=$(registry_read 2>/dev/null) || return 0
+  v=$(jq -r --arg n "$1" '.agents[$n].heartbeat.dispatchTrial // empty | strings' <<<"$reg" 2>/dev/null)
+  case "$v" in done-when|deadline|both) printf '%s' "$v" ;; esac
+}
+# The reaper's own two clocks (_hb_reclaim) for this seat and row, as one
+# sentence: "This row is cut off at HH:MMZ (...)". Prints nothing when the seat
+# or the row cannot be read: no number is better than a wrong one.
+_hb_deadline_line() { # <agent> <task_id>
+  local name="$1" task_id="$2" reg everyMin maxTaskMin stall backstop started start_epoch now end left
+  [[ "$task_id" =~ ^[0-9]+$ ]] || return 0
+  reg=$(registry_read 2>/dev/null) || return 0
+  everyMin=$(jq -r --arg n "$name" '.agents[$n].heartbeat.everyMin // '"$_HB_DEFAULT_EVERY" <<<"$reg" 2>/dev/null)
+  [[ "$everyMin" =~ ^[0-9]+$ ]] || return 0
+  maxTaskMin=$(jq -r --arg n "$name" '.agents[$n].heartbeat.maxTaskMin // ""' <<<"$reg" 2>/dev/null)
+  _hb_task_budget_into stall "$everyMin" ""
+  _hb_task_backstop_into backstop "$maxTaskMin"
+  if ! [[ "$maxTaskMin" =~ ^[0-9]+$ ]] || (( 10#${maxTaskMin:-0} == 0 )); then
+    (( backstop < stall )) && backstop=$stall
+  fi
+  # _HB_NOW: one overridable clock, so a test pins "now" next to its started_at
+  # write instead of racing the wall clock across a minute floor (quinn, it1).
+  now=${_HB_NOW:-$(date -u +%s)}
+  [[ "$now" =~ ^[0-9]+$ ]] || now=$(date -u +%s)
+  started=$(db "SELECT COALESCE(started_at,'') FROM tasks WHERE id=${task_id};" 2>/dev/null)
+  start_epoch=""
+  [[ -n "$started" ]] && start_epoch=$(date -u -d "$started" +%s 2>/dev/null)
+  [[ "$start_epoch" =~ ^[0-9]+$ ]] && (( start_epoch <= now )) || start_epoch=$now
+  end=$(( start_epoch + backstop * 60 ))
+  left=$(( (end - now) / 60 )); (( left < 0 )) && left=0
+  local left_h="${left} min"; (( left >= 120 )) && left_h="$(( left / 60 ))h"
+  printf 'This row is cut off at %sZ (%s from now), and sooner if your session writes nothing for %s min: gate it before then if you cannot finish.' \
+    "$(date -u -d "@$end" +%H:%M)" "$left_h" "$stall"
+}
 _hb_nudge_text() { # <agent> <task_id> <task_ident>
   local name="$1" task_id="$2" task_ident="$3"
   # Issue a /goal scoped to the one task: Claude Code loops turns until the goal
@@ -6272,9 +6315,12 @@ _hb_nudge_text() { # <agent> <task_id> <task_ident>
   # upgrade, `grade-context` occurrences = 0. An optimisation wired into the lane
   # you turned off is a no-op; the acceptance is a transcript of the seat that
   # does the work.
-  local _hb_turns=6 _hb_read
+  local _hb_turns=6 _hb_read _hb_trial
   _hb_read="read it with '5dive task show ${task_ident}'"
+  _hb_trial=$(_hb_dispatch_trial "$name")
+  local _hb_close="Self-audit before you close. "
   if _hb_is_grade_wake "$name" "$task_id" 2>/dev/null; then
+    _hb_trial=""
     _hb_turns=$(_hb_grade_turn_budget)
     _hb_grade_packet_available "$task_id" 2>/dev/null \
       && _hb_read="you are GRADING it: run '5dive task grade-context ${task_ident}' and grade from that bounded packet (acceptance criteria, the delivery's claim block, the diff at the delivered sha, the checks to re-run) — do not '5dive task show ${task_ident}' unless the packet says a field is missing"
@@ -6291,11 +6337,18 @@ _hb_nudge_text() { # <agent> <task_id> <task_ident>
   [[ "$task_id" =~ ^[0-9]+$ ]] \
     && [[ "$(db "SELECT COUNT(*) FROM tasks WHERE id=${task_id} AND from_template_id IS NOT NULL;" 2>/dev/null)" == "1" ]] \
     && _hb_done+=" (this is a run of a scheduled job: if it found nothing for your owner, add --empty rather than staying silent)"
-  local nudge="/goal ${task_ident} — your only row this turn; ${_hb_read}. TERMINAL, then stop: DONE — ${_hb_done} (on a row that carries a verifier the same verb DELIVERS instead, and delivered is terminal for you); GATED — '5dive task need ${task_ident} --type=decision|approval|secret|manual --ask=\"<one crisp question>\"' if it needs a human (decision: --options=\"<first choice>|<second choice>\"; decision/approval: --recommend=\"<answer>\"; secret: --secret-key=<KEY> --connector=tools); CANCELLED — '5dive task cancel ${task_ident} --result=\"<why>\"' only if the row is genuinely impossible. Self-audit before you close. The rest of the contract (gate vs cancel, the ask's shape, single-row scope, maker/verifier separation, the knowledge clause) is in /home/claude/projects/CLAUDE.md under \"Task lifecycle\" — read it ONCE per session, it is not repeated here. Stop after ${_hb_turns} turns."
+  case "$_hb_trial" in done-when|both)
+    _hb_close="Before you close, check the result against the row's own done-when or acceptance line; fix or gate whatever it asks for that you have not shown. " ;;
+  esac
+  local nudge="/goal ${task_ident} — your only row this turn; ${_hb_read}. TERMINAL, then stop: DONE — ${_hb_done} (on a row that carries a verifier the same verb DELIVERS instead, and delivered is terminal for you); GATED — '5dive task need ${task_ident} --type=decision|approval|secret|manual --ask=\"<one crisp question>\"' if it needs a human (decision: --options=\"<first choice>|<second choice>\"; decision/approval: --recommend=\"<answer>\"; secret: --secret-key=<KEY> --connector=tools); CANCELLED — '5dive task cancel ${task_ident} --result=\"<why>\"' only if the row is genuinely impossible. ${_hb_close}The rest of the contract (gate vs cancel, the ask's shape, single-row scope, maker/verifier separation, the knowledge clause) is in /home/claude/projects/CLAUDE.md under \"Task lifecycle\" — read it ONCE per session, it is not repeated here. Stop after ${_hb_turns} turns."
   # DIVE-6433: the gate's chrome follows the owner's language (_gate_t), but the
   # ask and options are this agent's own words. On a box whose owner writes in
   # ru, say so here, where the agent reads the gate verb, rather than
   # machine-translating the ask at send time. An English owner adds nothing.
+  if [[ "$_hb_trial" == deadline || "$_hb_trial" == both ]]; then
+    local _hb_dl; _hb_dl=$(_hb_deadline_line "$name" "$task_id")
+    [[ -n "$_hb_dl" ]] && nudge+=" ${_hb_dl}"
+  fi
   declare -F _seat_owner_lang >/dev/null 2>&1 && [[ "$(_seat_owner_lang "$name")" == ru ]] \
     && nudge+=" Your owner reads ru: write a gate's --ask and --options in ru (the gate's header and buttons are translated for you)."
   # DIVE-9565: set by _hb_model_switch for this wake only; empty on a Manual seat.
