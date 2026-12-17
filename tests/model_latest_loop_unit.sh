@@ -118,7 +118,10 @@ grep -q "cron:" "$WF" && grep -q 'bash scripts/model-latest-pr.sh' "$WF" \
   && ok_t "workflow: daily, runs the shipped loop" || bad_t "workflow: not scheduled or not running the loop"
 [[ ! -e .github/workflows/codex-model-latest.yml && ! -e .github/workflows/claude-model-latest.yml ]] \
   && ok_t "the two one-table watchers are retired into it" || bad_t "an old watcher is still there"
-grep -q 'MODEL_LATEST_TOKEN' "$WF" && ok_t "workflow: bumps with a token that starts CI" || bad_t "workflow: GITHUB_TOKEN PRs never run CI"
+grep -q 'secrets.GH_BOT_TOKEN' "$WF" && ok_t "workflow: bumps as the bot account, whose PRs start CI" || bad_t "workflow: GITHUB_TOKEN PRs never run CI"
+! grep -q 'MODEL_LATEST_TOKEN' "$WF" && ok_t "workflow: names no secret that does not exist" || bad_t "workflow: still waits on MODEL_LATEST_TOKEN, which nobody set"
+grep -q '\.permissions\.push' "$WF" && ok_t "workflow: a token without push rights stops before any PR" || bad_t "workflow: a dead token opens a PR that can never go green"
+! grep -Eq 'GH_TOKEN: \$\{\{ *(secrets|github)\.GITHUB_TOKEN' "$WF" && ok_t "workflow: the loop never runs gh as GITHUB_TOKEN" || bad_t "workflow: gh runs as GITHUB_TOKEN"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

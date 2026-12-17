@@ -20,11 +20,16 @@ name: model-latest
 # the rollout flag is on (`5dive agent _float_provider_models --enable`).
 #
 # TOKEN. A PR opened with the default GITHUB_TOKEN starts no pull_request
-# workflows, so CI would never report and auto-merge would never fire. The job
-# uses MODEL_LATEST_TOKEN (a GitHub App or fine-grained token with contents,
-# pull-requests and actions write on this repo). Without it the run does not
-# open a PR that could never go green: it warns and stops, and stays green, since
-# a red check-run on main's tip stops release-cut.yml for every release.
+# workflows, and a merge-queue entry or a push to main made under it starts no
+# merge_group or push run either, so CI would never report, auto-merge would
+# never fire, and release-cut would find main's tip with no check-runs at all.
+# The job runs as the 5dive-bot account instead, through the repo secret
+# GH_BOT_TOKEN (DIVE-10885): its PRs run CI like any other bot PR, and so do
+# the queue run and the push to main that follow. No new key: the secret has
+# been set on this repo since 2026-07-30. If it is missing or has lost push
+# rights, the run does not open a PR that could never go green: it warns and
+# stops, and stays green, since a red check-run on main's tip stops
+# release-cut.yml for every release.
 #
 # DRY RUN. workflow_dispatch with `catalog_url` points the loop at a fake
 # catalog (any JSON shaped like /api/v1/models); tests/model_latest_dryrun_unit.sh
@@ -53,13 +58,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
-      - name: Need the bump token
+      - name: Need the bot token, with push rights
         id: tok
         env:
-          T: ${{ secrets.MODEL_LATEST_TOKEN }}
+          GH_TOKEN: ${{ secrets.GH_BOT_TOKEN }}
         run: |
-          if [ -z "$T" ]; then
-            echo "::warning::MODEL_LATEST_TOKEN is not set: a PR opened with GITHUB_TOKEN never runs CI, so the loop opens none."
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::GH_BOT_TOKEN is not set: a PR opened with GITHUB_TOKEN never runs CI, so the loop opens none."
+            echo "ok=0" >> "$GITHUB_OUTPUT"
+          elif [ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .permissions.push 2>/dev/null)" != true ]; then
+            echo "::warning::GH_BOT_TOKEN cannot push to $GITHUB_REPOSITORY (expired, or the account lost write), so the loop opens no PR."
             echo "ok=0" >> "$GITHUB_OUTPUT"
           else
             echo "ok=1" >> "$GITHUB_OUTPUT"
@@ -68,11 +76,11 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: main
-          token: ${{ secrets.MODEL_LATEST_TOKEN }}
+          token: ${{ secrets.GH_BOT_TOKEN }}
       - name: Bump stale pins, smoke, auto-merge
         if: steps.tok.outputs.ok == '1'
         env:
-          GH_TOKEN: ${{ secrets.MODEL_LATEST_TOKEN }}
+          GH_TOKEN: ${{ secrets.GH_BOT_TOKEN }}
           CATALOG_URL: ${{ inputs.catalog_url }}
         run: |
           set -uo pipefail
