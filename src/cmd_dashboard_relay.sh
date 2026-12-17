@@ -482,7 +482,54 @@ cmd_dashboard_relay() {
       real=$(_dash_relay_file_ok "$p") && [[ "${real##*/}" == "${seat}-"?* ]] \
         || fail "$E_VALIDATION" "_dashboard_relay put: the path must be this seat's file in $(_dash_relay_outbox) (${seat}-...): $p"
       _dash_relay_put "${base}/server/selfhost/files?path=$(_dash_relay_uri "$real")" "$tok" "$real" "$ruid" ;;
+    react)
+      (( ${#wire[@]} >= 4 && ${#wire[@]} <= 5 )) \
+        || fail "$E_VALIDATION" "_dashboard_relay react takes a chat id, a message id, an emoji and an optional remove flag (0 or 1)."
+      local chat="${wire[1]}" mid="${wire[2]}" emoji="${wire[3]}" rem="${wire[4]:-0}" body
+      [[ "$chat" =~ ^[A-Za-z0-9][A-Za-z0-9:_.@-]{0,127}$ ]] \
+        || fail "$E_VALIDATION" "_dashboard_relay react: invalid chat id."
+      [[ "$mid" =~ ^[1-9][0-9]{0,15}$ ]] \
+        || fail "$E_VALIDATION" "_dashboard_relay react: invalid message id."
+      [[ "$rem" == 0 || "$rem" == 1 ]] \
+        || fail "$E_VALIDATION" "_dashboard_relay react: the remove flag is 0 or 1."
+      if [[ "$rem" != 1 || -n "$emoji" ]]; then
+        [[ -n "$emoji" ]] || fail "$E_VALIDATION" "_dashboard_relay react: the emoji is empty."
+        (( ${#emoji} <= 32 )) || fail "$E_VALIDATION" "_dashboard_relay react: the emoji is over 32 characters."
+        [[ "$emoji" != *[[:cntrl:][:space:]]* ]] || fail "$E_VALIDATION" "_dashboard_relay react: the emoji has whitespace or a control character."
+      fi
+      body=$(jq -nc --arg a "$seat" --arg c "$chat" --arg m "$mid" --arg e "$emoji" --arg r "$rem" \
+          '{agent:$a, chat_id:$c, message_id:($m|tonumber), emoji:$e} + (if $r == "1" then {remove:true} else {} end)') \
+        || fail "$E_GENERIC" "_dashboard_relay: could not build the reaction."
+      _dash_relay_call POST "${base}/server/messages/react" "$body" "$tok" ;;
+    edit)
+      (( ${#wire[@]} == 4 )) \
+        || fail "$E_VALIDATION" "_dashboard_relay edit takes a chat id, a message id and the new text."
+      local chat="${wire[1]}" mid="${wire[2]}" text="${wire[3]}" body
+      [[ "$chat" =~ ^[A-Za-z0-9][A-Za-z0-9:_.@-]{0,127}$ ]] \
+        || fail "$E_VALIDATION" "_dashboard_relay edit: invalid chat id."
+      [[ "$mid" =~ ^[1-9][0-9]{0,15}$ ]] \
+        || fail "$E_VALIDATION" "_dashboard_relay edit: invalid message id."
+      [[ -n "${text//[[:space:]]/}" ]] || fail "$E_VALIDATION" "_dashboard_relay edit: the text is empty."
+      (( ${#text} <= 65536 )) || fail "$E_VALIDATION" "_dashboard_relay edit: the text is over 64 KiB."
+      body=$(jq -nc --arg a "$seat" --arg c "$chat" --arg m "$mid" --arg b "$text" \
+          '{agent:$a, chat_id:$c, message_id:($m|tonumber), body:$b}') \
+        || fail "$E_GENERIC" "_dashboard_relay: could not build the edit."
+      _dash_relay_call POST "${base}/server/messages/edit" "$body" "$tok" ;;
+    edit-e2e)
+      (( ${#wire[@]} == 4 )) \
+        || fail "$E_VALIDATION" "_dashboard_relay edit-e2e takes a chat id, a message id and one encrypted envelope."
+      local chat="${wire[1]}" mid="${wire[2]}" env="${wire[3]}" body
+      [[ "$chat" =~ ^[A-Za-z0-9][A-Za-z0-9:_.@-]{0,127}$ ]] \
+        || fail "$E_VALIDATION" "_dashboard_relay edit-e2e: invalid chat id."
+      [[ "$mid" =~ ^[1-9][0-9]{0,15}$ ]] \
+        || fail "$E_VALIDATION" "_dashboard_relay edit-e2e: invalid message id."
+      _dash_relay_envelope_ok "$env" "$(_dash_relay_e2e_body_max)" \
+        || fail "$E_VALIDATION" "_dashboard_relay edit-e2e: the body is not one encrypted envelope (at most $(_dash_relay_e2e_body_max) bytes); nothing was sent."
+      body=$(jq -nc --arg a "$seat" --arg c "$chat" --arg m "$mid" --arg b "$env" \
+          '{agent:$a, chat_id:$c, message_id:($m|tonumber), body:$b, metadata:{e2e:{v:1}}}') \
+        || fail "$E_GENERIC" "_dashboard_relay: could not build the edit."
+      _dash_relay_call POST "${base}/server/messages/edit" "$body" "$tok" ;;
     *)
-      fail "$E_VALIDATION" "_dashboard_relay allows only ping, pending, ack, event, event-e2e, status, status-e2e, ask, fetch or put." ;;
+      fail "$E_VALIDATION" "_dashboard_relay allows only ping, pending, ack, event, event-e2e, status, status-e2e, ask, react, edit, edit-e2e, fetch or put." ;;
   esac
 }

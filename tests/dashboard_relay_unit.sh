@@ -416,6 +416,41 @@ else
   bad 'control: could not build the no-follow mutant'
 fi
 
+# ── DIVE-10853: react, edit, edit-e2e ────────────────────────────────────────
+CURL_BODY='{"ok":true,"id":42}' run_root 1042 react dashboard 42 '👍'; rc=$?
+body=$(cat "$BODY" 2>/dev/null)
+[[ $rc == 0 && "$body" == '{"agent":"tap","chat_id":"dashboard","message_id":42,"emoji":"👍"}' ]] \
+  && ok 'react posts caller seat, chat_id, numeric message_id and emoji' || bad "react body (rc=$rc, $body)"
+grep -qx 'https://cp.example.test/server/messages/react' "$CALLS" && ok 'react hits /server/messages/react' || bad 'react URL'
+token_safe tok-two && ok 'react: bearer on stdin, not argv' || bad 'react bearer placement'
+
+run_root 1042 react dashboard 42 '' 1; rc=$?
+body=$(cat "$BODY" 2>/dev/null)
+[[ $rc == 0 && "$body" == '{"agent":"tap","chat_id":"dashboard","message_id":42,"emoji":"","remove":true}' ]] \
+  && ok 'react remove=1 allows empty emoji to clear all reactions by caller' || bad "react remove (rc=$rc, $body)"
+negm 'react bad message_id'    'react: invalid message id' run_root 1042 react dashboard 0 '👍'
+negm 'react empty emoji'       'react: the emoji is empty' run_root 1042 react dashboard 42 ''
+negm 'react emoji with space'  'react: the emoji has whitespace' run_root 1042 react dashboard 42 'a b'
+negm 'react bad remove flag'   'react: the remove flag is 0 or 1' run_root 1042 react dashboard 42 '👍' 2
+
+CURL_BODY='{"ok":true,"id":77}' run_root 1042 edit dashboard 77 'draft 2'; rc=$?
+body=$(cat "$BODY" 2>/dev/null)
+[[ $rc == 0 && "$body" == '{"agent":"tap","chat_id":"dashboard","message_id":77,"body":"draft 2"}' ]] \
+  && ok 'edit posts caller seat, chat_id, numeric message_id and body' || bad "edit body (rc=$rc, $body)"
+grep -qx 'https://cp.example.test/server/messages/edit' "$CALLS" && ok 'edit hits /server/messages/edit' || bad 'edit URL'
+grep -qF 'draft 2' "$CALLS" && bad 'edit text stays off argv' || ok 'edit text stays off argv'
+token_safe tok-two && ok 'edit: bearer on stdin, not argv' || bad 'edit bearer placement'
+negm 'edit bad message_id'     'edit: invalid message id' run_root 1042 edit dashboard abc 'draft 2'
+negm 'edit empty body'         'edit: the text is empty' run_root 1042 edit dashboard 77 '   '
+
+GOOD_EDIT_ENV='{"h":{"v":1,"s":"box","c":"c1","m":"m1","d":"out","t":1,"salt":"s"},"iv":"i","ct":"c","k":{"dev1":"w"}}'
+run_root 1042 edit-e2e dashboard 77 "$GOOD_EDIT_ENV"; rc=$?
+body=$(cat "$BODY" 2>/dev/null)
+want_edit_e2e=$(jq -nc --arg b "$GOOD_EDIT_ENV" '{agent:"tap",chat_id:"dashboard",message_id:77,body:$b,metadata:{e2e:{v:1}}}')
+[[ $rc == 0 && "$body" == "$want_edit_e2e" ]] \
+  && ok 'edit-e2e posts sealed envelope with metadata.e2e={v:1}' || bad "edit-e2e body (rc=$rc, $body)"
+negm 'edit-e2e rejects plaintext' 'edit-e2e: the body is not one encrypted envelope' run_root 1042 edit-e2e dashboard 77 'plain text'
+
 rm -f "$FIVEDIVE_CONNECTORD_ENV"
 neg 'no token file'       run_root 1042 pending
 
