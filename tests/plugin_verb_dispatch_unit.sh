@@ -263,6 +263,58 @@ t 'T4g a disabled plugin does not dispatch'  1 "$RC"
 t 'T4g and executed nothing' 'no' "$([[ -f "$SENTINEL" ]] && echo yes || echo no)"
 run cmd_plugin_enable sings@fixture
 
+# DIVE-10905: `plugin disable voice` is the voice-replies switch, and hearing
+# must survive it. A hand-written first-party voice record, disabled, with its
+# recorded version in the cache and no pointer in enabled/ (what disable leaves).
+vmk() {  # vmk <marketplace> — a disabled voice@<marketplace> record plus its cached code
+  local d="$STATE_DIR/plugins/cache/$1/voice/1.11.12/bin"
+  mkdir -p "$d"
+  cat > "$d/voice" <<'ENTRY'
+#!/usr/bin/env bash
+{ printf 'RAN=%s\n' "${FIVEDIVE_VERB:-?}"
+  printf 'KEY=%s\n' "${FIVEDIVE_PLUGIN_KEY:-?}"
+  printf 'DIR=%s\n' "${FIVEDIVE_PLUGIN_DIR:-?}"
+  for a in "$@"; do printf 'ARG=[%s]\n' "$a"; done
+} > "$SENTINEL"
+ENTRY
+  chmod +x "$d/voice"
+  rm -f "$STATE_DIR/plugins/enabled/voice@$1"
+  jq --arg k "voice@$1" --arg m "$1" '.[$k] = {plugin:"voice", marketplace:$m, version:"1.11.12",
+        enabled:false, review:"official", publisher:"t", capabilities:["verb"],
+        grants:[], verbs:[{name:"voice"}], installed_at:"x"}' \
+    "$STATE_DIR/plugins/installed.json" > "$TMP/x" && mv "$TMP/x" "$STATE_DIR/plugins/installed.json"
+}
+vrm() { jq --arg k "voice@$1" 'del(.[$k])' "$STATE_DIR/plugins/installed.json" > "$TMP/x" && mv "$TMP/x" "$STATE_DIR/plugins/installed.json"; }
+vmk 5dive-voice
+rm -f "$SENTINEL"
+run _plugin_dispatch_verb voice hear /home/claude/chat-uploads/n.ogg --json
+t  'T4v1 voice replies off: `voice hear` still dispatches' 'yes' "$([[ -f "$SENTINEL" ]] && echo yes || echo no)"
+tc 'T4v1 ...as the voice verb'                    'RAN=voice' "$(cat "$SENTINEL" 2>/dev/null)"
+tc 'T4v1 ...of the disabled first-party record'   'KEY=voice@5dive-voice' "$(cat "$SENTINEL" 2>/dev/null)"
+tc 'T4v1 ...from the recorded version in the cache' "DIR=$STATE_DIR/plugins/cache/5dive-voice/voice/1.11.12" "$(cat "$SENTINEL" 2>/dev/null)"
+tc 'T4v1 ...with the argv vector intact'          'ARG=[/home/claude/chat-uploads/n.ogg]' "$(cat "$SENTINEL" 2>/dev/null)"
+for sub in backend config setup ""; do
+  rm -f "$SENTINEL"
+  run _plugin_dispatch_verb voice $sub
+  t "T4v2 voice replies off: \`voice ${sub:-<bare>}\` stays off" '1 no' "$RC $([[ -f "$SENTINEL" ]] && echo yes || echo no)"
+done
+vrm 5dive-voice
+vmk 5dive-plugins
+rm -f "$SENTINEL"
+run _plugin_dispatch_verb voice hear /home/claude/chat-uploads/n.ogg
+t  'T4v3 the monorepo voice plugin hears while disabled too' 'yes' "$([[ -f "$SENTINEL" ]] && echo yes || echo no)"
+vrm 5dive-plugins
+vmk fixture
+rm -f "$SENTINEL"
+run _plugin_dispatch_verb voice hear /home/claude/chat-uploads/n.ogg
+t 'T4v4 a disabled voice plugin from any other marketplace does not hear' '1 no' "$RC $([[ -f "$SENTINEL" ]] && echo yes || echo no)"
+vrm fixture
+run cmd_plugin_disable sings@fixture
+rm -f "$SENTINEL"
+run _plugin_dispatch_verb sing hear
+t 'T4v5 `hear` is not a pass for any other disabled verb' '1 no' "$RC $([[ -f "$SENTINEL" ]] && echo yes || echo no)"
+run cmd_plugin_enable sings@fixture
+
 # §5 stays shut: install AND dispatch a plugin whose manifest carries command
 # strings, and assert nothing ever evaluated one.
 rm -f "$TMP/MANIFEST-STRING-RAN"
@@ -363,6 +415,23 @@ else
   e2e sing >/dev/null; rc=$?
   t  'T7d a disabled plugin is not dispatched by the built CLI' 2 "$rc"
   tc 'T7d ...and reads as an unknown command' 'unknown command: sing' "$(cat "$TMP/.e2ee")"
+
+  # DIVE-10905, through the real binary: a disabled first-party voice plugin
+  # still hears (the bundle's lazy loader reaches the new helpers), and its other
+  # subcommands stay off.
+  mkdir -p "$E2E/plugins/cache/5dive-voice/voice/1.11.12/bin"
+  printf '#!/usr/bin/env bash\necho "E2E-VOICE key=$FIVEDIVE_PLUGIN_KEY args=$*"\n' \
+    > "$E2E/plugins/cache/5dive-voice/voice/1.11.12/bin/voice"
+  chmod +x "$E2E/plugins/cache/5dive-voice/voice/1.11.12/bin/voice"
+  jq '.["voice@5dive-voice"] = {plugin:"voice", marketplace:"5dive-voice", version:"1.11.12",
+        enabled:false, review:"official", publisher:"t", capabilities:["verb"],
+        grants:[], verbs:[{name:"voice"}], installed_at:"x"}' "$E2E/plugins/installed.json" > "$TMP/x" \
+    && mv "$TMP/x" "$E2E/plugins/installed.json"
+  out=$(e2e voice hear /home/claude/chat-uploads/n.ogg --json); rc=$?
+  t  'T7e voice replies off: the built CLI still runs `voice hear`' 0 "$rc"
+  tc 'T7e ...the disabled voice plugin, with its argv' 'E2E-VOICE key=voice@5dive-voice args=hear /home/claude/chat-uploads/n.ogg' "$out"
+  e2e voice backend openrouter >/dev/null; rc=$?
+  t  'T7e ...and `voice backend` stays an unknown command' 2 "$rc"
 fi
 
 # ---- T8  verb aliases (DIVE-5070) ------------------------------------------

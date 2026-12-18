@@ -2185,6 +2185,43 @@ setfacl -m u:$who:--x $blocker."
 seat is, and --fix applies the sandboxed repair in place."
 }
 
+# DIVE-10905 — hearing survives "voice replies off".
+#
+# `5dive plugin disable voice` is the owner's voice-replies switch (DIVE-5520:
+# 5dive-speak then refuses with exit 3), and every screen that offers it says the
+# same thing: text only, voice notes are still heard. But the web chat, the app's
+# hands-free turns and the partner API all hear through `5dive voice hear`, and
+# a disabled plugin's verb is not dispatched, so turning replies off also took
+# hearing down (measured on a partner box: hear answered {text:null} in 0.8 s,
+# against the words in 8.7 s with voice on).
+#
+# So exactly one subcommand of exactly one first-party verb still runs while its
+# plugin is disabled: `voice hear`, from the voice plugin's own marketplace (or
+# the monorepo it came from). It runs the RECORDED version's code from the cache,
+# the same files `plugin enable` would point back at, and nothing else of a
+# disabled plugin becomes reachable: `voice backend`, `voice config set` and
+# every other plugin's verbs stay off. A list in code, not a manifest field, on
+# purpose: letting a publisher declare what runs after the owner switched the
+# plugin off is the door this function exists to keep shut.
+_plugin_verb_runs_while_disabled() { [[ "$1" == voice && "${2:-}" == hear ]]; }
+
+# _plugin_verb_claims_disabled <verb> — like _plugin_verb_claims, for the one
+# case above: the key of every DISABLED first-party voice plugin that names
+# <verb>.
+_plugin_verb_claims_disabled() {
+  local verb="$1" f
+  f=$(_plugin_installed_json)
+  [[ -r "$f" ]] || return 0
+  jq -r --arg v "$verb" '
+    to_entries[]
+    | select(.value.enabled != true)
+    | select(.value.plugin == "voice")
+    | select(.value.marketplace == "5dive-voice" or .value.marketplace == "5dive-plugins")
+    | select((.value.capabilities // []) | index("verb"))
+    | select((.value.verbs // []) | map((.name? // empty), ((.aliases? // [])[]? | strings)) | index($v))
+    | .key' "$f" 2>/dev/null || true
+}
+
 # _plugin_dispatch_verb <verb> [args...]
 # EXECS on success and therefore does not return. Returns 1 — quietly, with
 # nothing printed — only when no installed, enabled plugin claims <verb>, which
@@ -2204,6 +2241,12 @@ _plugin_dispatch_verb() {
   command -v jq >/dev/null 2>&1 || return 1
 
   local claims; claims=$(_plugin_verb_claims "$verb")
+  # DIVE-10905: a disabled voice plugin still hears (see above).
+  local off=""
+  if [[ -z "$claims" ]] && _plugin_verb_runs_while_disabled "$verb" "${1:-}"; then
+    claims=$(_plugin_verb_claims_disabled "$verb")
+    [[ -n "$claims" ]] && off=1
+  fi
   if [[ -z "$claims" ]]; then
     # DIVE-4709. Empty has two causes and only one of them is "no such verb".
     # A record we cannot READ claims nothing either, and that is a refusal, not
@@ -2221,6 +2264,12 @@ _plugin_dispatch_verb() {
 
   local key="$claims" dir entry
   dir="$(_plugin_enabled_dir)/$key"
+  if [[ -n "$off" ]]; then
+    # Disabled means no pointer in enabled/: the recorded version in the cache.
+    dir=$(jq -r --arg k "$key" '.[$k] | "\(.marketplace)/\(.plugin)/\(.version)"' "$(_plugin_installed_json)" 2>/dev/null) || dir=""
+    [[ -n "$dir" ]] || return 1
+    dir="$(_plugin_cache_dir)/$dir"
+  fi
   entry=$(_plugin_verb_entry_in "$dir" "$verb") \
     || fail "$E_NOT_FOUND" "$key declares the verb '$verb' but $dir/$PLUGIN_VERB_BINDIR/$verb is missing or not executable. Reinstall it: 5dive plugin upgrade $key"
 
