@@ -2514,6 +2514,51 @@ cmd_agent_float_provider_models() {
     --arg m "$moved" --arg k "$kept" --arg n "$pin" --arg a "${moved_names[*]-}"
 }
 
+# DIVE-10899: hidden installer migration, run by every self-update. OpenAI
+# retires a Codex model on a date its catalog states (gpt-5.6-terra and
+# gpt-5.6-sol leave Codex 2026-12-23T20:00Z), and a seat still on one stops
+# answering that day. So a codex seat on a retiring id moves to the model that
+# catalog names for it (codex_model_successor, src/lib/models.sh), whether its
+# model was chosen or defaulted: the family is kept, so the owner's pick is kept
+# one version on, and the record (modelSource) is left as it was. Unlike the
+# float above there is no rollout flag: the date is OpenAI's, not ours. The same
+# guards otherwise: only a seat that talks to OpenAI itself, and only after one
+# live `codex exec -m <new id>` turn on its own login answers. Each move is one
+# audit row and one "moved:" line for the update log.
+cmd_agent_retire_codex_models() {
+  [[ $# -eq 0 ]] || fail "$E_USAGE" "usage: 5dive agent _retire_codex_models   # installer migration, root only"
+  require_root
+  local rows name prof file cur p to moved=0 kept=0 failed=0
+  local -a moved_names=()
+  rows=$(registry_read | jq -r '.agents // {} | to_entries[] | select(.value.type == "codex")
+                               | [.key, (.value.authProfile // "")] | join("|")')
+  while IFS='|' read -r name prof; do
+    [[ -n "$name" ]] || continue
+    file="${AGENT_HOME_ROOT:-/home}/agent-${name}/.codex/config.toml"
+    [[ -f "$file" ]] || continue
+    cur=$(_codex_toml_top_key "$file" model)
+    p=$(_codex_toml_top_key "$file" model_provider)
+    [[ -z "$p" || "$p" == openai ]] || continue
+    to=$(codex_model_successor "$cur") || continue
+    if ! _codex_model_probe "$name" "$to" "$prof"; then
+      printf 'kept: %s on %s (a live probe of %s did not answer)\n' "$name" "$cur" "$to" >&2
+      audit_log "agent model-move" fail 1 -- "$name" "from=$cur" "to=$to" "probe=failed"
+      kept=$((kept + 1)); continue
+    fi
+    if ( write_runtime_model codex "$name" "$to" ) >/dev/null 2>&1; then
+      audit_log "agent model-move" ok 0 -- "$name" "from=$cur" "to=$to"
+      printf 'moved: %s %s -> %s (OpenAI retires %s, probe answered)\n' "$name" "$cur" "$to" "$cur" >&2
+      moved_names+=("$name"); moved=$((moved + 1))
+    else
+      failed=$((failed + 1))
+    fi
+  done <<<"$rows"
+  (( failed == 0 )) || { warn "model move failed for $failed codex seat(s) on a retiring model"; return 1; }
+  ok "moved $moved codex seat(s) off a retiring model; $kept kept after a failed probe" \
+    '{moved:($m|tonumber), kept:($k|tonumber), agents:($a | if . == "" then [] else split(" ") end)}' \
+    --arg m "$moved" --arg k "$kept" --arg a "${moved_names[*]-}"
+}
+
 # _codex_model_probe <seat> <model> [auth-profile] -> rc 0 when ONE `codex exec
 # -m <model>` turn, run as the seat on its own login, answers with the probe
 # word. FIVEDIVE_MODEL_PROBE_CMD is the harness seam (called with seat, model).

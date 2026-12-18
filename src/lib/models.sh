@@ -108,6 +108,23 @@ fi
 # until they are re-checked, which holds the bump PR for a person.
 codex_model_default() { printf '%s' "gpt-6.2-sol"; }
 
+# codex_model_successor <id> -> the model OpenAI's own Codex catalog names as the
+# switch for a model it is retiring from Codex; rc 1 for any other id (DIVE-10899).
+# Read off the catalog's `upgrade` entries (codex 0.172's server list, fetched
+# 2026-11-30): "GPT-5.6 Terra retires on December 23, 2026. Switch to GPT-6.1
+# Terra" and the same for Sol, both at 2026-12-23T20:00Z. A literal, never a
+# catalog read on a box (tests/provider_model_float_unit.sh holds that line):
+# a new retirement is one reviewed line here. Same family each time, so a seat
+# keeps the model its owner picked, one version on. `agent _retire_codex_models`
+# moves every seat on a key here at each update.
+codex_model_successor() {
+  case "${1:-}" in
+    gpt-5.6-terra) printf '%s' "gpt-6.1-terra" ;;
+    gpt-5.6-sol)   printf '%s' "gpt-6.2-sol" ;;
+    *) return 1 ;;
+  esac
+}
+
 # codex_model_family_version <id> -> "<family> <version>" for a plain
 # gpt-<version>-<family> id (gpt-6.2-sol -> "sol 6.2"); rc 1 otherwise (a -pro,
 # a dated snapshot, a vendor slug, empty). The family is the price tier, so a

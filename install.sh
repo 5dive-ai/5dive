@@ -1007,6 +1007,15 @@ refresh_managed_files() {
     (( _pfloat_rc == 0 )) \
       || echo "warn: some codex seats on a default model were not moved to the new default; they move at the next update" >&2
   fi
+  # DIVE-10899: a codex seat on a model OpenAI is retiring from Codex (its
+  # catalog names the date and the switch) moves to that switch, chosen or not,
+  # after a live probe of it answers. No rollout flag: the date is OpenAI's.
+  if grep -q 'cmd_agent_retire_codex_models' "$BIN_DIR/5dive" 2>/dev/null; then
+    _retire_out=$("$BIN_DIR/5dive" agent _retire_codex_models 2>&1 >/dev/null) && _retire_rc=0 || _retire_rc=$?
+    grep -E '^(moved|kept): ' <<<"$_retire_out" >&2 || true
+    (( _retire_rc == 0 )) \
+      || echo "warn: some codex seats on a model OpenAI is retiring were not moved; they move at the next update" >&2
+  fi
   # DIVE-4667: mint stable ids for old seats and install the hook immediately;
   # no agent restart is needed because git reads hooksPath on every commit.
   if ! "$BIN_DIR/5dive" agent _reconcile_coauthors; then
