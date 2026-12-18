@@ -50,7 +50,7 @@ env:
   # on a tree that did not change. Pinned, that arrives as a bump PR that can be
   # graded and reverted. Every clone site in this file MUST use this ref --
   # the pinned-plugins-clone guard in unit-tests.yml fails the build otherwise.
-  PLUGINS_REF: 87f688e083c3f59185793d3ff401194c6672e5c5
+  PLUGINS_REF: ae3094cb07ba313fd35ee8a598aec118ff194a3c
   # DIVE-6938: the devteam plugin and its harnesses, pinned on their own. Only the
   # devteam-harnesses job reads it, so moving it never moves the plugins tree the
   # core harnesses grade against (a shared bump turned codex_channel_e2e and
