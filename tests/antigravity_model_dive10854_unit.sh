@@ -69,6 +69,36 @@ eq "A6 empty/whitespace model leaves ARGS untouched" \
   "$(run_start_model '{"model":"   "}')" \
   "--dangerously-skip-permissions"
 
+# DIVE-10904: 5dive-agent-start runs under `set -euo pipefail`. A6/A5 above
+# source the snippet WITHOUT errexit, so a helper that returned 1 on "no model"
+# passed here while it killed every fresh antigravity seat at boot. Re-run the
+# no-model shapes the way the real script runs them: the sentinel must print.
+run_start_model_errexit() {
+  local settings_json="$1"
+  local f="$TMP/s-e.json"
+  printf '%s\n' "$settings_json" > "$f"
+  (
+    set -euo pipefail
+    ARGS=(--dangerously-skip-permissions)
+    AGY_SETTINGS="$f"
+    # shellcheck disable=SC1090
+    source "$START_SNIP"
+    printf 'SURVIVED %s\n' "${ARGS[*]}"
+  ) 2>/dev/null
+}
+eq "A7 absent model survives set -e (fresh seat boots)" \
+  "$(run_start_model_errexit '{"enableTelemetry":false}')" \
+  "SURVIVED --dangerously-skip-permissions"
+eq "A8 whitespace model survives set -e" \
+  "$(run_start_model_errexit '{"model":"  "}')" \
+  "SURVIVED --dangerously-skip-permissions"
+eq "A9 missing settings file survives set -e" \
+  "$( ( set -euo pipefail; ARGS=(--x); AGY_SETTINGS="$TMP/nope.json"; source "$START_SNIP"; printf 'SURVIVED %s\n' "${ARGS[*]}" ) 2>/dev/null )" \
+  "SURVIVED --x"
+eq "A10 configured model still passed under set -e" \
+  "$(run_start_model_errexit '{"model":"gemini-4-hydrogen"}')" \
+  "SURVIVED --dangerously-skip-permissions --model gemini-4-hydrogen"
+
 # ── 2. _antigravity_check_model_offered plan check ───────────────────────────
 echo "== 2. Antigravity plan-availability check =="
 # Load error codes + fail + _antigravity_check_model_offered
