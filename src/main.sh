@@ -847,6 +847,11 @@ _agent_verb_dispatch() {
         _float_provider_models)
           AUDIT_CMD="agent _float_provider_models"; AUDIT_ARGS=()
           with_registry_lock cmd_agent_float_provider_models "$@" ;;
+        # DIVE-10899: hidden installer migration — a codex seat on a model OpenAI
+        # is retiring from Codex moves to the one its catalog names, after a probe.
+        _retire_codex_models)
+          AUDIT_CMD="agent _retire_codex_models"; AUDIT_ARGS=()
+          with_registry_lock cmd_agent_retire_codex_models "$@" ;;
         # DIVE-10752: hidden installer migration — the turn-end a2a drain Stop
         # hook into every existing claude seat's settings.json.
         _wire_a2a_drain)
