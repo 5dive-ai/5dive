@@ -2317,9 +2317,14 @@ if [[ "$TYPE" == "antigravity" ]]; then
     m=$(jq -r '(.model // .selectedModel // empty) | select(type == "string")' "$f" 2>/dev/null || true)
     m="${m#"${m%%[![:space:]]*}"}"
     m="${m%"${m##*[![:space:]]}"}"
-    [[ -n "$m" ]] && printf '%s\n' "$m"
+    # DIVE-10904: `[[ -n "$m" ]] && printf` returns 1 when no model is set —
+    # the common case on a fresh seat — and under `set -e` that status killed
+    # the whole start via the assignment below, so no new Antigravity agent
+    # could boot. Always succeed; an empty answer is "no --model".
+    [[ -z "$m" ]] || printf '%s\n' "$m"
+    return 0
   }
-  AGY_MODEL=$(antigravity_configured_model "$AGY_SETTINGS")
+  AGY_MODEL=$(antigravity_configured_model "$AGY_SETTINGS" || true)
   if [[ -n "$AGY_MODEL" ]]; then
     ARGS+=(--model "$AGY_MODEL")
   fi
