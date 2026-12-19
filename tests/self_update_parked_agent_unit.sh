@@ -298,6 +298,10 @@ self_update_with() { # <registry-json-or-MISSING> <payload-moves:yes|no>
     db(){ echo 0; }; sqlq(){ printf '%s' "$1"; }
     _hb_agent_idle(){ return 0; }
     . src/cmd_selfupdate.sh
+    # DIVE-10953: this arm grades the restart loop after the installer; the
+    # signed online path is graded by self_update_signed_online_unit.sh. Pinned
+    # here so the host's /etc/5dive/cli-canary cannot pick the path for us.
+    _su_signed_target(){ _SU_SIGNED_TAG=''; _SU_SIGNED_WHY='graded elsewhere'; return 1; }
     # Move the payload for every agent, or for none, on demand. Declared AFTER
     # the source so it overrides the shipped one.
     # The counter lives in a FILE, not a variable: every call site reads this

@@ -130,7 +130,8 @@ grep -q '0) signed_tag="\$_SU_SIGNED_TAG" ;;' <<<"$body" && grep -q 'if \[\[ -n 
   && ok_t "static: a resolved tag always takes the verified branch" || bad_t "static: signed branch not wired in cmd_self_update"
 grep -q '\*) fail "\$E_GENERIC" "update not started: \$_SU_SIGNED_WHY' <<<"$body" \
   && ok_t "static: stay-put answers (hold, no tag) stop the update, never fall back" || bad_t "static: stay-put answer does not stop"
-grep -q 'could not be downloaded' <<<"$body" && grep -A1 '_su_signed_fetch "\$signed_tag"' <<<"$body" | grep -q 'fail "\$E_GENERIC"' \
+fetch_next="$(grep -A1 '_su_signed_fetch "\$signed_tag"' <<<"$body")"
+grep -q 'could not be downloaded' <<<"$body" && grep -q 'fail "\$E_GENERIC"' <<<"$fetch_next" \
   && ok_t "static: a failed download stops the update (no unsigned fallback)" || bad_t "static: download failure does not stop"
 grep -q '^signed_update() { \[\[ "\${FIVEDIVE_SIGNED_UPDATE:-0}" == 1 \]\]; }' install.sh \
   && grep -q 'if ! offline_update && ! signed_update && \[\[ "\$_hp_help" == \*"plugin auto-upgrade"\* \]\]; then' install.sh \

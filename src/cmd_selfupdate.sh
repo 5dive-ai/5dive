@@ -1377,7 +1377,9 @@ _su_signed_target() {
   if [[ "$body" != "# 5dive-release-hold v1"* ]]; then
     _SU_SIGNED_WHY="the release hold could not be read, so $t cannot be confirmed as not held"; return 3
   fi
-  if printf '%s\n' "$body" | sed -n 's/^\(v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)\([[:space:]].*\)\{0,1\}$/\1/p' | grep -qxF "$t"; then
+  local held
+  held="$(sed -n 's/^\(v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)\([[:space:]].*\)\{0,1\}$/\1/p' <<<"$body")"
+  if grep -qxF "$t" <<<"$held"; then
     _SU_SIGNED_WHY="$t is on hold"; return 3
   fi
   _SU_SIGNED_TAG="$t"
