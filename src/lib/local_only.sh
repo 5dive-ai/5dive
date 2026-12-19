@@ -494,7 +494,7 @@ local_only_gate() {
       case "$sub" in
         a2a-vouch)  local_only_refuse "a2a (messages to agents on other servers)" ;;
         first-job|_first_job_run) local_only_refuse "The first-job intro (it runs through 5dive's servers)" ;;
-        _tg_connect_greet|_telegram_open|telegram-*|team-bot|team-group|pair|topic|cos)
+        _tg_connect_greet|_telegram_open|telegram|telegram-*|team-bot|team-group|pair|topic|cos)
                     local_only_refuse "Telegram" ;;
         buzz)       [[ "${1:-}" == enable || "${2:-}" == enable ]] && local_only_refuse "Buzz" ;;
         # DIVE-7658: Teams messages go through Microsoft's cloud, so it stays
