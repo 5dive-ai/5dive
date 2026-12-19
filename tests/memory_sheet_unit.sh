@@ -54,7 +54,7 @@ check "on exits 0" "$rc" 0
 check "registry marks the seat sheet" "$(jq -r '.agents.mk.memoryMode' "$REG")" sheet
 check "settings.json autoMemoryEnabled=false" "$(jq -r '.autoMemoryEnabled' "$H/.claude/settings.json")" false
 check "settings.json other keys kept" "$(jq -r '.model' "$H/.claude/settings.json")" opus
-check "log has the 2 qualifying atoms" "$(wc -l < "$STATE_DIR/corrections/mk.log")" 2
+check "log has the 2 credited feedback atoms" "$(wc -l < "$STATE_DIR/corrections/mk.log")" 2
 grep -q 'keep me' "$H/.claude/CLAUDE.md" && ok "CLAUDE.md content outside the block kept" || bad "CLAUDE.md lost its content"
 sheet=$(run show mk)
 first=$(grep -m1 '^- ' <<<"$sheet")
@@ -63,12 +63,39 @@ grep -q 'way too long, pls shorten' <<<"$sheet" && ok "*\"...\"* quote style ext
 grep -q 'Some reference\|A rule from main' <<<"$sheet" && bad "non-feedback or non-owner atom leaked in" || ok "reference and non-owner atoms left out"
 check "one managed block" "$(grep -c '5dive:corrections-sheet:begin' "$H/.claude/CLAUDE.md")" 1
 
+echo "== owner credit: his name alone (repo slug, token, author line, condition) is not a correction"
+atom slug-only feedback "Push through the landing account" 'Every push goes to lodar/5dive-api#62 via the bot.'
+atom token-only feedback "Use the read token" 'Set GH_READ_TOKEN_LODAR before the fetch; lodar-bot posts the result.'
+atom author-only feedback "Commits carry the house author" 'Author every commit as lodar <markounik@gmail.com> for the trail.'
+atom code-only feedback "Actor stays the user" 'The actor field stays `lodar` so is_bot stays false.'
+atom cond-only feedback "Route decisions first" 'Before surfacing a decision to lodar, check the owner. When lodar asks for changes, pass them on.'
+atom tell-only feedback "Ping rows end with main" 'A "tell lodar: X is live" row wakes the wrong seat.'
+atom ask-for feedback "Keep going on asked builds" 'Answer keep-or-drop gates yourself when the work is what lodar asked for himself.'
+atom cli-quote feedback "Read the refusal" 'push refused with *"no approval gate on this row"*; lodar was paged twice.'
+atom other-quote feedback "Main has the last word" 'main said *"ship it now and stop asking"* about the lodar gate.'
+atom retired-fb feedback "Old rule" 'RETIRED 12-14. lodar said *"keep it weekly"* once.'
+atom dive-log feedback "DIVE-9348 close pass 11-26 REJECT" 'lodar said *"redo it"* on the pass.'
+atom he-quote feedback "Answer lodar in one line" 'I sent a plan. He replied "i dont need your plan, just ack" the same hour.'
+printf -- '---\nname: esc-fb\ndescription: "Say \\"usable\\" in plain words"\nmetadata:\n  type: feedback\n---\n\nlodar, 2026-12-01: keep it plain.\n' > "$STORE/esc-fb.md"; sleep 0.01
+run refresh mk >/dev/null
+sheet=$(run show mk)
+for k in "Push through the landing" "Use the read token" "house author" "Actor stays" "Route decisions" "Ping rows end" "Keep going on asked" "Read the refusal" "Main has the last" "Old rule" "DIVE-9348"; do
+  grep -qF -- "$k" <<<"$sheet" && bad "uncredited atom taken in: $k" || ok "uncredited atom left out: $k"
+done
+grep -qF -- '- Answer lodar in one line He said: "i dont need your plan, just ack"' <<<"$sheet" && ok "\"he replied\" quote taken, atom names him" || bad "he-replied quote missing"
+grep -qF -- '- Say "usable" in plain words' <<<"$sheet" && ok '\" unescaped in the description' || bad '\" not unescaped'
+grep -q '\\"' <<<"$sheet" && bad 'a literal \" left on the sheet' || ok 'no literal \" on the sheet'
+grep -q 'ship it now' <<<"$sheet" && bad "someone else's quote credited to him" || ok "someone else's quote not credited to him"
+seen_n=$(wc -l < "$STATE_DIR/corrections/mk.seen")
+run refresh mk >/dev/null
+check "refresh with nothing new reads no file twice" "$(wc -l < "$STATE_DIR/corrections/mk.seen")" "$seen_n"
+
 echo "== refresh: a new atom lands on top, a re-run adds nothing, block not duplicated"
 atom newer-fb feedback "Link the thing you name" 'lodar: *"you forgot to hyperlink the package"*'
 run refresh mk >/dev/null
-check "log grows by one" "$(wc -l < "$STATE_DIR/corrections/mk.log")" 3
+check "log grows by one" "$(wc -l < "$STATE_DIR/corrections/mk.log")" 5
 run refresh mk >/dev/null
-check "second refresh adds nothing" "$(wc -l < "$STATE_DIR/corrections/mk.log")" 3
+check "second refresh adds nothing" "$(wc -l < "$STATE_DIR/corrections/mk.log")" 5
 check "still one managed block" "$(grep -c '5dive:corrections-sheet:begin' "$H/.claude/CLAUDE.md")" 1
 check "newest first after refresh" "$(run show mk | grep -m1 '^- ' | cut -c1-25)" "- Link the thing you name"
 
@@ -89,14 +116,29 @@ check "block removed" "$(grep -c '5dive:corrections-sheet' "$H/.claude/CLAUDE.md
 grep -q 'keep me' "$H/.claude/CLAUDE.md" && ok "CLAUDE.md content kept after off" || bad "off lost CLAUDE.md content"
 [ -s "$STATE_DIR/corrections/mk.log" ] && ok "log kept after off" || bad "log removed by off"
 
-echo "== on with --seed: seed order shown, existing atoms skipped"
-rm -f "$STATE_DIR/corrections/mk.log" "$STATE_DIR/corrections/mk.seen"
-printf '# comment\nWIDEST: show the widest true capability\n\nCLEAR: plain and logical\n' > "$TMP/seed.md"
+echo "== on with --seed: seed pinned, shown first, existing atoms skipped"
+rm -f "$STATE_DIR/corrections/mk.log" "$STATE_DIR/corrections/mk.seen" "$STATE_DIR/corrections/mk.seed"
+printf '# comment\nWIDEST: show the widest true capability\n\nCLEAR: plain and logical\nFACT: check every product fact\n' > "$TMP/seed.md"
 run on mk --seed="$TMP/seed.md" >/dev/null
-check "seed lines only" "$(wc -l < "$STATE_DIR/corrections/mk.log")" 2
+check "seed lines pinned" "$(wc -l < "$STATE_DIR/corrections/mk.seed")" 3
+check "nothing logged from the existing store" "$(wc -c < "$STATE_DIR/corrections/mk.log")" 0
 check "top seed line shows first" "$(run show mk | grep -m1 '^- ')" "- WIDEST: show the widest true capability"
 run refresh mk >/dev/null
-check "existing atoms not taken in after a seed" "$(wc -l < "$STATE_DIR/corrections/mk.log")" 2
+check "existing atoms not taken in after a seed" "$(wc -c < "$STATE_DIR/corrections/mk.log")" 0
+
+echo "== a seeded sheet keeps its seed after 30 auto ingests and 10 adds"
+for i in $(seq 1 30); do atom "auto-$i" feedback "Auto correction $i" "lodar said *\"auto words $i\"* today"; done
+run refresh mk >/dev/null
+for i in $(seq 1 10); do run add mk "added correction $i" >/dev/null; done
+sheet=$(run show mk)
+for k in "WIDEST: show the widest" "CLEAR: plain and logical" "FACT: check every product fact"; do
+  grep -qF -- "- $k" <<<"$sheet" && ok "seed line kept: $k" || bad "seed line evicted: $k"
+done
+check "seed still on top" "$(grep -m1 '^- ' <<<"$sheet")" "- WIDEST: show the widest true capability"
+check "sheet is 30 lines with seed + 25 newest" "$(wc -l <<<"$sheet")" 30
+grep -qF -- '- added correction 10' <<<"$sheet" && ok "newest add shown" || bad "newest add missing"
+grep -qF -- 'Auto correction 1 ' <<<"$sheet" && bad "oldest auto line not dropped" || ok "oldest auto line dropped, seed kept"
+check "30 auto atoms logged" "$(grep -c 'Auto correction' "$STATE_DIR/corrections/mk.log")" 30
 
 echo "== refusals"
 ( run on cx ) >/dev/null 2>&1; check "codex seat refused" "$?" 3

@@ -13,14 +13,17 @@
 #   - keeps every memory file on disk, still reachable by `memory search`.
 #
 # The sheet UPDATES ITSELF: the heartbeat runs `refresh` for every sheet seat,
-# which takes each new feedback atom that names the owner (the consolidate pass
-# writes those from finished transcripts) as a new line; `add` takes a line from
-# any other capture (marketing's preference dataset). Past the cap the oldest
-# line drops. The full history stays in the log.
+# which takes each new feedback atom that the owner is positively credited with
+# (his quoted words, or "he said/asked/ruled…"; see _MSHEET_AWK) as a new line;
+# the consolidate pass writes those from finished transcripts. `add` takes a
+# line from any other capture (marketing's preference dataset). Past the cap
+# the oldest logged line drops; seed lines are pinned and never drop. The full
+# history stays in the log.
 #
 # State, all under ${STATE_DIR}/corrections (root-owned, world-readable):
+#   <seat>.seed        pinned lines from --seed, shown first, never evicted
 #   <seat>.log         one entry per line: YYYY-MM-DD<TAB>text (oldest first)
-#   <seat>.seen        feedback atom file names already taken into the log
+#   <seat>.seen        atom file names already looked at (taken in or not)
 #   <seat>.prev-automem  what autoMemoryEnabled was before `on` (restored by `off`)
 # The switch itself is the registry key .agents[<seat>].memoryMode = "sheet".
 
@@ -60,54 +63,180 @@ _msheet_put() {
   fi
 }
 
-# One log line from a feedback atom, or nothing when it does not qualify:
-# type feedback, names the owner, has a description. The owner's own words are
-# appended when the body quotes him (*"..."* or «...»).
-_msheet_atom_line() {
-  local f="$1" owner desc quote
-  owner="$(_msheet_owner)"
-  grep -qiE '^[[:space:]]*type:[[:space:]]*"?feedback' "$f" 2>/dev/null || return 0
-  grep -qi -- "$owner" "$f" 2>/dev/null || return 0
-  desc=$(grep -m1 -E '^description:' "$f" | sed -E 's/^description:[[:space:]]*//; s/^"(.*)"$/\1/; s/^'"'"'(.*)'"'"'$/\1/')
-  [[ -n "$desc" ]] || return 0
-  quote=$(grep -oE '\*"[^"]{6,160}"\*|«[^»]{6,160}»' "$f" | head -n1 | sed -E 's/^\*"(.*)"\*$/\1/; s/^«(.*)»$/\1/')
-  if [[ -n "$quote" ]]; then
-    printf '%s He said: "%s"\n' "$desc" "$quote"
-  else
-    printf '%s\n' "$desc"
-  fi
+# The qualifier: one awk pass over every not-yet-seen atom (one process, not a
+# fork per file: 5582 atoms took 31s that way). Reads the file list on stdin,
+# oldest first; prints "<file name><TAB><sheet line>" for each atom that is the
+# owner's correction, and appends EVERY new name to the seen file.
+#
+# An atom counts only on POSITIVE attribution to the owner, never because his
+# name appears somewhere (iter-1 finding: repo slugs, token names and the git
+# author line turned seat-ops notes into "corrections"). Before matching, each
+# line loses its `code spans`, e-mail addresses, the "<owner> <...>" author
+# line, and every word where the owner's name is glued to a path, token or
+# identifier (<owner>/<repo>, GH_TOKEN_<OWNER>, <owner>-bot). What then
+# qualifies, on one line:
+#   - an explicit credit: "<owner> said/asked/wants/ruled/caught/…",
+#     "<owner>'s words/rule/correction/…", "per <owner>", "<owner> (2026-…",
+#     "<owner>, 2026-…", "<owner> TG", "<owner>: " (not after when/if/once…:
+#     a condition is not a credit);
+#   - his quoted words: *"…"*, «…» or "…" right after such a credit (80
+#     characters, same sentence), or opening the line after "<owner> …:".
+#     "he said/replied …" + quote counts too, in an atom that names him.
+#     A bare quote, or one after someone else's name, does not count.
+# Never taken: a type other than feedback, no description, a description that
+# opens with a row ident (a project log), an atom marked RETIRED/SUPERSEDED.
+# The sheet line is the description, \" unescaped, plus his quote if any.
+# shellcheck disable=SC1112,SC2016  # an awk program: ’ is matched on purpose
+_MSHEET_AWK='
+function clean(t,   o, t2, i, j, n, k, w, lw, p, pre, post, out) {
+  o = OWN
+  gsub(/`[^`]*`/, " ", t)
+  gsub(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]+/, " ", t)
+  t2 = tolower(t)
+  while ((i = index(t2, o " <")) > 0) {
+    j = index(substr(t2, i), ">"); if (!j) break
+    t = substr(t, 1, i - 1) " " substr(t, i + j); t2 = tolower(t)
+  }
+  n = split(t, w, /[ \t]+/)
+  out = ""
+  for (k = 1; k <= n; k++) {
+    lw = tolower(w[k])
+    p = index(lw, o)
+    if (p) {
+      pre = substr(lw, 1, p - 1); post = substr(lw, p + length(o))
+      if (pre ~ /[a-z0-9_\/.@-]$/ || post ~ /^[a-z0-9_\/.@-]/) continue
+    }
+    out = out " " w[k]
+  }
+  return out
 }
+# Where on lc (lower case, cleaned) the owner is credited: the position just
+# after the first credited mention, or 0. "When/if <owner> asks…" is a
+# condition, not a credit; "from <owner>" is too loose to count.
+function credit_at(lc,   p, off, pre, post) {
+  off = 0
+  while ((p = index(substr(lc, off + 1), OWN)) > 0) {
+    p += off; off = p + length(OWN) - 1
+    pre = substr(lc, 1, p - 1); post = substr(lc, p + length(OWN))
+    if (pre ~ /(^|[^a-z])(when|whenever|if|once|unless|until|before|after|whether|in case) $/) continue
+    # "<owner> asked for <a build>" is a request, not a correction.
+    if (post ~ /^ asked for /) continue
+    if (post ~ CRED || pre ~ /(^|[^a-z])per $/) return p + length(OWN)
+    # "<owner>: …" heads his words; "tell <owner>: …" is a message to him.
+    if (post ~ /^:/ && pre !~ /[a-z] $/) return p + length(OWN)
+  }
+  return 0
+}
+# His words on line t: a quote (*"…"*, «…», "…") that starts after a credited
+# mention on that line, within 80 characters and with no sentence break; or,
+# when the line before ended crediting him ("<owner> 2026-08-12:"), a quote
+# that opens this line.
+function quote_of(t, prevcred, he,   lc, at, r, q, s0) {
+  lc = tolower(t); q = ""; s0 = ""
+  at = credit_at(lc)
+  if (!at && he && match(lc, /(^|[^a-z])he (said|says|replied|wrote|asked|answered|added|told [a-z]+|called it)[^a-z]/))
+    at = RSTART + RLENGTH - 1
+  if (at) {
+    r = substr(t, at, 80)
+    if (match(r, /\*"[^"]+"\*|«[^»]+»|"[^"]+"/) && substr(r, 1, RSTART) !~ /[.!?] /) s0 = substr(r, RSTART)
+  } else if (prevcred && match(t, /^[ \t>*_-]*(\*"[^"]+"\*|«[^»]+»|"[^"]+")/)) {
+    s0 = substr(t, RSTART, RLENGTH); sub(/^[ \t>_-]*/, "", s0); sub(/^\*\*"/, "*\"", s0)
+  }
+  if (s0 == "") return ""
+  if (match(s0, /^\*"[^"]+"\*/))  q = substr(s0, 3, RLENGTH - 4)
+  else if (match(s0, /^«[^»]+»/)) q = substr(s0, 1 + length("«"), RLENGTH - length("«") - length("»"))
+  else if (match(s0, /^"[^"]+"/)) q = substr(s0, 2, RLENGTH - 2)
+  if (length(q) < 6 || length(q) > 200) return ""
+  return q
+}
+function unesc(t) { gsub(/\\\\/, "\001", t); gsub(/\\"/, "\"", t); gsub(/\001/, "\\", t); return t }
+BEGIN {
+  OWN = tolower(OWNER)
+  verbs = "said|says|wrote|asked|wants|wanted|ruled|rules|corrected|caught|flagged|rejected|told|prefers|preferred|decided|insisted|pushed back|complained|objected|replied|killed|vetoed|banned|hates|dislikes|liked|demanded|instructed|critici[sz]ed|pointed out|warned|reminded|called it|overruled|reverted|nudged|clarified|stressed|repeated"
+  nouns = "words|rule|correction|corrections|instruction|standing instruction|feedback|complaint|verdict|preference|order|reply"
+  CRED = "^ (" verbs ")([^a-z]|$)" \
+         "|^('\''s|’s) (" nouns ")([^a-z]|$)" \
+         "|^,? \\(?20[0-9][0-9]-" \
+         "|^ \\(?(tg|telegram|in chat)([^a-z]|$)"
+  while ((getline l < SEEN) > 0) seen[l] = 1
+  close(SEEN)
+  while ((getline l < LOG) > 0) { sub(/^[^\t]*\t/, "", l); have[l] = 1 }
+  while ((getline l < SEED) > 0) have[l] = 1
+}
+{
+  f = $0; b = f; sub(/.*\//, "", b)
+  if (b == "MEMORY.md" || b == "" || (b in seen)) next
+  seen[b] = 1; print b >> SEEN
+  fm = 0; isfb = 0; desc = ""; dead = 0; ok = 0; q = ""; ln = 0; nb = 0; split("", body)
+  while ((getline l < f) > 0) {
+    ln++
+    if (ln == 1 && l == "---") { fm = 1; continue }
+    if (fm) {
+      if (l == "---") { fm = 0; continue }
+      if (l ~ /^[ \t]*type:[ \t]*"?feedback/) isfb = 1
+      if (l ~ /^description:/) { desc = l; sub(/^description:[ \t]*/, "", desc) }
+      continue
+    }
+    if (l ~ /(^|[^A-Za-z])(RETIRED|SUPERSEDED)([^A-Za-z]|$)/) dead = 1
+    c = clean(l); nb++; body[nb] = c
+    if (credit_at(tolower(c))) ok = 1
+  }
+  # "he said …" is his only in an atom that names or credits him.
+  he = ok || index(tolower(clean(desc)), OWN) > 0
+  prevcred = 0
+  for (k = 1; k <= nb && q == ""; k++) {
+    c = body[k]; lc = tolower(c)
+    qq = quote_of(c, prevcred, he); if (qq != "") { q = qq; ok = 1 }
+    if (c !~ /^[ \t]*$/) { cr = credit_at(lc); prevcred = (cr && substr(lc, cr) ~ /^[^a-z]*$/) }
+  }
+  close(f)
+  if (!isfb || dead || !ok) next
+  if (desc ~ /^".*"$/) desc = substr(desc, 2, length(desc) - 2)
+  else if (desc ~ /^\047.*\047$/) desc = substr(desc, 2, length(desc) - 2)
+  desc = unesc(desc)
+  if (desc == "" || desc ~ /^DIVE-[0-9]+/ || desc ~ /(^|[^A-Za-z])(RETIRED|SUPERSEDED)([^A-Za-z]|$)/) next
+  q = unesc(q)
+  line = desc
+  if (q != "" && index(desc, q) == 0) line = desc " He said: \"" q "\""
+  gsub(/[\t\r\n]/, " ", line)
+  if (line in have) next
+  have[line] = 1
+  print b "\t" line
+}'
 
-# Take every not-yet-seen feedback atom of the seat into the log, oldest first
-# (by file time), so the newest correction is the last line. --mark-only records
-# them as seen without logging (used when a seed sheet starts the log).
+# Take every not-yet-seen atom of the seat into the log, oldest first (by file
+# time), so the newest correction is the last line. With $2 = mark the atoms
+# are only recorded as seen (a seed sheet starts the log).
 _msheet_ingest() {
-  local name="$1" mode="${2:-log}" dir home f base line today
+  local name="$1" mode="${2:-log}" dir home today seen
   dir="$(_msheet_dir)"; home="$(_msheet_home "$name")"
   touch "$dir/$name.seen" "$dir/$name.log"
   today=$(date -u +%F)
-  while IFS= read -r f; do
-    [[ -n "$f" ]] || continue
-    base=$(basename "$f")
-    [[ "$base" == MEMORY.md ]] && continue
-    grep -qxF -- "$base" "$dir/$name.seen" && continue
-    echo "$base" >> "$dir/$name.seen"
-    [[ "$mode" == mark ]] && continue
-    line=$(_msheet_atom_line "$f")
-    [[ -n "$line" ]] || continue
-    grep -qF -- $'\t'"$line" "$dir/$name.log" && continue
-    printf '%s\t%s\n' "$today" "$line" >> "$dir/$name.log"
-  done < <(ls -1tr "$home"/.claude/projects/*/memory/*.md 2>/dev/null)
+  seen="$dir/$name.seen"
+  if [[ "$mode" == mark ]]; then
+    { cat "$seen"; find "$home"/.claude/projects/*/memory/ -maxdepth 1 -name '*.md' ! -name MEMORY.md -printf '%f\n' 2>/dev/null; } \
+      | sort -u > "$seen.tmp" && cat "$seen.tmp" > "$seen"
+    rm -f "$seen.tmp"
+    return 0
+  fi
+  ls -1dtr "$home"/.claude/projects/*/memory/*.md 2>/dev/null \
+    | awk -v OWNER="$(_msheet_owner)" -v SEEN="$seen" -v LOG="$dir/$name.log" -v SEED="$dir/$name.seed" "$_MSHEET_AWK" \
+    | cut -f2- | sed "s/^/${today}\t/" >> "$dir/$name.log"
 }
 
-# The managed block: heading, one note, the newest <cap> entries newest first.
+# The managed block: heading, one note, the pinned seed lines (never evicted,
+# in seed order), then the newest logged lines newest first; <cap> in all.
 _msheet_render() {
-  local name="$1" dir cap
+  local name="$1" dir cap nseed=0 room
   dir="$(_msheet_dir)"; cap="$(_msheet_cap)"
+  [[ -s "$dir/$name.seed" ]] && nseed=$(wc -l < "$dir/$name.seed")
+  (( nseed > cap )) && nseed=$cap
+  room=$(( cap - nseed ))
   printf '%s\n' "$_MSHEET_BEGIN"
   printf "## Your owner's corrections: read before every task\n"
   printf "Your stored memory is not loaded. Look a past fact up with \`5dive memory search\` only when a task needs one.\n"
-  [[ -s "$dir/$name.log" ]] && tail -n "$cap" "$dir/$name.log" | tac | cut -f2- | sed 's/^/- /'
+  (( nseed )) && head -n "$nseed" "$dir/$name.seed" | sed 's/^/- /'
+  (( room )) && [[ -s "$dir/$name.log" ]] && tail -n "$room" "$dir/$name.log" | tac | cut -f2- | sed 's/^/- /'
   printf '%s\n' "$_MSHEET_END"
 }
 
@@ -162,11 +291,14 @@ instead of loading its whole stored memory (DIVE-11003; DIVE-10909 measured it).
   5dive memory sheet show <seat>                 # print the sheet as the seat sees it
   5dive memory sheet ls                          # which seats run on a sheet
 
-The memory files stay on disk. The sheet keeps the newest 28 corrections
+The memory files stay on disk. The sheet shows 28 corrections at most
 (MEMORY_SHEET_CAP), so heading + note + lines = 30. New lines come from
-feedback memories that name the owner (MEMORY_SHEET_OWNER) and from `add`.
---seed starts an empty log from a file, one correction per line (top line
-shows first); the seat's existing memories are then skipped, not taken in.
+`add` and from feedback memories that credit the owner (MEMORY_SHEET_OWNER)
+with the correction: his quoted words, or "he said / asked / ruled ...".
+His name in a repo path, token name or commit author does not count.
+--seed pins lines from a file, one correction per line (top line shows
+first): they are never pushed off by new lines, which fill the rest. On a
+new sheet the seat's existing memories are then skipped, not taken in.
 The heartbeat refreshes every sheet seat each MEMORY_SHEET_EVERY_MIN (360).
 A running seat picks the change up on its next restart.
 EOF
@@ -208,7 +340,7 @@ _memory_sheet() {
   [[ "$name" =~ ^[a-z][a-z0-9_-]{0,31}$ ]] || fail "$E_VALIDATION" "invalid seat name '$name'"
 
   if [[ "$sub" == show ]]; then
-    [[ -r "$dir/$name.log" ]] || fail "$E_NOT_FOUND" "seat '$name' has no corrections sheet (run: sudo 5dive memory sheet on $name)"
+    [[ -r "$dir/$name.log" || -r "$dir/$name.seed" ]] || fail "$E_NOT_FOUND" "seat '$name' has no corrections sheet (run: sudo 5dive memory sheet on $name)"
     _msheet_render "$name" | sed '1d;$d'
     return 0
   fi
@@ -230,11 +362,12 @@ _memory_sheet() {
           || echo absent > "$dir/$name.prev-automem"
         [[ -s "$dir/$name.prev-automem" ]] || echo absent > "$dir/$name.prev-automem"
       fi
-      if [[ -n "$seed" && ! -s "$dir/$name.log" ]]; then
+      if [[ -n "$seed" ]]; then
         [[ -r "$seed" ]] || fail "$E_NOT_FOUND" "seed file '$seed' not readable"
-        local today; today=$(date -u +%F)
-        grep -vE '^[[:space:]]*(#|$)' "$seed" | tac | sed "s/^/${today}\t/" > "$dir/$name.log"
-        _msheet_ingest "$name" mark
+        # Pinned: seed lines are never evicted by new ones (they are what
+        # DIVE-10909 measured); new corrections fill the rest of the cap.
+        grep -vE '^[[:space:]]*(#|$)' "$seed" | tr '\t' ' ' > "$dir/$name.seed"
+        [[ -s "$dir/$name.log" ]] || _msheet_ingest "$name" mark
       else
         _msheet_ingest "$name"
       fi
