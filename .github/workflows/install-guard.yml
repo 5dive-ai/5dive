@@ -100,7 +100,7 @@ jobs:
             echo
             echo "| what lands | from | pinnable via |"
             echo "|---|---|---|"
-            echo "| the \`5dive-cli\` skill | \`5dive-ai/skills@refs/heads/main\` | \`SKILLS_REPO_TARBALL\` |"
+            echo "| the \`5dive-cli\` skill | \`5dive-ai/skills@<SKILLS_REPO_REF commit>\` (pinned, DIVE-10954) | \`SKILLS_REPO_REF\` / \`SKILLS_REPO_TARBALL\` |"
             echo "| telegram-codex | \`5dive-ai/5dive-plugins@refs/heads/main\` | \`CODEX_PLUGIN_TARBALL\` |"
             echo "| telegram-grok | same | \`GROK_PLUGIN_TARBALL\` |"
             echo "| telegram-agy | same | \`AGY_PLUGIN_TARBALL\` |"
