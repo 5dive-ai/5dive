@@ -364,7 +364,9 @@ else
   # job is to notice when the reference shape changes at all, and a containment check
   # would have let `verb` in silently — which is the drift a reference implementation
   # is least able to afford.
-  t "T7h ...declaring channel + verb, the shape browser copies" '["channel","verb"]' \
+  # 5dive-plugins 2b0c0c7 (#466, DIVE-10919, voice 1.12.0) added `skill` (the
+  # watch-video skill), so the reference shape is now channel + verb + skill.
+  t "T7h ...declaring channel + verb + skill, the shape browser copies" '["channel","verb","skill"]' \
     "$(jq -c '.fivedive.capabilities' "$(_plugin_source_dir 5dive-plugins voice)/.claude-plugin/plugin.json")"
   t "T7i ...and shipping the executable its verb resolves to (DIVE-4035)" "yes" \
     "$([[ -x "$(_plugin_source_dir 5dive-plugins voice)/bin/voice" ]] && echo yes || echo no)"
