@@ -2178,7 +2178,8 @@ _agent_mail_ensure() {
   [[ -f "$prov" ]] || return 0
   tok=$(sed -n 's/^CONNECTORD_TOKEN=//p' "$tok_file" 2>/dev/null | tail -1 | tr -d "\"'") || tok=""
   [[ -n "$tok" ]] || return 0
-  domain=$(curl -fsS -m 20 -H "authorization: Bearer $tok" "${api%/}/server/mail" 2>/dev/null | jq -r '.domain // empty' 2>/dev/null) || domain=""
+  # The bearer goes to curl on stdin (-H @-), never on its argv (DIVE-10951).
+  domain=$(printf 'authorization: Bearer %s\n' "$tok" | curl -fsS -m 20 -H @- "${api%/}/server/mail" 2>/dev/null | jq -r '.domain // empty' 2>/dev/null) || domain=""
   unset tok
   _agent_mail_name_ok "$domain" || return 0
   if [[ ! -e "$STATE_DIR/plugins/enabled/email@5dive-email" ]]; then

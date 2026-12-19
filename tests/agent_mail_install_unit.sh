@@ -8,7 +8,8 @@
 # The block is extracted VERBATIM from install.sh (its >>> / <<< markers) and run
 # against a stub `5dive` and a stub `curl`, both recording their argv:
 #   M1  built box, token, API names it -> plugin add 5dive-ai/5dive-email --yes, then setup --5dive-app --if-needed
-#   M2  the API asks with the box token, at the default https://api.5dive.com/server/mail
+#   M2  the API asks with the box token, at the default https://api.5dive.com/server/mail, bearer on curl's stdin
+#   M2s the box token is never on curl's argv (DIVE-10951)
 #   M3  API answers no name (a partner's box, a test box) -> nothing added, nothing set up
 #   P1  a box sold under a partner's offer: API names it <name>.<partner mail domain> -> plugin add + setup (DIVE-10295)
 #   P2  refused names: bare domain, 5dive.com/5dive.ai and names under them, two labels under 5dive.app, junk -> nothing
@@ -65,6 +66,7 @@ STUB
 cat >"$TMP/bin/curl" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$STUB_DIR/curl"
+[[ " $* " == *" -H @- "* ]] && cat >>"$STUB_DIR/curl.stdin"
 [[ "${STUB_API:-}" == down ]] && exit 7
 printf '%s' "${STUB_API:-}"
 STUB
@@ -74,7 +76,7 @@ NAMED='{"domain":"great-flint.5dive.app","sending":"ok"}'
 
 # case_run <prov 0|1> <token 0|1> — run the block once; sets CALLS, CURLS, OUT, ERR, RC.
 case_run() {
-  rm -f "$TMP/calls" "$TMP/curl" "$TMP/prov" "$TMP/conn"; : >"$TMP/calls"; : >"$TMP/curl"
+  rm -f "$TMP/calls" "$TMP/curl" "$TMP/curl.stdin" "$TMP/prov" "$TMP/conn"; : >"$TMP/calls"; : >"$TMP/curl"; : >"$TMP/curl.stdin"
   [[ "$1" == 1 ]] && : >"$TMP/prov"
   [[ "$2" == 1 ]] && printf 'CONNECTORD_TOKEN=tok-abc\n' >"$TMP/conn" || printf 'CONNECTORD_TOKEN=\n' >"$TMP/conn"
   # shellcheck disable=SC2034  # read by the sourced block
@@ -84,7 +86,7 @@ case_run() {
     FIVEDIVE_PROVISIONING_ENV="$TMP/prov" FIVEDIVE_CONNECTORD_ENV="$TMP/conn"
     # shellcheck source=/dev/null
     source "$BLOCK"; _agent_mail_ensure ) >"$TMP/out" 2>"$TMP/err"; RC=$?
-  CALLS=$(cat "$TMP/calls"); CURLS=$(cat "$TMP/curl"); OUT=$(cat "$TMP/out"); ERR=$(cat "$TMP/err")
+  CALLS=$(cat "$TMP/calls"); CURLS=$(cat "$TMP/curl"); CURL_IN=$(cat "$TMP/curl.stdin"); OUT=$(cat "$TMP/out"); ERR=$(cat "$TMP/err")
 }
 disable() { rm -f "$STATE/plugins/enabled/email@5dive-email" "$STATE/plugins/installed.json"; }
 ADD='plugin add 5dive-ai/5dive-email --yes'
@@ -93,8 +95,11 @@ SETUP='email server setup --5dive-app --if-needed'
 disable; STUB_API=$NAMED case_run 1 1
 [[ "$CALLS" == "$ADD"$'\n'"$SETUP" && $RC -eq 0 && "$OUT" == *"every agent gets its own address at great-flint.5dive.app"* ]] \
   && ok_t "M1 a built box 5dive names: the plugin is added, then setup --5dive-app --if-needed" || bad_t "M1 add + setup" "rc=$RC calls=$CALLS out=$OUT"
-[[ "$CURLS" == "-fsS -m 20 -H authorization: Bearer tok-abc https://api.5dive.com/server/mail" ]] \
-  && ok_t "M2 the API is asked as the box, at https://api.5dive.com/server/mail" || bad_t "M2 api call" "$CURLS"
+[[ "$CURLS" == "-fsS -m 20 -H @- https://api.5dive.com/server/mail" && "$CURL_IN" == "authorization: Bearer tok-abc" ]] \
+  && ok_t "M2 the API is asked as the box, at https://api.5dive.com/server/mail, the bearer read from stdin" || bad_t "M2 api call" "argv=$CURLS stdin=$CURL_IN"
+# M2s (DIVE-10951): the box token never reaches curl's argv.
+[[ -n "$CURLS" && "$CURLS" != *tok-abc* ]] \
+  && ok_t "M2s the box token is not on curl's argv" || bad_t "M2s token on argv" "$CURLS"
 disable; STUB_API='{"domain":null,"sending":"no_name"}' case_run 1 1
 [[ -z "$CALLS" && $RC -eq 0 ]] && ok_t "M3 5dive gives no name (a partner's or a test box): nothing added, nothing set up" || bad_t "M3 no name" "calls=$CALLS"
 # P1-P2 — DIVE-10295: a box sold under a partner's offer is named under the partner's mail domain.
