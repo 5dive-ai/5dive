@@ -2254,6 +2254,18 @@ _hb_rung2_since() {
   if [[ -n "$prev" && "$prev" > "$esc_at" ]]; then printf '%s' "$prev"; else printf '%s' "$esc_at"; fi
 }
 
+# DIVE-11016 — what the owner reads when the ladder gives a stalled step up: the
+# decision, in a person's words (no ident, no priority band, no machinery). The
+# two shapes are the two the customer named: a step not picked up, and one
+# picked up and left. Each names who has it and the choices that end the wait.
+_hb_stall_ask() { # <unstarted|stopped> <agent> [reminders]
+  local who="${2:-an agent}"
+  case "$1" in
+    unstarted) printf '%s has not started this step after %s reminders. What should happen: give it to someone else, change it, or drop it? Answer here, or open Tasks in the app.' "$who" "${3:-several}" ;;
+    *)         printf '%s started this step twice and stopped both times without finishing. What should happen: try it again, give it to someone else, or drop it? Answer here, or open Tasks in the app.' "$who" ;;
+  esac
+}
+
 _hb_nudge_enforce() {
   local name="$1" tid="$2" tident="$3" nudge_n="$4"
   [[ "${nudge_n:-}" =~ ^[0-9]+$ ]] || return 0
@@ -2438,7 +2450,8 @@ _hb_nudge_enforce() {
       _hb_log "[nudge-enforce] ${tident} rung 1 REFUSED by its own guard (row not todo/in_progress, or nudge_escalated_at already set by a concurrent tick) — this caller wrote nothing; the latch is whatever the winning caller left"
       return 0
     fi
-    ( cmd_task_escalate "$tid" --from=heartbeat ) >/dev/null 2>&1 || true
+    ( cmd_task_escalate "$tid" --from=heartbeat \
+        --ask="$(_hb_stall_ask unstarted "${asg:-$name}" "$nudge_n")" ) >/dev/null 2>&1 || true
     # Re-read the band AFTER escalating, for two reasons. (a) The note must state
     # what actually happened: `task escalate` is capped at urgent, so on an
     # already-urgent row it is a no-op and this note is the whole lever — say so
@@ -5797,7 +5810,10 @@ ${_q_sql}" 2>/dev/null || true)
           # the whole defect — and it matches the DIVE-3218 rung-1 ordering.
           # Subshell-wrap: cmd_task_escalate may fail->exit on an edge case; a bare
           # call would kill the whole tick. It bumps priority + pings owner & human.
-          ( cmd_task_escalate "$id" --from=heartbeat ) >/dev/null 2>&1 || true
+          # DIVE-11016: one retry has already run (the first reap requeued it), so the
+          # owner now gets the decision itself, routed through the team's own channel.
+          ( cmd_task_escalate "$id" --from=heartbeat \
+              --ask="$(_hb_stall_ask stopped "$name")" ) >/dev/null 2>&1 || true
           _hb_log "[$name] $(_hb_ident "$id") ${_cwhy}, reap ${reap_n}x — blocked + escalated (NEVER cancelled; cleared started_at=${prev_started:-<empty>} so a requeue gets a full ${_climit}m window)"
           escalated=$((escalated + 1)); continue
         fi
