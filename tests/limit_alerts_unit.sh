@@ -91,13 +91,17 @@ meter 100 "$R2"; limit_alerts_check 0 >/dev/null
 
 # ── L8: the push body ─────────────────────────────────────────────────────────
 printf 'CONNECTORD_TOKEN=tok-9778\n' >"$TMP/cd.env"
-curl() { printf '%s\n' "$@" >"$TMP/curl"; }
+curl() { printf '%s\n' "$@" >"$TMP/curl"; cat >"$TMP/curl.stdin"; }
 _LA_TOKEN_FILE="$TMP/cd.env" _la_push max1 out "Claude (max1)" "your team is paused until 14:00 UTC." 0
 body=$(grep '^{' "$TMP/curl")
-if grep -q '/server/push/limit$' "$TMP/curl" && grep -q 'Bearer tok-9778' "$TMP/curl" \
+if grep -q '/server/push/limit$' "$TMP/curl" && [[ "$(cat "$TMP/curl.stdin")" == "Authorization: Bearer tok-9778" ]] \
    && [[ "$(jq -r '[.tag,.event,.hasChat,.title]|map(tostring)|join("|")' <<<"$body")" == "limit-max1|out|false|Claude (max1)" ]]; then
   ok_ "L8 push: one tag per subscription, hasChat flag, /server/push/limit"
 else bad_ L8 "$(cat "$TMP/curl")"; fi
+# L8s (DIVE-10951): the box token rides curl's stdin (-H @-), never its argv.
+if ! grep -q 'tok-9778' "$TMP/curl" && grep -qx -- '@-' "$TMP/curl"; then
+  ok_ "L8s push: the box token is on curl's stdin, never in its argv"
+else bad_ L8s "$(cat "$TMP/curl")"; fi
 unset -f curl
 
 # ── L9: dry-run ───────────────────────────────────────────────────────────────

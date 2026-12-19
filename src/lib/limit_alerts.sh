@@ -194,9 +194,11 @@ _la_push() {
   body=$(jq -nc --arg a "$1" --arg e "$2" --arg t "$3" --arg b "$4" --argjson c "${5:-0}" --arg r "$reset" \
     '{account:$a, event:$e, title:$t, body:$b, tag:("limit-" + $a), hasChat:($c == 1), canSkipChat:true}
      + (if $r == "" then {} else {resetAt:($r|tonumber)} end)') || return 0
-  curl -fsS --max-time 5 -X POST "${FIVE_API_BASE:-https://api.5dive.com}/server/push/limit" \
-    -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
-    --data "$body" 2>/dev/null || true
+  # DIVE-10951: the bearer rides curl's stdin (-H @-), never argv.
+  printf 'Authorization: Bearer %s\n' "$token" \
+    | curl -fsS --max-time 5 -X POST "${FIVE_API_BASE:-https://api.5dive.com}/server/push/limit" \
+        -H @- -H "Content-Type: application/json" \
+        --data "$body" 2>/dev/null || true
 }
 
 # `_la_deliver <account> <event> <text> <episode-json>` → prints the episode with
