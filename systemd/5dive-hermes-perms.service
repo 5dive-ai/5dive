@@ -12,4 +12,6 @@ StartLimitIntervalSec=0
 # inside the dir — covering the hermes auth.json/config.yaml chmod-back path
 # that's documented at 5dive-cli.sh:2759.
 Type=oneshot
-ExecStart=/bin/chmod 0775 /home/claude/.hermes
+# DIVE-10952: 1775, not 0775. A numeric 0775 clears the sticky bit the box's
+# nightly lock sets on this shared dir (each member keeps to its own entries).
+ExecStart=/bin/chmod 1775 /home/claude/.hermes

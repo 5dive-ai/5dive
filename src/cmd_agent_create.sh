@@ -4831,7 +4831,7 @@ cmd_create() {
   # crash-loops with `binary not installed`. Repair perms unconditionally
   # right before `systemctl enable --now`, regardless of what tightened them.
   if [[ "$type" == "hermes" ]] && [[ -d /home/claude/.hermes ]]; then
-    chmod 0775 /home/claude/.hermes
+    chmod 1775 /home/claude/.hermes  # DIVE-10952: keep sticky (see 5dive-hermes-perms.service)
     # DIVE-1394: hermes writes config.yaml/auth.json mode 0600 owner=claude, so
     # a standard-isolation agent (no passwordless sudo) can't read them and the
     # boot-time seed no-op'd — leaving the agent unconfigured on the Nous setup
