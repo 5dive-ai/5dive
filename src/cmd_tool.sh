@@ -228,16 +228,25 @@ _tool_known() { [[ -n "${1:-}" && -n "${TOOL_ENV[$1]+x}" ]]; }
 # sign-in reads (_tools_var_reserved refuses GEMINI_*). 5dive's API reads it back
 # over the box's exec rail for one call's token mint (5dive-api live-call.ts) and
 # never stores it. Root only, since it prints a secret; the Mini App's exec
-# passthrough never forwards this verb. Answers {ok, data:{key}}, key null when
-# none is saved; the key goes to jq on stdin, never in argv.
+# passthrough never forwards this verb. Answers {ok, data:{key, openai}}, each null
+# when none is saved; the keys go to jq on stdin, never in argv.
+# DIVE-10973: `openai` is the owner's own OpenAI API key for a live call on OpenAI's
+# voice (`tool set openai-live --env=LIVE_CALL_OPENAI_KEY`), read in the same call.
+# Not OPENAI_API_KEY: _tools_var_reserved refuses OPENAI_* (a Codex seat reads it).
 TOOL_LIVE_KEY_VAR="LIVE_CALL_GEMINI_KEY"
+TOOL_LIVE_OPENAI_KEY_VAR="LIVE_CALL_OPENAI_KEY"
 _tool_live_key() {
   require_root tool live-key
   (( $# == 0 )) || fail "$E_USAGE" "usage: 5dive tool live-key --json"
-  local key=""
-  [[ -r "$TOOLS_ENV_FILE" ]] && key=$(sed -nE "s/^export ${TOOL_LIVE_KEY_VAR}='([^']*)'\$/\1/p" "$TOOLS_ENV_FILE" | tail -n 1)
+  local key="" openai=""
+  if [[ -r "$TOOLS_ENV_FILE" ]]; then
+    key=$(sed -nE "s/^export ${TOOL_LIVE_KEY_VAR}='([^']*)'\$/\1/p" "$TOOLS_ENV_FILE" | tail -n 1)
+    openai=$(sed -nE "s/^export ${TOOL_LIVE_OPENAI_KEY_VAR}='([^']*)'\$/\1/p" "$TOOLS_ENV_FILE" | tail -n 1)
+  fi
   if (( JSON_MODE )); then
-    printf '%s' "$key" | jq -Rsc '{ok: true, data: {key: (if . == "" then null else . end)}}'
+    # One line each on stdin (a key never holds a newline: the set path refuses one).
+    printf '%s\n%s\n' "$key" "$openai" | jq -Rsc 'split("\n") as $l
+      | {ok: true, data: {key: (if $l[0] == "" then null else $l[0] end), openai: (if $l[1] == "" then null else $l[1] end)}}'
   elif [[ -n "$key" ]]; then
     printf '%s\n' "$key"
   else
