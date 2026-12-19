@@ -42,6 +42,177 @@ if [[ ! -d "$WORKDIR" ]] || ! test -r "$WORKDIR"; then
   WORKDIR="$DEFAULT_WORKDIR"
 fi
 
+# >>> DIVE-10975 start-folder guard
+# A seat never STARTS in a git checkout that a seat of a LOWER tier can write.
+#
+# Claude Code runs `git status` in its start folder before the first turn, and
+# git runs code the repo's own files name: core.fsmonitor and filters in
+# .git/config, hooks. It also loads <start>/.claude settings (hooks, MCP). In a
+# shared checkout under /home/claude/projects every one of those is group-
+# writable by design (DIVE-4561/4579), and a git root cannot be made sticky
+# (git replaces a file by unlink+create; under sticky another seat's checkout
+# fails, DIVE-10952). So a standard seat could plant a command that an admin
+# seat (sudo) runs as itself the next time it starts there.
+#
+# The line is the box's existing "never up a tier" rule (_skill_give): seats of
+# the SAME tier that share a checkout already share its code by choice, so only
+# a writer BELOW this seat's tier makes the start folder unsafe. Tiers:
+# sandboxed 0 < standard 1 < admin 2 < claude/root 3. A writer we cannot place
+# (a non-seat login, a seat without a readable env file, a deleted uid) counts
+# as standard: an admin seat still refuses it, a standard seat does not.
+#
+# Only a start folder INSIDE a git work tree is judged here; a plain folder's
+# .claude is the nightly lock's job (DIVE-10952). When unsafe, the seat starts
+# in the default projects folder instead (its own home if that is unsafe too)
+# and says so on stderr (the unit's journal). Pure reads: no git is run, since
+# running git in that tree is the thing being avoided.
+_sfg_self() { printf '%s\n' "${SFG_SELF:-$(id -un)}"; }
+_sfg_rank_iso() { # <isolation word> -> rank
+  case "${1:-standard}" in
+    admin) echo 2 ;; sandboxed) echo 0 ;; *) echo 1 ;;
+  esac
+}
+_sfg_rank_user() { # <user name> -> rank; 9 = this seat itself (ignored)
+  local u="$1" f iso
+  [[ "$u" == "$(_sfg_self)" ]] && { echo 9; return 0; }
+  case "$u" in root|claude) echo 3; return 0 ;; esac
+  if [[ "$u" == agent-* ]]; then
+    f="${SFG_AGENTS_DIR:-/var/lib/5dive/agents.d}/${u#agent-}.env"
+    if [[ -r "$f" ]]; then
+      iso=$(sed -n 's/^AGENT_ISOLATION=//p' "$f" 2>/dev/null | tail -n 1)
+      _sfg_rank_iso "$iso"; return 0
+    fi
+  fi
+  echo 1
+}
+_sfg_group_members() { # <group name> -> one user per line (primary + listed)
+  local line gid
+  line=$(getent group "$1" 2>/dev/null) || return 0
+  gid=$(cut -d: -f3 <<<"$line")
+  cut -d: -f4 <<<"$line" | tr ',' '\n' | sed '/^$/d'
+  getent passwd 2>/dev/null | awk -F: -v g="$gid" '$4 == g { print $1 }'
+}
+_sfg_writers() { # <path> -> who can change it: user names, "@<group>", or "*"
+  local p="$1" owner group mode acl mask_w=1 tag name perm
+  owner=$(stat -L -c %U -- "$p" 2>/dev/null) || return 0
+  group=$(stat -L -c %G -- "$p" 2>/dev/null) || group=""
+  mode=$(stat -L -c %a -- "$p" 2>/dev/null) || mode=0
+  # A symlink is judged by what it points at (stat -L, getfacl follows too);
+  # who may replace the link itself is its parent folder's question.
+  # The owner can always chmod its own entry back open.
+  printf '%s\n' "$owner"
+  (( (8#$mode & 8#002) )) && printf '*\n'
+  acl=""
+  command -v getfacl >/dev/null 2>&1 && acl=$(getfacl -p --omit-header -- "$p" 2>/dev/null) || acl=""
+  if [[ -n "$acl" ]]; then
+    if grep -q '^mask::' <<<"$acl"; then
+      grep -q '^mask::.w' <<<"$acl" || mask_w=0
+    fi
+    while IFS=: read -r tag name perm; do
+      [[ "$perm" == ?w* ]] || continue
+      case "$tag" in
+        user)  [[ -n "$name" && $mask_w == 1 ]] && printf '%s\n' "$name" ;;
+        group) [[ $mask_w == 1 ]] && printf '@%s\n' "${name:-$group}" ;;
+      esac
+    done <<<"$acl"
+  else
+    (( (8#$mode & 8#020) )) && [[ -n "$group" ]] && printf '@%s\n' "$group"
+  fi
+  return 0
+}
+_sfg_lowest_writer() { # <path> -> "<rank> <who>" of the least-trusted writer
+  local w u r best=9 who=""
+  while IFS= read -r w; do
+    [[ -n "$w" ]] || continue
+    if [[ "$w" == '*' ]]; then r=0; u="everyone"
+      (( r < best )) && { best=$r; who=$u; }
+    elif [[ "$w" == @* ]]; then
+      while IFS= read -r u; do
+        [[ -n "$u" ]] || continue
+        r=$(_sfg_rank_user "$u"); (( r < best )) && { best=$r; who=$u; }
+      done < <(_sfg_group_members "${w#@}" | sort -u)
+    else
+      r=$(_sfg_rank_user "$w"); (( r < best )) && { best=$r; who=$w; }
+    fi
+  done < <(_sfg_writers "$1")
+  printf '%s %s\n' "$best" "$who"
+}
+# Prints why <dir> is unsafe for this seat to start in (empty = safe).
+start_folder_unsafe_reason() { # <dir> <this seat's isolation>
+  local dir self_rank top="" d gd cd p lw r who
+  dir=$(cd "$1" 2>/dev/null && pwd -P) || return 0
+  self_rank=$(_sfg_rank_iso "${2:-standard}")
+  (( self_rank > 0 )) || return 0
+  d="$dir"
+  while :; do
+    if [[ -e "$d/.git" || -L "$d/.git" ]]; then top="$d"; break; fi
+    [[ "$d" == / ]] && break
+    d=$(dirname "$d")
+  done
+  [[ -n "$top" ]] || return 0
+  _sfg_check() { # <path> <what> [any|swap]: swap = only if also not sticky
+    [[ -e "$1" || -L "$1" ]] || return 1
+    lw=$(_sfg_lowest_writer "$1"); r=${lw%% *}; who=${lw#* }
+    (( r < self_rank )) || return 1
+    if [[ "${3:-any}" == swap ]] && [[ -k "$1" && ! -L "$1" ]]; then return 1; fi
+    printf '%s is writable by %s (a lower tier than this seat)\n' "$2" "$who"
+    return 0
+  }
+  # Every folder on the way down can swap the one below it, unless sticky.
+  p="$dir"
+  while :; do
+    _sfg_check "$p" "$p" swap && return 0
+    [[ "$p" == / ]] && break
+    p=$(dirname "$p")
+  done
+  # The git dir: a .git file points at it (a linked worktree), and its
+  # commondir holds the config and hooks every worktree of that repo runs.
+  _sfg_check "$top/.git" "$top/.git" && return 0
+  gd="$top/.git"
+  if [[ -f "$top/.git" && ! -L "$top/.git" ]]; then
+    gd=$(sed -n 's/^gitdir: *//p' "$top/.git" | head -n 1)
+    [[ -n "$gd" ]] || return 0
+    [[ "$gd" == /* ]] || gd="$top/$gd"
+  fi
+  cd="$gd"
+  if [[ -f "$gd/commondir" ]]; then
+    cd=$(head -n 1 "$gd/commondir")
+    [[ "$cd" == /* ]] || cd="$gd/$cd"
+    cd=$(cd "$cd" 2>/dev/null && pwd -P) || cd="$gd"
+    _sfg_check "$gd/commondir" "$gd/commondir" && return 0
+  fi
+  for p in "$gd" "$gd/config.worktree" "$cd" "$cd/config" "$cd/hooks" "$cd/hooks"/*; do
+    _sfg_check "$p" "$p" && return 0
+  done
+  # The start folder's own settings: a lower writer may not own, change or
+  # (where the folder lets them create entries) plant them.
+  for p in "$dir/.claude" "$dir/.claude/settings.json" "$dir/.claude/settings.local.json" "$dir/.mcp.json"; do
+    _sfg_check "$p" "$p" && return 0
+  done
+  if [[ ! -e "$dir/.claude" && ! -L "$dir/.claude" ]]; then
+    lw=$(_sfg_lowest_writer "$dir"); r=${lw%% *}; who=${lw#* }
+    if (( r < self_rank )); then
+      printf '%s has no .claude and %s (a lower tier than this seat) can create one\n' "$dir" "$who"
+      return 0
+    fi
+  fi
+  return 0
+}
+# <<< DIVE-10975 start-folder guard
+
+_sfg_why=$(start_folder_unsafe_reason "$WORKDIR" "${AGENT_ISOLATION:-standard}" 2>/dev/null) || _sfg_why=""
+if [[ -n "$_sfg_why" ]]; then
+  _sfg_to="$DEFAULT_WORKDIR"
+  if [[ "$WORKDIR" == "$DEFAULT_WORKDIR" ]] \
+     || [[ -n "$(start_folder_unsafe_reason "$DEFAULT_WORKDIR" "${AGENT_ISOLATION:-standard}" 2>/dev/null || true)" ]]; then
+    _sfg_to="$HOME"
+  fi
+  echo "warn: not starting in '$WORKDIR': $_sfg_why — a lower-tier seat could plant code this seat would run (DIVE-10975). Starting in '$_sfg_to'. To start there again, give this seat its own clone, or stop lower-tier seats writing that checkout." >&2
+  WORKDIR="$_sfg_to"
+  unset _sfg_to
+fi
+unset _sfg_why
+
 # Pull in nvm so `codex` / other npm-global tools are on PATH.
 # Agents run as agent-<name> but shared configs point to /home/claude, so we
 # source claude's nvm.sh (the agent user has no nvm of its own).
