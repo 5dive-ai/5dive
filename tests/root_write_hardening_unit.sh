@@ -136,6 +136,7 @@ echo "== E: a non-root sender against a ledger it cannot write goes through root
 # full-trust seat's `sudo -n` is: root running the verb, whose own write is
 # made possible here by lending the owner write for the length of that call.
 (
+  PASS=0; FAIL=0   # this arm's own counts; added to the outer ones below
   export STATE_DIR="$TMP/state-e"; WE="$TMP/state-e/composer-wedge"
   mkdir -p "$WE"; chmod 550 "$WE"
   : > "$TMP/e-argv"
@@ -164,8 +165,10 @@ echo "== E: a non-root sender against a ledger it cannot write goes through root
   check "E8 the verb refuses a path seat and a non-count" "$( { [ "$r1" -ne 0 ] && [ "$r2" -ne 0 ]; } && echo refused || echo "accepted($r1,$r2)") $(ls -A "$WE" | wc -l)" "refused 0"
   echo "$PASS $FAIL" > "$TMP/e-count"
 )
-read -r EP EF < "$TMP/e-count" 2>/dev/null || { EP=$PASS; EF=$((FAIL+1)); echo "  FAIL — arm E did not finish"; }
-PASS=$EP; FAIL=$EF
+# Arithmetic on the counter itself, never `FAIL=$x`: the harness-verdict probe
+# only recognises a verdict variable whose every assignment has that shape.
+read -r EP EF < "$TMP/e-count" 2>/dev/null || { EP=0; EF=1; echo "  FAIL — arm E did not finish"; }
+PASS=$((PASS+EP)); FAIL=$((FAIL+EF))
 
 echo "== C': the audit drop note never appends through a link =="
 mkdir -p "$TMP/audit/notify"; chmod 2770 "$TMP/audit/notify"
