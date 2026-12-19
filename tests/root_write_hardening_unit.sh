@@ -209,11 +209,15 @@ EOF
   ln -s "$TMP/c2-root-target" "$WD/seatz"
   rsudo -n bash "$TMP/drive.sh" wedge
   check "root's wedge write did not follow the link" "$([ -e "$TMP/c2-root-target" ] && echo written || echo no)" "no"
-  check "root's entry is a regular file" "$([ -f "$WD/seatz" ] && [ ! -L "$WD/seatz" ] && echo file || echo other)" "file"
+  # Read the ledger AS ROOT: root's mark makes it 2750 root:claude, and where
+  # group claude exists and the runner is not in it (an installed-host CI
+  # runner) the runner cannot even look inside, so a runner-side read says
+  # "other" about a mark that landed, and "gone" about any entry at all.
+  check "root's entry is a regular file" "$(rsudo -n bash -c '[ -f "$1" ] && [ ! -L "$1" ] && echo file || echo other' _ "$WD/seatz")" "file"
   rsudo -n ln -s "$TMP/c2-verb-target" "$WD/seatv"   # root's mark made the ledger 2750 root-owned
   rsudo -n bash "$TMP/drive.sh" verb
-  check "the root verb's mark replaced a link, did not follow it" "$([ -e "$TMP/c2-verb-target" ] && echo written || echo no) $(cut -d $'\x1f' -f2,3 "$WD/seatv" 2>/dev/null | tr $'\x1f' ' ')" "no 4 residual"
-  check "the root verb's clear removed the entry" "$([ -e "$WD/seatz" ] && echo still || echo gone)" "gone"
+  check "the root verb's mark replaced a link, did not follow it" "$([ -e "$TMP/c2-verb-target" ] && echo written || echo no) $(rsudo -n bash -c '[ -L "$1" ] || cut -d $'"'"'\x1f'"'"' -f2,3 "$1"' _ "$WD/seatv" 2>/dev/null | tr $'\x1f' ' ')" "no 4 residual"
+  check "the root verb's clear removed the entry" "$(rsudo -n bash -c '{ [ -e "$1" ] || [ -L "$1" ]; } && echo still || echo gone' _ "$WD/seatz")" "gone"
 fi
 
 echo
