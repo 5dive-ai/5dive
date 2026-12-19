@@ -32,7 +32,7 @@ case "${MEMHIST_MUTANT:-}" in
   "") ;;
   add-no-commit)     mutate '  [ -n "${_MEM_HIST_DEFER:-}" ] || hist_rev=$(_memory_hist_commit "$dir" "$hmsg" 2>/dev/null) || hist_rev=""' '  :' ;;
   private-readable)  mutate '    ( umask 077; _memory_hist_git "$store" init -q --template= ) >/dev/null 2>&1 || return 1' '    ( umask 022; _memory_hist_git "$store" init -q --template= ) >/dev/null 2>&1 || return 1'
-                     mutate '    chmod 700 "$gd" 2>/dev/null || true' '    :' ;;
+                     mutate '    _memory_hist_as "$runas" chmod 700 "$gd" 2>/dev/null || true' '    :' ;;
   no-size-cap)       mutate '  done < <(find "$store" -path "$gd" -prune -o -type f -size +"${cap}"k -print0 2>/dev/null)' '  done < <(:)' ;;
   restore-no-presnap) mutate '  _memory_hist_commit "$s" "before restore of $p" >/dev/null 2>&1 || true' '  :' ;;
   consolidate-no-snap) mutate '    hist_rev=$(_memory_hist_commit "$dir" "consolidate: $written atom(s) from $processed session(s)" 2>/dev/null) || hist_rev=""' '    :' ;;
