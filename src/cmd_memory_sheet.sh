@@ -25,6 +25,10 @@
 #   <seat>.log         one entry per line: YYYY-MM-DD<TAB>text (oldest first)
 #   <seat>.seen        atom file names already looked at (taken in or not)
 #   <seat>.prev-automem  what autoMemoryEnabled was before `on` (restored by `off`)
+#   <seat>.cap         the seat's own sheet size in lines, from `on --cap=N`
+#                      (DIVE-11004: main's sheet is 40 lines, the default 30)
+# `on` also copies each MEMORY.md of the seat to MEMORY.md.bak-sheet once,
+# before it stops being loaded (DIVE-11004).
 # The switch itself is the registry key .agents[<seat>].memoryMode = "sheet".
 
 _MSHEET_BEGIN='<!-- 5dive:corrections-sheet:begin (written by `5dive memory sheet`; edits inside are replaced) -->'
@@ -38,10 +42,34 @@ _msheet_home() { printf '%s\n' "${AGENT_HOME_ROOT:-/home}/agent-$1"; }
 # owner; a box sets MEMORY_SHEET_OWNER to its own.
 _msheet_owner() { printf '%s\n' "${MEMORY_SHEET_OWNER:-lodar}"; }
 
+_MSHEET_LINES_MAX=40     # DIVE-11004: `on --cap` takes 3..40 lines in all
+
+# Entry lines shown for seat $1: its own `--cap` (lines in all, minus heading
+# and note) when set, else MEMORY_SHEET_CAP, else 28.
 _msheet_cap() {
-  local v="${MEMORY_SHEET_CAP:-$_MSHEET_CAP_DEFAULT}"
+  local name="${1:-}" v="" f
+  if [[ -n "$name" ]]; then
+    f="$(_msheet_dir)/$name.cap"
+    [[ -r "$f" ]] && v=$(head -n1 "$f" 2>/dev/null)
+    if [[ "$v" =~ ^[0-9]+$ ]] && (( v >= 3 && v <= _MSHEET_LINES_MAX )); then
+      printf '%s\n' "$(( v - 2 ))"; return 0
+    fi
+  fi
+  v="${MEMORY_SHEET_CAP:-$_MSHEET_CAP_DEFAULT}"
   [[ "$v" =~ ^[0-9]+$ ]] && (( v > 0 && v <= 28 )) || v="$_MSHEET_CAP_DEFAULT"
   printf '%s\n' "$v"
+}
+
+# Copy every MEMORY.md of the seat to MEMORY.md.bak-sheet, once (an existing
+# backup is the pre-sheet one and is kept). Owner and mode come along.
+_msheet_backup_index() {
+  local home f
+  home="$(_msheet_home "$1")"
+  for f in "$home"/.claude/projects/*/memory/MEMORY.md; do
+    [[ -f "$f" ]] || continue
+    [[ -e "$f.bak-sheet" ]] || cp -p -- "$f" "$f.bak-sheet" || return 1
+  done
+  return 0
 }
 
 # Is this seat in sheet mode? Reads the registry once; any read error = no.
@@ -230,7 +258,7 @@ _msheet_ingest() {
 # in seed order), then the newest logged lines newest first; <cap> in all.
 _msheet_render() {
   local name="$1" dir cap nseed=0 room
-  dir="$(_msheet_dir)"; cap="$(_msheet_cap)"
+  dir="$(_msheet_dir)"; cap="$(_msheet_cap "$name")"
   [[ -s "$dir/$name.seed" ]] && nseed=$(wc -l < "$dir/$name.seed")
   (( nseed > cap )) && nseed=$cap
   room=$(( cap - nseed ))
@@ -286,15 +314,18 @@ _msheet_usage() {
 5dive memory sheet — run a seat on a short sheet of its owner's corrections
 instead of loading its whole stored memory (DIVE-11003; DIVE-10909 measured it).
 
-  5dive memory sheet on <seat> [--seed=<file>]   # root. Stop loading its memory, add the sheet
+  5dive memory sheet on <seat> [--seed=<file>] [--cap=N]
+                                                 # root. Stop loading its memory, add the sheet
   5dive memory sheet off <seat>                  # root. Back to full memory; the sheet is removed
   5dive memory sheet refresh <seat>|--all        # root. Take new corrections in, rewrite the sheet
   5dive memory sheet add <seat> "<correction>"   # root. Add one line (newest first on the sheet)
   5dive memory sheet show <seat>                 # print the sheet as the seat sees it
   5dive memory sheet ls                          # which seats run on a sheet
 
-The memory files stay on disk. The sheet shows 28 corrections at most
-(MEMORY_SHEET_CAP), so heading + note + lines = 30. New lines come from
+The memory files stay on disk; `on` first copies MEMORY.md to
+MEMORY.md.bak-sheet. The sheet shows 28 corrections at most
+(MEMORY_SHEET_CAP), so heading + note + lines = 30. --cap=N sets this
+seat's sheet to N lines in all (3-40), kept until `off`. New lines come from
 `add` and from feedback memories that credit the owner (MEMORY_SHEET_OWNER)
 with the correction: his quoted words, or "he said / asked / ruled ...".
 His name in a repo path, token name or commit author does not count.
@@ -308,10 +339,11 @@ EOF
 
 _memory_sheet() {
   local sub="${1:-}"; shift 2>/dev/null || true
-  local name="" seed="" all=0 text="" a
+  local name="" seed="" all=0 text="" a cap=""
   for a in "$@"; do
     case "$a" in
       --seed=*) seed="${a#*=}" ;;
+      --cap=*)  cap="${a#*=}" ;;
       --all)    all=1 ;;
       -h|--help) _msheet_usage; return 0 ;;
       *) if [[ -z "$name" ]]; then name="$a"; else text="$a"; fi ;;
@@ -356,8 +388,16 @@ _memory_sheet() {
   [[ -d "$(_msheet_home "$name")/.claude" ]] || fail "$E_NOT_FOUND" "agent '$name' has no ~/.claude yet (has it ever started?)"
   mkdir -p "$dir" && chmod 0755 "$dir"
 
+  if [[ -n "$cap" ]]; then
+    [[ "$sub" == on ]] || fail "$E_USAGE" "--cap goes with: memory sheet on $name --cap=N"
+    [[ "$cap" =~ ^[0-9]+$ ]] && (( cap >= 3 && cap <= _MSHEET_LINES_MAX )) \
+      || fail "$E_VALIDATION" "--cap is the sheet's lines in all: 3 to $_MSHEET_LINES_MAX"
+  fi
+
   case "$sub" in
     on)
+      _msheet_backup_index "$name" || fail "$E_GENERIC" "could not back up $name's MEMORY.md; nothing changed"
+      [[ -n "$cap" ]] && printf '%s\n' "$cap" > "$dir/$name.cap"
       if [[ ! -e "$dir/$name.prev-automem" ]]; then
         jq -r 'if has("autoMemoryEnabled") then (.autoMemoryEnabled|tostring) else "absent" end' \
           "$(_msheet_home "$name")/.claude/settings.json" 2>/dev/null > "$dir/$name.prev-automem" \
@@ -378,7 +418,7 @@ _memory_sheet() {
       reg=$(jq --arg n "$name" '.agents[$n].memoryMode = "sheet"' <<<"$reg")
       echo "$reg" | registry_write
       chmod 0644 "$dir/$name".* 2>/dev/null || true
-      ok "agent '$name' now runs on its corrections sheet ($(wc -l < "$dir/$name.log") logged, newest $(_msheet_cap) shown). It takes effect on its next restart." \
+      ok "agent '$name' now runs on its corrections sheet ($(wc -l < "$dir/$name.log") logged, newest $(_msheet_cap "$name") shown). It takes effect on its next restart." \
         '{name:$n, memoryMode:"sheet"}' --arg n "$name"
       ;;
     off)
@@ -386,7 +426,7 @@ _memory_sheet() {
       case "$prev" in true|false|absent) ;; *) prev=absent ;; esac
       _msheet_set_automem "$name" "$prev" || fail "$E_GENERIC" "could not restore autoMemoryEnabled in $name's settings.json"
       _msheet_write_block "$name" remove || true
-      rm -f "$dir/$name.prev-automem"
+      rm -f "$dir/$name.prev-automem" "$dir/$name.cap"
       reg=$(jq --arg n "$name" 'del(.agents[$n].memoryMode)' <<<"$reg")
       echo "$reg" | registry_write
       ok "agent '$name' is back on its full memory (the corrections log is kept). It takes effect on its next restart." \

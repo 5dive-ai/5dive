@@ -11149,6 +11149,9 @@ _hb_memory_consolidate_sweep() {
     case "$_stype" in
       codex|antigravity) harg=("--harness=$_stype") ;;
     esac
+    # DIVE-11004: a sheet seat's store is a lookup; its pass keeps reference
+    # atoms and the owner's corrections only. Told here for the same reason.
+    _msheet_is_on "$name" "$reg" 2>/dev/null && harg+=("--sheet")
     # One line, deliberately: a multi-line -c payload carries newlines into every
     # log, `ps` line and test recorder that echoes the argv back.
     #
