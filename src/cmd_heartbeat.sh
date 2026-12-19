@@ -6458,7 +6458,11 @@ _hb_nudge_text() { # <agent> <task_id> <task_ident>
   local task_text="" recall="" compile_hint=""
   task_text=$(db "SELECT COALESCE(title,'') || ' ' || COALESCE(body,'') FROM tasks WHERE id=${task_id};" 2>/dev/null | tr '\n' ' ') || task_text=""
   if [[ -n "$task_text" ]]; then
-    recall=$(_hb_recall_cite "$name" "$task_text" 3) || recall=""
+    # DIVE-11003: a seat on a corrections sheet gets no memory citations; its
+    # sheet is already in its CLAUDE.md and its store is a lookup only.
+    if ! _msheet_is_on "$name" 2>/dev/null; then
+      recall=$(_hb_recall_cite "$name" "$task_text" 3) || recall=""
+    fi
     if _hb_is_knowledge_task "$task_text"; then
       compile_hint=" Knowledge-shaped row: the async '5dive memory consolidate' pass already distils FACTS out of your finished transcript, so do not hand-copy them. JUDGEMENT — a wiki page, a decision record, a cause, a gap analysis — is a claim only you can make: COMPILE it to the team wiki (compile-knowledge skill, or '5dive memory add --store=wiki' + an index line) before you close. The pipeline never publishes to the shared wiki."
     fi
@@ -10983,6 +10987,30 @@ _hb_distiller_env_feed() {
   return 0
 }
 
+# DIVE-11003 — refresh the corrections sheet of every seat in sheet mode, at
+# most once per MEMORY_SHEET_EVERY_MIN (default 360). The stamp is written
+# before the run so a failing refresh cannot re-enter on every tick.
+_hb_memory_sheet_sweep() {
+  local now="$1"
+  [[ "${MEMORY_SHEET:-on}" == "off" ]] && return 0
+  local every="${MEMORY_SHEET_EVERY_MIN:-360}"
+  [[ "$every" =~ ^[0-9]+$ ]] && (( every > 0 )) || every=360
+  local stamp="${STATE_DIR:-/var/lib/5dive}/corrections/.last-refresh" last=0
+  [[ -d "${STATE_DIR:-/var/lib/5dive}/corrections" ]] || return 0
+  last=$(cat "$stamp" 2>/dev/null || echo 0)
+  [[ "$last" =~ ^[0-9]+$ ]] || last=0
+  (( now - last >= every * 60 )) || return 0
+  echo "$now" > "$stamp"
+  local reg s n=0
+  reg=$(registry_read) || return 0
+  while IFS= read -r s; do
+    [[ -n "$s" ]] || continue
+    { _msheet_ingest "$s" && _msheet_write_block "$s"; } 2>/dev/null && n=$((n+1))
+  done < <(jq -r '.agents | to_entries[] | select(.value.memoryMode == "sheet") | .key' <<<"$reg" 2>/dev/null)
+  (( n )) && _hb_log "[memory-sheet] refreshed $n corrections sheet(s)"
+  return 0
+}
+
 _hb_memory_consolidate_sweep() {
   local now="$1"
   _HB_CONS_RAN=0; _HB_CONS_SKIPPED=0; _HB_CONS_FAILED=0
@@ -12182,6 +12210,9 @@ cmd_heartbeat_tick() {
   # tokens, so nothing that keeps the fleet moving may ever queue behind it.
   # Same isolation contract as every other sweep.
   _hb_memory_consolidate_sweep "$now" || _hb_log "[memory-consolidate] pass errored (non-fatal)"
+  # DIVE-11003: refresh every corrections sheet from the atoms the pass above
+  # just wrote. No model, cadence-gated. Same isolation contract.
+  _hb_memory_sheet_sweep "$now" || _hb_log "[memory-sheet] pass errored (non-fatal)"
   # DIVE-3711: the atom count leads, because it is the only number here that can
   # be zero when the pipeline is dead. Every other field is an attempt count.
   # DIVE-4284: ROUTED/OVER join the guard so an index event alone still logs —
