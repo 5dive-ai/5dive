@@ -34,7 +34,7 @@ mkdir -p "$STATE_DIR/tasks" "$STATE_DIR/agents.d" "$STATE_DIR/teams"
 for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh lib/agent_setup.sh lib/models.sh \
   lib/state.sh lib/audit.sh lib/registry.sh lib/agent_env.sh lib/tasks_db.sh lib/actor.sh \
   lib/marketplace.sh task/routing.sh cmd_compose.sh \
-  cmd_agent_create.sh cmd_org.sh cmd_agent_rights.sh cmd_pack_helpers.sh; do
+  cmd_agent_create.sh cmd_org.sh cmd_agent_rights.sh lib/box_token.sh cmd_pack_helpers.sh; do
   # shellcheck source=/dev/null
   source "$SRC/$f"
 done

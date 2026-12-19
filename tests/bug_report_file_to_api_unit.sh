@@ -282,6 +282,21 @@ fi
 chk "5l no src file sed-reads CONNECTORD_TOKEN" "" \
   "$(grep -rlE "s/\^CONNECTORD_TOKEN=" src | sort | tr '\n' ' ')"
 chk "5l install.sh reads it once, as the fallback" 1 "$(grep -cE "s/\^CONNECTORD_TOKEN=" install.sh)"
+# 5m. every harness that loads a caller of _box_api_key_for from src/ also loads
+# lib/box_token.sh: the built bundle autoloads it, a single-file source does not,
+# and a missing helper is an empty key, which reads as "not a managed box".
+_bt_orphans() {
+  local c rel t
+  for c in $(grep -rl '_box_api_key_for' src | grep -v '^src/lib/box_token\.sh$'); do
+    rel="${c#src/}"
+    for t in tests/*.sh; do
+      grep -q 'box_token\.sh' "$t" && continue
+      grep -vE '^[[:space:]]*#|grep|sed |cmp |gone_texts' "$t" \
+        | grep -qE "(^|[[:space:]\"/])${rel//./\\.}([[:space:]\";]|$)" && printf '%s<-%s ' "$t" "$rel"
+    done
+  done
+}
+chk "5m every harness sourcing a _box_api_key_for caller sources box_token.sh" "" "$(_bt_orphans)"
 
 # ── 6. never ask twice about one defect; at most one ask a day ────────────────
 rm -f "$FIVE_BUG_ASKED_LEDGER" "$XDG_STATE_HOME/5dive/bug-asked.tsv"; rm -f "$TMP"/reqs/*

@@ -39,7 +39,7 @@ trap 'rc=$?; rm -rf "$TMP"; echo "HARNESS-RC=$rc"' EXIT
 # shellcheck disable=SC1090
 for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh \
          lib/agent_setup.sh lib/state.sh lib/registry.sh lib/audit.sh \
-         cmd_agent_runtime.sh cmd_agent_config.sh cmd_agent_pairing.sh; do
+         cmd_agent_runtime.sh cmd_agent_config.sh lib/box_token.sh cmd_agent_pairing.sh; do
   source "$SRC/$f"
 done
 set +e

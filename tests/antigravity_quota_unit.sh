@@ -20,7 +20,7 @@ SRC=src
 # shellcheck disable=SC1090
 for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh \
          lib/state.sh lib/registry.sh lib/quota_wall.sh lib/antigravity_quota.sh \
-         lib/pace.sh lib/limit_alerts.sh cmd_account.sh; do
+         lib/pace.sh lib/box_token.sh lib/limit_alerts.sh cmd_account.sh; do
   source "$SRC/$f"
 done
 

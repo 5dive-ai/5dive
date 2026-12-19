@@ -23,6 +23,7 @@ source src/lib/validation.sh
 # shellcheck source=/dev/null
 source src/cmd_pack.sh
 # shellcheck source=/dev/null
+source src/lib/box_token.sh
 source src/cmd_secret_drop.sh
 # shellcheck source=/dev/null
 source src/cmd_agent_share.sh

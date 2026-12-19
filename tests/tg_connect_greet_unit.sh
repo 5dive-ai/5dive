@@ -50,7 +50,7 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/tg-connect-greet.XXXXXX")"
 export STATE_DIR="$TMP/state" AGENT_HOME_ROOT="$TMP/home" CONNECTORS_DIR="$TMP/connectors" STUB_DIR="$TMP"
 mkdir -p "$STATE_DIR" "$CONNECTORS_DIR" "$TMP/bin"
 MOD="src/cmd_tg_connect_greet.sh"
-for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh lib/state.sh lib/registry.sh cmd_agent_pairing.sh; do
+for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh lib/state.sh lib/registry.sh lib/box_token.sh cmd_agent_pairing.sh; do
   # shellcheck source=/dev/null
   source "src/$f"
 done

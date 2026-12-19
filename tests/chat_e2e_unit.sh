@@ -28,7 +28,7 @@ REAL_BUN=$(command -v bun) || { echo "FAIL bun is required" >&2; exit 1; }
 REAL_JQ=$(command -v jq)
 export STATE_DIR="$TMP/state"; mkdir -p "$STATE_DIR"
 for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh lib/agent_setup.sh \
-  lib/state.sh lib/audit.sh lib/registry.sh lib/actor.sh cmd_agent_create.sh cmd_dashboard_relay.sh cmd_chat.sh; do
+  lib/state.sh lib/audit.sh lib/registry.sh lib/actor.sh cmd_agent_create.sh lib/box_token.sh cmd_dashboard_relay.sh cmd_chat.sh; do
   # shellcheck source=/dev/null
   source "$SRC/$f"
 done

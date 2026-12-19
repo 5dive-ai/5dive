@@ -41,7 +41,7 @@ EOF
 chmod +x "$TMP/bin/5dive"; export PATH="$TMP/bin:$PATH"
 for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh lib/state.sh lib/audit.sh \
   lib/registry.sh lib/tasks_db.sh lib/actor.sh lib/marketplace.sh task/routing.sh cmd_compose.sh \
-  cmd_tool.sh cmd_secret.sh cmd_secret_drop.sh cmd_pack_helpers.sh; do
+  cmd_tool.sh cmd_secret.sh lib/box_token.sh cmd_secret_drop.sh cmd_pack_helpers.sh; do
   # shellcheck source=/dev/null
   source "src/$f"
 done

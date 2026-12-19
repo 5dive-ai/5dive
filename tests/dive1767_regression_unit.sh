@@ -37,6 +37,7 @@ source src/header.sh
 # shellcheck disable=SC1091
 source src/lib/validation.sh
 # shellcheck disable=SC1091
+source src/lib/box_token.sh
 source src/cmd_agent_pairing.sh
 # shellcheck disable=SC1091
 [[ -n "${E_PAIRING:-}" ]] || source src/lib/error_codes.sh   # DIVE-7101: the openclaw arms reach fail()

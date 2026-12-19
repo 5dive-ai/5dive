@@ -43,7 +43,7 @@ TMP=$(mktemp -d /tmp/secret-link-root-send.XXXXXX)
 # shellcheck disable=SC1090
 for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh \
          lib/agent_setup.sh lib/state.sh lib/audit.sh lib/registry.sh \
-         lib/tasks_db.sh lib/actor.sh cmd_agent_runtime.sh cmd_task.sh cmd_secret_drop.sh cmd_agent_create.sh; do
+         lib/tasks_db.sh lib/actor.sh cmd_agent_runtime.sh cmd_task.sh lib/box_token.sh cmd_secret_drop.sh cmd_agent_create.sh; do
   source "$SRC/$f"
 done
 set +e

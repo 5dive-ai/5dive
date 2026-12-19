@@ -12,7 +12,7 @@ trap 'rc=$?; rm -rf "$TMP"; echo "HARNESS-RC=$rc"' EXIT
 export STATE_DIR="$TMP/state"
 mkdir -p "$STATE_DIR"
 for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh lib/agent_setup.sh \
-  lib/state.sh lib/audit.sh lib/registry.sh lib/actor.sh cmd_agent_create.sh cmd_telegram_app.sh cmd_agent_pairing.sh; do
+  lib/state.sh lib/audit.sh lib/registry.sh lib/actor.sh cmd_agent_create.sh lib/box_token.sh cmd_telegram_app.sh cmd_agent_pairing.sh; do
   source "$SRC/$f"
 done
 set +e
