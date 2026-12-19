@@ -188,7 +188,7 @@ _la_edit() {
 _la_push() {
   local tf="$_LA_TOKEN_FILE" token body reset="${6:-}"
   [[ -r "$tf" ]] || return 0
-  token=$(sed -n 's/^CONNECTORD_TOKEN=//p' "$tf" 2>/dev/null | head -1)
+  token=$(_box_api_key_for "$tf") || token=""   # DIVE-11001: box-api.env when it is there
   [[ -n "$token" ]] || return 0
   [[ "$reset" =~ ^[0-9]+$ ]] || reset=""
   body=$(jq -nc --arg a "$1" --arg e "$2" --arg t "$3" --arg b "$4" --argjson c "${5:-0}" --arg r "$reset" \
