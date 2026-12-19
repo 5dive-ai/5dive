@@ -140,6 +140,37 @@ grep -qF -- '- added correction 10' <<<"$sheet" && ok "newest add shown" || bad 
 grep -qF -- 'Auto correction 1 ' <<<"$sheet" && bad "oldest auto line not dropped" || ok "oldest auto line dropped, seed kept"
 check "30 auto atoms logged" "$(grep -c 'Auto correction' "$STATE_DIR/corrections/mk.log")" 30
 
+echo "== --cap (DIVE-11004): a seat's own sheet size, 3..40 lines in all; MEMORY.md backed up once"
+run off mk >/dev/null
+echo '# index before the sheet' > "$STORE/MEMORY.md"
+rm -f "$STORE/MEMORY.md.bak-sheet"
+out=$(run on mk --seed="$TMP/seed.md" --cap=40 2>&1); rc=$?
+check "on --cap=40 exits 0" "$rc" 0
+check "cap stored for the seat" "$(cat "$STATE_DIR/corrections/mk.cap")" 40
+check "MEMORY.md backed up" "$(cat "$STORE/MEMORY.md.bak-sheet")" "# index before the sheet"
+check "MEMORY.md itself untouched" "$(cat "$STORE/MEMORY.md")" "# index before the sheet"
+for i in $(seq 1 50); do run add mk "cap line $i" >/dev/null; done
+sheet=$(run show mk)
+check "sheet is 40 lines at --cap=40" "$(wc -l <<<"$sheet")" 40
+check "seed still first at --cap=40" "$(grep -m1 '^- ' <<<"$sheet")" "- WIDEST: show the widest true capability"
+check "rendered block in CLAUDE.md is 40 lines + 2 markers" \
+  "$(awk '/5dive:corrections-sheet:begin/{f=1} f{n++} /5dive:corrections-sheet:end/{f=0} END{print n}' "$H/.claude/CLAUDE.md")" 42
+echo '# index changed while on the sheet' > "$STORE/MEMORY.md"
+run on mk >/dev/null
+check "a second on keeps the first backup" "$(cat "$STORE/MEMORY.md.bak-sheet")" "# index before the sheet"
+check "a second on without --cap keeps the seat's cap" "$(run show mk | wc -l)" 40
+( run on mk --cap=41 ) >/dev/null 2>&1; check "--cap=41 refused" "$?" 3
+( run on mk --cap=2 ) >/dev/null 2>&1; check "--cap=2 refused" "$?" 3
+( run on mk --cap=x ) >/dev/null 2>&1; check "--cap=x refused" "$?" 3
+( run refresh mk --cap=35 ) >/dev/null 2>&1; check "--cap only with on" "$?" 2
+check "a refused --cap changed nothing" "$(cat "$STATE_DIR/corrections/mk.cap")" 40
+run off mk >/dev/null
+[ -e "$STATE_DIR/corrections/mk.cap" ] && bad "off left the seat's cap behind" || ok "off removes the seat's cap"
+run on mk >/dev/null
+check "back on without --cap: the default 30" "$(run show mk | wc -l)" 30
+MEMORY_SHEET_CAP=10 run show mk > "$TMP/cap10.txt"
+check "MEMORY_SHEET_CAP still sets the default" "$(wc -l < "$TMP/cap10.txt")" 12
+
 echo "== refusals"
 ( run on cx ) >/dev/null 2>&1; check "codex seat refused" "$?" 3
 ( run on nosuch ) >/dev/null 2>&1; check "unknown seat refused" "$?" 4
@@ -151,6 +182,7 @@ SWEEP=$(awk '/^_hb_memory_sheet_sweep\(\) \{/,/^\}/' src/cmd_heartbeat.sh)
 [ -n "$SWEEP" ] || { bad "could not extract _hb_memory_sheet_sweep"; echo "PASS=$PASS FAIL=$FAIL"; exit 1; }
 eval "$SWEEP"
 _hb_log() { echo "LOG: $*"; }
+grep -q '_msheet_is_on "$name" "$reg" 2>/dev/null && harg+=("--sheet")' src/cmd_heartbeat.sh && ok "consolidate lane passes --sheet for a sheet seat (DIVE-11004)" || bad "consolidate lane does not pass --sheet"
 grep -q '^  _hb_memory_sheet_sweep "\$now"' src/cmd_heartbeat.sh && ok "sweep is called from the tick" || bad "sweep is never called"
 atom sweep-fb feedback "Sweep picks this up" 'lodar: *"one point per post"*'
 rm -f "$STATE_DIR/corrections/.last-refresh"; : > "$STATE_DIR/corrections/mk.seen.tmp"
