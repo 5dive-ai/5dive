@@ -3320,10 +3320,63 @@ _hb_press_continue() {
 # without weakening the guard — the order is unchanged, so the first runnable
 # candidate is exactly the row the old picker would have returned once the held
 # ones ahead of it are gone. `_hb_pick_task` is kept as the LIMIT-1 wrapper.
+# DIVE-10982 — A GRADED MERGE THAT TURNED GREEN IS THE MERGE SEAT'S NEXT TURN.
+#
+# THE DEFECT, measured 2026-12-19: DIVE-10940 (lodar/5dive-frontend#1773) was
+# CI-graded at 07:06:54Z with merge_owner=ops and the hold 'merge once required
+# checks are green'. Its last check went green at 07:38:55Z and the merge tick
+# could not merge it by itself (a page change needs a seat to look at it), so it
+# was left to ops. Nothing told ops: the cadence gate only wakes early for a row
+# CREATED since the last wake, and when ops was due the picker ranked three
+# urgent rows above it. It merged at 08:23:47Z, after a forced wake, 45 minutes
+# after it could have.
+#
+# The forge read is the devteam plugin's: its merge tick (_merge_tick_sweep)
+# reads every graded row each tick and, when the only thing between a row and
+# its merge is a seat's judgement, stamps task_prefs merge_ready_<id> with the
+# epoch it went ready (once per green transition; cleared when it stops being
+# ready). This is the core's half: a stamp NEWER than the seat's last wake earns
+# one early wake past the cadence, and that row is picked first on that wake.
+# Newer-than-the-last-wake bounds both: once the seat has had its turn the row
+# goes back to plain priority order, so a seat that looked and chose not to
+# merge is not re-woken onto it every five minutes. A box without the plugin
+# writes no stamp, and both reads are then exactly what they were.
+#
+# _hb_merge_ready_sql <seat> <since-epoch> — the predicate, on alias t. NO
+# BACKTICKS AND NO DOUBLE QUOTES inside the SQL (the picker's reason, below).
+_hb_merge_ready_sql() {
+  local name="$1" since="$2"
+  [[ "$since" =~ ^[0-9]+$ ]] || { printf '0'; return 0; }
+  printf "( (%s) AND %s = %s AND EXISTS (SELECT 1 FROM task_prefs mr WHERE mr.key = 'merge_ready_' || t.id AND CAST(mr.value AS INTEGER) > %s) )" \
+    "$_TASKS_TFV_SQL" "$(_tasks_merge_owner_sql t.)" "$(sqlq "$name")" "$since"
+}
+
+# _hb_merge_ready_count <seat> <since-epoch> — how many runnable rows this seat
+# owes a merge on that turned green after <since>. Same runnable test as the
+# early wake above it: todo, standard, no open human gate, no open blocker.
+_hb_merge_ready_count() {
+  local name="$1" since="$2"
+  [[ "$since" =~ ^[0-9]+$ ]] || { printf '0'; return 0; }
+  db "SELECT COUNT(*) FROM tasks t
+       WHERE t.status='todo' AND t.kind='standard'
+         AND NOT (t.need_type IS NOT NULL AND t.need_answered_at IS NULL)
+         AND $(_hb_merge_ready_sql "$name" "$since")
+         AND NOT EXISTS (
+           SELECT 1 FROM task_deps dd JOIN tasks b ON b.id = dd.blocked_by
+            WHERE dd.task_id = t.id AND b.status NOT IN ('done','cancelled'));" 2>/dev/null || printf '0'
+}
+
 _hb_pick_tasks() {
-  local name="$1" lim="${2:-1}"
+  local name="$1" lim="${2:-1}" ready_since="${3:-}" ready_first='CASE WHEN 0 THEN 0 ELSE 1 END'
   # A non-numeric/zero limit must not become an unbounded scan.
   [[ "$lim" =~ ^[1-9][0-9]*$ ]] || lim=1
+  # DIVE-10982: the tick passes the seat's last wake; a merge that turned green
+  # since then sorts ahead of everything else, priority included. Absent (every
+  # other caller) the key is a constant and the order is unchanged. The constant
+  # is an EXPRESSION on purpose: a bare integer in ORDER BY is a column index,
+  # so a literal 1 here sorted every pick by t.id.
+  [[ "$ready_since" =~ ^[0-9]+$ ]] \
+    && ready_first="CASE WHEN $(_hb_merge_ready_sql "$name" "$ready_since") THEN 0 ELSE 1 END"
   db "WITH RECURSIVE
         cp(root, node, depth) AS (
           SELECT id, id, 0 FROM tasks
@@ -3380,7 +3433,8 @@ _hb_pick_tasks() {
           -- owner expression is the board's, character for character.
           AND NOT ( (${_TASKS_TFV_SQL})
                     AND $(_tasks_merge_owner_sql t.) <> $(sqlq "$name") )
-        ORDER BY CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1
+        ORDER BY ${ready_first},
+                 CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1
                                  WHEN 'medium' THEN 2 ELSE 3 END,
                  COALESCE(c.cp,0) DESC, t.id
         LIMIT ${lim};" 2>/dev/null || echo ""
@@ -12203,8 +12257,14 @@ cmd_heartbeat_tick() {
                   AND NOT EXISTS (
                     SELECT 1 FROM task_deps dd JOIN tasks b ON b.id = dd.blocked_by
                      WHERE dd.task_id = t.id AND b.status NOT IN ('done','cancelled'));" 2>/dev/null || echo 0)
+      # DIVE-10982: a merge this seat owes that turned green since its last
+      # wake is the other thing that must not wait out the cadence.
+      local ready_merges=0
+      [[ "${hot:-0}" != "0" ]] || ready_merges=$(_hb_merge_ready_count "$name" "$lastRun")
       if [[ "${hot:-0}" != "0" ]]; then
         _hb_log "[$name] early wake — ${hot} urgent/high task(s) queued since last wake"
+      elif [[ "${ready_merges:-0}" =~ ^[1-9][0-9]*$ ]]; then
+        _hb_log "[$name] early wake — ${ready_merges} graded merge(s) this seat owes turned green since last wake (DIVE-10982)"
       else
         sk_notdue=$((sk_notdue + 1)); _hb_log "[$name] not due ($(( (lastRun + everyMin*60 - now + 59) / 60 ))m left)"; continue
       fi
@@ -12496,7 +12556,7 @@ cmd_heartbeat_tick() {
     # loop and must stay outside that extraction.)
 
       _picked=1; break
-    done < <(_hb_pick_tasks "$name" "$_HB_PICK_SCAN")
+    done < <(_hb_pick_tasks "$name" "$_HB_PICK_SCAN" "$lastRun")
     # DIVE-8324: tier-held counts the TIER guard's holds only. A pace hold is
     # already in sk_pace; adding it here too counted it twice and blamed it on
     # the wrong guard.
