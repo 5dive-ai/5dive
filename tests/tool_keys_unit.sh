@@ -317,7 +317,7 @@ out=$(run rm acme-cal --env=ACME_LOGIN,ACME_CALDAV_PASSWORD); rc=$?
 
 # --- T14: DIVE-10121 live-key reads back the owner's live-call Google key only --
 out=$(run live-key); rc=$?
-[[ $rc -eq 0 && "$(jq -c '.data' <<<"$out")" == '{"key":null}' ]] && ok_t "T14 live-key with none saved: key null" || bad_t "T14 none" "rc=$rc $out"
+[[ $rc -eq 0 && "$(jq -c '.data' <<<"$out")" == '{"key":null,"openai":null}' ]] && ok_t "T14 live-key with none saved: key null" || bad_t "T14 none" "rc=$rc $out"
 out=$(printf 'AIzaLIVEfake_0123456789-abc\n' | run set gemini-live --env=LIVE_CALL_GEMINI_KEY); rc=$?
 [[ $rc -eq 0 && "$(seen LIVE_CALL_GEMINI_KEY)" == AIzaLIVEfake_0123456789-abc ]] && ok_t "T14 the Mini App's save lands as LIVE_CALL_GEMINI_KEY" || bad_t "T14 save" "rc=$rc $out"
 out=$(run live-key); rc=$?
@@ -328,7 +328,21 @@ out=$(run live-key extra); rc=$?
 out=$( ( require_root() { fail "$E_PERMISSION" "must run as root (5dive $*)"; }; cmd_tool live-key ) 2>&1 ); rc=$?
 [[ $rc -ne 0 && "$out" != *AIzaLIVE* ]] && ok_t "T14 live-key is root only" || bad_t "T14 root" "rc=$rc $out"
 out=$(run rm gemini-live --env=LIVE_CALL_GEMINI_KEY); rc=$?
-[[ $rc -eq 0 && "$(jq -c '.data' <<<"$(run live-key)")" == '{"key":null}' ]] && ok_t "T14 removed: key null again" || bad_t "T14 rm" "rc=$rc $out"
+[[ $rc -eq 0 && "$(jq -c '.data' <<<"$(run live-key)")" == '{"key":null,"openai":null}' ]] && ok_t "T14 removed: key null again" || bad_t "T14 rm" "rc=$rc $out"
+
+# --- T15: DIVE-10973 live-key also reads back the owner's live-call OpenAI key ---
+out=$(printf 'sk-proj-LIVEfake_0123456789abc\n' | run set openai-live --env=LIVE_CALL_OPENAI_KEY); rc=$?
+[[ $rc -eq 0 && "$(seen LIVE_CALL_OPENAI_KEY)" == sk-proj-LIVEfake_0123456789abc ]] && ok_t "T15 the Mini App's save lands as LIVE_CALL_OPENAI_KEY" || bad_t "T15 save" "rc=$rc $out"
+out=$(run live-key); rc=$?
+[[ $rc -eq 0 && "$(jq -c '.data' <<<"$out")" == '{"key":null,"openai":"sk-proj-LIVEfake_0123456789abc"}' ]] && ok_t "T15 live-key answers the OpenAI key, Google still null" || bad_t "T15 read" "rc=$rc $out"
+printf 'AIzaLIVEfake_0123456789-abc\n' | run set gemini-live --env=LIVE_CALL_GEMINI_KEY >/dev/null
+out=$(run live-key); rc=$?
+[[ $rc -eq 0 && "$(jq -r '.data.key + " " + .data.openai' <<<"$out")" == "AIzaLIVEfake_0123456789-abc sk-proj-LIVEfake_0123456789abc" ]] && ok_t "T15 both keys in one answer" || bad_t "T15 both" "rc=$rc $out"
+[[ "$out" != *ghp_* && "$out" != *stockFAKE* ]] && ok_t "T15 live-key prints no other tool's key" || bad_t "T15 leaks another key" "$out"
+out=$(printf 'v\n' | run set openai-bad --env=OPENAI_API_KEY); rc=$?
+[[ $rc -ne 0 ]] && ok_t "T15 OPENAI_API_KEY stays refused (a Codex seat reads it)" || bad_t "T15 reserved" "$out"
+run rm gemini-live --env=LIVE_CALL_GEMINI_KEY >/dev/null; run rm openai-live --env=LIVE_CALL_OPENAI_KEY >/dev/null
+[[ "$(jq -c '.data' <<<"$(run live-key)")" == '{"key":null,"openai":null}' ]] && ok_t "T15 both removed: both null" || bad_t "T15 rm" "$(run live-key)"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))
