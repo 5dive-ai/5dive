@@ -2445,8 +2445,9 @@ cmd_agent_float_models() {
 # version of THE SAME FAMILY moves to it: gpt-6.1-sol -> gpt-6.2-sol, never
 # sol -> astra (a different price) and never backwards. The box makes no catalog
 # call: the pin it was shipped is the only target. Three guards, in order:
-#   1. The rollout flag (/etc/5dive/model-float, `on`): off by default, so test
-#      boxes first, then one real box, then the fleet (`--enable` / `--disable`).
+#   1. The rollout flag (/etc/5dive/model-float, `on`): absent reads as off
+#      here, but every self-update writes `on` where the file is absent
+#      (install.sh, DIVE-10884). An explicit `off` (`--disable`) is kept.
 #   2. A CHOSEN model is never touched. Defaulted = the registry's modelSource
 #      says so (every create and `agent config set model=` records it), or no
 #      record at all (a seat made before it was recorded) on a same-family id.
