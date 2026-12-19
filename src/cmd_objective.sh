@@ -57,9 +57,36 @@ _objective_resolve() {
 # Run a metric command under the read-only contract: stdout -> ONE number. Echoes
 # "<value>|<rc>". value is empty when the command failed OR its first stdout line
 # isn't a number (rc forced to 1 so the reading records the failure honestly).
+#
+# DIVE-10990: the metric NEVER runs as root. `objective tick` is run by root (the
+# heartbeat, cron, `sudo 5dive`), and teal-fox's intruder (2026-12-19) turned that
+# into a back door: an objective whose metric was a root script, re-run every tick,
+# surviving a key change. Under root the command now runs as the objective's OWNER
+# seat (its planner, else the seat that created it), and as `nobody` when neither
+# is a seat: a dashboard-made or root-made objective has no seat to run as. Never
+# `claude` either: that user holds NOPASSWD sudo, so it is root by another name.
+# A non-root caller already runs it as itself; there is nothing to drop.
+# _OBJ_METRIC_FORCE_DROP is a harness seam that can only ADD the drop, never skip it.
+_objective_metric_user() {
+  local owner="${1:-}"
+  if [[ "$owner" =~ ^[a-z][a-z0-9_-]{0,31}$ && "$owner" != claude && "$owner" != root ]]; then
+    local u="agent-$owner"
+    if getent passwd "$u" >/dev/null 2>&1; then printf '%s' "$u"; return 0; fi
+  fi
+  printf 'nobody'
+}
+
 _objective_metric_run() {
-  local cmd="$1" out rc first
-  out=$(bash -c "$cmd" 2>/dev/null); rc=$?
+  local cmd="$1" owner="${2:-}" out rc first
+  if (( EUID == 0 )) || [[ "${_OBJ_METRIC_FORCE_DROP:-}" == 1 ]]; then
+    local u home
+    u=$(_objective_metric_user "$owner")
+    home=$(getent passwd "$u" 2>/dev/null | cut -d: -f6); [[ -d "$home" ]] || home=/
+    out=$(cd / && runuser -u "$u" -- env -i HOME="$home" USER="$u" LOGNAME="$u" \
+            PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 bash -c "$cmd" 2>/dev/null); rc=$?
+  else
+    out=$(bash -c "$cmd" 2>/dev/null); rc=$?
+  fi
   first=$(printf '%s\n' "$out" | head -n1)
   # trim surrounding whitespace
   first="${first#"${first%%[![:space:]]*}"}"; first="${first%"${first##*[![:space:]]}"}"
@@ -574,13 +601,14 @@ cmd_objective_tick() {
   fi
   [[ -n "$ids" ]] || { ok "no active objectives to tick" '{ticked:0}'; return; }
 
-  local id cmd res value rc name ticked=0
+  local id cmd res value rc name owner ticked=0
   local -a results=()
   while IFS= read -r id; do
     [[ -n "$id" ]] || continue
     cmd=$(db "SELECT metric_cmd FROM objectives WHERE id=$id;")
     name=$(db "SELECT name FROM objectives WHERE id=$id;")
-    res=$(_objective_metric_run "$cmd")
+    owner=$(db "SELECT COALESCE(NULLIF(planner,''), created_by, '') FROM objectives WHERE id=$id;")
+    res=$(_objective_metric_run "$cmd" "$owner")
     value="${res%%|*}"; rc="${res#*|}"
     db "INSERT INTO objective_readings (objective_id, value, rc)
         VALUES ($id, $(sqlq_or_null "$value"), $rc);"
