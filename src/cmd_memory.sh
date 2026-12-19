@@ -260,6 +260,10 @@ _memory_usage() {
       their own and the heartbeat snapshots every store hourly; this is for a
       hand edit you want recorded at once. Text files only, each under
       MEMORY_HISTORY_MAX_KB (8192); MEMORY_HISTORY=off stops all commits.
+  5dive memory sheet on|off|refresh|add|show|ls <seat>
+      Run a seat on a short sheet of its owner's corrections (at most 30
+      lines, refreshed by itself) instead of loading its stored memory.
+      The files stay on disk. See: 5dive memory sheet --help (DIVE-11003)
 
 Searches the agent's own ~/.claude/projects/*/memory stores (+ the shared wiki
 when present) unless --roots/--store/--agent narrow it.
@@ -3686,6 +3690,7 @@ cmd_memory() {
     history|log) _memory_history "$@" ;;
     restore)     _memory_restore "$@" ;;
     snapshot)    _memory_snapshot "$@" ;;
+    sheet)       _memory_sheet "$@" ;;
     ""|-h|--help) _memory_usage ;;
     *)           _memory_usage; fail "$E_USAGE" "memory: unknown subcommand: $sub" ;;
   esac
