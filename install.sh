@@ -22,6 +22,8 @@
 # the very thing this comment exists to prevent:
 #   7 live sites ON THE ROOT-INSTALLED-ON-UPGRADE RAIL — this file plus the six
 #   branch tarballs below — as of 2026-07-30, measured against 6f5e5c9.
+#   2026-12-19 (DIVE-10954): the skills tarball is now pinned to a commit
+#   (SKILLS_REPO_REF), leaving the 5 5dive-plugins tarballs plus this file.
 #   DIVE-2308 enumerated 9 on 2026-07-29 against 44e612f. Row 8 (the version probe
 #   calling main HEAD "published") is CLOSED: `_published_cli_probe` now resolves
 #   the newest release tag and fails closed. Row 9 (the `status` badge branch) is
@@ -1402,15 +1404,23 @@ TOOLENV
   # in one shot. update.sh's per-agent refresh loop syncs from here, so an
   # existing agent's 5dive-cli skill picks up upstream changes on the daily
   # 03:00 cron instead of being frozen at agent-create time.
-  # MERGE-DEPLOYS (DIVE-2288): a BRANCH tarball, not $REPO. Merging to that
-  # repo's main puts the 5dive-cli skill, from 5dive-ai/skills on every box at its
-  # next --upgrade, root-installed, with no tag and no review in THIS repo.
-  # The SKILLS_REPO_TARBALL override exists to pin it; the DEFAULT is mutable.
-  SKILLS_REPO_TARBALL="${SKILLS_REPO_TARBALL:-https://github.com/$GH_ORG/skills/archive/refs/heads/main.tar.gz}"
+  # DIVE-10954: PINNED to a commit of 5dive-ai/skills, not its main branch.
+  # This used to be the main-branch tarball (DIVE-2288: MERGE-DEPLOYS), so any
+  # push to that unprotected repo reached every agent's context on every box
+  # the same night, root-installed, unreviewed here. A commit-addressed archive
+  # cannot be changed by a push. TO BUMP: a PR here setting SKILLS_REPO_REF to
+  # the new commit (`git ls-remote https://github.com/5dive-ai/skills main`),
+  # so the skill ships with a CLI release like the rest of $REPO.
+  # SKILLS_REPO_TARBALL still overrides the source (the offline USB update
+  # points it at its own payload, whose top dir is skills-main/).
+  SKILLS_REPO_REF="${SKILLS_REPO_REF:-f05a6b187af751c5b246aff1ba01e1b2d15a3b58}"
+  SKILLS_REPO_TARBALL="${SKILLS_REPO_TARBALL:-https://github.com/$GH_ORG/skills/archive/$SKILLS_REPO_REF.tar.gz}"
   install -d -m 755 "$LIB_DIR/skills/5dive-cli"
   _skill_tmp=$(mktemp -d)
+  # The archive's top dir is skills-<ref>/ (skills-main/ in the USB payload),
+  # so match the skill under any top dir.
   if curl -fsSL "$SKILLS_REPO_TARBALL" \
-      | tar -xz -C "$_skill_tmp" --strip-components=1 'skills-main/5dive-cli' 2>/dev/null \
+      | tar -xz -C "$_skill_tmp" --strip-components=1 --wildcards '*/5dive-cli' 2>/dev/null \
       && [ -f "$_skill_tmp/5dive-cli/SKILL.md" ]; then
     # cp -a preserves the source's references/ dir layout; --no-target-directory
     # would clobber, so use the trailing slash + dot to copy contents.
