@@ -6,8 +6,10 @@
 # ============================================================================
 # Everywhere else in this repo, merging is STAGING and the release cut is the
 # publish act. Not here. This file is fetched from `refs/heads/main` and run AS
-# ROOT on every box's next `--upgrade` (`src/cmd_selfupdate.sh`, `5dive uninstall`,
-# and the public `curl … | sudo bash`). A merge to it is live fleet-wide within
+# ROOT on every box's next `--upgrade` (the managed nightly in 5dive-api's
+# update.sh, `5dive uninstall`, and the public `curl … | sudo bash`). Since
+# DIVE-10953 `5dive self-update` runs the copy inside the release's SIGNED file
+# instead, and update.sh moves to it once boxes carry that CLI. A merge to it is live fleet-wide within
 # one upgrade cycle, with no tag, no cut, and no rollback point.
 #
 # So the rule everyone was taught — "merging is safe, the cut is the risky part" —
@@ -56,6 +58,11 @@ GH_ORG="${GH_ORG:-5dive-ai}"
 # install — the file ships node_modules —, GitHub build ancestry, plugin
 # marketplace refreshes, Hermes's package fetch) is skipped under it.
 offline_update() { [[ "${FIVEDIVE_OFFLINE_UPDATE:-0}" == 1 ]]; }
+# DIVE-10953: `5dive self-update` online installs the release's SIGNED file the
+# same way, with FIVEDIVE_SIGNED_UPDATE=1 instead: the box is online, so every
+# network step still runs, except the one that would move box plugins to
+# 5dive-plugins main again right after the signed ones were put in.
+signed_update() { [[ "${FIVEDIVE_SIGNED_UPDATE:-0}" == 1 ]]; }
 
 # DIVE-7579 (D5): plugin_subtrees <tarball> <dest> <plugin>... — puts each named
 # plugin at <dest>/plugins/<plugin>. Online: the GitHub branch tarball, filtered
@@ -2308,7 +2315,7 @@ if [[ "${1:-}" == "--upgrade" ]]; then
   # can SIGPIPE the CLI and read as "not supported". An older pinned CLI lacks
   # the verb, and then this step is skipped rather than failed.
   _hp_help="$("$BIN_DIR/5dive" plugin --help 2>/dev/null || true)"
-  if ! offline_update && [[ "$_hp_help" == *"plugin auto-upgrade"* ]]; then
+  if ! offline_update && ! signed_update && [[ "$_hp_help" == *"plugin auto-upgrade"* ]]; then
     say "Upgrading box plugins"
     "$BIN_DIR/5dive" plugin auto-upgrade 2>&1 | sed 's/^/  /' \
       || echo "warn: box plugins: some did not upgrade (the reason is on the lines above); the CLI upgrade went ahead" >&2
