@@ -206,6 +206,7 @@ LAZY_FILES=(
   src/cmd_selfcheck.sh
   src/cmd_bug.sh
   src/cmd_memory.sh
+  src/cmd_memory_sheet.sh
   src/cmd_pack.sh
   src/cmd_plugin.sh
   src/cmd_secret.sh

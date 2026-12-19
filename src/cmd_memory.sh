@@ -116,7 +116,7 @@ _memory_usage() {
 
   5dive memory consolidate [--max-sessions=N] [--idle-min=M] [--max-chars=C]
                            [--distiller=<cmd>] [--harness=claude|codex|antigravity]
-                           [--dry-run] [--force]
+                           [--dry-run] [--force] [--sheet]
       ASYNC transcript -> memory atoms (DIVE-726 phase 1). Distils your own
       FINISHED session transcripts into durable atoms (facts, preferences,
       constraints, events) written into your own store through the same
@@ -144,6 +144,10 @@ _memory_usage() {
                         DIVE-10826)
         --dry-run       print the atoms, write nothing, leave the ledger alone
         --force         re-distil a transcript the ledger already records
+        --sheet         the seat runs on a corrections sheet (`memory sheet`;
+                        the heartbeat passes it): write only `reference` atoms
+                        and `feedback` that names the owner (the sheet's
+                        feed); the rest is counted as sheet_dropped (DIVE-11004)
       EXIT CODE IS THE ARTIFACT, NOT THE ATTEMPT (DIVE-3711): a pass whose every
       attempted distillation FAILED wrote nothing and exits 6 (auth required —
       the usual cause is a CLI that is not logged in for this user). A partial
@@ -260,6 +264,10 @@ _memory_usage() {
       their own and the heartbeat snapshots every store hourly; this is for a
       hand edit you want recorded at once. Text files only, each under
       MEMORY_HISTORY_MAX_KB (8192); MEMORY_HISTORY=off stops all commits.
+  5dive memory sheet on|off|refresh|add|show|ls <seat>
+      Run a seat on a short sheet of its owner's corrections (at most 30
+      lines, refreshed by itself) instead of loading its stored memory.
+      The files stay on disk. See: 5dive memory sheet --help (DIVE-11003)
 
 Searches the agent's own ~/.claude/projects/*/memory stores (+ the shared wiki
 when present) unless --roots/--store/--agent narrow it.
@@ -2130,7 +2138,7 @@ _memory_consolidate_transcripts() { # <harness>
 }
 
 _memory_consolidate() {
-  local max_sessions=3 idle_min=30 max_chars=20000 distiller="" dry=0 force=0
+  local max_sessions=3 idle_min=30 max_chars=20000 distiller="" dry=0 force=0 sheet=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --max-sessions=*) max_sessions="${1#*=}" ;;
@@ -2140,6 +2148,7 @@ _memory_consolidate() {
       --harness=*)      _MEM_HARNESS="${1#*=}" ;;
       --dry-run)        dry=1 ;;
       --force)          force=1 ;;
+      --sheet)          sheet=1 ;;
       -h|--help)        _memory_usage; return 0 ;;
       *)                fail "$E_USAGE" "memory consolidate: unknown arg: $1" ;;
     esac
@@ -2229,6 +2238,9 @@ _memory_consolidate() {
   fi
 
   local considered=0 processed=0 written=0 refused=0 dupes=0 skipped_live=0 skipped_done=0
+  # DIVE-11004: atoms a sheet seat's pass leaves out (see --sheet below).
+  local sheet_dropped=0 _own
+  _own=$(printf '%s' "${MEMORY_SHEET_OWNER:-lodar}" | tr '[:upper:]' '[:lower:]')
   # Distiller runs of our own, found among the sessions and never distilled.
   local skipped_self=0
   local distill_failed=0
@@ -2343,6 +2355,23 @@ _memory_consolidate() {
     while IFS=$'\t' read -r a_type a_name a_desc a_conf a_body64; do
       [ -n "${a_name:-}" ] || continue
       local a_body; a_body=$(printf '%s' "$a_body64" | base64 -d 2>/dev/null) || continue
+      # DIVE-11004 — a seat on a corrections sheet (the heartbeat passes
+      # --sheet) loads none of its store, so the store is a lookup: keep
+      # `reference` atoms (how-tos, where things are), and `feedback` that
+      # names the owner, which is the sheet's feed (`memory sheet refresh`
+      # takes the ones that credit him onto the sheet). Project logs, user
+      # notes and other feedback are not written.
+      if [ "$sheet" -eq 1 ]; then
+        case "$a_type" in
+          reference) ;;
+          feedback)
+            case "$(printf '%s %s' "$a_desc" "$a_body" | tr '[:upper:]' '[:lower:]')" in
+              *"$_own"*) ;;
+              *) sheet_dropped=$((sheet_dropped+1)); continue ;;
+            esac ;;
+          *) sheet_dropped=$((sheet_dropped+1)); continue ;;
+        esac
+      fi
       if [ "$dry" -eq 1 ]; then
         (( JSON_MODE )) || echo "  would write: [$a_type] $a_name — $a_desc"
         n_written=$((n_written+1)); continue
@@ -2459,6 +2488,7 @@ _memory_consolidate() {
        --argjson dfail "$distill_failed" \
        --argjson dunauth "$distill_unauthed" \
        --argjson continued "$continued" \
+       --argjson sdrop "$sheet_dropped" \
        --argjson ok "$([ "$pass_rc" -eq 0 ] && echo true || echo false)" \
        --argjson ibefore "$idx_before" --argjson iafter "$idx_after" \
        --argjson ilimit "$idx_limit" --argjson ibudget "$idx_budget" \
@@ -2470,7 +2500,7 @@ _memory_consolidate() {
         history_rev:(if $hrev=="" then null else $hrev end),
         processed:$processed, processed_continued:$continued,
         atoms_written:$written, atoms_refused:$refused,
-        atoms_duplicate:$dupes, skipped_live:$live, skipped_consolidated:$done,
+        atoms_duplicate:$dupes, sheet_dropped:$sdrop, skipped_live:$live, skipped_consolidated:$done,
         skipped_own_distiller_runs:$self,
         distiller_failed:$dfail, distiller_unauthed:$dunauth,
         index_bytes_before:$ibefore, index_bytes_after:$iafter,
@@ -2480,6 +2510,7 @@ _memory_consolidate() {
   else
     echo "consolidate: $processed session(s) distilled → $written atom(s) into $dir"
     echo "  skipped: $skipped_live live (touched < ${idle_min}m ago) · $skipped_done already consolidated · $skipped_self own distiller run(s) · $dupes duplicate atom(s)"
+    [ "$sheet_dropped" -gt 0 ] && echo "  sheet seat: $sheet_dropped atom(s) left out (only reference and the owner's corrections are kept)" || :
     [ "$continued" -gt 0 ] && echo "  continued: $continued regrown session(s) read from where the last pass stopped" || :
     # Trailing `[ x ] && echo` is the last command of the function under errexit
     # when the test is false — it would return 1 and abort the caller. `|| :`.
@@ -3686,6 +3717,7 @@ cmd_memory() {
     history|log) _memory_history "$@" ;;
     restore)     _memory_restore "$@" ;;
     snapshot)    _memory_snapshot "$@" ;;
+    sheet)       _memory_sheet "$@" ;;
     ""|-h|--help) _memory_usage ;;
     *)           _memory_usage; fail "$E_USAGE" "memory: unknown subcommand: $sub" ;;
   esac
