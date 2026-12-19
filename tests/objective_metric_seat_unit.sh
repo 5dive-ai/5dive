@@ -130,11 +130,11 @@ out=$(run cmd_objective_add "from-seat" --metric-cmd="echo 3"); rc=$?
 unset -f _gate_caller_cgroup getent
 
 # ---- (E) real root: a throwaway seat, real sudo, real runuser ----
-if [[ "${OBJ_REAL_SUDO:-}" == 1 || "${CI:-}" == true ]] && command sudo -n true 2>/dev/null; then
+if [[ "${OBJ_REAL_SUDO:-}" == 1 || "${CI:-}" == true ]] && sudo -n true 2>/dev/null; then
   # OBJ_REAL_SEAT names an EXISTING seat user (a dev host: nothing is created);
   # otherwise a throwaway one is made and removed (CI runners are disposable).
   SEAT="${OBJ_REAL_SEAT:-agent-o10993t}"; MADE=0
-  if [[ -z "${OBJ_REAL_SEAT:-}" ]]; then command sudo -n useradd -M -s /bin/bash "$SEAT" 2>/dev/null && MADE=1; fi
+  if [[ -z "${OBJ_REAL_SEAT:-}" ]]; then sudo -n useradd -M -s /bin/bash "$SEAT" 2>/dev/null && MADE=1; fi
   want=$(id -u "$SEAT" 2>/dev/null)
   if [[ -n "$want" && "$want" != 0 ]]; then
     cat >"$TMP/drive.sh" <<DRV
@@ -149,7 +149,7 @@ cmd_objective_tick real-seat >/dev/null 2>&1
 cmd_objective_tick real-none >/dev/null 2>&1
 db "SELECT o.name||'|'||COALESCE(r.value,'NULL')||'|'||r.rc FROM objective_readings r JOIN objectives o ON o.id=r.objective_id WHERE o.name LIKE 'real-%' ORDER BY o.name;"
 DRV
-    res=$(command sudo -n bash "$TMP/drive.sh" 2>/dev/null)
+    res=$(sudo -n bash "$TMP/drive.sh" 2>/dev/null)
     seat_line=$(printf '%s\n' "$res" | sed -n 's/^real-seat|//p')
     none_line=$(printf '%s\n' "$res" | sed -n 's/^real-none|//p')
     [[ "${seat_line%%|*}" == "$want" || "${seat_line%%|*}" == "$want.0" ]] && [[ "${seat_line##*|}" == 0 ]] \
@@ -157,11 +157,11 @@ DRV
       || bad_t "E1 real seat uid" "want=$want got=$seat_line all=$res"
     [[ "$none_line" == "NULL|126" ]] && ok_t "E2 real sudo tick of an unowned metric: gap rc=126" \
       || bad_t "E2 real unowned" "got=$none_line"
-    command sudo -n rm -rf "$TMP/tasks" 2>/dev/null
+    sudo -n rm -rf "$TMP/tasks" 2>/dev/null
   else
     bad_t "E0 could not create throwaway seat $SEAT" "id=$want"
   fi
-  (( MADE )) && { command sudo -n userdel "$SEAT" 2>/dev/null || true; }
+  (( MADE )) && { sudo -n userdel "$SEAT" 2>/dev/null || true; }
 else
   echo "  SKIP E — no passwordless sudo here, or not CI (OBJ_REAL_SUDO=1 opts in); B grades the hop through the euid seam"
 fi
