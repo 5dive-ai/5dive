@@ -18,6 +18,14 @@
 #   url   listed, refused in v1: blocking one web address needs a change to the
 #         site's own web server config, per server (iteration 2)
 #
+# ONE FIX, ONE YES (DIVE-11019). `guard fix <step> <target> --why=` is how Root
+# offers the fix for something he found that was already there: the owner gets a
+# card saying what was found and what the fix does, with one Apply button. The
+# tap applies exactly that block (same list, same never-touch rules, same rate
+# caps), and it stays until the owner taps Undo. Only the FRESH rule is waived,
+# because the owner said yes to this one target; a step turned on stays bound by
+# it. The seat proposes, never applies: the Apply proof is the owner's tap.
+#
 # WHO MAY DO WHAT. Every verb runs as root. A non-root caller is re-run through
 # ONE exact-path sudoers line (`5dive _guard`, render_standard_sudoers): the
 # operation travels NUL-separated on stdin and the seat is derived root-side
@@ -57,6 +65,8 @@ _guard_usage() {
   5dive guard on <step> --seat=<agent>       the owner turns a step on for one agent
   5dive guard off <step>                     the owner, or that agent, turns it off
   5dive guard block <step> <target> --why="<one line>" [--sign=<name>]
+  5dive guard fix <step> <target> --why="<what was found, the risk, how>"
+                                             an agent offers one fix; the owner's Apply tap runs it
   5dive guard undo <id>                      the block is lifted now
   5dive guard keep <id>                      the block stays until someone undoes it
   5dive guard ls [--all] [--json]            every block, undo, keep, on and off: who, when, why
@@ -75,6 +85,9 @@ _guard_usage() {
   the keys and users 5dive runs on. Key, user and port blocks reach only what
   appeared after the step was turned on; that includes something the owner
   added later, and the owner gets the Undo card for it.
+
+  A fix the owner applied stays until the owner taps Undo, and may reach
+  something that was already there (the owner said yes to that one thing).
 
   look is read-only: what the watcher needs, without key bodies, passwords or
   secrets. An agent runs every verb without sudo; the box checks who it is.
@@ -167,6 +180,7 @@ _guard_run() {
     on)     _guard_write_ok "$caller"; _guard_on "$caller" "$@" ;;
     off)    _guard_write_ok "$caller"; _guard_off "$caller" "$@" ;;
     block)  _guard_write_ok "$caller"; _guard_block "$caller" "$@" ;;
+    fix)    _guard_write_ok "$caller"; _guard_fix "$caller" "$@" ;;
     undo)   _guard_write_ok "$caller"; _guard_undo "$caller" "$@" ;;
     keep)   _guard_write_ok "$caller"; _guard_keep "$caller" "$@" ;;
     _sweep)
@@ -415,17 +429,30 @@ _guard_block() {
   if [[ -n "$sign" ]]; then
     [[ "$sign" =~ ^[A-Za-z][A-Za-z0-9\ ._-]{0,31}$ ]] || fail "$E_VALIDATION" "The --sign name must be a short plain name."
   fi
-  # 3. well-formed, 4. never-touch, 5. fresh — per step; prints the canonical target
-  # (not in a $(…): a refusal must reach the caller in its own output mode)
+  _guard_block_do "$caller" "$step" "$target" "$why" "$sign" "$baseline" "$GUARD_HOLD_SECS" ""
+}
+
+# 3. well-formed, 4. never-touch, 5. fresh — per step; sets G_CANON to the
+# canonical target (not in a $(…): a refusal must reach the caller in its own
+# output mode). <baseline> '[]' waives the fresh rule: only an owner-approved fix.
+_guard_check_target() {  # <step> <target> <baseline json> <caller>
   G_CANON=""
-  case "$step" in
-    ip)   _guard_check_ip "$target" ;;
-    key)  _guard_check_key "$target" "$baseline" ;;
-    user) _guard_check_user "$target" "$baseline" "$caller" ;;
-    port) _guard_check_port "$target" "$baseline" ;;
+  case "$1" in
+    ip)   _guard_check_ip "$2" ;;
+    key)  _guard_check_key "$2" "$3" ;;
+    user) _guard_check_user "$2" "$3" "$4" ;;
+    port) _guard_check_port "$2" "$3" ;;
   esac
+  [[ -n "$G_CANON" ]] || fail "$E_VALIDATION" "'$2' is not something the $1 step can block."
+}
+
+# The block itself, after the caller's right to it is settled (a step on for
+# it, the owner, or the owner's Apply tap on one fix).
+# _guard_block_do <caller> <step> <target> <why> <sign> <baseline> <hold secs; 0 = until Undo> <fixed by>
+_guard_block_do() {
+  local caller="$1" step="$2" target="$3" why="$4" sign="$5" baseline="$6" hold="$7" fixed_by="$8"
+  _guard_check_target "$step" "$target" "$baseline" "$caller"
   local canon="$G_CANON"
-  [[ -n "$canon" ]] || fail "$E_VALIDATION" "'$target' is not something the $step step can block."
   # already blocked: the same block, no second card
   local prev; prev=$(db "SELECT id FROM guard_blocks WHERE step=$(sqlq "$step") AND target=$(sqlq "$canon") AND status='active' LIMIT 1;")
   if [[ -n "$prev" ]]; then
@@ -446,9 +473,10 @@ _guard_block() {
   if ! n_undo=$(_human_nonce_mint) || ! n_keep=$(_human_nonce_mint); then
     fail "$E_GENERIC" "Could not make the owner's buttons."
   fi
+  local undo_at=NULL; (( hold > 0 )) && undo_at=$((now + hold))
   id=$(db "INSERT INTO guard_blocks (step, target, seat, why, sign, created_at, undo_at, undo_hash, keep_hash)
            VALUES ($(sqlq "$step"), $(sqlq "$canon"), $(sqlq "$who"), $(sqlq "$why"), $(sqlq_or_null "$sign"),
-                   $now, $((now + GUARD_HOLD_SECS)), $(sqlq "$(_human_nonce_sha "$n_undo")"), $(sqlq "$(_human_nonce_sha "$n_keep")"));
+                   $now, $undo_at, $(sqlq "$(_human_nonce_sha "$n_undo")"), $(sqlq "$(_human_nonce_sha "$n_keep")"));
            SELECT last_insert_rowid();")
   [[ "$id" =~ ^[0-9]+$ ]] || fail "$E_GENERIC" "The block was not recorded."
   local data
@@ -457,21 +485,113 @@ _guard_block() {
     fail "$E_GENERIC" "The block could not be applied, so nothing changed."
   fi
   db "UPDATE guard_blocks SET undo_data=$(sqlq "$data") WHERE id=$id;" >/dev/null
-  _guard_log block "$step" "$canon" "$id" "$who" "$who" "$why"
+  if [[ -n "$fixed_by" ]]; then
+    _guard_log fix "$step" "$canon" "$id" "$who" "$fixed_by" "$why"
+  else
+    _guard_log block "$step" "$canon" "$id" "$who" "$who" "$why"
+  fi
 
   local name="${who^}" what; [[ "$who" == owner ]] && name="You"; what=$(_guard_target_words "$step" "$canon")
-  local w="${why%.}"
-  local plain="${name} blocked ${what}: ${w}. It lifts by itself in 24 hours."
-  local html; html="<b>$(_guard_html "$name")</b> blocked $(_guard_html "$what"): $(_guard_html "$w"). It lifts by itself in 24 hours."
-  local markup; markup=$(jq -cn --arg u "gu:${id}:${n_undo}" --arg k "gk:${id}:${n_keep}" \
-    '{inline_keyboard:[[{text:"Undo", callback_data:$u}, {text:"Keep", callback_data:$k}]]}')
+  local w="${why%.}" plain html markup
+  if (( hold > 0 )); then
+    plain="${name} blocked ${what}: ${w}. It lifts by itself in 24 hours."
+    html="<b>$(_guard_html "$name")</b> blocked $(_guard_html "$what"): $(_guard_html "$w"). It lifts by itself in 24 hours."
+    markup=$(jq -cn --arg u "gu:${id}:${n_undo}" --arg k "gk:${id}:${n_keep}" \
+      '{inline_keyboard:[[{text:"Undo", callback_data:$u}, {text:"Keep", callback_data:$k}]]}')
+  else
+    plain="Fixed with your yes: ${name} blocked ${what}. It stays until you tap Undo."
+    html="Fixed with your yes: <b>$(_guard_html "$name")</b> blocked $(_guard_html "$what"). It stays until you tap Undo."
+    markup=$(jq -cn --arg u "gu:${id}:${n_undo}" '{inline_keyboard:[[{text:"Undo", callback_data:$u}]]}')
+  fi
   local carded=0; _guard_card "$who" "$html" "$plain" "$markup" && carded=1
   if (( JSON_MODE )); then
-    jq -cn --arg i "$id" --arg s "$step" --arg t "$canon" --arg u "$((now + GUARD_HOLD_SECS))" --arg c "$carded" \
-      '{ok:true, data:{id:($i|tonumber), step:$s, target:$t, undo_at:($u|tonumber), existing:false, carded:($c=="1")}}'
+    jq -cn --arg i "$id" --arg s "$step" --arg t "$canon" --arg u "${undo_at/NULL/}" --arg c "$carded" \
+      '{ok:true, data:{id:($i|tonumber), step:$s, target:$t, undo_at:(if $u == "" then null else ($u|tonumber) end), existing:false, carded:($c=="1")}}'
   else
     printf '%s\n' "$id"
   fi
+}
+
+# guard fix: an agent offers ONE fix for something it found; the owner's Apply
+# tap (`gfx:<rid>:<nonce>`) runs `guard fix --request=<rid> --proof=<nonce>`.
+_guard_fix() {
+  local caller="$1"; shift
+  local step="" target="" why="" rid="" proof="" by="" a
+  for a in "$@"; do
+    case "$a" in
+      --why=*)     why=$(_guard_clean "${a#*=}" 300) ;;
+      --request=*) rid="${a#*=}" ;;
+      --proof=*)   proof="${a#*=}" ;;
+      --by=*)      by=$(_guard_clean "${a#*=}" 64) ;;
+      -*) fail "$E_USAGE" "unknown flag: $a" ;;
+      *) if [[ -z "$step" ]]; then step="$a"; elif [[ -z "$target" ]]; then target="$a"
+         else fail "$E_USAGE" "usage: 5dive guard fix <step> <target> --why=\"<what was found>\""; fi ;;
+    esac
+  done
+  if [[ -n "$rid" ]]; then
+    [[ -z "$step$target" ]] || fail "$E_USAGE" "usage: 5dive guard fix --request=<id> --proof=<button proof>"
+    _guard_fix_apply "$caller" "$rid" "$proof" "$by"
+    return
+  fi
+  [[ -n "$step" && -n "$target" ]] || fail "$E_USAGE" "usage: 5dive guard fix <step> <target> --why=\"<what was found>\""
+  _guard_step_usable "$step"
+  [[ -n "$why" ]] || fail "$E_USAGE" "Say what you found, the risk and how you found it, in one line, with --why=\"…\"."
+  local seat="${caller:-owner}"
+  # Every rule but the fresh one is checked now, so the owner never gets a
+  # button that would only be refused; the tap checks them all again.
+  _guard_check_target "$step" "$target" '[]' "$caller"
+  local canon="$G_CANON"
+  local prev
+  prev=$(db "SELECT id FROM guard_blocks WHERE step=$(sqlq "$step") AND target=$(sqlq "$canon") AND status='active' LIMIT 1;")
+  if [[ -n "$prev" ]]; then
+    ok "$canon is already blocked (#$prev)." '{request:null, block:($b|tonumber), step:$s, target:$t, status:"blocked", carded:false}' \
+      --arg b "$prev" --arg s "$step" --arg t "$canon"
+    return 0
+  fi
+  prev=$(db "SELECT id FROM guard_requests WHERE step=$(sqlq "$step") AND target=$(sqlq "$canon") AND status='pending' ORDER BY id DESC LIMIT 1;")
+  if [[ -n "$prev" ]]; then
+    ok "Fix #$prev is already waiting for the owner." '{request:($r|tonumber), step:$s, target:$t, status:"pending", carded:false}' \
+      --arg r "$prev" --arg s "$step" --arg t "$canon"
+    return 0
+  fi
+  local nonce
+  nonce=$(_human_nonce_mint) || fail "$E_GENERIC" "Could not make the owner's button."
+  rid=$(db "INSERT INTO guard_requests (seat, step, why, target, nonce_hash, created_at)
+            VALUES ($(sqlq "$seat"), $(sqlq "$step"), $(sqlq "$why"), $(sqlq "$canon"), $(sqlq "$(_human_nonce_sha "$nonce")"), $(_guard_now));
+            SELECT last_insert_rowid();")
+  [[ "$rid" =~ ^[0-9]+$ ]] || fail "$E_GENERIC" "The fix was not recorded."
+  _guard_log fix-ask "$step" "$canon" "" "$seat" "$seat" "$why"
+  local name="${seat^}" what w="${why%.}"; what=$(_guard_target_words "$step" "$canon")
+  local plain="${name} found: ${w}."$'\n'"The fix: block ${what}. It stays until you tap Undo."
+  local html; html="<b>$(_guard_html "$name")</b> found: $(_guard_html "$w")."$'\n'"The fix: block $(_guard_html "$what"). It stays until you tap Undo."
+  local markup; markup=$(jq -cn --arg c "gfx:${rid}:${nonce}" '{inline_keyboard:[[{text:"Apply the fix", callback_data:$c}]]}')
+  local carded=0; _guard_card "$seat" "$html" "$plain" "$markup" && carded=1
+  ok "Asked the owner to apply the fix (request #$rid)." '{request:($r|tonumber), step:$s, target:$t, status:"pending", carded:($c=="1")}' \
+    --arg r "$rid" --arg s "$step" --arg t "$canon" --arg c "$carded"
+}
+
+_guard_fix_apply() {  # <caller> <rid> <proof> <by>
+  local caller="$1" rid="$2" proof="$3" by="$4"
+  [[ "$rid" =~ ^[0-9]{1,12}$ ]] || fail "$E_VALIDATION" "The request id must be a number."
+  local row; row=$(db "SELECT seat||x'1f'||step||x'1f'||COALESCE(target,'')||x'1f'||status||x'1f'||nonce_hash||x'1f'||COALESCE(why,'')
+                       FROM guard_requests WHERE id=$rid;")
+  [[ -n "$row" ]] || fail "$E_NOT_FOUND" "There is no request #$rid."
+  local rseat rstep rtarget rstatus rhash rwhy
+  IFS=$'\x1f' read -r rseat rstep rtarget rstatus rhash rwhy <<<"$row"
+  [[ -n "$rtarget" ]] || fail "$E_VALIDATION" "Request #$rid asks to turn a step on, not for a fix."
+  # The seat that offered the fix never applies it: only the owner's tap proof.
+  if [[ -n "$caller" ]]; then
+    [[ "$proof" =~ ^[0-9a-f]{32}$ && "$(_human_nonce_sha "$proof")" == "$rhash" ]] \
+      || fail "$E_PERMISSION" "Only the owner's tap can apply a fix."
+  fi
+  if [[ "$rstatus" != pending ]]; then
+    [[ "$rstatus" == applied ]] && { ok "The fix is already applied." '{request:($r|tonumber), target:$t, changed:false}' --arg r "$rid" --arg t "$rtarget"; return 0; }
+    fail "$E_CONFLICT" "Request #$rid was already answered."
+  fi
+  _guard_step_usable "$rstep"
+  [[ -z "$by" ]] && by="${SUDO_USER:-root}"
+  _guard_block_do "$rseat" "$rstep" "$rtarget" "$rwhy" "" '[]' 0 "$by"
+  db "UPDATE guard_requests SET status='applied', answered_at=$(_guard_now), answered_by=$(sqlq "$by") WHERE id=$rid AND status='pending';" >/dev/null
 }
 
 _guard_target_words() {  # <step> <canon>

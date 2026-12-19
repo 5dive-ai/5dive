@@ -41,6 +41,11 @@
 #   A1-A3  ask + the owner's tap: one card with gon:<rid>:<nonce32>, at most 3
 #          lines; a wrong proof is refused; the right one turns the step on FOR
 #          THE ASKING SEAT.
+#   X1-X5  DIVE-11019 one fix, one yes: never-touch refused at offer time; one
+#          card with gfx:<rid>:<nonce32>; the offering seat cannot apply it; the
+#          owner's tap applies exactly that block (fresh rule waived, no 24h
+#          lift, Undo only); a second tap and the sweep change nothing. X6 the
+#          migration adds guard_requests.target to an existing store.
 #   C1     every callback_data fits Telegram's 64 bytes, at a 12-digit id.
 #   Z1     no real firewall/usermod/systemctl binary was ever reached.
 #
@@ -407,10 +412,62 @@ check "A3 the owner's tap turns the step on for the ASKING seat, whoever relays 
   '[[ $(jq -r .data.seat <<<"$A3") == root && $(db "SELECT seat FROM guard_steps WHERE step=\"ip\";") == root \
      && $(db "SELECT status||\" \"||answered_by FROM guard_requests WHERE id=$RID;") == "on telegram:1234567890" ]]' "$A3"
 
+# ================================================================ X — one fix, one yes (DIVE-11019)
+# Port 80 was open when the port step was turned on, so `block` refuses it (T1a,
+# fresh rule). An owner-approved FIX may reach it; never-touch still holds.
+: >"$CARDS"; : >"$CARDS_TEXT"
+check "X1 a fix is never offered on what may never be touched (the login port, an agent's or 5dive's listener)" \
+  '[[ $(err_of root fix port 2222 --why=x) == *"log in"* && $(err_of root fix port 3000 --why=x) == *"belongs to an agent"* \
+     && $(err_of root fix port 7777 --why=x) == *"5dive itself"* && $(rc_of root fix port 80) == "$E_USAGE" && ! -s "$CARDS" ]]'
+X2=$(out_of root fix port 80 --why="an admin page on port 80 opens for anyone, found by reading the open ports")
+XRID=$(jq -r .data.request <<<"$X2"); GFX=$(jq -r '.inline_keyboard[0][0].callback_data' <"$CARDS")
+check "X2 the offer is one card: what was found, the fix, one Apply button gfx:<rid>:<nonce32>; nothing is blocked yet" \
+  '[[ "$GFX" =~ ^gfx:$XRID:[0-9a-f]{32}$ && $(wc -l <"$CARDS") == 1 && $(wc -l <"$CARDS_TEXT") -le 3 \
+     && $(jq -r ".inline_keyboard[0] | length" <"$CARDS") == 1 ]] \
+   && grep -qxF "Root found: an admin page on port 80 opens for anyone, found by reading the open ports." "$CARDS_TEXT" \
+   && grep -qxF "The fix: block port 80/tcp. It stays until you tap Undo." "$CARDS_TEXT" \
+   && ! grep -q "dport 80 " "$NFTRULES" && [[ $(out_of root fix port 80 --why=again | jq -r .data.request) == "$XRID" && $(wc -l <"$CARDS") == 1 ]]' "$X2 / $(cat "$CARDS_TEXT")"
+check "X3 the seat that offered the fix cannot apply it: no proof, a wrong proof, and a Turn-on request id are refused" \
+  '[[ $(rc_of root fix --request="$XRID") == "$E_PERMISSION" \
+     && $(rc_of root fix --request="$XRID" --proof=00000000000000000000000000000000) == "$E_PERMISSION" \
+     && $(rc_of root fix --request="$RID" --proof="${GON##*:}") == "$E_VALIDATION" && ! $(grep -c "dport 80 " "$NFTRULES") -gt 0 ]]'
+: >"$CARDS"; : >"$CARDS_TEXT"
+X4=$(out_of root fix --request="$XRID" --proof="${GFX##*:}" --by=telegram:1234567890); X4ID=$(jq -r .data.id <<<"$X4")
+check "X4 the owner tap applies exactly that block: one nft rule, no 24h lift, an Undo-only card, the request marked applied" \
+  '[[ $(jq -r .data.target <<<"$X4") == 80/tcp && $(jq -r .data.undo_at <<<"$X4") == null ]] \
+   && grep -q "tcp dport 80 counter drop comment \"5dive-guard:$X4ID\"" "$NFTRULES" \
+   && [[ -z "$(db "SELECT undo_at FROM guard_blocks WHERE id=$X4ID;")" \
+     && $(db "SELECT status||\" \"||answered_by FROM guard_requests WHERE id=$XRID;") == "applied telegram:1234567890" \
+     && $(jq -r ".inline_keyboard[0] | length" <"$CARDS") == 1 && $(jq -r ".inline_keyboard[0][0].callback_data" <"$CARDS") =~ ^gu:$X4ID: \
+     && $(db "SELECT act FROM guard_log WHERE block=$X4ID;") == fix ]] \
+   && grep -qxF "Fixed with your yes: Root blocked port 80/tcp. It stays until you tap Undo." "$CARDS_TEXT"' "$X4 / $(cat "$CARDS_TEXT")"
+NOW=$((NOW + 90000)); ( G "" _sweep ) >/dev/null 2>&1
+check "X5 a tap again changes nothing, the sweep does not lift an applied fix, and an offer on it says it is blocked" \
+  '[[ $(out_of root fix --request="$XRID" --proof="${GFX##*:}" | jq -r .data.changed) == false \
+     && $(db "SELECT status FROM guard_blocks WHERE id=$X4ID;") == active \
+     && $(out_of root fix port 80 --why=x | jq -r .data.status) == blocked ]]'
+NOW=$((NOW - 90000))
+
+# X6 — a 10801-era store already HAS guard_requests without target: only the
+# ALTER adds it, and its old Turn-on row stays one (target NULL).
+X6=$(
+  TASKS_DIR="$TMP/x6"; TASKS_DB="$TASKS_DIR/tasks.db"; mkdir -p "$TASKS_DIR"
+  cp "$STATE_DIR/tasks/tasks.db" "$TASKS_DB"
+  sqlite3 "$TASKS_DB" "DROP TABLE guard_requests;
+    CREATE TABLE guard_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, seat TEXT NOT NULL, step TEXT NOT NULL, why TEXT,
+      nonce_hash TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', created_at INTEGER NOT NULL, answered_at INTEGER, answered_by TEXT);
+    INSERT INTO guard_requests (seat, step, nonce_hash, created_at) VALUES ('root','ip','h',1);
+    UPDATE task_prefs SET value='10801-1' WHERE key='schema_epoch';"
+  tasks_db_init >/dev/null 2>&1
+  sqlite3 "$TASKS_DB" "SELECT COALESCE(target,'NULL')||':'||step FROM guard_requests; SELECT value FROM task_prefs WHERE key='schema_epoch';" | paste -sd' '
+)
+check "X6 an existing guard_requests gains target by ALTER; its old Turn-on row keeps target NULL" \
+  '[[ "$X6" == "NULL:ip $_TASKS_SCHEMA_EPOCH" ]]' "$X6"
+
 # ================================================================ C — callback size
 n32="0123456789abcdef0123456789abcdef"
-check "C1 gu:/gk:/gon: callback_data fits 64 bytes, also at a 12-digit id" \
-  '(( ${#UN} <= 64 && ${#KN} <= 64 && ${#GON} <= 64 )) && (( $(printf "gon:%s:%s" 999999999999 "$n32" | wc -c) <= 64 ))'
+check "C1 gu:/gk:/gon:/gfx: callback_data fits 64 bytes, also at a 12-digit id" \
+  '(( ${#UN} <= 64 && ${#KN} <= 64 && ${#GON} <= 64 && ${#GFX} <= 64 )) && (( $(printf "gfx:%s:%s" 999999999999 "$n32" | wc -c) <= 64 ))'
 
 # ================================================================ Z — no real binary
 check "Z1 no real firewall, usermod or systemctl binary was reached" '[[ ! -s "$TRAPLOG" ]]' "$(cat "$TRAPLOG")"
