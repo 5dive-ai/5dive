@@ -42,6 +42,36 @@ if [[ ! -d "$WORKDIR" ]] || ! test -r "$WORKDIR"; then
   WORKDIR="$DEFAULT_WORKDIR"
 fi
 
+# >>> DIVE-10952: a seat's code dirs are its own
+# Seats run UMask=0002 (the unit, for the shared checkouts), so dirs a seat's
+# tools make at run time (~/.claude/skills, ~/.claude/plugins, ~/.npm, ~/.cache,
+# ~/.local) came out group-writable. Code a seat runs should be writable by
+# that seat only. Here, as the seat itself, before anything runs: (1) the dirs
+# a seat runs code from lose group and other write, and (2) every dir in them
+# gets a default ACL with g::r-x, so what a tool makes there later is born
+# without group write whatever the umask (a default ACL replaces the umask).
+# Only these named paths: the shared checkouts and anything else a seat keeps
+# in its home keep the umask as before. Runs as the seat, so it only ever
+# removes bits from what the seat owns. Best-effort: never stops a start.
+_seat_home_close() { # <home>
+  local h="$1" me p
+  [[ -d "$h" && ! -L "$h" && -O "$h" ]] || return 0
+  me=$(id -u)
+  for p in .claude .config .local .cache .npm .bun .nvm .codex .gemini \
+           .hermes .opencode .openclaw .pi .agents .cargo .deno .ssh \
+           .bashrc .bash_profile .bash_login .profile .bash_logout \
+           .gitconfig .npmrc .zshrc .zshenv .zprofile; do
+    [[ -e "$h/$p" && ! -L "$h/$p" ]] || continue
+    find "$h/$p" -xdev -uid "$me" ! -type l -perm /022 -exec chmod g-w,o-w {} + 2>/dev/null || true
+    [[ -d "$h/$p" ]] && command -v setfacl >/dev/null 2>&1 || continue
+    find "$h/$p" -xdev -uid "$me" -type d -print0 2>/dev/null \
+      | xargs -0 -r setfacl -d -m u::rwx,g::r-x,o::r-x 2>/dev/null || true
+  done
+  return 0
+}
+_seat_home_close "${HOME:-}" || true
+# <<< DIVE-10952
+
 # Pull in nvm so `codex` / other npm-global tools are on PATH.
 # Agents run as agent-<name> but shared configs point to /home/claude, so we
 # source claude's nvm.sh (the agent user has no nvm of its own).
