@@ -127,7 +127,7 @@ USAGE
       "yes|Run it|read the number this command prints" \
       "no|Skip|trust it, wire it up as-is"
     if [[ "$test_choice" == "yes" ]]; then
-      local reading; reading=$(_objective_metric_run "$metric")
+      local reading; reading=$(_objective_metric_run "$metric" "$(actor_board_name 2>/dev/null || true)")
       if [[ "${reading#*|}" == "0" ]]; then
         _init_ok "Metric reads: ${reading%|*}"
       else

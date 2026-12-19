@@ -54,12 +54,82 @@ _objective_resolve() {
   OBJECTIVE_ID="${row%%|*}"; OBJECTIVE_NAME="${row#*|}"
 }
 
+# DIVE-10993: a metric command NEVER runs as root. A box key that reached the
+# remote exec door (which runs `sudo 5dive`, so ROOT) could add an objective with
+# any shell command as its --metric-cmd, and every `objective tick` after that ran
+# it as EUID 0, long after the key was changed. Two halves:
+#   1. tick (and every other runner) drops to the seat that OWNS the objective
+#      (created_by, the sealed actor derivation) before running the command; no
+#      resolvable non-root seat means the metric is NOT run and the reading records
+#      that as a gap (rc=126), never a silent fall back to root.
+#   2. `objective add` refuses --metric-cmd when the caller is the remote exec door
+#      (_objective_caller_is_remote_exec below), so a key cannot plant one at all.
+OBJ_METRIC_RC_NO_SEAT=126
+
+# <board-name> -> the unix user that seat runs as, or return 1. Accepts only a
+# normal (uid >= 1000, not nobody) user that is a seat: an agent-* account or a
+# name the registry knows. `cli` / `unknown` (an unattributed creator) and every
+# system account resolve to nothing, so the metric is refused rather than run.
+# The objectives table is group-writable, so created_by is not trusted to name a
+# seat merely because it was written by actor_board_name at add time.
+_objective_seat_user() {
+  local n="${1:-}" cand pw uid
+  [[ "$n" =~ ^[a-z][a-z0-9_-]{0,63}$ ]] || return 1
+  case "$n" in cli|unknown|root|nobody) return 1 ;; esac
+  for cand in "agent-${n#agent-}" "$n"; do
+    pw=$(getent passwd "$cand" 2>/dev/null) || continue
+    [[ -n "$pw" ]] || continue
+    uid=$(printf '%s' "$pw" | cut -d: -f3)
+    [[ "$uid" =~ ^[0-9]+$ ]] || return 1
+    (( uid >= 1000 && uid != 65534 )) || return 1
+    if [[ "$cand" != agent-* ]]; then
+      actor_registry_agent "$cand" 2>/dev/null || true
+      [[ -n "${ACTOR_AGENT:-}" ]] || return 1
+    fi
+    printf '%s' "$cand"; return 0
+  done
+  return 1
+}
+
+# Run <cmd> as <unix-user> with a clean environment (root's env, cwd and HOME do
+# not leak into the seat's command). Split out so a harness can stub the hop.
+_objective_runas() {
+  local user="$1" cmd="$2" home
+  home=$(getent passwd "$user" | cut -d: -f6); [[ -n "$home" ]] || home=/
+  ( cd "$home" 2>/dev/null || cd /
+    exec runuser -u "$user" -- env -i HOME="$home" USER="$user" LOGNAME="$user" \
+      PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 \
+      bash -c "$cmd" )
+}
+
+# Execute a metric command for <owner> (a board name): as root, only as that
+# seat; below root, as the caller (already not root — nothing to drop).
+_objective_metric_exec() {
+  local cmd="$1" owner="${2:-}" user
+  if _gate_is_root; then
+    user=$(_objective_seat_user "$owner") || return "$OBJ_METRIC_RC_NO_SEAT"
+    _objective_runas "$user" "$cmd"
+  else
+    bash -c "$cmd"
+  fi
+}
+
+# True when this process was started by the remote exec door (shelld's
+# /shell/exec, the box-key path). The cgroup is set by systemd at fork, sudo does
+# not move it, and an unprivileged process cannot rewrite it — the same signal the
+# gate's human-evidence test reads (_gate_caller_cgroup, lib/tasks_db.sh).
+_objective_caller_is_remote_exec() {
+  local cg; cg=$(_gate_caller_cgroup 2>/dev/null) || return 1
+  [[ "$cg" == "/system.slice/shelld.service" ]]
+}
+
 # Run a metric command under the read-only contract: stdout -> ONE number. Echoes
 # "<value>|<rc>". value is empty when the command failed OR its first stdout line
 # isn't a number (rc forced to 1 so the reading records the failure honestly).
+# <owner> is the objective's created_by (DIVE-10993: the seat it runs as).
 _objective_metric_run() {
-  local cmd="$1" out rc first
-  out=$(bash -c "$cmd" 2>/dev/null); rc=$?
+  local cmd="$1" owner="${2:-}" out rc first
+  out=$(_objective_metric_exec "$cmd" "$owner" 2>/dev/null); rc=$?
   first=$(printf '%s\n' "$out" | head -n1)
   # trim surrounding whitespace
   first="${first#"${first%%[![:space:]]*}"}"; first="${first%"${first##*[![:space:]]}"}"
@@ -100,6 +170,10 @@ cmd_objective_add() {
   [[ -n "$name" ]] || fail "$E_USAGE" 'usage: 5dive objective add "<name>" --metric-cmd="<cmd>" --target=<n> [--direction=up|down] [--unit=%] [--review="<cron>"] [--planner=<a>] [--project=<key>] [--max-new-per-cycle=N] [--budget=<tok>] [--public]'
   valid_objective_name "$name" || fail "$E_VALIDATION" "bad name (non-empty, <=120 chars, no newlines)"
   [[ -n "$metric" ]] || fail "$E_VALIDATION" "--metric-cmd is required (read-only command whose stdout is one number)"
+  # DIVE-10993: a metric command is code this server runs on every tick, so the
+  # remote exec door (a box key) may not set one. Refused before any write.
+  _objective_caller_is_remote_exec \
+    && fail "$E_PERMISSION" "a metric command runs code on this server, so it can't be set remotely. Ask your agent to add this objective from its own seat (5dive objective add …)."
   case "$direction" in up|down) ;; *) fail "$E_VALIDATION" "bad --direction '$direction' (up|down)" ;; esac
   [[ -z "$target" ]]  || _is_number "$target" || fail "$E_VALIDATION" "--target must be a number"
   [[ -z "$budget" ]]  || _is_number "$budget" || fail "$E_VALIDATION" "--budget must be a number (tokens)"
@@ -574,13 +648,14 @@ cmd_objective_tick() {
   fi
   [[ -n "$ids" ]] || { ok "no active objectives to tick" '{ticked:0}'; return; }
 
-  local id cmd res value rc name ticked=0
+  local id cmd res value rc name owner ticked=0
   local -a results=()
   while IFS= read -r id; do
     [[ -n "$id" ]] || continue
     cmd=$(db "SELECT metric_cmd FROM objectives WHERE id=$id;")
     name=$(db "SELECT name FROM objectives WHERE id=$id;")
-    res=$(_objective_metric_run "$cmd")
+    owner=$(db "SELECT COALESCE(created_by,'') FROM objectives WHERE id=$id;")
+    res=$(_objective_metric_run "$cmd" "$owner")
     value="${res%%|*}"; rc="${res#*|}"
     db "INSERT INTO objective_readings (objective_id, value, rc)
         VALUES ($id, $(sqlq_or_null "$value"), $rc);"
@@ -591,6 +666,8 @@ cmd_objective_tick() {
     else
       if [[ "$rc" == "0" ]]; then
         step "objective '$name': $value"
+      elif [[ "$rc" == "$OBJ_METRIC_RC_NO_SEAT" ]]; then
+        warn "objective '$name': metric NOT run — no seat owns it (created by '${owner:-?}'), and it never runs as root. Re-add it from the owning seat. Recorded as gap."
       else
         warn "objective '$name': metric failed (rc=$rc) — recorded as gap"
       fi
