@@ -1,0 +1,3 @@
+## Unreleased — fix(task): a stalled step reaches its owner, as a decision
+
+When the heartbeat gave up on a step (one an agent did not start after many reminders, or one it started, dropped and dropped again after one automatic retry), it raised the step's priority and meant to tell the owner. The heartbeat runs as root, which has no chat of its own, so the owner heard nothing. The notice now goes through the step's agent's own chat, or the nearest one above it on the team (the lead's), and it names the decision in plain words: "Theo started this step twice and stopped both times without finishing. What should happen: try it again, give it to someone else, or drop it?" `5dive task escalate <id> --ask=<decision>` sends the same kind of notice by hand.
