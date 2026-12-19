@@ -82,23 +82,38 @@ ensure_state_ro() {
 # Deliberately a FILE and not a db row: the writer is the heartbeat injector,
 # which runs inside `_hb_send_line` under a registry lock on some paths, and a
 # sqlite write there would be a new lock-ordering edge on the one path that must
-# never hang. Group-readable (2770 root:claude) so a non-root seat can read its
+# never hang. Group-READABLE (2750 root:claude) so a non-root seat can read its
 # own verdict — the plugin-floor log being root-only is why that is spelled out.
+# DIVE-10950: NOT group-writable. It was 2770, and root writes the seat's own
+# composer text here: a seat that swapped its file for a link to
+# /etc/ld.so.preload got that text written there as root. Every writer of the
+# ledger runs as root (the heartbeat, `agent send`), so nobody loses a write.
 _wedge_dir() { printf '%s\n' "${STATE_DIR}/composer-wedge"; }
 
 # Record that <seat>'s composer is holding text nobody submitted.
 # args: <seat> <chars> <excerpt> [<cleared|residual>]
 # Best-effort by construction: a ledger write must never fail a wake.
+# Written to a fresh temp file, then renamed over the seat's entry: a rename
+# replaces a planted link or file instead of following it, and the mode is set
+# on the temp file, never on a path a seat could have swapped. A seat name with
+# a slash, or a dir that is itself a link, is refused.
 _wedge_mark() {
-  local seat="$1" chars="${2:-0}" excerpt="${3:-}" disp="${4:-residual}" d
+  local seat="$1" chars="${2:-0}" excerpt="${3:-}" disp="${4:-residual}" d t
+  [[ -n "$seat" && "$seat" != */* && "$seat" != .* ]] || return 0
   d="$(_wedge_dir)"
+  [[ -L "$d" ]] && return 0
   mkdir -p "$d" 2>/dev/null || return 0
+  [[ -d "$d" && ! -L "$d" ]] || return 0
   chown root:claude "$d" 2>/dev/null || true
-  chmod 2770 "$d" 2>/dev/null || true
+  chmod 2750 "$d" 2>/dev/null || true
   excerpt="${excerpt//$'\n'/ }"
-  printf '%s\x1f%s\x1f%s\x1f%s\n' "$(date -u +%s)" "$chars" "$disp" "${excerpt:0:120}" \
-    > "${d}/${seat}" 2>/dev/null || return 0
-  chmod 660 "${d}/${seat}" 2>/dev/null || true
+  t=$(mktemp "${d}/.${seat}.XXXXXX" 2>/dev/null) || return 0
+  if ! printf '%s\x1f%s\x1f%s\x1f%s\n' "$(date -u +%s)" "$chars" "$disp" "${excerpt:0:120}" > "$t" 2>/dev/null; then
+    rm -f "$t" 2>/dev/null; return 0
+  fi
+  chmod 640 "$t" 2>/dev/null || true
+  chgrp claude "$t" 2>/dev/null || true
+  mv -fT "$t" "${d}/${seat}" 2>/dev/null || rm -f "$t" 2>/dev/null
   return 0
 }
 
@@ -123,6 +138,7 @@ _wedge_clear() { rm -f "$(_wedge_dir)/${1}" 2>/dev/null || true; return 0; }
 # next injector that measures it, with a fresh timestamp, so it is named again.
 _wedge_read() {
   local seat="$1" since="${2:-}" line ts chars disp excerpt
+  [[ -L "$(_wedge_dir)/${seat}" ]] && return 1   # DIVE-10950: never read through a planted link
   line=$(cat "$(_wedge_dir)/${seat}" 2>/dev/null) || return 1
   [[ -n "$line" ]] || return 1
   IFS=$'\x1f' read -r ts chars disp excerpt <<<"$line"

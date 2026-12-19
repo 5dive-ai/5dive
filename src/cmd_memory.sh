@@ -3261,6 +3261,51 @@ _memory_hist_cap_kb() {
 # compiled_by, so a shared-wiki history says which seat wrote each edit.
 _memory_hist_who() { local w="${SUDO_USER:-$(id -un 2>/dev/null)}"; printf '%s\n' "${w#agent-}"; }
 
+# DIVE-10950: who git (and every file write into a history) runs as. root never
+# runs it AS ROOT in a git dir a seat can write: the shared wiki's history is
+# group-writable by design, so any seat can plant a hook, a core.fsmonitor, a
+# filter driver or a symlink there, and the hourly root snapshot would run or
+# follow it as uid 0 (CONFIRMED live by DIVE-10955). Prints nothing to run as
+# the caller unchanged; "<uid>:<gid>" to drop to that identity first:
+#   - not root, or root on a root-owned history (and config) nobody else can
+#     write: as is;
+#   - root on a private store (owner-only modes): as the store's own owner,
+#     who is the only one who could have written it;
+#   - root on anything group/other-writable or seat-owned: as `nobody` in the
+#     dir's group, which can do exactly what any seat in that group can do.
+# A missing history is judged by the store it would be made in.
+_memory_hist_euid() { id -u; }
+_memory_hist_runas() { # <store>
+  [ "$(_memory_hist_euid)" = 0 ] || return 0
+  local store="$1" gd="$1/$_MEM_HIST_GITDIR" probe u g m safe=0 cu cm
+  probe="$gd"; [ -e "$gd" ] || [ -L "$gd" ] || probe="$store"
+  read -r u g m < <(stat -c '%u %g %a' -- "$probe" 2>/dev/null) || return 1
+  [[ "$u" =~ ^[0-9]+$ && "$g" =~ ^[0-9]+$ && "$m" =~ ^[0-7]+$ ]] || return 1
+  if [ "$u" = 0 ] && [ $(( 0$m & 022 )) -eq 0 ]; then
+    safe=1
+    if [ "$probe" = "$gd" ] && { [ -e "$gd/config" ] || [ -L "$gd/config" ]; }; then
+      read -r cu cm < <(stat -c '%u %a' -- "$gd/config" 2>/dev/null) || cu=x
+      { [ "$cu" = 0 ] && [ ! -L "$gd/config" ] && [ $(( 0$cm & 022 )) -eq 0 ]; } || safe=0
+    fi
+  fi
+  [ "$safe" -eq 1 ] && return 0
+  if [ "$u" != 0 ] && [ $(( 0$m & 022 )) -eq 0 ] && [ ! -L "$probe" ]; then
+    printf '%s:%s\n' "$u" "$g"; return 0
+  fi
+  local nb; nb=$(id -u nobody 2>/dev/null) || nb=65534
+  printf '%s:%s\n' "$nb" "$g"
+}
+
+# Run <cmd> as <runas> (from _memory_hist_runas; empty = as is). Fails closed:
+# a drop that cannot be made is a missed snapshot, never a root git.
+_memory_hist_as() { # <runas> <cmd...>
+  local r="$1"; shift
+  [ -n "$r" ] || { "$@"; return; }
+  command -v setpriv >/dev/null 2>&1 || return 1
+  env -u XDG_CONFIG_HOME HOME=/nonexistent \
+    setpriv --reuid="${r%%:*}" --regid="${r#*:}" --clear-groups -- "$@"
+}
+
 # git, pinned to one store. Runs from INSIDE the store so a pathspec means a
 # path in the store. The caller's global and system git config are ignored
 # (a seat's core.hooksPath, signing or templates must not reach a memory
@@ -3268,9 +3313,38 @@ _memory_hist_who() { local w="${SUDO_USER:-$(id -un 2>/dev/null)}"; printf '%s\n
 # git dir is owned by whichever seat made it, and root reading a seat's history
 # is the other owner mismatch. Both are reads/writes the file modes already
 # allow — safe.directory only stops git second-guessing them.
+# DIVE-10950: hooks and fsmonitor are off for every caller (a memory commit
+# never wanted one, and one seat must not run another's), and root drops to
+# _memory_hist_runas's identity first — the repo config itself is still read,
+# so only the drop closes the config-borne vectors (filter drivers, textconv).
+# DIVE-10950: the history's own config holds only what `git init` writes. A
+# shared history is group-writable, so any seat can add a filter driver, a
+# textconv, an include or a pager there, and the NEXT seat that commits (an
+# admin seat with sudo, say) would run it. Every caller refuses a history whose
+# config carries any other key; the root drop above is the second wall.
+# (core.worktree is init's own and inert: GIT_WORK_TREE always overrides it.)
+_MEM_HIST_CONFIG_OK=" core.repositoryformatversion core.filemode core.bare core.logallrefupdates core.worktree core.sharedrepository core.ignorecase core.precomposeunicode core.symlinks receive.denynonfastforwards extensions.objectformat "
+_memory_hist_config_clean() { # <store>
+  local cfg="$1/$_MEM_HIST_GITDIR/config" k
+  [ -e "$cfg" ] || [ -L "$cfg" ] || return 0
+  [ -f "$cfg" ] && [ ! -L "$cfg" ] || return 1
+  local keys; keys=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+    git config --file "$cfg" --no-includes --name-only --list 2>/dev/null) || return 1
+  while IFS= read -r k; do
+    [ -n "$k" ] || continue
+    case "$_MEM_HIST_CONFIG_OK" in *" ${k,,} "*) ;; *)
+      printf '5dive memory: refusing the history in %s — its config carries %s, which no memory commit writes (DIVE-10950)\n' "$1" "$k" >&2
+      return 1 ;;
+    esac
+  done <<<"$keys"
+  return 0
+}
+
 _memory_hist_git() { # <store> <git args...>
   local store="$1"; shift
   local who; who=$(_memory_hist_who)
+  local runas; runas=$(_memory_hist_runas "$store") || return 1
+  _memory_hist_config_clean "$store" || return 1
   ( cd -- "$store" 2>/dev/null || exit 1
     # Every file git writes takes the history's own privacy: a group-shared
     # (wiki) history stays group-writable, any other stays the owner's alone.
@@ -3278,10 +3352,11 @@ _memory_hist_git() { # <store> <git args...>
     # index world-readable inside a 0700 dir it was never meant to widen.
     local m; m=$(stat -c %a "$store/$_MEM_HIST_GITDIR" 2>/dev/null) || m=""
     if [ -n "$m" ] && [ $(( 0$m & 020 )) -ne 0 ]; then umask 002; elif [ -n "$m" ]; then umask 077; fi
-    env -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+    _memory_hist_as "$runas" env -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
         GIT_DIR="$store/$_MEM_HIST_GITDIR" GIT_WORK_TREE="$store" \
         GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
         git -c safe.directory='*' -c core.quotepath=off -c commit.gpgsign=false \
+            -c core.hooksPath=/dev/null -c core.fsmonitor=false \
             -c user.name="$who" -c user.email="$who@5dive.local" "$@" )
 }
 
@@ -3299,20 +3374,25 @@ _memory_hist_init() { # <store>
   [ -L "$gd" ] && return 1                  # never through a link
   [ -d "$gd" ] && return 0
   [ -w "$store" ] || return 1
+  # DIVE-10950: every write below goes through the same identity git runs as.
+  # Between `init` and these writes a seat can plant links in a group-shared
+  # history, and root's `>>`/`chmod`/`>` would follow them anywhere.
+  local runas; runas=$(_memory_hist_runas "$store") || return 1
   if _memory_hist_is_wiki "$store"; then
     ( umask 002; _memory_hist_git "$store" init -q --template= --shared=group ) >/dev/null 2>&1 || return 1
-    ( umask 002; : >> "$gd/5dive-commit.lock" ) 2>/dev/null; chmod 664 "$gd/5dive-commit.lock" 2>/dev/null || true
+    ( umask 002; _memory_hist_as "$runas" sh -c ': >> "$1"; chmod 664 "$1"' _ "$gd/5dive-commit.lock" ) >/dev/null 2>&1 || true
   else
     ( umask 077; _memory_hist_git "$store" init -q --template= ) >/dev/null 2>&1 || return 1
-    chmod 700 "$gd" 2>/dev/null || true
-    ( umask 077; : >> "$gd/5dive-commit.lock" ) 2>/dev/null || true
+    _memory_hist_as "$runas" chmod 700 "$gd" 2>/dev/null || true
+    ( umask 077; _memory_hist_as "$runas" sh -c ': >> "$1"' _ "$gd/5dive-commit.lock" ) >/dev/null 2>&1 || true
   fi
   # Text only. Last match wins, so the git dir's own exclusion comes last.
   # Written under the same umask as the git dir it lives in.
   local um=077; _memory_hist_is_wiki "$store" && um=002
-  ( umask "$um"; mkdir -p "$gd/info" \
-    && printf '%s\n' '*' '!*/' '!*.md' '!*.txt' '!*.tsv' '!*.json' '!*.yaml' '!*.yml' \
-         '*.lock' '*.tmp' "/$_MEM_HIST_GITDIR/" > "$gd/info/exclude" ) 2>/dev/null || return 1
+  ( umask "$um"; _memory_hist_as "$runas" sh -c 'mkdir -p "$1/info" && shift && d="$1" && shift \
+      && printf "%s\n" "$@" > "$d"' _ "$gd" "$gd/info/exclude" \
+      '*' '!*/' '!*.md' '!*.txt' '!*.tsv' '!*.json' '!*.yaml' '!*.yml' \
+      '*.lock' '*.tmp' "/$_MEM_HIST_GITDIR/" ) >/dev/null 2>&1 || return 1
   return 0
 }
 
@@ -3337,7 +3417,10 @@ _memory_hist_commit() { # <store> <message>
   # then gives up: the next snapshot picks the change up.
   # The lock is a courtesy: a seat that cannot open it still commits, and git's
   # own index lock keeps two writers from tearing the index.
-  if { exec 202>>"$gd/5dive-commit.lock"; } 2>/dev/null; then
+  # DIVE-10950: root on a history it does not trust skips it — opening a
+  # seat-planted link with `>>` as root creates its target anywhere.
+  local lra; lra=$(_memory_hist_runas "$store") || lra=refuse
+  if [ -z "$lra" ] && { exec 202>>"$gd/5dive-commit.lock"; } 2>/dev/null; then
     command -v flock >/dev/null 2>&1 && { flock -w 10 202 || { exec 202>&-; return 1; }; }
   fi
   local big=() f rel

@@ -211,12 +211,12 @@ _audit_note_drop() {
   # DIVE-1888: the setgid dir hands the FILE group `claude` but not group WRITE,
   # so whichever agent creates it would own the only writable handle and every
   # other agent's drop would itself be dropped. chmod the file, not the dir.
-  if [[ ! -e "$drops" ]]; then
-    : >> "$drops" 2>/dev/null || return 0
-    chmod g+w "$drops" 2>/dev/null || true
-  fi
-  [[ -w "$drops" ]] || return 0
-  printf '%s\n' "$note" >> "$drops" 2>/dev/null || true
+  # DIVE-10950: written with O_NOFOLLOW (dd oflag=nofollow), and created under
+  # umask 002 instead of a chmod after the fact. Any seat can swap this file in
+  # the 2770 dir for a link, and root's plain `>>`/`chmod` would follow it: a
+  # JSON line whose strings the seat controls, appended to /etc/ld.so.preload.
+  [[ -L "$drops" ]] && return 0
+  printf '%s\n' "$note" | ( umask 002; dd of="$drops" oflag=append,nofollow conv=notrunc status=none ) 2>/dev/null || true
   return 0
 }
 
