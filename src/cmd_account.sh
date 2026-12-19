@@ -640,6 +640,24 @@ account_default_pin_drop() {
   return 0
 }
 
+# account_logins_rename <old> <new> — `account rename` keeps the account's
+# login history (DIVE-10978). Call account_logins_sync BEFORE the directory
+# moves, this after: each "<old>\t<type>" line becomes "<new>\t<type>" with
+# its stamp and state. Without it the next sync drops the old name (its
+# directory is gone) and stamps the new one `added` now, the newest login,
+# so a rename alone made the account the default.
+account_logins_rename() {
+  local old="$1" new="$2" key moved=0
+  for key in "${!ACCOUNT_LOGINS[@]}"; do
+    [[ "${key%%$'\t'*}" == "$old" ]] || continue
+    ACCOUNT_LOGINS["$new"$'\t'"${key#*$'\t'}"]="${ACCOUNT_LOGINS[$key]}"
+    unset 'ACCOUNT_LOGINS[$key]'
+    moved=1
+  done
+  (( moved )) || return 0
+  _account_logins_write
+}
+
 # account_default_pin_rename <old> <new> — `account rename` keeps the pin on the account.
 account_default_pin_rename() {
   _account_default_pin_read || return 0
@@ -1972,8 +1990,12 @@ cmd_account_rename() {
   local affected
   affected=$(account_agents_bound "$old")
 
+  # DIVE-10978: the ledger is read while the old name still has its directory,
+  # then re-keyed, so the renamed login keeps its stamp and never reads as new.
+  account_logins_sync
   step "Renaming account dir '$old' -> '$new'"
   mv "${AUTH_PROFILES_DIR}/${old}" "${AUTH_PROFILES_DIR}/${new}"
+  account_logins_rename "$old" "$new"
   account_default_pin_rename "$old" "$new"
 
   # Update registry .authProfile fields and re-point each agent's symlink.
