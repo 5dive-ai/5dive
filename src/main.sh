@@ -792,6 +792,10 @@ _agent_verb_dispatch() {
         # Reached via the scoped render_standard_sudoers grant so a standard
         # agent's /restart + /model work without a raw systemd-run/sudo grant.
         _self_restart) cmd_self_restart "$@" ;;
+        # DIVE-10950: hidden root-only composer-wedge ledger write, the root end
+        # of _wedge_via_root (lib/state.sh) for a full-trust seat sending as itself.
+        _wedge)  AUDIT_CMD="agent _wedge"; AUDIT_ARGS=("${1:-}" "${2:-}")
+                 cmd_agent_wedge "$@" ;;
         # DIVE-10752: hidden privileged primitive, fired DETACHED by the seat's
         # Stop hook (hooks/stop-a2a-drain.sh): deliver ONE spooled a2a message
         # once the CALLER'S OWN turn has ended. Seat from SUDO_USER, no argv.
