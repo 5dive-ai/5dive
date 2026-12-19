@@ -11,8 +11,11 @@
 #   C2  the composer-wedge ledger: a seat swaps its entry for a link; root's
 #       wedge write must replace the link, never write through it.
 #   +   notify/audit-drops.log: same shape, root appends with O_NOFOLLOW.
+#   E   the ledger is 2750 root:claude, so a non-root (full-trust) sender's
+#       mark/clear goes through `sudo -n 5dive agent _wedge` (root-only verb);
+#       with no root sudo the mark is not recorded and the wake does not fail.
 #
-# Arms A-C run as any user. Arm D is the live attack — a real root process via
+# Arms A-C and E run as any user. Arm D is the live attack — a real root process via
 # `sudo -n` — and runs wherever that works (CI runners, a dev seat with sudo);
 # without it the harness says SKIP for D, and the euid seam in arm A still
 # grades the drop decision.
@@ -50,6 +53,8 @@ case "${ROOTW_MUTANT:-}" in
   no-config-wall) mutate MEM_SRC '  _memory_hist_config_clean "$store" || return 1' '  :' ;;
   no-drop)      mutate MEM_SRC '  [ "$(_memory_hist_euid)" = 0 ] || return 0' '  return 0' ;;
   hooks-on)     mutate MEM_SRC '            -c core.hooksPath=/dev/null -c core.fsmonitor=false \' '            \' ;;
+  no-delegate)  mutate ST_SRC '    printf '"'"'%s'"'"' "$excerpt" | _wedge_via_root mark "$seat" "$chars" "$disp"' '    :' ;;
+  clear-no-delegate) mutate ST_SRC '    _wedge_via_root clear "$seat" </dev/null' '    :' ;;
   wedge-follow) mutate ST_SRC '  t=$(mktemp "${d}/.${seat}.XXXXXX" 2>/dev/null) || return 0' '  t="${d}/${seat}"' ;;
   audit-follow) mutate AU_SRC '  [[ -L "$drops" ]] && return 0' '  :'
                 mutate AU_SRC '  printf '"'"'%s\n'"'"' "$note" | ( umask 002; dd of="$drops" oflag=append,nofollow conv=notrunc status=none ) 2>/dev/null || true' '  printf '"'"'%s\n'"'"' "$note" >> "$drops"' ;;
@@ -124,6 +129,44 @@ _wedge_read seaty >/dev/null; check "_wedge_read refuses a link" "$?" "1"
 _wedge_mark "../escape" 1 x residual
 check "a seat name with a slash is refused" "$([ -e "$STATE_DIR/escape" ] && echo written || echo no)" "no"
 
+echo "== E: a non-root sender against a ledger it cannot write goes through root =="
+# The quinn reject at it1: a full-trust seat runs `agent send` as itself, and a
+# 2750 root:claude ledger refused its mark/clear silently. The seat's view of the
+# real dir is r-x, so the fixture dir is 550. `sudo` is stubbed as what a
+# full-trust seat's `sudo -n` is: root running the verb, whose own write is
+# made possible here by lending the owner write for the length of that call.
+(
+  export STATE_DIR="$TMP/state-e"; WE="$TMP/state-e/composer-wedge"
+  mkdir -p "$WE"; chmod 550 "$WE"
+  : > "$TMP/e-argv"
+  sudo() {
+    printf '%s\n' "$*" >> "$TMP/e-argv"
+    [ "${E_SUDO_DENY:-0}" = 1 ] && return 1
+    [ "$1 $2 $3 $4" = "-n /usr/local/bin/5dive agent _wedge" ] || return 1
+    shift 4
+    ( require_root() { :; }; chmod u+w "$WE"; cmd_agent_wedge "$@"; r=$?; chmod u-w "$WE"; exit $r )
+  }
+  _wedge_mark seate 7 "--help -x the text" residual
+  check "E1 the mark landed through root" "$(cut -d $'\x1f' -f2- "$WE/seate" 2>/dev/null | tr $'\x1f' '|')" "7|residual|--help -x the text"
+  check "E2 the excerpt went on stdin, not argv" "$(grep -c -- 'the text' "$TMP/e-argv")" "0"
+  check "E3 the delegated argv is the root verb" "$(head -1 "$TMP/e-argv")" "-n /usr/local/bin/5dive agent _wedge mark seate 7 residual"
+  _wedge_clear seate
+  check "E4 the clear landed through root" "$([ -e "$WE/seate" ] && echo still || echo gone)" "gone"
+  n=$(wc -l < "$TMP/e-argv"); _wedge_clear nobody-marked
+  check "E5 a clear with no entry costs no sudo" "$(wc -l < "$TMP/e-argv")" "$n"
+  E_SUDO_DENY=1 _wedge_mark seatf 3 x residual; r=$?
+  check "E6 no root sudo: the mark is not recorded, and the wake is not failed" "$r $([ -e "$WE/seatf" ] && echo written || echo none)" "0 none"
+  ( cmd_agent_wedge mark seatg 1 residual </dev/null ) >/dev/null 2>&1; r=$?
+  check "E7 the verb itself refuses a non-root caller" "$([ "$r" -ne 0 ] && echo refused || echo ran) $([ -e "$WE/seatg" ] && echo written || echo none)" "refused none"
+  ( require_root() { :; }; chmod u+w "$WE"; cmd_agent_wedge mark ../seatg 1 residual </dev/null ) >/dev/null 2>&1; r1=$?
+  ( require_root() { :; }; cmd_agent_wedge mark seatg 1x residual </dev/null ) >/dev/null 2>&1; r2=$?
+  chmod u-w "$WE"
+  check "E8 the verb refuses a path seat and a non-count" "$( { [ "$r1" -ne 0 ] && [ "$r2" -ne 0 ]; } && echo refused || echo "accepted($r1,$r2)") $(ls -A "$WE" | wc -l)" "refused 0"
+  echo "$PASS $FAIL" > "$TMP/e-count"
+)
+read -r EP EF < "$TMP/e-count" 2>/dev/null || { EP=$PASS; EF=$((FAIL+1)); echo "  FAIL — arm E did not finish"; }
+PASS=$EP; FAIL=$EF
+
 echo "== C': the audit drop note never appends through a link =="
 mkdir -p "$TMP/audit/notify"; chmod 2770 "$TMP/audit/notify"
 ln -s "$TMP/au-target" "$TMP/audit/notify/audit-drops.log"
@@ -148,6 +191,8 @@ source "$TMP/load.sh"
 case "\$1" in
   wiki)  _memory_hist_commit "$WIKI" "periodic snapshot" ;;
   wedge) _wedge_mark seatz 9 " /home/agent-x/x.so" residual ;;
+  verb)  printf '%s' " /home/agent-x/v.so" | cmd_agent_wedge mark seatv 4 residual
+         cmd_agent_wedge clear seatz ;;
 esac
 EOF
   printf '_memory_hist_config_clean() { return 0; }\n' >> "$TMP/load.sh"
@@ -162,6 +207,10 @@ EOF
   rsudo -n bash "$TMP/drive.sh" wedge
   check "root's wedge write did not follow the link" "$([ -e "$TMP/c2-root-target" ] && echo written || echo no)" "no"
   check "root's entry is a regular file" "$([ -f "$WD/seatz" ] && [ ! -L "$WD/seatz" ] && echo file || echo other)" "file"
+  rsudo -n ln -s "$TMP/c2-verb-target" "$WD/seatv"   # root's mark made the ledger 2750 root-owned
+  rsudo -n bash "$TMP/drive.sh" verb
+  check "the root verb's mark replaced a link, did not follow it" "$([ -e "$TMP/c2-verb-target" ] && echo written || echo no) $(cut -d $'\x1f' -f2,3 "$WD/seatv" 2>/dev/null | tr $'\x1f' ' ')" "no 4 residual"
+  check "the root verb's clear removed the entry" "$([ -e "$WD/seatz" ] && echo still || echo gone)" "gone"
 fi
 
 echo
@@ -170,7 +219,7 @@ echo "root-write hardening: $PASS pass, $FAIL fail${ROOTW_MUTANT:+ (mutant: $ROO
 
 echo "== mutant arms: each guard removed must turn this harness RED =="
 MPASS=0; MFAIL=0
-for m in no-drop no-config-wall hooks-on wedge-follow audit-follow; do
+for m in no-drop no-config-wall hooks-on wedge-follow audit-follow no-delegate clear-no-delegate; do
   mout=$(ROOTW_MUTANT="$m" bash "$SELF" 2>&1); mrc=$?
   if [ "$mrc" -eq 3 ]; then MFAIL=$((MFAIL+1)); echo "  FAIL — mutant $m did not apply"
   elif [ "$mrc" -ne 0 ]; then MPASS=$((MPASS+1)); echo "  ok   — mutant $m goes red ($(grep -c '  FAIL' <<<"$mout") arm(s))"

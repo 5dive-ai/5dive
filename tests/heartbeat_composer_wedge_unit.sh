@@ -50,6 +50,14 @@ _reset() { : >"$KEYS"; : >"$LOG"; echo 0 >"$PANE_I"; rm -rf "$TMP/composer-wedge
 sudo() {
   while [ $# -gt 0 ]; do case "$1" in -u) shift 2;; -n|-H) shift;; *) break;; esac; done
   case "${1:-}" in mkdir|chown|chmod|rm|cat) "$@"; return $?;; esac
+  # DIVE-10950: a full-trust seat's `sudo -n 5dive agent _wedge` is root running
+  # the verb. Root's own write is stood in for by lending the owner write on the
+  # ledger for the length of that one call (W6 makes it 550, as a seat sees 2750).
+  if [[ "${1:-} ${2:-} ${3:-}" == "/usr/local/bin/5dive agent _wedge" ]]; then
+    shift 3; printf '%s\n' "$*" >>"$TMP/wedge-sudo"
+    ( require_root() { :; }; chmod u+w "$TMP/composer-wedge"; cmd_agent_wedge "$@"; r=$?; chmod u-w "$TMP/composer-wedge"; exit $r )
+    return $?
+  fi
   [[ "${1:-}" == tmux ]] || return 0
   shift
   case "${1:-}" in
@@ -312,6 +320,23 @@ eval "$_REAL_UNSENT"
 # must lack: the 21-argument call is exactly the shipped pre-fix call site.
 grade "M3 MUTANT (pre-fix 21-arg classify, no wedge argument): the same seat reads NOT wedged, so W4a is live" \
       "[[ \$(_sup_classify running 1 1 s ok n/a '' 1 10 false '' '' 0 0 -1 '' unknown '' unmarked '' ok | cut -d\$'\x1f' -f1) != 'composer-wedged' ]]"
+
+# ------------------------------------------- W6: a full-trust sender, not root
+# DIVE-10950 it1 reject (quinn): the ledger is 2750 root:claude now, and a
+# full-trust seat runs `agent send` AS ITSELF, so inject_and_submit's own
+# _wedge_mark/_wedge_clear met a dir it cannot write and lost both silently.
+# Driven through the REAL inject_and_submit; the ledger is 550 (the seat's view).
+_reset; : >"$TMP/wedge-sudo"; mkdir -p "$TMP/composer-wedge"; chmod 550 "$TMP/composer-wedge"
+PANES=("$P_WEDGE"); FIVE_A2A_QUEUE=off inject_and_submit seatx "$ONELINE" >/dev/null 2>&1; rc=$?
+grade "W6a a non-root sender's unverified submit is written to a ledger it cannot write, through root" \
+      "[[ $rc -eq 1 && -s '$TMP/composer-wedge/seatx' ]] && grep -q '^mark seatx ' '$TMP/wedge-sudo'"
+PANES=("$P_EMPTY"); FIVE_A2A_QUEUE=off inject_and_submit seatx "$ONELINE" >/dev/null 2>&1; rc=$?
+grade "W6b ...and its next verified submit clears that entry, through root, so the seat stops reading UNHEALTHY" \
+      "[[ $rc -eq 0 && ! -e '$TMP/composer-wedge/seatx' ]] && grep -qx 'clear seatx' '$TMP/wedge-sudo'"
+n=$(wc -l <"$TMP/wedge-sudo")
+PANES=("$P_EMPTY"); FIVE_A2A_QUEUE=off inject_and_submit seatx "$ONELINE" >/dev/null 2>&1
+grade "W6c a verified submit with no entry to clear costs no sudo" "[[ \$(wc -l <'$TMP/wedge-sudo') -eq $n ]]"
+chmod 750 "$TMP/composer-wedge"
 
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ $FAIL -eq 0 ]]
