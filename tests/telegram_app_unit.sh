@@ -33,7 +33,7 @@ export FIVEDIVE_CONNECTORD_ENV="$TMPD/connectord.env"
 export FIVE_API_BASE="https://api.example.com"
 
 # shellcheck disable=SC1090
-for f in lib/error_codes.sh lib/output.sh lib/verify_policy.sh cmd_box_config.sh cmd_telegram_app.sh; do
+for f in lib/error_codes.sh lib/output.sh lib/verify_policy.sh cmd_box_config.sh lib/box_token.sh cmd_telegram_app.sh; do
   source "src/$f"
 done
 require_root() { return 0; }

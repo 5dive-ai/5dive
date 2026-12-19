@@ -199,8 +199,10 @@ function boxAuthed(req: Request): boolean {
   const tok = boxToken();
   const got = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
   if (!tok || !got) return false;
-  const x = Buffer.from(sha256(tok)), y = Buffer.from(sha256(got));
-  return timingSafeEqual(x, y);
+  // DIVE-11001: the box's API key (sha256 of the token, box-api.env) opens it too:
+  // the root rail sends that key to whichever base it is pointed at.
+  const y = Buffer.from(sha256(got));
+  return timingSafeEqual(Buffer.from(sha256(tok)), y) || timingSafeEqual(Buffer.from(sha256(sha256(tok))), y);
 }
 
 // ── wakeups: a long poll waits on these ───────────────────────────────────────

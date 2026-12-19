@@ -32,7 +32,7 @@ cd "$(dirname "$0")/.."
 SRC=src
 
 # shellcheck disable=SC1090
-for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh lib/agent_setup.sh cmd_agent_pairing.sh; do
+for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh lib/agent_setup.sh lib/box_token.sh cmd_agent_pairing.sh; do
   # shellcheck source=/dev/null
   source "$SRC/$f"
 done

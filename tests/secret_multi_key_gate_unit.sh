@@ -27,7 +27,7 @@ cd "$(dirname "$0")/.." || exit 1
 REPO="$(pwd)"
 TMP="$(mktemp -d /tmp/secret-multi-key.XXXXXX)"
 
-LIBS="header.sh lib/error_codes.sh lib/output.sh lib/validation.sh lib/agent_setup.sh lib/state.sh lib/audit.sh lib/registry.sh lib/tasks_db.sh lib/actor.sh lib/self.sh cmd_task.sh cmd_tool.sh cmd_secret.sh cmd_secret_drop.sh"
+LIBS="header.sh lib/error_codes.sh lib/output.sh lib/validation.sh lib/agent_setup.sh lib/state.sh lib/audit.sh lib/registry.sh lib/tasks_db.sh lib/actor.sh lib/self.sh cmd_task.sh cmd_tool.sh cmd_secret.sh lib/box_token.sh cmd_secret_drop.sh"
 for f in $LIBS; do
   # shellcheck source=/dev/null
   source "src/$f"

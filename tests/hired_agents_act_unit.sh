@@ -12,7 +12,7 @@ export STATE_DIR="$TMP/state"
 mkdir -p "$STATE_DIR"
 for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh lib/agent_setup.sh \
   lib/state.sh lib/audit.sh lib/registry.sh lib/actor.sh cmd_agent_create.sh \
-  lib/verify_policy.sh cmd_route.sh cmd_pkg.sh cmd_hire_link.sh; do
+  lib/verify_policy.sh cmd_route.sh cmd_pkg.sh lib/box_token.sh cmd_hire_link.sh; do
   source "$SRC/$f"
 done
 set +e

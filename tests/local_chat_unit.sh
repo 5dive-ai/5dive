@@ -28,7 +28,7 @@ trap 'rc=$?; [[ -n "$SRV_PID" ]] && kill "$SRV_PID" 2>/dev/null; rm -rf "$TMPD";
 export FIVE_LOCAL_ONLY_FILE="$TMPD/local-only"
 export FIVE_API_BASE_FILE="$TMPD/api-base"
 export FIVEDIVE_CONNECTORD_ENV="$TMPD/no-connectord.env"
-for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh lib/local_only.sh cmd_local_chat.sh cmd_local_chat_server.sh cmd_local_panel.sh cmd_dashboard_relay.sh; do source "src/$f"; done
+for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh lib/local_only.sh cmd_local_chat.sh cmd_local_chat_server.sh cmd_local_panel.sh lib/box_token.sh cmd_dashboard_relay.sh; do source "src/$f"; done
 set +e   # header.sh turns errexit on; this harness reads every rc itself
 JSON_MODE=0
 
@@ -145,6 +145,11 @@ check 'B3 browser API without a device → 401' '[[ "$(code "$W/api/agents")" ==
 check 'B4 box side without the token → 401' '[[ "$(code "$B/server/messages/pending?agent=alice")" == 401 ]]'
 check 'B5 box side with a wrong token → 401' '[[ "$(code -H "Authorization: Bearer nope" "$B/server/messages/pending?agent=alice")" == 401 ]]'
 check 'B6 box endpoints are not on the office listener' '[[ "$(code -H "Authorization: Bearer boxtok-123" "$W/server/messages/pending?agent=alice")" == 401 ]]'
+# DIVE-11001: the root rail sends box-api.env's key (sha256 of the box token) when the
+# box has one, so the box side takes that hash too, and nothing derived further.
+BOXHASH=$(printf '%s' boxtok-123 | sha256sum | cut -d' ' -f1)
+check 'B6a box side takes the box key hash (box-api.env)' '[[ "$(code -H "Authorization: Bearer $BOXHASH" "$B/server/messages/pending?agent=alice")" == 200 ]]'
+check 'B6b ...but not a hash of the hash' '[[ "$(code -H "Authorization: Bearer $(printf %s "$BOXHASH" | sha256sum | cut -d" " -f1)" "$B/server/messages/pending?agent=alice")" == 401 ]]'
 
 # pairing: one-time code through the admin path, the way `local pair` does it.
 CODE=ABCD2345; HASH=$(printf '%s' "$CODE" | sha256sum | cut -d' ' -f1)

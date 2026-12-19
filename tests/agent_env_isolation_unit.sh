@@ -57,7 +57,7 @@ TMP=$(mktemp -d /tmp/agent-env-iso.XXXXXX)
 # shellcheck disable=SC1090
 for f in header.sh lib/error_codes.sh lib/output.sh lib/registry.sh lib/agent_env.sh \
          lib/agent_setup.sh lib/state.sh lib/validation.sh cmd_agent_create.sh \
-         cmd_agent_teambot.sh cmd_agent_pairing.sh; do
+         cmd_agent_teambot.sh lib/box_token.sh cmd_agent_pairing.sh; do
   source "$SRC/$f"
 done
 set +e

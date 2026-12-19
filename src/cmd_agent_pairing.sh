@@ -719,7 +719,7 @@ cmd_agent_telegram_open() {
 _tg_open_bot() {
   local name="$1" token out code body err
   _TG_OPEN_STATE=failed; _TG_OPEN_ERROR=""
-  token=$(sed -n 's/^CONNECTORD_TOKEN=//p' "$(_tg_app_env_file)" 2>/dev/null | head -1 || true)
+  token=$(_box_api_key_for "$(_tg_app_env_file)" 2>/dev/null || true)
   if [[ -z "$token" ]]; then
     _TG_OPEN_STATE=no_account; return 0
   fi

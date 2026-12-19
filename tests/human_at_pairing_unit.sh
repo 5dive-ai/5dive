@@ -64,7 +64,7 @@ TMP="$(mktemp -d /tmp/hb-human-at-pairing.XXXXXX)"
 for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh \
          lib/agent_setup.sh lib/state.sh lib/audit.sh lib/registry.sh \
          lib/tasks_db.sh lib/actor.sh cmd_task.sh task/routing.sh task/notify.sh \
-         cmd_human.sh cmd_agent_pairing.sh cmd_agent_create.sh; do
+         cmd_human.sh lib/box_token.sh cmd_agent_pairing.sh cmd_agent_create.sh; do
   # shellcheck source=/dev/null
   source "$SRC/$f" 2>/dev/null
 done

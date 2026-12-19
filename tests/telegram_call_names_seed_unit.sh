@@ -20,6 +20,7 @@ bad() { echo "FAIL: $1"; fail=$((fail+1)); }
 # shellcheck source=/dev/null
 source "$ROOT/src/lib/output.sh"
 # shellcheck source=/dev/null
+source "$ROOT/src/lib/box_token.sh"
 source "$ROOT/src/cmd_agent_pairing.sh"
 E_USAGE=2; E_NOT_FOUND=3; E_VALIDATION=4
 JSON_MODE=1
