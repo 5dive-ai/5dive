@@ -1118,6 +1118,9 @@ cmd_task_set_title() {
 # the step and then exports the final cut, and a file is a pointer to the
 # deliverable, not a claim about it. Audited with the PRIOR path, like
 # set-title, so a replaced file is never lost from the record.
+#
+# ONLY UNDER /home: the API's file download serves /home and nothing else, so a
+# file outside it would show on the line and fail to open (quinn, it1 reject).
 cmd_task_file() {
   tasks_db_init
   local task="" path="" clear=0
@@ -1162,6 +1165,15 @@ cmd_task_file() {
   local abs
   abs=$(realpath -e -- "$path" 2>/dev/null) || fail "$E_VALIDATION" "no such file: $path"
   [[ -f "$abs" ]] || fail "$E_VALIDATION" "$abs is not a regular file (attach the file itself, not a folder)"
+  # The app opens the file through the API's file download, which serves /home
+  # only (5dive-api routes/files.ts ROOT) and answers 403 for anything else, so
+  # a cut exported to /tmp, a scratchpad, /mnt or /srv would show on the Tasks
+  # line and fail to open. Checked on the RESOLVED path, so a link under /home
+  # that points outside is refused too. _TASK_FILE_ROOT is the harness's seam.
+  local root="${_TASK_FILE_ROOT:-/home}"
+  root=$(realpath -m -- "$root" 2>/dev/null) || root="/home"
+  [[ "$abs" == "$root/"* ]] \
+    || fail "$E_VALIDATION" "the app opens files under $root only, and $abs is not; save it in your home or project folder and attach it again"
   [[ ${#abs} -le 1024 ]] || fail "$E_VALIDATION" "path is ${#abs} chars; keep it under 1024"
   db "UPDATE tasks SET file_path=$(sqlq "$abs"), file_at=datetime('now'), updated_at=datetime('now') WHERE id=${id};"
   local at; at=$(db "SELECT file_at FROM tasks WHERE id=${id};")

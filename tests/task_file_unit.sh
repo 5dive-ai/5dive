@@ -39,6 +39,10 @@ seed()  { db "INSERT INTO tasks (ident,title,priority,assignee,created_by,kind,s
                VALUES ('$1','Cut the teaser','medium','theo','main','standard','${2:-in_progress}');"; }
 
 mkdir -p "$TMP/cuts"; printf 'v2' >"$TMP/cuts/teaser-v2.mp4"; printf 'v3' >"$TMP/cuts/teaser-v3.mp4"
+# The app opens files under /home only (the API's file download); TMP is under
+# /tmp, so the accept arms stand $TMP in for /home through the verb's seam. R5
+# drops the seam and proves the real default refuses the same /tmp file.
+_TASK_FILE_ROOT="$TMP"
 seed T-1
 
 OUT=$( (cmd_task_file T-1) 2>&1 ); RC=$?
@@ -73,6 +77,21 @@ OUT=$( (cmd_task_file T-1 a b) 2>&1 ); RC=$?
 [[ $RC -ne 0 ]] && ok_t "R3: two paths are refused (one file per step)" || bad_t "R3: two paths accepted" "$OUT"
 OUT=$( (cmd_task_file T-1 "$TMP/cuts/teaser-v2.mp4" --clear) 2>&1 ); RC=$?
 [[ $RC -ne 0 ]] && ok_t "R4: a path with --clear is refused" || bad_t "R4: path+clear accepted" "$OUT"
+
+# Outside /home: the app's download answers 403, so the line would show a file
+# that never opens. R5 runs with the REAL root (/home) on a file under /tmp.
+OUT=$( (unset _TASK_FILE_ROOT; cmd_task_file T-1 "$TMP/cuts/teaser-v2.mp4") 2>&1 ); RC=$?
+[[ $RC -ne 0 ]] && ok_t "R5: a file outside /home is refused (rc $RC)" || bad_t "R5: file outside /home accepted" "$OUT"
+eq_t "R5b: ... and the stored file is unchanged" "$(field T-1 file_path)" "$(realpath "$TMP/cuts/teaser-v3.mp4")"
+has_t "R5c: ... saying where to save it" "$OUT" "under /home only"
+# A link inside the root whose target is outside it: the check reads the
+# RESOLVED path, so it is refused the same way.
+OUTSIDE="$(mktemp -d /tmp/task-file-out.XXXXXX)"; printf 'x' >"$OUTSIDE/cut.mp4"
+ln -s "$OUTSIDE/cut.mp4" "$TMP/cuts/linked.mp4"
+OUT=$( (cmd_task_file T-1 "$TMP/cuts/linked.mp4") 2>&1 ); RC=$?
+[[ $RC -ne 0 ]] && ok_t "R5d: a link inside the root to a file outside it is refused (rc $RC)" || bad_t "R5d: escaping link accepted" "$OUT"
+eq_t "R5e: ... and the stored file is unchanged" "$(field T-1 file_path)" "$(realpath "$TMP/cuts/teaser-v3.mp4")"
+rm -rf "$OUTSIDE"
 
 # A closed step still takes its final cut (not set-title's refusal).
 seed T-2 done
