@@ -104,7 +104,7 @@ for i in $(seq 1 40); do run add mk "correction number $i" >/dev/null; done
 lines=$(run show mk | wc -l)
 [ "$lines" -le 30 ] && ok "sheet is $lines lines (<= 30)" || bad "sheet is $lines lines (> 30)"
 check "newest add on top" "$(run show mk | grep -m1 '^- ')" "- correction number 40"
-run show mk | grep -q 'Plain words only' && bad "oldest line did not drop" || ok "oldest line dropped past the cap"
+out=$(run show mk); grep -q 'Plain words only' <<<"$out" && bad "oldest line did not drop" || ok "oldest line dropped past the cap"
 run add mk "correction number 40" >/dev/null
 check "duplicate add ignored" "$(grep -c 'correction number 40$' "$STATE_DIR/corrections/mk.log")" 1
 
@@ -156,14 +156,26 @@ atom sweep-fb feedback "Sweep picks this up" 'lodar: *"one point per post"*'
 rm -f "$STATE_DIR/corrections/.last-refresh"; : > "$STATE_DIR/corrections/mk.seen.tmp"
 NOW=$(date +%s)
 _hb_memory_sheet_sweep "$NOW" >/dev/null
-run show mk | grep -q 'Sweep picks this up' && ok "due sweep refreshes the sheet" || bad "due sweep did not refresh"
+out=$(run show mk); grep -q 'Sweep picks this up' <<<"$out" && ok "due sweep refreshes the sheet" || bad "due sweep did not refresh"
 atom sweep-fb2 feedback "Not yet due" 'lodar: *"later one"*'
 _hb_memory_sheet_sweep "$((NOW+60))" >/dev/null
-run show mk | grep -q 'Not yet due' && bad "sweep ran inside its window" || ok "second sweep inside the window does nothing"
+out=$(run show mk); grep -q 'Not yet due' <<<"$out" && bad "sweep ran inside its window" || ok "second sweep inside the window does nothing"
 MEMORY_SHEET=off _hb_memory_sheet_sweep "$((NOW+999999))" >/dev/null
-run show mk | grep -q 'Not yet due' && bad "MEMORY_SHEET=off still refreshed" || ok "MEMORY_SHEET=off stops the sweep"
+out=$(run show mk); grep -q 'Not yet due' <<<"$out" && bad "MEMORY_SHEET=off still refreshed" || ok "MEMORY_SHEET=off stops the sweep"
 _hb_memory_sheet_sweep "$((NOW+21601))" >/dev/null
-run show mk | grep -q 'Not yet due' && ok "sweep runs again after the cadence" || bad "sweep did not run after the cadence"
+out=$(run show mk); grep -q 'Not yet due' <<<"$out" && ok "sweep runs again after the cadence" || bad "sweep did not run after the cadence"
+
+echo "== a date credit without the year counts (DIVE-11003 iter 3)"
+atom mmdd-comma feedback "Comma date credit" 'lodar, 11-19: no box size outside Your server.'
+atom mmdd-paren feedback "Paren date credit" 'Heavy node runs are killed (lodar 11-19) on this host.'
+atom mmdd-poss feedback "Possessive date credit" "lodar's 11-19 RAM rule: builds run in CI."
+atom mmdd-not feedback "Not a date credit" 'Sent lodar 13-45 items in the digest.'
+run refresh mk >/dev/null
+out=$(run show mk)
+for k in "Comma date credit" "Paren date credit" "Possessive date credit"; do
+  grep -qF -- "- $k" <<<"$out" && ok "MM-DD credit taken: $k" || bad "MM-DD credit missed: $k"
+done
+grep -qF -- "Not a date credit" <<<"$out" && bad "a non-date number read as a credit" || ok "13-45 is not a date credit"
 
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

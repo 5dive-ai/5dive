@@ -77,7 +77,8 @@ _msheet_put() {
 # qualifies, on one line:
 #   - an explicit credit: "<owner> said/asked/wants/ruled/caught/…",
 #     "<owner>'s words/rule/correction/…", "per <owner>", "<owner> (2026-…",
-#     "<owner>, 2026-…", "<owner> TG", "<owner>: " (not after when/if/once…:
+#     "<owner>, 2026-…", "<owner>, 11-19" / "<owner> 11-19)" / "<owner>'s 11-19 …"
+#     (a date without the year, DIVE-11003 iter 3), "<owner> TG", "<owner>: " (not after when/if/once…:
 #     a condition is not a credit);
 #   - his quoted words: *"…"*, «…» or "…" right after such a credit (80
 #     characters, same sentence), or opening the line after "<owner> …:".
@@ -156,7 +157,8 @@ BEGIN {
   nouns = "words|rule|correction|corrections|instruction|standing instruction|feedback|complaint|verdict|preference|order|reply"
   CRED = "^ (" verbs ")([^a-z]|$)" \
          "|^('\''s|’s) (" nouns ")([^a-z]|$)" \
-         "|^,? \\(?20[0-9][0-9]-" \
+         "|^,? \\(?(20[0-9][0-9]-|(0[1-9]|1[0-2])-[0-3][0-9]([^0-9]|$))" \
+         "|^('\''s|’s) (0[1-9]|1[0-2])-[0-3][0-9] " \
          "|^ \\(?(tg|telegram|in chat)([^a-z]|$)"
   while ((getline l < SEEN) > 0) seen[l] = 1
   close(SEEN)
