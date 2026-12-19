@@ -286,13 +286,14 @@ chk "5l install.sh reads it once, as the fallback" 1 "$(grep -cE "s/\^CONNECTORD
 # lib/box_token.sh: the built bundle autoloads it, a single-file source does not,
 # and a missing helper is an empty key, which reads as "not a managed box".
 _bt_orphans() {
-  local c rel t
+  local c rel t body
   for c in $(grep -rl '_box_api_key_for' src | grep -v '^src/lib/box_token\.sh$'); do
     rel="${c#src/}"
     for t in tests/*.sh; do
       grep -q 'box_token\.sh' "$t" && continue
-      grep -vE '^[[:space:]]*#|grep|sed |cmp |gone_texts' "$t" \
-        | grep -qE "(^|[[:space:]\"/])${rel//./\\.}([[:space:]\";]|$)" && printf '%s<-%s ' "$t" "$rel"
+      # Capture first, then match: a piped grep -q can SIGPIPE the reader and, under pipefail, miss an orphan.
+      body=$(grep -vE '^[[:space:]]*#|grep|sed |cmp |gone_texts' "$t")
+      grep -qE "(^|[[:space:]\"/])${rel//./\\.}([[:space:]\";]|$)" <<<"$body" && printf '%s<-%s ' "$t" "$rel"
     done
   done
 }
