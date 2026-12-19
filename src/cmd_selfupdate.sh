@@ -1319,6 +1319,91 @@ _su_nightly_run() {
 # <<< DIVE-6799 nightly self-update switch
 
 
+# >>> DIVE-10953 signed online update
+#     (tests/self_update_signed_online_unit.sh extracts this block VERBATIM
+#      between these markers — keep them.)
+# The online update used to fetch install.sh from mutable `main` and run it as
+# root: one push to main reached every box with no tag, soak or signature. It
+# now takes the SAME signed file a USB box installs — offline-update.yml attaches
+# 5dive-offline-<version>.tar to every release, signed in `release-signing` by
+# the key 5dive's root certified — and installs from it through `--from`'s
+# checks. The network supplies only the tag NAME, unsigned: a wrong name can
+# point at nothing but a file 5dive signed, and an older one is refused as a
+# downgrade. There is deliberately no fallback to the unsigned path once a tag
+# resolved: a blocked download must not be a way back to main.
+#
+# _su_signed_target — which tag this box should install from a signed file.
+#   0 = _SU_SIGNED_TAG is a tag newer than this box's (download and verify it)
+#   1 = this box keeps the unsigned installer; _SU_SIGNED_WHY says why (an
+#       explicit opt-out, an arch with no file, or a canary box)
+#   2 = already on that tag: nothing to install
+#   3 = stay put, nothing changed; _SU_SIGNED_WHY says why (no tag, hold)
+# The rungs mirror install.sh's resolve_cli_target: local override, canary,
+# fleet route, last known. The release hold is honoured the same way: listed
+# or unreadable both stay put.
+_su_signed_target() {
+  _SU_SIGNED_TAG="" _SU_SIGNED_WHY=""
+  if [[ "${FIVEDIVE_UNSIGNED_UPDATE:-0}" == 1 ]]; then
+    _SU_SIGNED_WHY="FIVEDIVE_UNSIGNED_UPDATE=1 asks for the unsigned installer"; return 1
+  fi
+  local arch="${OFFLINE_UPDATE_ARCH:-$(uname -m)}"
+  if [[ "$arch" != x86_64 ]]; then
+    _SU_SIGNED_WHY="5dive builds its signed update file for x86_64 only, and this box is $arch"; return 1
+  fi
+  local override="${CLI_VERSION_OVERRIDE_FILE:-/etc/5dive/cli-version}"
+  local canary="${CLI_CANARY_FILE:-/etc/5dive/cli-canary}"
+  local known="${CLI_VERSION_KNOWN_FILE:-/var/lib/5dive/cli-version.last-known}"
+  local route="${CLI_VERSION_URL:-https://api.5dive.com/cli-version}" t=""
+  if [[ -e "$override" ]]; then
+    t="$(tr -d '[:space:]' < "$override" 2>/dev/null)" || t=""
+  elif [[ -e "$canary" ]]; then
+    _SU_SIGNED_WHY="canary box: it takes the newest tag, whose signed file may not be built yet"; return 1
+  else
+    t="$(curl -fsSL --max-time 10 "$route" 2>/dev/null | tr -d '[:space:]')" || t=""
+    if [[ ! "$t" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+      t=""; [[ -r "$known" ]] && { t="$(tr -d '[:space:]' < "$known" 2>/dev/null)" || t=""; }
+    fi
+  fi
+  if [[ ! "$t" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    _SU_SIGNED_WHY="no release tag could be resolved"; return 3
+  fi
+  local body="" gh="${GH_ORG:-5dive-ai}"
+  declare -F gh_org >/dev/null && gh="$(gh_org)"
+  body="$(curl -fsSL --max-time 10 "${SU_RELEASE_HOLD_URL:-https://raw.githubusercontent.com/$gh/5dive/main/.release-hold}" 2>/dev/null)" || body=""
+  if [[ "$body" != "# 5dive-release-hold v1"* ]]; then
+    body="$(curl -fsSL --max-time 10 -H 'Accept: application/vnd.github.raw' \
+      "${SU_RELEASE_HOLD_API_URL:-https://api.github.com/repos/$gh/5dive/contents/.release-hold?ref=main}" 2>/dev/null)" || body=""
+  fi
+  if [[ "$body" != "# 5dive-release-hold v1"* ]]; then
+    _SU_SIGNED_WHY="the release hold could not be read, so $t cannot be confirmed as not held"; return 3
+  fi
+  local held
+  held="$(sed -n 's/^\(v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)\([[:space:]].*\)\{0,1\}$/\1/p' <<<"$body")"
+  if grep -qxF "$t" <<<"$held"; then
+    _SU_SIGNED_WHY="$t is on hold"; return 3
+  fi
+  _SU_SIGNED_TAG="$t"
+  [[ "${t#v}" == "${FIVE_VERSION:-}" ]] && return 2
+  return 0
+}
+
+# _su_signed_fetch <tag> <dest-file> — download that tag's signed update file.
+_su_signed_fetch() {
+  local t="$1" out="$2" gh="${GH_ORG:-5dive-ai}"
+  declare -F gh_org >/dev/null && gh="$(gh_org)"
+  local url="${SU_SIGNED_FILE_BASE:-https://github.com/$gh/5dive/releases/download}/$t/5dive-offline-${t#v}.tar"
+  curl -fsSL --retry 3 --retry-delay 5 --max-time 1800 "$url" -o "$out" 2>/dev/null && [[ -s "$out" ]]
+}
+
+# _su_signed_env <stage> — the installer env for a signed ONLINE update: every
+# CLI, plugin and skill source is the verified file (exactly as --from), but the
+# box is online, so FIVEDIVE_SIGNED_UPDATE=1 replaces FIVEDIVE_OFFLINE_UPDATE=1.
+# install.sh skips only the step that would pull plugins from main again.
+_su_signed_env() {
+  _ou_installer_env "$1" | sed 's/^FIVEDIVE_OFFLINE_UPDATE=1$/FIVEDIVE_SIGNED_UPDATE=1/'
+}
+# <<< DIVE-10953 signed online update
+
 cmd_self_update() {
   # DIVE-7577: `--from=<file>` installs a signed update file from a disk instead
   # of the internet (src/lib/offline_update.sh). Everything after the installer
@@ -1335,10 +1420,25 @@ cmd_self_update() {
   [[ -n "$from" || "$allow_down" == 0 ]] || fail "$E_USAGE" "--allow-downgrade only applies to --from=<file>"
   command -v curl >/dev/null 2>&1 || fail "$E_NOT_FOUND" "curl is required for 5dive self-update"
 
-  local installer="" stage="" old_ver="${FIVE_VERSION:-}"
+  local installer="" stage="" old_ver="${FIVE_VERSION:-}" signed_tag="" st_rc=0
   local -a inst_env=()
   local -A ou_force=()
-  if [[ -n "$from" ]]; then
+  # DIVE-10953: the online update installs the release's signed file. Which
+  # tag, and whether this box takes that path at all, is decided first.
+  if [[ -z "$from" ]]; then
+    _su_signed_target || st_rc=$?
+    case "$st_rc" in
+      0) signed_tag="$_SU_SIGNED_TAG" ;;
+      1) warn "installing WITHOUT a signature check: $_SU_SIGNED_WHY" ;;
+      2) _pending_restart_sweep || true
+         ok "already on $_SU_SIGNED_TAG — nothing to install" \
+            '{restarted:[], restarted_count:0, skipped:[], skipped_count:0, deferred:[], deferred_count:0, parked:[], parked_count:0, failed:[], listener_refreshed:false, health_gate:{verdict:"not-probed", agent:null, reason:null, rollback_point:"not-taken"}, signed:true, tag:$t}' \
+            --arg t "$_SU_SIGNED_TAG"
+         return 0 ;;
+      *) fail "$E_GENERIC" "update not started: $_SU_SIGNED_WHY. Nothing was changed; this box stays on $old_ver." ;;
+    esac
+  fi
+  if [[ -n "$from" || -n "$signed_tag" ]]; then
     local stage_parent="${OFFLINE_UPDATE_STAGE_PARENT:-${STATE_DIR:-/var/lib/5dive}}"
     install -d -m 700 "$stage_parent" 2>/dev/null || true
     # A stage is gone before every exit below (fail exits, so a RETURN trap
@@ -1347,6 +1447,14 @@ cmd_self_update() {
     stage=$(mktemp -d "$stage_parent/update-stage.XXXXXX") || fail "$E_GENERIC" "could not create a staging folder in $stage_parent"
     # shellcheck disable=SC2064
     trap "rm -rf '$stage'" RETURN
+    if [[ -n "$signed_tag" ]]; then
+      from="$stage_parent/online-${signed_tag#v}.$$.tar"
+      # shellcheck disable=SC2064
+      trap "rm -rf '$stage' '$from'" RETURN
+      step "Fetching the signed update file for $signed_tag"
+      _su_signed_fetch "$signed_tag" "$from" \
+        || { rm -rf "$stage" "$from"; fail "$E_GENERIC" "the signed update file for $signed_tag could not be downloaded (it is published a few minutes after a release). Nothing was changed; this box stays on $old_ver."; }
+    fi
     step "Checking the update file $from"
     _ou_verify "$from" "$stage" "$old_ver" "$allow_down" \
       || { rm -rf "$stage"
@@ -1355,7 +1463,12 @@ cmd_self_update() {
            fail "$E_VALIDATION" "update refused: $_OU_WHY$hint. Nothing was changed; this box stays on $old_ver."; }
     step "Signature and every file check out — version $_OU_VERSION"
     installer="$stage/cli/install.sh"
-    mapfile -t inst_env < <(_ou_installer_env "$stage")
+    if [[ -n "$signed_tag" ]]; then
+      rm -f "$from"
+      mapfile -t inst_env < <(_su_signed_env "$stage")
+    else
+      mapfile -t inst_env < <(_ou_installer_env "$stage")
+    fi
     inst_env+=(FIVE_ALLOW_DOWNGRADE="$allow_down")
   else
     installer=$(mktemp) || fail "$E_GENERIC" "failed to create temp file"
@@ -1719,6 +1832,7 @@ cmd_self_update() {
   prose="self-update complete — ${#restarted[@]} agent(s) restarted"
   # DIVE-7577: an update from a file says what it moved the box from and to.
   [[ -n "$stage" ]] && prose="update from file complete — $old_ver -> $_OU_VERSION, ${#restarted[@]} agent(s) restarted"
+  [[ -n "$signed_tag" ]] && prose="signed update complete — $old_ver -> $_OU_VERSION, ${#restarted[@]} agent(s) restarted"
   # Say the skip count out loud. "0 agents restarted" alone is emitted both by a
   # CLI-only night (the good case this change exists to produce) and by a box
   # with no agents running at all, and an operator reading the nightly log has to

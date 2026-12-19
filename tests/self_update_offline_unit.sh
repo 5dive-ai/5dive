@@ -354,7 +354,7 @@ for s in bin/5dive-refresh-plugins.sh bin/5dive-refresh-skills.sh; do
   out="$(FIVE_LOCAL_ONLY_FILE="$WORK/no-such-flag" FIVEDIVE_OFFLINE_UPDATE=1 bash "$ROOT/$s" 2>&1)"
   [[ "$out" == *"updating from a file"* ]] && ok_t "$s skips during an update from a file" || bad_t "$s ran during an update from a file" "$out"
 done
-grep -q 'if ! offline_update && \[\[ "$_hp_help" == \*"plugin auto-upgrade"\* \]\]' "$I" \
+grep -Eq 'if ! offline_update (&& ! signed_update )?&& \[\[ "\$_hp_help" == \*"plugin auto-upgrade"\* \]\]' "$I" \
   && ok_t "install.sh: box plugin auto-upgrade skipped offline" || bad_t "install.sh: plugin auto-upgrade runs offline"
 
 # ---------------------------------------------------------------- mutant

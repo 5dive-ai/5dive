@@ -69,12 +69,25 @@ nightly() {
     SELF_UPDATE_PROVISIONING="$WORK/provisioning.env"; rm -f "$SELF_UPDATE_PROVISIONING"
     [[ "$prov" == yes ]] && : > "$SELF_UPDATE_PROVISIONING"
     ROUTE_TAG="$tag"; JSON_MODE=1
+    unset CLI_VERSION_URL; rm -f "$WORK/route-read" "$WORK/signed-fetch"
+    # DIVE-10953: hermetic against the host — no override, canary or last-known
+    # file of this box decides which path the update takes.
+    CLI_VERSION_OVERRIDE_FILE="$WORK/no-override"; CLI_CANARY_FILE="$WORK/no-canary"
+    CLI_VERSION_KNOWN_FILE="$WORK/no-known"; OFFLINE_UPDATE_ARCH=x86_64; FIVE_VERSION=1.2.3
+    SU_RELEASE_HOLD_URL="file://$WORK/hold"; printf '# 5dive-release-hold v1\n' > "$WORK/hold"
+    OFFLINE_UPDATE_STAGE_PARENT="$WORK/stage"
     E_USAGE=2; E_NOT_FOUND=4; E_GENERIC=1; E_CONFLICT=5
     fail(){ printf 'FAILED: %s\n' "${2:-}" >&2; exit "${1:-1}"; }
     step(){ :; }; warn(){ printf 'warn: %s\n' "$*" >&2; }
     ok(){ shift; local filt="${1:-{\}}"; shift || true; jq -nc "$@" "$filt"; }
     json_array(){ printf '%s' "$( (( $# )) && printf '%s\n' "$@" | jq -Rc . | jq -sc . || echo '[]' )"; }
-    curl(){ local a; for a in "$@"; do [[ "$a" == -o ]] && { : > "${!#}"; return 0; }; done; printf '%s\n' "$ROUTE_TAG"; }
+    # A file:// URL is read for real (the nightly's pin, the hold fixture); the
+    # fleet route answers ROUTE_TAG once, then MOVED_TAG if set (a route that
+    # moves mid-run).
+    curl(){ local a u=""; for a in "$@"; do [[ "$a" == -o ]] && { : > "${!#}"; return 0; }; [[ "$a" == file://* ]] && u="${a#file://}"; done
+            [[ -n "$u" ]] && { cat "$u" 2>/dev/null; return; }
+            [[ -n "${MOVED_TAG:-}" && -f "$WORK/route-read" ]] && { printf '%s\n' "$MOVED_TAG"; return 0; }
+            : > "$WORK/route-read"; printf '%s\n' "$ROUTE_TAG"; }
     bash(){ local u="${CLI_VERSION_URL#file://}"; printf '%s\n' "$(cat "$u" 2>/dev/null || printf '%s' "$CLI_VERSION_URL")" >> "$WORK/installs"
             [[ -f "$WORK/install-fails" ]] && return 1; return 0; }
     systemctl() {
@@ -93,6 +106,15 @@ nightly() {
     _hb_agent_idle(){ return 0; }
     . src/cmd_selfupdate.sh
     _hg_capture(){ return 0; }; _hg_probe(){ systemctl restart "$1"; printf 'healthy\n'; }
+    # DIVE-10953: the restart arms grade the installer handoff, so the signed
+    # resolver is pinned to the old installer. SIGNED=1 runs the real resolver
+    # and records the tag the signed download was asked for (then fails it, so
+    # nothing installs): the tag that passed the 24h wait must be that tag.
+    if [[ "${SIGNED:-0}" == 1 ]]; then
+      _su_signed_fetch(){ printf '%s\n' "$1" >> "$WORK/signed-fetch"; return 1; }
+    else
+      _su_signed_target(){ _SU_SIGNED_TAG=''; _SU_SIGNED_WHY='graded elsewhere'; return 1; }
+    fi
     _agent_payload_fingerprint(){
       local c; c=$(cat "$WORK/fpc" 2>/dev/null || echo 0); c=$((c+1))
       printf '%s' "$c" > "$WORK/fpc"; printf 'fp-%s\n' "$c"
@@ -147,6 +169,18 @@ nightly "$ST" v1.4.0 $((T0+DAY+3600)) 4 >/dev/null
 [[ -z "$(installs)" && "$(last "$ST" outcome)" == retry-tomorrow ]] \
   && ok_t "the failed tag is not retried an hour later" || bad_t "retried within the night" "installs='$(installs)'"
 rm -f "$WORK/install-fails"
+
+# DIVE-10953: the signed online path is fed the nightly's pinned tag, not a
+# fresh read of a route that moved mid-run.
+ST="$WORK/st-signed"
+SIGNED=1 nightly "$ST" v1.3.0 $T0 3 >/dev/null
+out="$(SIGNED=1 MOVED_TAG=v1.9.0 nightly "$ST" v1.3.0 $((T0+DAY)) 3)"
+sf="$(tr '\n' ' ' < "$WORK/signed-fetch" 2>/dev/null)"
+if [[ "$sf" == "v1.3.0 " && -z "$(installs)" && "$out" == *"RC:1"* && "$(last "$ST" outcome)" == failed ]]; then
+  ok_t "SIGNED PATH: the signed file asked for is the tag that passed the wait, not the moved route; a failed download installs nothing"
+else
+  bad_t "the signed path did not take the nightly's pinned tag" "signed-fetch='$sf' installs='$(installs)' out=$out last=$(cat "$ST/last" 2>/dev/null)"
+fi
 
 ST="$WORK/st4"
 nightly "$ST" v1.3.0 $T0 3 yes >/dev/null

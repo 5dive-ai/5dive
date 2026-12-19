@@ -569,6 +569,9 @@ _parked_override_note(){ printf 'agent %s is parked\n' "${1:-}"; }
 _agent_restart_needed(){ return "${HG_RESTART_NEEDED_RC:-0}"; }
 _agent_busy_state(){ _hg_in_list "${1:-}" "${HG_BUSY:-}" && printf 'busy\n' || printf 'idle\n'; }
 _team_bot_install_listener(){ return 0; }
+# DIVE-10953: this harness grades the installer handoff and the gate after it;
+# the signed online path is graded by self_update_signed_online_unit.sh.
+_su_signed_target(){ _SU_SIGNED_TAG=''; _SU_SIGNED_WHY='graded elsewhere'; return 1; }
 PRELUDE
     printf '%s\n' "$block"
     printf '%s\n' "$mutated"
