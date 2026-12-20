@@ -1597,7 +1597,8 @@ cmd_agent_telegram_rotate() {
     || fail "$E_VALIDATION" "agent '$name' has no Telegram bot (channels=$channels)"
 
   local token out code body err
-  token=$(sed -n 's/^CONNECTORD_TOKEN=//p' "$(_tg_app_env_file)" 2>/dev/null | head -1 || true)
+  # DIVE-11001: box-api.env's key when it is there, the dashboard key only while it is not.
+  token=$(_box_api_key_for "$(_tg_app_env_file)") || token=""
   if [[ -n "$token" ]]; then
     # The API's push to the box waits up to 120s for `agent config`; leave room.
     out=$(printf 'header = "authorization: Bearer %s"\n' "$token" \

@@ -12,7 +12,7 @@ trap 'rc=$?; rm -rf "$TMP"; echo "HARNESS-RC=$rc"' EXIT
 export STATE_DIR="$TMP/state"
 mkdir -p "$STATE_DIR"
 for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh lib/agent_setup.sh \
-  lib/state.sh lib/audit.sh lib/registry.sh lib/actor.sh cmd_telegram_app.sh cmd_agent_pairing.sh; do
+  lib/state.sh lib/audit.sh lib/registry.sh lib/actor.sh lib/box_token.sh cmd_telegram_app.sh cmd_agent_pairing.sh; do
   source "$SRC/$f"
 done
 set +e
@@ -74,6 +74,14 @@ ANSWER='{"rotated":true,"botId":"8001"}'; HTTP=200
 
 reset; run --agent=mail
 [[ $? != 0 && ! -s "$TMP/calls" ]] && pass 'an agent without telegram is refused before any call' || nope 'no-telegram agent'
+# DIVE-11001: box-api.env's BOX_API_TOKEN is the bearer when the file is there.
+printf 'BOX_API_TOKEN=boxapi789\n' >"$TMP/box-api.env"
+ANSWER='{"rotated":true,"botId":"8001"}'; HTTP=200
+reset; run --agent=ilon
+grep -qF 'header = "authorization: Bearer boxapi789"' "$TMP/calls" && ! grep -q 'tok123' "$TMP/calls" \
+  && pass 'box-api.env key wins over the dashboard key' || nope "box-api.env key: $(cat "$TMP/calls")"
+rm -f "$TMP/box-api.env"
+
 reset; run --agent=nobody
 [[ $? != 0 && ! -s "$TMP/calls" ]] && pass 'an unknown agent is refused before any call' || nope 'unknown agent'
 reset; run --agent='Ilon;rm'
