@@ -61,6 +61,8 @@ for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh; do
   source "src/$f"
 done
 set +e
+# DIVE-11063: the posture pass now also remounts /proc; never on a test runner.
+export FIVEDIVE_PROC_HIDEPID=skip
 
 PASS=0; FAIL=0
 ok_t()  { PASS=$((PASS+1)); printf 'ok   - %s\n' "$1"; }

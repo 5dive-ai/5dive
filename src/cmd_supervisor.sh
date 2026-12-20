@@ -367,6 +367,8 @@ _sup_true_poller_count() {
   command -v pgrep >/dev/null 2>&1 || { printf 'n/a\n'; return 0; }
   user="agent-${name}"
   getent passwd "$user" >/dev/null 2>&1 || user="$name"
+  # DIVE-11063: under /proc hidepid a non-exempt caller sees none of them.
+  ! declare -F proc_blind_to >/dev/null || ! proc_blind_to "$user" || { printf 'n/a\n'; return 0; }
   pids=$(pgrep -u "$user" -f "$pat" 2>/dev/null) || pids=""
   for p in $pids; do
     [[ "$p" == "$$" || "$p" == "${PPID:-}" ]] && continue

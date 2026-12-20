@@ -1287,6 +1287,134 @@ connectors_reach_blocker() {
   done
 }
 
+# ---- DIVE-11063: /proc hidepid -----------------------------------------------
+# A seat sees only its own processes in /proc (hidepid=invisible), so another
+# user's command line, environment and open files are not readable to it. Group
+# PROC_GROUP is exempt: claude, the admin seats (the same tier as the secrets
+# group) and polkitd, which reads a caller's /proc entry to authorise it. Root
+# sees everything either way, and every fleet scan (heartbeat, supervisor, reap,
+# agent rm/switch, doctor's seat checks) runs as root.
+#
+# Mounted live (remount) and in /etc/fstab, so a reboot keeps it. A box can opt
+# out with `off` in /etc/5dive/proc-hidepid: the reconcile then takes its own
+# fstab line out and remounts /proc with hidepid=0. Group membership reaches a
+# running seat at its next restart, as every group change does.
+PROC_GROUP="${FIVEDIVE_PROC_GROUP:-5dive-proc}"
+PROC_FSTAB_TAG="# 5dive: /proc hidepid (DIVE-11063)"
+_ph_fstab()       { printf '%s' "${PROC_FSTAB:-/etc/fstab}"; }
+_ph_mounts()      { printf '%s' "${PROC_MOUNTS:-/proc/self/mounts}"; }
+_ph_off_file()    { printf '%s' "${PROC_HIDEPID_FILE:-/etc/5dive/proc-hidepid}"; }
+_ph_gid()         { getent group "$1" 2>/dev/null | awk -F: '{print $3}'; }
+_ph_remount()     { mount -o "remount,$1" /proc >/dev/null 2>&1; }
+_ph_off()         { [[ "$(tr -d '[:space:]' 2>/dev/null < "$(_ph_off_file)")" == off ]]; }
+
+# The live /proc options, comma-separated, or empty.
+_ph_live_opts() {
+  awk '$2 == "/proc" && $3 == "proc" {o = $4} END {print o}' "$(_ph_mounts)" 2>/dev/null
+}
+# Is <opts> hidepid=invisible (or 2, its older name) with gid=<gid>?
+_ph_opts_ok() {
+  local opts=",$1," gid="$2"
+  [[ "$opts" == *,hidepid=invisible,* || "$opts" == *,hidepid=2,* ]] && [[ "$opts" == *,gid="$gid",* ]]
+}
+_ph_hidden() {  # <opts>: any hidepid other than 0/off
+  local opts=",$1,"
+  [[ "$opts" == *,hidepid=* && "$opts" != *,hidepid=0,* && "$opts" != *,hidepid=off,* ]]
+}
+
+# Rewrite fstab: drop every /proc line, add <line> (empty: add none). rc 0 when
+# the file changed, 1 when it already said that, 2 when it could not be written.
+_ph_fstab_set() {
+  local want="$1" f tmp cur next
+  f=$(_ph_fstab)
+  cur=$(cat "$f" 2>/dev/null) || cur=""
+  next=$(awk -v tag="$PROC_FSTAB_TAG" '$0 == tag {next} /^[[:space:]]*#/ || NF < 3 {print; next} $2 == "/proc" {next} {print}' <<<"$cur")
+  [[ -z "$want" ]] || next+=$'\n'"$PROC_FSTAB_TAG"$'\n'"$want"
+  next=$(sed '/./,$!d' <<<"$next")
+  [[ "$next" != "$cur" ]] || return 1
+  tmp="$f.5dive-tmp.$$"
+  { printf '%s\n' "$next" > "$tmp" && chmod --reference="$f" "$tmp" 2>/dev/null; mv -f "$tmp" "$f"; } || { rm -f "$tmp"; return 2; }
+  return 0
+}
+
+# proc_hide_reconcile [--quiet] [<registry json>] — idempotent, root. Prints a
+# line when it changed something (always without --quiet). Sets PH_STATE to
+# on | off | unsupported | failed.
+proc_hide_reconcile() {
+  local quiet=0 reg="" gid live name iso changed=() want rc=0
+  [[ "${1:-}" == --quiet ]] && { quiet=1; shift; }
+  reg="${1:-}"
+  # Harnesses that run the whole posture pass as root (CI's root-arms job) set
+  # this, so a test never remounts the runner's /proc or edits its fstab.
+  [[ "${FIVEDIVE_PROC_HIDEPID:-}" != skip ]] || { PH_STATE=skipped; return 0; }
+  PH_STATE=failed
+  live=$(_ph_live_opts)
+  [[ -n "$live" ]] || { PH_STATE=unsupported; (( quiet )) || printf 'proc hidepid (DIVE-11063): no /proc mount to change here\n'; return 0; }
+
+  if _ph_off; then
+    PH_STATE=off
+    _ph_fstab_set ""; (( $? == 0 )) && changed+=("fstab line removed")
+    if _ph_hidden "$live"; then
+      _ph_remount "hidepid=0" && changed+=("/proc remounted hidepid=0") || rc=1
+    fi
+  else
+    if ! _sp_group_exists "$PROC_GROUP"; then
+      _sp_groupadd "$PROC_GROUP" && _sp_group_exists "$PROC_GROUP" \
+        || { (( quiet )) || warn "could not create group ${PROC_GROUP}; /proc left as it is (DIVE-11063)"; return 1; }
+      changed+=("group $PROC_GROUP created")
+    fi
+    gid=$(_ph_gid "$PROC_GROUP")
+    [[ "$gid" =~ ^[0-9]+$ ]] || { (( quiet )) || warn "no gid for group ${PROC_GROUP}; /proc left as it is (DIVE-11063)"; return 1; }
+    # Members before the mount, so the exempt set can see the moment it lands.
+    for name in claude polkitd; do
+      _sp_user_exists "$name" && ! _sp_is_member "$name" "$PROC_GROUP" \
+        && _sp_member_add "$name" "$PROC_GROUP" && changed+=("$name added")
+    done
+    [[ -n "$reg" ]] || reg=$(registry_read 2>/dev/null) || reg=""
+    if [[ -n "$reg" ]]; then
+      while IFS=$'\t' read -r name iso; do
+        [[ -n "$name" ]] && _sp_user_exists "agent-${name}" || continue
+        if [[ "$iso" == admin || "$iso" == beyond-admin ]]; then
+          _sp_is_member "agent-${name}" "$PROC_GROUP" \
+            || { _sp_member_add "agent-${name}" "$PROC_GROUP" && changed+=("agent-${name} added"); }
+        elif _sp_is_member "agent-${name}" "$PROC_GROUP"; then
+          _sp_member_del "agent-${name}" "$PROC_GROUP" && changed+=("agent-${name} dropped")
+        fi
+      done < <(jq -r '.agents // {} | to_entries[] | [.key, (.value.isolation // "standard")] | @tsv' <<<"$reg" 2>/dev/null)
+    fi
+    want="proc /proc proc defaults,nosuid,nodev,noexec,hidepid=invisible,gid=${gid} 0 0"
+    _ph_fstab_set "$want"; case $? in 0) changed+=("fstab line written") ;; 2) rc=1 ;; esac
+    if _ph_opts_ok "$live" "$gid"; then
+      PH_STATE=on
+    elif _ph_remount "hidepid=invisible,gid=${gid}" || _ph_remount "hidepid=2,gid=${gid}"; then
+      PH_STATE=on; changed+=("/proc remounted hidepid=invisible,gid=${gid}")
+    else
+      rc=1
+    fi
+  fi
+  if (( rc )); then
+    (( quiet )) || warn "proc hidepid (DIVE-11063): could not apply on this box (/proc: ${live})"
+  elif (( ! quiet )) || (( ${#changed[@]} > 0 )); then
+    local IFS=';'
+    printf 'proc hidepid (DIVE-11063): %s%s\n' "$PH_STATE" "${changed:+: ${changed[*]}}"
+  fi
+  return "$rc"
+}
+
+# proc_blind_to <user> — true when THIS process cannot see <user>'s processes
+# (hidepid is on, we are not root, not <user>, not in the exempt group). A
+# reader that would count <user>'s processes says "unknown", never "none".
+proc_blind_to() {
+  (( EUID == 0 )) && return 1
+  [[ "$1" == "$(id -un 2>/dev/null)" ]] && return 1
+  _ph_hidden "$(_ph_live_opts)" || return 1
+  local gid gs; gid=$(_ph_gid "$PROC_GROUP")
+  [[ -n "$gid" ]] || return 0
+  gs=" $(id -G 2>/dev/null) "
+  [[ "$gs" == *" $gid "* ]] && return 1
+  return 0
+}
+
 # secrets_posture_reconcile [--quiet] [<registry json>] — idempotent, root.
 # Prints one summary line unless --quiet; with --quiet it prints only when it
 # changed something. Sets SP_MOVED / SP_ADDED / SP_DROPPED for callers.
@@ -1368,6 +1496,8 @@ secrets_posture_reconcile() {
     || warn "could not remove every seat from group ${JOURNAL_GROUP}: $(journal_seat_members | tr '\n' ' ')can still read every secret sudo has logged (DIVE-5805)"
   (( JG_DROPPED == 0 )) \
     || printf 'journal posture (DIVE-5805): %d seat(s) removed from group %s\n' "$JG_DROPPED" "$JOURNAL_GROUP"
+  # DIVE-11063: /proc hidepid rides the same root pass (install + every tick).
+  if (( quiet )); then proc_hide_reconcile --quiet "$reg" || true; else proc_hide_reconcile "$reg" || true; fi
   if (( ! quiet )) || (( SP_MOVED + SP_ADDED + SP_DROPPED + SP_ACL > 0 )); then
     printf 'secrets posture (DIVE-5690): %d file(s) moved to group %s, %d member(s) added, %d dropped, %d login reader(s) changed\n' \
       "$SP_MOVED" "$g" "$SP_ADDED" "$SP_DROPPED" "$SP_ACL"
