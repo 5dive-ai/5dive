@@ -20,6 +20,24 @@ PASS=0; FAIL=0
 ok_(){ PASS=$((PASS+1)); printf 'ok   %s\n' "$1"; }
 bad_(){ FAIL=$((FAIL+1)); printf 'FAIL %s — %s\n' "$1" "${2:-}"; }
 check(){ if eval "$2" >/dev/null 2>&1; then ok_ "$1"; else bad_ "$1" "$2"; fi; }
+# DIVE-11033: wait for a live server, up to 30 s (WAIT_UP_TRIES x 0.1 s), until every
+# url answers (any HTTP status, TLS unverified). A server that never answers is a
+# loud FAIL with its log, never a silent fall-through into checks against nothing.
+# The old 5 s loop ran out on a slow CI runner and D20 went red with no reason given.
+wait_up(){   # wait_up <label> <log> <pid> <url>...
+  local label=$1 log=$2 pid=$3 u i
+  shift 3
+  for u in "$@"; do
+    for ((i = 0; i < ${WAIT_UP_TRIES:-300}; i++)); do
+      curl -sk --max-time 2 -o /dev/null "$u" && continue 2
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.1
+    done
+    bad_ "$label server up" "$u never answered (pid $pid $(kill -0 "$pid" 2>/dev/null && echo still running || echo exited)); server log $log:"
+    sed 's/^/    | /' "$log" 2>/dev/null || echo "    | (no log at $log)"
+    return 1
+  done
+}
 
 TMPD="$(mktemp -d "${TMPDIR:-/tmp}/local-chat.XXXXXX")"
 SRV_PID=""
@@ -132,7 +150,10 @@ export LC_STATE="$TMPD/root/var/lib/5dive-local-chat" LC_LAN_ADDR=127.0.0.1 LC_L
   LC_CERT="$TMPD/cert.pem" LC_KEY="$TMPD/key.pem" LC_TOKEN_FILE="$TMPD/connectord.env" \
   LC_AGENTS_FILE="$TMPD/agents.json" LC_UPLOADS="/home/claude/chat-uploads"
 "$BUN" "$TMPD/server.ts" serve >"$TMPD/server.log" 2>&1 & SRV_PID=$!
-for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$LOOP/" && break; sleep 0.1; done
+wait_up B "$TMPD/server.log" "$SRV_PID" "http://127.0.0.1:$LOOP/" "https://127.0.0.1:$LAN/"
+# Mutation arm for the wait itself: a port nobody listens on must FAIL loudly and name the log.
+out=$( ( WAIT_UP_TRIES=3 wait_up W0 "$TMPD/server.log" "$SRV_PID" "http://127.0.0.1:1/" ) 2>&1 ); r=$?
+check 'W1 wait_up on a dead port fails loudly, naming the server log (DIVE-11033)' '(( r == 1 )) && grep -q "^FAIL W0 server up — http://127.0.0.1:1/ never answered" <<<"$out" && grep -qF "server log $TMPD/server.log:" <<<"$out"'
 
 B="http://127.0.0.1:$LOOP"; W="https://127.0.0.1:$LAN"; JAR="$TMPD/jar"
 box(){ curl -sS -H "Authorization: Bearer boxtok-123" "$@"; }
@@ -239,7 +260,7 @@ LAN2=$((LAN + 2)); LOOP2=$((LAN + 3))
 env -u LC_CERT -u LC_KEY -u LC_TOKEN_FILE LC_STATE="$TMPD/state2" LC_LAN_PORT=$LAN2 LC_LOOP_PORT=$LOOP2 \
   CREDENTIALS_DIRECTORY="$TMPD/no-such-credentials" RUNTIME_DIRECTORY="$RUND" \
   "$BUN" "$TMPD/server.ts" serve >"$TMPD/server2.log" 2>&1 & SRV2=$!
-for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$LOOP2/" && break; sleep 0.1; done
+wait_up B40 "$TMPD/server2.log" "$SRV2" "http://127.0.0.1:$LOOP2/" "https://127.0.0.1:$LAN2/"
 check 'B40 no visible credentials folder: the server serves TLS from its runtime folder' '[[ "$(curl -sk "https://127.0.0.1:$LAN2/" | grep -c "Connect this device")" -ge 1 ]]'
 check 'B41 ... and reads the box token from there' '[[ "$(code -H "Authorization: Bearer boxtok-123" "http://127.0.0.1:$LOOP2/server/messages/pending?agent=alice")" != 401 && "$(code "http://127.0.0.1:$LOOP2/server/messages/pending?agent=alice")" == 401 ]]'
 kill "$SRV2" 2>/dev/null; wait "$SRV2" 2>/dev/null
@@ -408,7 +429,7 @@ DP=$((LAN + 4)); DL=$((LAN + 5))
 env -u LC_TOKEN_FILE LC_STATE="$TMPD/state3" LC_LAN_ADDR=127.0.0.1 LC_LAN_PORT=$DP LC_LOOP_PORT=$DL \
   LC_CERT="$CA/team.pem" LC_KEY="$CA/team.key" LC_TOKEN_FILE="$TMPD/connectord.env" \
   "$BUN" "$TMPD/server.ts" serve >"$TMPD/server3.log" 2>&1 & SRV3=$!
-for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$DL/" && break; sleep 0.1; done
+wait_up D20 "$TMPD/server3.log" "$SRV3" "http://127.0.0.1:$DL/" "https://127.0.0.1:$DP/"
 check 'D20 live: https://team.example.test verifies against the firm'"'"'s authority (no warning) and serves the page' '[[ "$(curl -s --cacert "$CA/ca.pem" --resolve "team.example.test:$DP:127.0.0.1" "https://team.example.test:$DP/" | grep -c "Connect this device")" -ge 1 ]]'
 check 'D21 live: the same server under another name fails verification' '! curl -s -o /dev/null --cacert "$CA/ca.pem" --resolve "other.example.test:$DP:127.0.0.1" "https://other.example.test:$DP/"'
 kill "$SRV3" 2>/dev/null; wait "$SRV3" 2>/dev/null
