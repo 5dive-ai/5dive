@@ -46,6 +46,35 @@ if [[ "${FIVEDIVE_OFFLINE_UPDATE:-0}" == 1 ]]; then
   echo "$(basename "$0"): skipped — updating from a file"; exit 0
 fi
 
+# >>> DIVE-11031 seat plugins follow the signed update file
+# A box that took a signed update (`5dive self-update` installing the release's
+# signed file) gets 5dive-plugins from THAT file: self-update copies its plugins
+# tree into each seat's checkout and commits it there, then runs this script to
+# re-pin. So on such a box the 5dive-plugins checkout is never fetched from
+# GitHub main, not even as well: a fetch would replace the signed code with
+# unreviewed main, and its history would fork from the local commit.
+# Other marketplaces are not in the signed file and still update from their own.
+# The marker is written by self-update after a signed run and removed by
+# install.sh when a box takes a plain (unsigned) upgrade again.
+SIGNED_PLUGINS_MARKER="${SIGNED_PLUGINS_MARKER:-/var/lib/5dive/plugins-from-signed-file}"
+SIGNED_PLUGINS=0
+if [[ "${FIVEDIVE_SIGNED_UPDATE:-0}" == 1 || -e "$SIGNED_PLUGINS_MARKER" ]]; then SIGNED_PLUGINS=1; fi
+# Claude Code re-fetches a marketplace inside `claude plugin update` once its
+# lastUpdated is more than a short while old (measured 2026-12-20: 2 h old ->
+# a fresh clone of main, which also wiped the local commit; seconds old -> left
+# alone). Stamping it as just updated is what keeps the update below from doing
+# the very fetch this mode skips. Only the one marketplace's entry is touched.
+_mark_marketplace_fresh() { # <user> <home> <marketplace>
+  local user="$1" km="$2/.claude/plugins/known_marketplaces.json" mp="$3" now tmp
+  [[ -f "$km" ]] && jq -e --arg m "$mp" 'has($m)' "$km" >/dev/null 2>&1 || return 0
+  now=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
+  tmp=$(sudo -u "$user" -H mktemp "$km.XXXXXX" 2>/dev/null) || return 1
+  if jq --arg m "$mp" --arg t "$now" '.[$m].lastUpdated = $t' "$km" 2>/dev/null | sudo -u "$user" -H tee "$tmp" >/dev/null \
+     && [[ -s "$tmp" ]] && sudo -u "$user" -H mv -f "$tmp" "$km"; then return 0; fi
+  rm -f "$tmp"; return 1
+}
+# <<< DIVE-11031 seat plugins follow the signed update file
+
 CLAUDE_BIN="${CLAUDE_BIN:-/home/claude/.local/bin/claude}"
 # How many plugin-cache versions to retain per plugin during prune. >=2 keeps
 # the freshly-installed (active) version PLUS the previous one, so a still-
@@ -439,14 +468,25 @@ refresh_agent() {
 
   _warn_foreign_owned_marketplace_files "$user" "$home"
 
-  local marketplaces seat_failed=0
+  local marketplaces seat_failed=0 SKIP_5DP=0
   marketplaces=$(printf '%s\n' "$all_keys" | awk -F@ '{print $NF}' | sort -u)
   for mp in $marketplaces; do
+    # DIVE-11031: on a signed box the checkout already holds the signed file's plugins.
+    if (( SIGNED_PLUGINS )) && [[ "$mp" == 5dive-plugins ]]; then
+      if _mark_marketplace_fresh "$user" "$home" "$mp"; then
+        echo "    [marketplace $mp] from the signed update file — not fetched from GitHub"
+      else
+        echo "    [marketplace $mp] FAILED: could not mark it current, so its plugin steps are skipped (they would fetch GitHub main over the signed plugins)"
+        seat_failed=1; SKIP_5DP=1
+      fi
+      continue
+    fi
     _claude_step "$user" "marketplace $mp" marketplace update "$mp" || seat_failed=1
   done
 
   while IFS= read -r key; do
     [[ -z "$key" ]] && continue
+    (( SKIP_5DP )) && [[ "$key" == *@5dive-plugins ]] && continue
     local verb="update"
     if [[ -n "$installed_keys" ]] && ! grep -Fxq "$key" <<<"$installed_keys"; then
       verb="install"

@@ -1404,6 +1404,30 @@ _su_signed_env() {
 }
 # <<< DIVE-10953 signed online update
 
+# >>> DIVE-11031 seat plugins follow the signed update file
+# _su_signed_seat_refresh — after a signed update fed each seat's 5dive-plugins
+# checkout from the signed file: mark the box (from now on the seat refresh
+# never fetches 5dive-plugins from GitHub; install.sh removes the mark on a
+# plain upgrade) and re-pin every seat to its checkout. install.sh skips its
+# own call to the refresh on a signed run, since that call came before the feed.
+# Output goes to stderr so the JSON on stdout stays parseable. 0 always: a seat
+# that could not re-pin keeps the plugins it had and says so in the log.
+_su_signed_seat_refresh() {
+  local marker="${SIGNED_PLUGINS_MARKER:-/var/lib/5dive/plugins-from-signed-file}"
+  local rp="${SU_REFRESH_PLUGINS_SH:-/usr/local/bin/5dive-refresh-plugins.sh}"
+  install -d "$(dirname "$marker")" 2>/dev/null || true
+  if printf '%s\n' "${_OU_VERSION:-}" > "$marker.tmp.$$" 2>/dev/null && mv -f "$marker.tmp.$$" "$marker"; then :
+  else rm -f "$marker.tmp.$$"; warn "could not write $marker — a later plugin refresh on this box may fetch 5dive-plugins main again"; fi
+  if [[ -x "$rp" ]]; then
+    step "re-pinning each agent's plugins to the signed update's"
+    FIVEDIVE_SIGNED_UPDATE=1 SIGNED_PLUGINS_MARKER="$marker" "$rp" 2>&1 | tail -20 >&2 || true
+  else
+    warn "$rp is missing — agents keep the plugins they had until the next update"
+  fi
+  return 0
+}
+# <<< DIVE-11031 seat plugins follow the signed update file
+
 cmd_self_update() {
   # DIVE-7577: `--from=<file>` installs a signed update file from a disk instead
   # of the internet (src/lib/offline_update.sh). Everything after the installer
@@ -1532,10 +1556,12 @@ cmd_self_update() {
   # checkouts the seats run in place (and the claude user's, which new agents
   # are cloned from) are brought to the update's plugins here, and every seat
   # whose checkout moved is restarted below (its fingerprint cannot see it).
-  # Only on a local-only box: there the checkouts are read in place and nothing
-  # else updates them. On an online box the next online update refreshes them
-  # from GitHub, and a local commit here would fork their history from it.
-  if [[ -n "$stage" ]] && ! { declare -F local_only_on >/dev/null && local_only_on; }; then
+  # On a local-only box: there the checkouts are read in place and nothing
+  # else updates them. DIVE-11031: and on a SIGNED online update, which stops
+  # the seats' GitHub fetch until a plain upgrade (5dive-refresh-plugins.sh
+  # reads the marker written below), so the local commit has no fetch of main to fork from. A
+  # --from file on an online box still leaves them to the next online update.
+  if [[ -n "$stage" && -z "$signed_tag" ]] && ! { declare -F local_only_on >/dev/null && local_only_on; }; then
     step "this box is not local-only — each agent's plugins update at its next online update"
   elif [[ -n "$stage" ]]; then
     local co_home co_name hr="${OFFLINE_UPDATE_HOME_ROOT:-/home}"
@@ -1554,6 +1580,7 @@ cmd_self_update() {
         warn "could not update the plugins in $co_home — that agent keeps its current ones"
       fi
     done
+    if [[ -n "$signed_tag" ]]; then _su_signed_seat_refresh; fi
   fi
   [[ -n "$stage" ]] && rm -rf "$stage"   # everything is installed; $stage stays set as "this run is from a file"
 
