@@ -3,7 +3,8 @@
 # codex_model_default reaches a box, a codex seat on an OLDER version of THE
 # SAME FAMILY moves to it, after a live probe answers, where the rollout flag
 # is on. Graded against the SHIPPED functions, extracted from src/cmd_agent.sh.
-#   - flag off (the default): nothing moves;
+#   - flag off: nothing moves; self-update writes `on` where the flag is absent
+#     and keeps an explicit `off` (DIVE-10884);
 #   - a defaulted / legacy sol seat moves to the newer sol pin;
 #   - a sol seat stays on sol when astra is newer (astra is never the target),
 #     and an astra seat is never moved to sol (no family crossing either way);
@@ -130,6 +131,30 @@ grep -qF '$(codex_model_default)}"' "$ROOT/src/cmd_agent_create.sh" && okt "a co
 grep -qF '"agent model-move"' "$ROOT/src/cmd_agent_activity.sh" && grep -qF 'kind=="model_moved"' "$ROOT/src/cmd_agent_activity.sh" \
   && okt "activity: reads and renders the move" || no "activity does not show the move"
 grep -qF 'agent _float_provider_models' "$ROOT/install.sh" && okt "install.sh runs the move on every update" || no "install.sh does not run the move"
+
+echo "== 5. self-update turns the flag on where it is absent, and keeps an explicit off (DIVE-10884) =="
+# The SHIPPED install.sh block, run against a stub 5dive that records its calls.
+sed -n "/^  if grep -q 'cmd_agent_float_provider_models'/,/^  fi\$/p" "$ROOT/install.sh" >"$TMP/inst.sh"
+is "install.sh block extracted" "$(wc -l <"$TMP/inst.sh" | tr -d ' ')" "9"
+mkdir -p "$TMP/bin"
+cat >"$TMP/bin/5dive" <<'STUB'
+#!/usr/bin/env bash
+# cmd_agent_float_provider_models
+printf '%s\n' "$*" >>"$STUB_CALLS"
+[[ "${3:-}" == --enable ]] && printf 'on\n' >"$FIVEDIVE_MODEL_FLOAT_FLAG"
+exit 0
+STUB
+chmod +x "$TMP/bin/5dive"
+run_inst() { : >"$TMP/calls"; ( export BIN_DIR="$TMP/bin" STUB_CALLS="$TMP/calls"; . "$TMP/inst.sh" ) 2>"$TMP/inst.err"; }
+rm -f "$FIVEDIVE_MODEL_FLOAT_FLAG"; run_inst
+is "absent: flag written on" "$(cat "$FIVEDIVE_MODEL_FLOAT_FLAG" 2>/dev/null)" "on"
+is "absent: --enable, then the move" "$(tr '\n' ';' <"$TMP/calls")" "agent _float_provider_models --enable;agent _float_provider_models;"
+is "absent: no warning" "$(cat "$TMP/inst.err")" ""
+printf 'off\n' >"$FIVEDIVE_MODEL_FLOAT_FLAG"; run_inst
+is "explicit off: kept" "$(cat "$FIVEDIVE_MODEL_FLOAT_FLAG")" "off"
+is "explicit off: no --enable" "$(tr '\n' ';' <"$TMP/calls")" "agent _float_provider_models;"
+printf 'on\n' >"$FIVEDIVE_MODEL_FLOAT_FLAG"; run_inst
+is "already on: no --enable" "$(tr '\n' ';' <"$TMP/calls")" "agent _float_provider_models;"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [[ "$fail" -eq 0 ]]

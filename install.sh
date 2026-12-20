@@ -1010,7 +1010,12 @@ refresh_managed_files() {
   # pinned default's family, moves to the pin this update shipped, after a live
   # probe of it answers, and only where the rollout flag is on. A chosen model is
   # never touched. Each "moved:"/"kept:" line is kept in the update log.
+  # DIVE-10884: the rollout is fleet-wide. A box with no flag file gets `on`
+  # here; an explicit `off` (`agent _float_provider_models --disable`) is kept.
   if grep -q 'cmd_agent_float_provider_models' "$BIN_DIR/5dive" 2>/dev/null; then
+    [[ -e "${FIVEDIVE_MODEL_FLOAT_FLAG:-/etc/5dive/model-float}" ]] \
+      || "$BIN_DIR/5dive" agent _float_provider_models --enable >/dev/null 2>&1 \
+      || echo "warn: the codex model rollout flag could not be turned on; run 'sudo 5dive agent _float_provider_models --enable'" >&2
     _pfloat_out=$("$BIN_DIR/5dive" agent _float_provider_models 2>&1 >/dev/null) && _pfloat_rc=0 || _pfloat_rc=$?
     grep -E '^(moved|kept): ' <<<"$_pfloat_out" >&2 || true
     (( _pfloat_rc == 0 )) \
