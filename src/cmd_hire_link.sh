@@ -158,8 +158,8 @@ _hire_link_token() {
     _hire_link_answer unavailable "this box has no 5dive account, so there is no hire link: the owner adds agents with 5dive agent import ${HIRE_LINK_SLUG:-<slug>}"
     return 1
   fi
-  [[ -r "$env_file" ]] || box_identity_elevate hire-link "$@"
-  [[ -r "$env_file" ]] || fail "$E_PERMISSION" "this seat cannot read the box identity ($env_file); ask your lead for the link"
+  _box_key_readable "$env_file" || box_identity_elevate hire-link "$@"
+  _box_key_readable "$env_file" || fail "$E_PERMISSION" "this seat cannot read the box identity ($env_file); ask your lead for the link"
   HIRE_LINK_TOKEN=$(_box_api_key_for "$env_file") || HIRE_LINK_TOKEN=""
   if [[ -z "$HIRE_LINK_TOKEN" ]]; then
     _hire_link_answer unavailable "this box has no 5dive account identity (no CONNECTORD_TOKEN)"

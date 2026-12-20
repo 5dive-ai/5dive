@@ -50,6 +50,16 @@ _box_api_key_for() {
   _box_env_get "$1" CONNECTORD_TOKEN
 }
 
+# _box_key_readable <connectord env file> — can this seat read the key it would
+# present to the API (_box_api_key_for)? DIVE-11015: connectord.env is closed to
+# admin seats once box-api.env holds a key, so "can I read connectord.env" no
+# longer answers "do I need root for this call". Use this instead of [[ -r ]].
+_box_key_readable() {
+  local rc=0
+  _box_api_key_for "$1" >/dev/null 2>&1 || rc=$?
+  (( rc != 1 ))
+}
+
 # _box_token — the box's key for the API on stdout (DIVE-11001: box-api.env's
 # BOX_API_TOKEN, else the CONNECTORD_TOKEN line, see _box_api_key_for). An
 # inherited BOX_API_TOKEN or CONNECTORD_TOKEN (the harness seam) wins.

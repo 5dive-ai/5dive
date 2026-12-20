@@ -1095,6 +1095,38 @@ secret_file_secure() {
   return 0
 }
 
+# box_identity_file_secure <connectord.env> — DIVE-11015. That file holds the
+# owner's dashboard key, the one that opens this box's shell. Its readers are
+# root and `claude` (shelld) only: root:root, owning group ---, u:claude:r, no
+# world bits, no other named reader. Admin seats leave it; they call the API
+# with box-api.env (DIVE-11001). Group `claude` is every seat, so it is never
+# the file's group. Applied only when it is safe:
+#   * box-api.env holds a key: until then an admin seat's API calls have no
+#     other key, so the file keeps the claude-keys posture (caller's elif);
+#   * setfacl is there and user claude exists: otherwise shelld would lose its
+#     own file.
+# The ACL goes on first, so claude never loses read mid-move. rc 0 = changed
+# the file; rc 1 = left it (already there, or not safe yet).
+_sp_has_setfacl() { command -v setfacl >/dev/null 2>&1; }
+box_identity_file_secure() {
+  local f="$1" k u others=""
+  [[ -f "$f" && ! -L "$f" ]] || return 1
+  k="${FIVE_BOX_API_ENV:-${f%/*}/box-api.env}"   # _box_api_env_for, inlined: lib order
+  grep -q '^BOX_API_TOKEN=..*' "$k" 2>/dev/null || return 1
+  _sp_user_exists claude && _sp_has_setfacl || return 1
+  for u in $(_sp_acl_users "$f"); do [[ "$u" == claude ]] || others+="$u "; done
+  if [[ "$(_sp_file_group "$f")" == root && -z "$others" ]] \
+     && grep -qxF claude <<<"$(_sp_acl_users "$f")"; then
+    return 1
+  fi
+  _sp_setfacl u:claude:r "$f" || return 1
+  _sp_setfacl g::--- "$f" || return 1
+  _sp_chgrp root "$f" || return 1
+  for u in $others; do _sp_unsetfacl "u:${u}" "$f"; done
+  _sp_chmod o-rwx "$f" || return 1
+  return 0
+}
+
 # secrets_member_sync <user> <isolation> — one seat's membership follows its
 # tier: admin and beyond-admin are members, everything else is not. Called by
 # create_agent_user (so a re-create at a new tier moves it) and the reconcile.
@@ -1293,12 +1325,20 @@ secrets_posture_reconcile() {
   # Files. Only what still carries group `claude` moves, so a tick with nothing
   # to do costs one stat per file.
   d=$(_sp_connectors_dir)
-  for f in "$d"/* "$(_sp_connectord_env)"; do
+  for f in "$d"/*; do
     [[ -f "$f" && ! -L "$f" ]] || continue
     [[ "$f" != "$d/tools.sh" ]] || continue
     [[ "$(_sp_file_group "$f")" == "$(_sp_shared_group)" ]] || continue
     secret_file_secure "$f" && SP_MOVED=$((SP_MOVED + 1))
   done
+  # The dashboard key: root and claude only once the box has its own API key
+  # (DIVE-11015); until then the claude-keys posture above, as before.
+  f=$(_sp_connectord_env)
+  if box_identity_file_secure "$f"; then
+    SP_MOVED=$((SP_MOVED + 1))
+  elif [[ -f "$f" && ! -L "$f" && "$(_sp_file_group "$f")" == "$(_sp_shared_group)" ]]; then
+    secret_file_secure "$f" && SP_MOVED=$((SP_MOVED + 1))
+  fi
   # Account logins. A moved one is re-read every tick: binding a seat to an
   # account, or moving it off one, changes who may read it without touching
   # the file.
@@ -1352,7 +1392,14 @@ cmd_secrets_posture() {
 box_identity_elevate() {
   local f; f=$(_sp_connectord_env)
   (( EUID != 0 )) || return 0
-  [[ -e "$f" && ! -r "$f" ]] || return 0
+  [[ -e "$f" ]] || return 0
+  # DIVE-11015: an admin seat reads box-api.env, not connectord.env: no root.
+  declare -F lazy_need >/dev/null && lazy_need _box_key_readable
+  if declare -F _box_key_readable >/dev/null; then
+    ! _box_key_readable "$f" || return 0
+  else
+    [[ ! -r "$f" ]] || return 0
+  fi
   local -a cmd=(/usr/local/bin/5dive "$@")   # the exact path the grant names
   (( ${JSON_MODE:-0} )) && cmd+=(--json)
   sudo -n -l "${cmd[@]}" >/dev/null 2>&1 || return 0

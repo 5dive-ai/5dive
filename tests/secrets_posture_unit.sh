@@ -34,6 +34,12 @@
 #     (.hermes/auth.json, config.yaml, ...): read by the seats of that type on
 #     no account; a non-seed file and the codex symlink are left alone (T14, T9);
 #     a fresh box's 0600 codex/grok login still reaches its seat (T15)
+#   * DIVE-11015: once box-api.env holds a key, connectord.env (the dashboard
+#     key) leaves claude-keys: group root, owning group ---, u:claude:r, every
+#     other named reader dropped; idempotent; a shelld rewrite back to
+#     claude-keys is re-tightened; no box-api.env key, no setfacl or no user
+#     claude leaves it in claude-keys; box_identity_elevate does not sudo for a
+#     seat that reads box-api.env but not connectord.env (T17)
 #   * AS ROOT ONLY (CI: the root-arms job, SP_REQUIRE_ROOT_ARM=1 makes a skip
 #     a failure): the same reconcile on real files and a real group, and a
 #     real non-member uid in the workspace group is refused every key and still
@@ -75,7 +81,7 @@ _sp_chgrp()        {
   printf '%s\t%s\n' "$2" "$1" >> "$OS/fgroup"; }
 _sp_setfacl()      { printf '%s\t%s\n' "$2" "$1" >> "$OS/acl"; }
 _sp_unsetfacl()    { awk -F'\t' -v f="$2" -v e="$1:" '!($1==f && index($2, e)==1)' "$OS/acl" > "$OS/acl.tmp"; mv "$OS/acl.tmp" "$OS/acl"; }
-_sp_acl_users()    { awk -F'\t' -v f="$1" '$1==f {sub(/^u:/,"",$2); sub(/:[rwx-]+$/,"",$2); print $2}' "$OS/acl" | sort -u; }
+_sp_acl_users()    { awk -F'\t' -v f="$1" '$1==f && $2 ~ /^u:/ {sub(/^u:/,"",$2); sub(/:[rwx-]+$/,"",$2); print $2}' "$OS/acl" | sort -u; }
 acl_of() { awk -F'\t' -v f="$1" '$1==f {print $2}' "$OS/acl" | sort -u | tr '\n' ' '; }
 
 C="$TMP/connectors"; mkdir -p "$C"
@@ -546,6 +552,58 @@ rm_pcs=$(grep -n 'profile_creds_secure "$_rm_acct"' <<<"$rm_fn" | head -1 | cut 
   && ok_t "T16 agent remove re-runs the pass after it drops the env files" || bad_t "T16 remove path missing"
 chmod 755 "$TMP"
 rm -f "$ENV_DIR"/sb*.env; : > "$OS/groups/claude"
+
+# --- T17: connectord.env leaves claude-keys once box-api.env holds a key (DIVE-11015)
+CE="$FIVEDIVE_CONNECTORD_ENV" BK="$TMP/box-api.env"
+_sp_has_setfacl() { [[ -z "${FAKE_NO_SETFACL:-}" ]]; }
+printf '%s\tclaude-keys\n' "$CE" >> "$OS/fgroup"
+printf '%s\tu:agent-seat_a:r\n' "$CE" >> "$OS/acl"            # a stray admin-seat reader
+out=$(secrets_posture_reconcile --quiet "$REG" 2>&1)
+[[ "$(_sp_file_group "$CE")" == claude-keys ]] \
+  && ok_t "T17 no box-api.env: connectord.env stays in claude-keys (admin API calls still need it)" || bad_t "T17 moved without box-api.env" "$(_sp_file_group "$CE") $out"
+: > "$BK"
+secrets_posture_reconcile --quiet "$REG" >/dev/null 2>&1
+[[ "$(_sp_file_group "$CE")" == claude-keys ]] && ok_t "T17 an empty box-api.env: not moved" || bad_t "T17 empty box-api.env moved"
+printf 'BOX_API_TOKEN=%s\n' "$(printf x%.0s {1..64})" > "$BK"
+out=$(FAKE_NO_SETFACL=1 secrets_posture_reconcile --quiet "$REG" 2>&1)
+[[ "$(_sp_file_group "$CE")" == claude-keys ]] && ok_t "T17 no setfacl: not moved (shelld would lose its own file)" || bad_t "T17 moved without setfacl"
+sed -i '/^claude$/d' "$OS/users"
+secrets_posture_reconcile --quiet "$REG" >/dev/null 2>&1
+[[ "$(_sp_file_group "$CE")" == claude-keys ]] && ok_t "T17 no user claude: not moved" || bad_t "T17 moved without user claude"
+printf 'claude\n' >> "$OS/users"
+out=$(secrets_posture_reconcile --quiet "$REG" 2>&1); rc=$?
+[[ "$(_sp_file_group "$CE")" == root ]] && ok_t "T17 box-api.env with a key: connectord.env -> group root" || bad_t "T17 group" "$(_sp_file_group "$CE")"
+[[ "$(acl_of "$CE")" == "g::--- u:claude:r " ]] \
+  && ok_t "T17 readers: u:claude:r only, owning group ---, admin seat's stray read dropped" || bad_t "T17 ACL" "$(acl_of "$CE")"
+[[ $rc -eq 0 && "$out" == *"1 file(s) moved"* ]] && ok_t "T17 summary counts the move" || bad_t "T17 summary" "rc=$rc $out"
+out=$(secrets_posture_reconcile --quiet "$REG" 2>&1)
+[[ -z "$out" && "$(_sp_file_group "$CE")" == root ]] && ok_t "T17 second pass: no change, no output" || bad_t "T17 idempotent" "$out"
+printf '%s\tclaude-keys\n' "$CE" >> "$OS/fgroup"                # shelld's rotate writes root:claude-keys
+out=$(secrets_posture_reconcile --quiet "$REG" 2>&1)
+[[ "$(_sp_file_group "$CE")" == root && "$out" == *"1 file(s) moved"* ]] \
+  && ok_t "T17 a shelld rewrite to claude-keys is re-tightened on the next tick" || bad_t "T17 re-tighten" "$out"
+printf '%s\tclaude\n' "$CE" >> "$OS/fgroup"                     # an old installer's root:claude
+secrets_posture_reconcile --quiet "$REG" >/dev/null 2>&1
+[[ "$(_sp_file_group "$CE")" == root ]] && ok_t "T17 group claude (every seat) goes straight to root" || bad_t "T17 from claude" "$(_sp_file_group "$CE")"
+# box_identity_elevate: an admin seat reads box-api.env and not connectord.env -> no sudo
+if can_lock; then
+  { cat "$TMP/sp.sh"; cat src/lib/box_token.sh; } > "$TMP/sp2.sh"; chmod 644 "$TMP/sp2.sh"
+  mkdir -p "$TMP/b17"; chmod 755 "$TMP/b17"
+  printf 'CONNECTORD_TOKEN=t\n' > "$TMP/b17/connectord.env"; chmod 000 "$TMP/b17/connectord.env"
+  printf 'BOX_API_TOKEN=h\n' > "$TMP/b17/box-api.env"; chmod 644 "$TMP/b17/box-api.env"
+  : > "$SUDO_LOG"
+  out=$(env PATH="$TMP/bin:$PATH" SUDO_LOG="$SUDO_LOG" FIVEDIVE_CONNECTORD_ENV="$TMP/b17/connectord.env" "${AS_SEAT[@]}" \
+        bash -c '. "$1"; box_identity_elevate hire-link acme; echo RETURNED' _ "$TMP/sp2.sh" 2>&1)
+  [[ "$out" == RETURNED && ! -s "$SUDO_LOG" ]] && ok_t "T17 elevate: box-api.env readable -> no sudo, though connectord.env is not" || bad_t "T17 elevate admin" "$out | $(cat "$SUDO_LOG")"
+  chmod 000 "$TMP/b17/box-api.env"; : > "$SUDO_LOG"
+  out=$(env PATH="$TMP/bin:$PATH" SUDO_LOG="$SUDO_LOG" FIVEDIVE_CONNECTORD_ENV="$TMP/b17/connectord.env" "${AS_SEAT[@]}" \
+        bash -c '. "$1"; box_identity_elevate hire-link acme; echo RETURNED' _ "$TMP/sp2.sh" 2>&1)
+  [[ "$out" != *RETURNED* && "$(tail -1 "$SUDO_LOG")" == "-n /usr/local/bin/5dive hire-link acme" ]] \
+    && ok_t "T17 elevate: neither readable (standard seat) -> sudo as before" || bad_t "T17 elevate standard" "$out | $(cat "$SUDO_LOG")"
+else
+  printf 'skip - T17 elevate arms need a non-root uid or setpriv\n'
+fi
+rm -f "$BK"
 
 # --- T9: AS ROOT, real files, a real group, a real non-member uid -------------
 if (( EUID == 0 )) && command -v groupadd >/dev/null && command -v setpriv >/dev/null; then
