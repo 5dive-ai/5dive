@@ -75,6 +75,11 @@ declare -gA TOOL_ENV=(
   # account from its prepaid credits, never through 5dive. The variable
   # Mailbox.bot's own docs and skill read.
   [mailbox]="MAILBOX_BOT_API_KEY"
+  # DIVE-10823: iCloud Calendar, the owner's own Apple ID: its login (the Apple
+  # ID's email or phone) then an app-specific password made at account.apple.com,
+  # never the Apple ID's own password. Agents read and, on the owner's yes, add
+  # or change events over CalDAV (caldav.icloud.com); they show on the iPhone.
+  [icloud-calendar]="ICLOUD_LOGIN ICLOUD_APP_PASSWORD"
 )
 # DIVE-10569: a tool whose key has a known shape is checked on the box, where
 # its key is pasted now (the box's own page, `secret link --tool=`), with the
@@ -85,10 +90,25 @@ declare -gA TOOL_KEY_RE=(
 )
 declare -gA TOOL_KEY_HINT=(
   [mailbox]="Use an agent key from your Mailbox.bot dashboard: it starts with sk_agent_."
+  [icloud-calendar]="Use an app-specific password from account.apple.com (Sign-In and Security): four groups of four letters, like abcd-efgh-ijkl-mnop. Never your Apple ID password."
+)
+# DIVE-10823: a tool with two values checks each by its variable, not by its id:
+# the Apple ID is free-form, the app-specific password has Apple's one shape.
+declare -gA TOOL_VAR_RE=(
+  [ICLOUD_APP_PASSWORD]='^[a-z]{4}-[a-z]{4}-[a-z]{4}-[a-z]{4}$'
+)
+# DIVE-10823: what the box's own key page calls each box and the tool, where a
+# variable name would mean nothing to the owner. Absent: the variable / the id.
+declare -gA TOOL_VAR_LABEL=(
+  [ICLOUD_LOGIN]="Apple ID (email or phone)"
+  [ICLOUD_APP_PASSWORD]="App-specific password"
+)
+declare -gA TOOL_NAME=(
+  [icloud-calendar]="iCloud Calendar"
 )
 TOOL_IDS=(github vercel stripe cloudflare meta elevenlabs fal higgsfield aws
   bitrix24 amocrm hubspot pipedrive notion asana calendly lexoffice sevdesk
-  holded vapi retell twilio telnyx mailbox)
+  holded vapi retell twilio telnyx mailbox icloud-calendar)
 
 # Any other app (DIVE-5627): the CALLER names its variables, so a partner keeps
 # its own app list in its own code and this catalog stays the shared one.
@@ -139,6 +159,9 @@ _tool_usage() {
 
   Post (your own account; letters bill there):
     mailbox MAILBOX_BOT_API_KEY   (a postal address, scanned letters, letters sent)
+
+  Calendar (your own Apple ID; events show on your iPhone):
+    icloud-calendar ICLOUD_LOGIN ICLOUD_APP_PASSWORD   (an app-specific password)
 
   Any other app: name its variables (credential names, or *_LOGIN/_USER/_DOMAIN)
     5dive tool set <id> --env="APP_LOGIN APP_TOKEN"
@@ -433,6 +456,8 @@ _tool_set() {
       || fail "$E_VALIDATION" "${vars[$i]} must be one line of printable characters, no spaces or quotes. Nothing was saved"
     [[ -z "${TOOL_KEY_RE[$id]:-}" || "${vals[$i]}" =~ ${TOOL_KEY_RE[$id]} ]] \
       || fail "$E_VALIDATION" "${TOOL_KEY_HINT[$id]} Nothing was saved"
+    [[ -z "${TOOL_VAR_RE[${vars[$i]}]:-}" || "${vals[$i]}" =~ ${TOOL_VAR_RE[${vars[$i]}]} ]] \
+      || fail "$E_VALIDATION" "${TOOL_KEY_HINT[$id]:-${vars[$i]} is not in its expected shape.} Nothing was saved"
     add+="export ${vars[$i]}='${vals[$i]}'"$'\n'
   done
   _tool_rewrite "$env" "$add"

@@ -112,6 +112,17 @@ run rm mailbox >/dev/null
 [[ -z "$(seen MAILBOX_BOT_API_KEY)" && "$(seen GH_TOKEN)" == ghp_SECOND12345678 ]] \
   && ok_t "T3e rm drops the mailbox key, github kept" || bad_t "T3e rm" "$(cat "$F")"
 
+# --- T3f (DIVE-10823): iCloud Calendar, an Apple ID then an app-specific password --
+printf 'owner@icloud.com\nabcd-efgh-ijkl-mnop\n' | run set icloud-calendar >/dev/null
+[[ "$(seen ICLOUD_LOGIN)" == owner@icloud.com && "$(seen ICLOUD_APP_PASSWORD)" == abcd-efgh-ijkl-mnop ]] \
+  && ok_t "T3f icloud-calendar saved under ICLOUD_LOGIN and ICLOUD_APP_PASSWORD" || bad_t "T3f icloud keys" "$(cat "$F")"
+rc=0; printf 'owner@icloud.com\nMyAppleIdPassword1\n' | run set icloud-calendar >/dev/null 2>&1 || rc=$?
+[[ $rc -ne 0 && "$(seen ICLOUD_APP_PASSWORD)" == abcd-efgh-ijkl-mnop ]] \
+  && ok_t "T3f the Apple ID's own password (not abcd-efgh-ijkl-mnop) is refused, the saved one kept" || bad_t "T3f shape" "rc=$rc $(cat "$F")"
+run rm icloud-calendar >/dev/null
+[[ -z "$(seen ICLOUD_LOGIN)" && -z "$(seen ICLOUD_APP_PASSWORD)" && "$(seen GH_TOKEN)" == ghp_SECOND12345678 ]] \
+  && ok_t "T3f rm drops both iCloud values, github kept" || bad_t "T3f rm" "$(cat "$F")"
+
 # --- T4: a value that could leave its quotes is refused, nothing written -------
 before=$(cat "$F")
 # The first has no space, so only the quote rule stands between it and a run.
