@@ -243,6 +243,13 @@ case "${1:-}" in
   *)        echo "5dive-stage-fork-plugins: unknown flag: $1" >&2; exit 2 ;;
 esac
 
+# DIVE-11031: on a box that took a signed update, the forks came from the signed
+# file (install.sh stages them from its plugins tarball). Staging main over them
+# would undo that, so this stops here and leaves the staged copies alone.
+if [[ "${FIVEDIVE_SIGNED_UPDATE:-0}" == 1 || -e "${SIGNED_PLUGINS_MARKER:-/var/lib/5dive/plugins-from-signed-file}" ]]; then
+  echo "--- fork plugins: from the signed update file — not staged from GitHub ---"
+  exit 0
+fi
 stage_fork_plugins
 for _rt in $FORK_STAGED_CHANGED; do printf 'changed: %s\n' "$_rt"; done
 exit 0

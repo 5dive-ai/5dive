@@ -2342,7 +2342,15 @@ if [[ "${1:-}" == "--upgrade" ]]; then
   # upgrade alone doesn't refresh them. Run the helper best-effort: if
   # no agents are registered yet (fresh box) it's a no-op; if claude
   # is missing it self-skips. Failures here shouldn't block the upgrade.
-  if [[ -x "$BIN_DIR/5dive-refresh-plugins.sh" ]]; then
+  # DIVE-11031: a signed update runs the seat refresh itself, AFTER it has copied
+  # the signed file's plugins into each seat's checkout (src/cmd_selfupdate.sh);
+  # run here it would re-pin seats to the checkouts as they were before that.
+  # A plain online upgrade means this box follows 5dive-plugins main again, so
+  # the marker that stops the seats' GitHub fetch goes.
+  if ! offline_update && ! signed_update; then
+    rm -f "${SIGNED_PLUGINS_MARKER:-/var/lib/5dive/plugins-from-signed-file}" 2>/dev/null || true
+  fi
+  if [[ -x "$BIN_DIR/5dive-refresh-plugins.sh" ]] && ! signed_update; then
     "$BIN_DIR/5dive-refresh-plugins.sh" 2>&1 | tail -20 || true
   fi
 
