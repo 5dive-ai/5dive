@@ -472,7 +472,7 @@ refresh_agent() {
   marketplaces=$(printf '%s\n' "$all_keys" | awk -F@ '{print $NF}' | sort -u)
   for mp in $marketplaces; do
     # DIVE-11031: on a signed box the checkout already holds the signed file's plugins.
-    if (( SIGNED_PLUGINS )) && [[ "$mp" == 5dive-plugins ]]; then
+    if (( ${SIGNED_PLUGINS:-0} )) && [[ "$mp" == 5dive-plugins ]]; then
       if _mark_marketplace_fresh "$user" "$home" "$mp"; then
         echo "    [marketplace $mp] from the signed update file — not fetched from GitHub"
       else
