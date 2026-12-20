@@ -2549,7 +2549,10 @@ cmd_doctor() {
             # `start`, so match on the cache path + start with `.*` (spans spaces).
             # The claude parent carries `telegram@5dive-plugins` (reversed), never
             # `5dive-plugins/telegram/`, so this can't false-match it.
-            if pgrep -u "$user" -f 'plugins/cache/5dive-plugins/telegram/.*start' >/dev/null 2>&1; then
+            if declare -F proc_blind_to >/dev/null && proc_blind_to "$user"; then
+              # DIVE-11063: /proc hidepid hides another seat's processes from us.
+              doctor_add channels "agent:$name poller" ok "telegram inbound poller not checked (run as root to see other agents' processes)"
+            elif pgrep -u "$user" -f 'plugins/cache/5dive-plugins/telegram/.*start' >/dev/null 2>&1; then
               doctor_add channels "agent:$name poller" ok "telegram inbound poller alive"
             else
               local tok="" pend=0 wh=""

@@ -29,6 +29,8 @@
 # Isolation: fake OS seams + temp dirs; no root, no network, no real sudo.
 # Run: bash tests/dive5805_no_secret_on_a_sudo_line_unit.sh
 set -uo pipefail
+# DIVE-11063: the posture pass now also remounts /proc; never on a test runner.
+export FIVEDIVE_PROC_HIDEPID=skip
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib/grading_tree.sh" \
   || printf 'grading tree: UNRESOLVED (tests/lib/grading_tree.sh not reachable; no tree named)\n' >&2
