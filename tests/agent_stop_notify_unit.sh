@@ -225,6 +225,18 @@ seat_svc=$(section "$SEAT" Service); seat_unit=$(section "$SEAT" Unit)
 grep -qx 'OOMPolicy=continue' <<<"$seat_svc" \
   && pass "the seat unit keeps running when one child is OOM-killed (OOMPolicy=continue)" \
   || fail "seat unit has no OOMPolicy=continue in [Service]"
+# DIVE-11042: the cap that makes the kill land before swap freezes the box. A
+# share of the box's RAM, never a fixed size (lodar: a fixed cap stops heavy
+# jobs on small boxes), and a small swap allowance.
+grep -qx 'MemoryMax=75%' <<<"$seat_svc" \
+  && pass "the seat unit caps memory at 75% of the box's RAM" \
+  || fail "seat unit has no MemoryMax=75% in [Service]"
+grep -qxE 'MemorySwapMax=[0-9]+M' <<<"$seat_svc" \
+  && pass "the seat unit caps its swap at a small fixed allowance" \
+  || fail "seat unit has no MemorySwapMax=<n>M in [Service]"
+grep -qE '^Memory(Max|High)=[0-9.]+[KMGT]?$' <<<"$seat_svc" \
+  && fail "the seat unit pins a fixed memory size (MemoryMax/MemoryHigh) instead of a share of RAM" \
+  || pass "the seat unit pins no fixed memory size"
 grep -qx 'OnFailure=5dive-agent-stop-notify@%i.service' <<<"$seat_unit" \
   && pass "the seat unit's failure starts the notifier unit" \
   || fail "seat unit has no OnFailure=5dive-agent-stop-notify@%i.service in [Unit]"

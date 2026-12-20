@@ -106,8 +106,25 @@ TimeoutStopSec=15
 # the turn in flight was lost with no redelivery. `continue` lets the tool call
 # just return 137 and the seat keep running. If the seat's own main process is
 # the one killed, the unit still fails and Restart= still brings it back.
-# Not MemoryMax=: a cap still kills, only sooner.
 OOMPolicy=continue
+# DIVE-11042: ...and SOONER is the point. With no cap, one seat's ffmpeg grew to
+# 5G on a 7.6G box, filled 5G of swap, and the thrash froze the WHOLE box (load
+# 79, no SSH, every other seat stalled) for ~10 min before the kernel OOM killer
+# got to it. A per-seat cap makes the kill land inside this cgroup while the box
+# still answers, and OOMPolicy=continue above means only that tool dies.
+# - 75%, not a fixed size: systemd takes a percentage of the box's physical RAM
+#   (measured on systemd 255: 75% of 7.9G -> 6095794176), so a small box keeps
+#   room for heavy jobs and a big one is not throttled to a small-box number.
+# - Small swap allowance: swap is where the freeze came from. 512M lets a cold
+#   page out, not a runaway job page the box to a halt.
+# - No MemoryHigh=: it throttles the seat into the same thrash, only in one
+#   cgroup. A clean kill the agent can report beats a seat that crawls.
+# - A sandboxed seat's own isolation.conf (MemoryMax=512M, cmd_agent_create.sh)
+#   still wins: an instance drop-in overrides this template (measured).
+# - daemon-reload applies it to RUNNING seats (measured, systemd 255), so the
+#   update path's install.sh --upgrade rolls it out with no agent restart.
+MemoryMax=75%
+MemorySwapMax=512M
 
 [Install]
 WantedBy=multi-user.target
