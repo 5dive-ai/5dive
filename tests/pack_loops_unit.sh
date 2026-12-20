@@ -16,6 +16,12 @@
 #   P4  a manifest with no loops, or a non-array loops value, changes nothing.
 #   P5  the import calls it after the skills land (source-level: the call sits
 #       below the skills loop in cmd_import).
+#   P6  DIVE-11060: a loop with "atHire": true starts its first run at import:
+#       ONE standard todo cloned from the new template (from_template_id set),
+#       and the template stamped last_fired_at, as a heartbeat fire leaves it.
+#       A loop without the flag beside it gets no run until its cron slot.
+#   P7  a re-import of the same pack fires nothing again (the loop was there).
+#   P8  "atHire" that is not true/false makes the entry malformed: skipped.
 #
 # Run: bash tests/pack_loops_unit.sh
 set +e -o pipefail
@@ -82,6 +88,32 @@ printf '{"agentName":"x"}' >"$TMP/m4a.json"; printf '{"loops":"daily"}' >"$TMP/m
 : >"$TMP/out"; _pack_apply_loops "$TMP/m4a.json" bo; R4A=$?; _pack_apply_loops "$TMP/m4b.json" bo; R4B=$?
 check "P4 no loops changes nothing; a non-array loops value is skipped with a warning" \
   '[[ $R4A == 0 && $(rows bo) == 0 ]] && ! grep -q "STEP" "$TMP/out" && grep -q "malformed" "$TMP/out"' "$R4A $R4B $(cat "$TMP/out")"
+
+cat >"$TMP/m6.json" <<'J'
+{"loops":[
+  {"id":"root-watch","title":"Root: watch this server","cron":"0 */6 * * *","prompt":"Run the watch skill.","atHire":true},
+  {"id":"weekly","title":"Root: weekly all clear","cron":"0 9 * * 1","prompt":"Send the week.","atHire":false}
+]}
+J
+inst() { sqlite3 "$DB" "SELECT COUNT(*) FROM tasks i JOIN tasks t ON t.id=i.from_template_id WHERE i.kind='standard' AND i.assignee='$1' AND t.title='$2';"; }
+: >"$TMP/out"; _pack_apply_loops "$TMP/m6.json" cy; P6RC=$?
+P6I=$(sqlite3 "$DB" "SELECT i.status||'|'||i.title||'|'||(i.body=t.body) FROM tasks i JOIN tasks t ON t.id=i.from_template_id WHERE i.kind='standard' AND i.assignee='cy';")
+P6F=$(sqlite3 "$DB" "SELECT title||'='||COALESCE(last_fired_at,'never') FROM tasks WHERE kind='recurring' AND assignee='cy' ORDER BY id;" | paste -sd'#')
+check "P6 an atHire loop starts its first run at import: one todo cloned from the template, template stamped fired; the other waits for its slot" \
+  '[[ $P6RC == 0 && $(rows cy) == 2 && "$P6I" == "todo|Root: watch this server|1" && $(inst cy "Root: weekly all clear") == 0 \
+     && "$P6F" == "Root: watch this server=2"*"#Root: weekly all clear=never" ]] && grep -q "STEP Standing loops: 2 set up, 0 already there, 1 running now" "$TMP/out"' \
+  "rc=$P6RC inst=$P6I fired=$P6F out=$(cat "$TMP/out")"
+
+sqlite3 "$DB" "UPDATE tasks SET status='done' WHERE kind='standard' AND assignee='cy';"
+: >"$TMP/out"; _pack_apply_loops "$TMP/m6.json" cy
+check "P7 a re-import fires nothing again, even with the first run closed" \
+  '[[ $(inst cy "Root: watch this server") == 1 && $(rows cy) == 2 ]] && grep -q "STEP Standing loops: 0 set up, 2 already there$" "$TMP/out"' \
+  "inst=$(inst cy "Root: watch this server") $(cat "$TMP/out")"
+
+printf '{"loops":[{"id":"w","title":"w","cron":"0 * * * *","atHire":"yes"}]}' >"$TMP/m8.json"
+: >"$TMP/out"; _pack_apply_loops "$TMP/m8.json" dee
+check "P8 an atHire that is not true/false is malformed: skipped with a warning, nothing registered or fired" \
+  '[[ $(rows dee) == 0 && $(sqlite3 "$DB" "SELECT COUNT(*) FROM tasks WHERE assignee=\"dee\";") == 0 ]] && grep -q "1 of them are malformed" "$TMP/out"' "$(cat "$TMP/out")"
 
 imp=$(grep -n '^cmd_import() {' "$ROOT/src/cmd_pack.sh" | cut -d: -f1)
 sk=$(awk -v s="$imp" 'NR > s && index($0, "done < <(jq -r '"'"'.skills[]? // empty'"'"' \"$stage/manifest.json\")") { print NR; exit }' "$ROOT/src/cmd_pack.sh")
