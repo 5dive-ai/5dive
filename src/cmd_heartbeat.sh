@@ -2254,6 +2254,18 @@ _hb_rung2_since() {
   if [[ -n "$prev" && "$prev" > "$esc_at" ]]; then printf '%s' "$prev"; else printf '%s' "$esc_at"; fi
 }
 
+# DIVE-11016 — what the owner reads when the ladder gives a stalled step up: the
+# decision, in a person's words (no ident, no priority band, no machinery). The
+# two shapes are the two the customer named: a step not picked up, and one
+# picked up and left. Each names who has it and the choices that end the wait.
+_hb_stall_ask() { # <unstarted|stopped> <agent> [reminders]
+  local who="${2:-an agent}"
+  case "$1" in
+    unstarted) printf '%s has not started this step after %s reminders. What should happen: give it to someone else, change it, or drop it? Answer here, or open Tasks in the app.' "$who" "${3:-several}" ;;
+    *)         printf '%s started this step twice and stopped both times without finishing. What should happen: try it again, give it to someone else, or drop it? Answer here, or open Tasks in the app.' "$who" ;;
+  esac
+}
+
 _hb_nudge_enforce() {
   local name="$1" tid="$2" tident="$3" nudge_n="$4"
   [[ "${nudge_n:-}" =~ ^[0-9]+$ ]] || return 0
@@ -2438,7 +2450,8 @@ _hb_nudge_enforce() {
       _hb_log "[nudge-enforce] ${tident} rung 1 REFUSED by its own guard (row not todo/in_progress, or nudge_escalated_at already set by a concurrent tick) — this caller wrote nothing; the latch is whatever the winning caller left"
       return 0
     fi
-    ( cmd_task_escalate "$tid" --from=heartbeat ) >/dev/null 2>&1 || true
+    ( cmd_task_escalate "$tid" --from=heartbeat \
+        --ask="$(_hb_stall_ask unstarted "${asg:-$name}" "$nudge_n")" ) >/dev/null 2>&1 || true
     # Re-read the band AFTER escalating, for two reasons. (a) The note must state
     # what actually happened: `task escalate` is capped at urgent, so on an
     # already-urgent row it is a no-op and this note is the whole lever — say so
@@ -3320,10 +3333,63 @@ _hb_press_continue() {
 # without weakening the guard — the order is unchanged, so the first runnable
 # candidate is exactly the row the old picker would have returned once the held
 # ones ahead of it are gone. `_hb_pick_task` is kept as the LIMIT-1 wrapper.
+# DIVE-10982 — A GRADED MERGE THAT TURNED GREEN IS THE MERGE SEAT'S NEXT TURN.
+#
+# THE DEFECT, measured 2026-12-19: DIVE-10940 (lodar/5dive-frontend#1773) was
+# CI-graded at 07:06:54Z with merge_owner=ops and the hold 'merge once required
+# checks are green'. Its last check went green at 07:38:55Z and the merge tick
+# could not merge it by itself (a page change needs a seat to look at it), so it
+# was left to ops. Nothing told ops: the cadence gate only wakes early for a row
+# CREATED since the last wake, and when ops was due the picker ranked three
+# urgent rows above it. It merged at 08:23:47Z, after a forced wake, 45 minutes
+# after it could have.
+#
+# The forge read is the devteam plugin's: its merge tick (_merge_tick_sweep)
+# reads every graded row each tick and, when the only thing between a row and
+# its merge is a seat's judgement, stamps task_prefs merge_ready_<id> with the
+# epoch it went ready (once per green transition; cleared when it stops being
+# ready). This is the core's half: a stamp NEWER than the seat's last wake earns
+# one early wake past the cadence, and that row is picked first on that wake.
+# Newer-than-the-last-wake bounds both: once the seat has had its turn the row
+# goes back to plain priority order, so a seat that looked and chose not to
+# merge is not re-woken onto it every five minutes. A box without the plugin
+# writes no stamp, and both reads are then exactly what they were.
+#
+# _hb_merge_ready_sql <seat> <since-epoch> — the predicate, on alias t. NO
+# BACKTICKS AND NO DOUBLE QUOTES inside the SQL (the picker's reason, below).
+_hb_merge_ready_sql() {
+  local name="$1" since="$2"
+  [[ "$since" =~ ^[0-9]+$ ]] || { printf '0'; return 0; }
+  printf "( (%s) AND %s = %s AND EXISTS (SELECT 1 FROM task_prefs mr WHERE mr.key = 'merge_ready_' || t.id AND CAST(mr.value AS INTEGER) > %s) )" \
+    "$_TASKS_TFV_SQL" "$(_tasks_merge_owner_sql t.)" "$(sqlq "$name")" "$since"
+}
+
+# _hb_merge_ready_count <seat> <since-epoch> — how many runnable rows this seat
+# owes a merge on that turned green after <since>. Same runnable test as the
+# early wake above it: todo, standard, no open human gate, no open blocker.
+_hb_merge_ready_count() {
+  local name="$1" since="$2"
+  [[ "$since" =~ ^[0-9]+$ ]] || { printf '0'; return 0; }
+  db "SELECT COUNT(*) FROM tasks t
+       WHERE t.status='todo' AND t.kind='standard'
+         AND NOT (t.need_type IS NOT NULL AND t.need_answered_at IS NULL)
+         AND $(_hb_merge_ready_sql "$name" "$since")
+         AND NOT EXISTS (
+           SELECT 1 FROM task_deps dd JOIN tasks b ON b.id = dd.blocked_by
+            WHERE dd.task_id = t.id AND b.status NOT IN ('done','cancelled'));" 2>/dev/null || printf '0'
+}
+
 _hb_pick_tasks() {
-  local name="$1" lim="${2:-1}"
+  local name="$1" lim="${2:-1}" ready_since="${3:-}" ready_first='CASE WHEN 0 THEN 0 ELSE 1 END'
   # A non-numeric/zero limit must not become an unbounded scan.
   [[ "$lim" =~ ^[1-9][0-9]*$ ]] || lim=1
+  # DIVE-10982: the tick passes the seat's last wake; a merge that turned green
+  # since then sorts ahead of everything else, priority included. Absent (every
+  # other caller) the key is a constant and the order is unchanged. The constant
+  # is an EXPRESSION on purpose: a bare integer in ORDER BY is a column index,
+  # so a literal 1 here sorted every pick by t.id.
+  [[ "$ready_since" =~ ^[0-9]+$ ]] \
+    && ready_first="CASE WHEN $(_hb_merge_ready_sql "$name" "$ready_since") THEN 0 ELSE 1 END"
   db "WITH RECURSIVE
         cp(root, node, depth) AS (
           SELECT id, id, 0 FROM tasks
@@ -3380,7 +3446,8 @@ _hb_pick_tasks() {
           -- owner expression is the board's, character for character.
           AND NOT ( (${_TASKS_TFV_SQL})
                     AND $(_tasks_merge_owner_sql t.) <> $(sqlq "$name") )
-        ORDER BY CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1
+        ORDER BY ${ready_first},
+                 CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1
                                  WHEN 'medium' THEN 2 ELSE 3 END,
                  COALESCE(c.cp,0) DESC, t.id
         LIMIT ${lim};" 2>/dev/null || echo ""
@@ -5743,7 +5810,10 @@ ${_q_sql}" 2>/dev/null || true)
           # the whole defect — and it matches the DIVE-3218 rung-1 ordering.
           # Subshell-wrap: cmd_task_escalate may fail->exit on an edge case; a bare
           # call would kill the whole tick. It bumps priority + pings owner & human.
-          ( cmd_task_escalate "$id" --from=heartbeat ) >/dev/null 2>&1 || true
+          # DIVE-11016: one retry has already run (the first reap requeued it), so the
+          # owner now gets the decision itself, routed through the team's own channel.
+          ( cmd_task_escalate "$id" --from=heartbeat \
+              --ask="$(_hb_stall_ask stopped "$name")" ) >/dev/null 2>&1 || true
           _hb_log "[$name] $(_hb_ident "$id") ${_cwhy}, reap ${reap_n}x — blocked + escalated (NEVER cancelled; cleared started_at=${prev_started:-<empty>} so a requeue gets a full ${_climit}m window)"
           escalated=$((escalated + 1)); continue
         fi
@@ -6404,7 +6474,11 @@ _hb_nudge_text() { # <agent> <task_id> <task_ident>
   local task_text="" recall="" compile_hint=""
   task_text=$(db "SELECT COALESCE(title,'') || ' ' || COALESCE(body,'') FROM tasks WHERE id=${task_id};" 2>/dev/null | tr '\n' ' ') || task_text=""
   if [[ -n "$task_text" ]]; then
-    recall=$(_hb_recall_cite "$name" "$task_text" 3) || recall=""
+    # DIVE-11003: a seat on a corrections sheet gets no memory citations; its
+    # sheet is already in its CLAUDE.md and its store is a lookup only.
+    if ! _msheet_is_on "$name" 2>/dev/null; then
+      recall=$(_hb_recall_cite "$name" "$task_text" 3) || recall=""
+    fi
     if _hb_is_knowledge_task "$task_text"; then
       compile_hint=" Knowledge-shaped row: the async '5dive memory consolidate' pass already distils FACTS out of your finished transcript, so do not hand-copy them. JUDGEMENT — a wiki page, a decision record, a cause, a gap analysis — is a claim only you can make: COMPILE it to the team wiki (compile-knowledge skill, or '5dive memory add --store=wiki' + an index line) before you close. The pipeline never publishes to the shared wiki."
     fi
@@ -10929,6 +11003,30 @@ _hb_distiller_env_feed() {
   return 0
 }
 
+# DIVE-11003 — refresh the corrections sheet of every seat in sheet mode, at
+# most once per MEMORY_SHEET_EVERY_MIN (default 360). The stamp is written
+# before the run so a failing refresh cannot re-enter on every tick.
+_hb_memory_sheet_sweep() {
+  local now="$1"
+  [[ "${MEMORY_SHEET:-on}" == "off" ]] && return 0
+  local every="${MEMORY_SHEET_EVERY_MIN:-360}"
+  [[ "$every" =~ ^[0-9]+$ ]] && (( every > 0 )) || every=360
+  local stamp="${STATE_DIR:-/var/lib/5dive}/corrections/.last-refresh" last=0
+  [[ -d "${STATE_DIR:-/var/lib/5dive}/corrections" ]] || return 0
+  last=$(cat "$stamp" 2>/dev/null || echo 0)
+  [[ "$last" =~ ^[0-9]+$ ]] || last=0
+  (( now - last >= every * 60 )) || return 0
+  echo "$now" > "$stamp"
+  local reg s n=0
+  reg=$(registry_read) || return 0
+  while IFS= read -r s; do
+    [[ -n "$s" ]] || continue
+    { _msheet_ingest "$s" && _msheet_write_block "$s"; } 2>/dev/null && n=$((n+1))
+  done < <(jq -r '.agents | to_entries[] | select(.value.memoryMode == "sheet") | .key' <<<"$reg" 2>/dev/null)
+  (( n )) && _hb_log "[memory-sheet] refreshed $n corrections sheet(s)"
+  return 0
+}
+
 _hb_memory_consolidate_sweep() {
   local now="$1"
   _HB_CONS_RAN=0; _HB_CONS_SKIPPED=0; _HB_CONS_FAILED=0
@@ -11067,6 +11165,9 @@ _hb_memory_consolidate_sweep() {
     case "$_stype" in
       codex|antigravity) harg=("--harness=$_stype") ;;
     esac
+    # DIVE-11004: a sheet seat's store is a lookup; its pass keeps reference
+    # atoms and the owner's corrections only. Told here for the same reason.
+    _msheet_is_on "$name" "$reg" 2>/dev/null && harg+=("--sheet")
     # One line, deliberately: a multi-line -c payload carries newlines into every
     # log, `ps` line and test recorder that echoes the argv back.
     #
@@ -12128,6 +12229,9 @@ cmd_heartbeat_tick() {
   # tokens, so nothing that keeps the fleet moving may ever queue behind it.
   # Same isolation contract as every other sweep.
   _hb_memory_consolidate_sweep "$now" || _hb_log "[memory-consolidate] pass errored (non-fatal)"
+  # DIVE-11003: refresh every corrections sheet from the atoms the pass above
+  # just wrote. No model, cadence-gated. Same isolation contract.
+  _hb_memory_sheet_sweep "$now" || _hb_log "[memory-sheet] pass errored (non-fatal)"
   # DIVE-3711: the atom count leads, because it is the only number here that can
   # be zero when the pipeline is dead. Every other field is an attempt count.
   # DIVE-4284: ROUTED/OVER join the guard so an index event alone still logs —
@@ -12203,8 +12307,14 @@ cmd_heartbeat_tick() {
                   AND NOT EXISTS (
                     SELECT 1 FROM task_deps dd JOIN tasks b ON b.id = dd.blocked_by
                      WHERE dd.task_id = t.id AND b.status NOT IN ('done','cancelled'));" 2>/dev/null || echo 0)
+      # DIVE-10982: a merge this seat owes that turned green since its last
+      # wake is the other thing that must not wait out the cadence.
+      local ready_merges=0
+      [[ "${hot:-0}" != "0" ]] || ready_merges=$(_hb_merge_ready_count "$name" "$lastRun")
       if [[ "${hot:-0}" != "0" ]]; then
         _hb_log "[$name] early wake — ${hot} urgent/high task(s) queued since last wake"
+      elif [[ "${ready_merges:-0}" =~ ^[1-9][0-9]*$ ]]; then
+        _hb_log "[$name] early wake — ${ready_merges} graded merge(s) this seat owes turned green since last wake (DIVE-10982)"
       else
         sk_notdue=$((sk_notdue + 1)); _hb_log "[$name] not due ($(( (lastRun + everyMin*60 - now + 59) / 60 ))m left)"; continue
       fi
@@ -12496,7 +12606,7 @@ cmd_heartbeat_tick() {
     # loop and must stay outside that extraction.)
 
       _picked=1; break
-    done < <(_hb_pick_tasks "$name" "$_HB_PICK_SCAN")
+    done < <(_hb_pick_tasks "$name" "$_HB_PICK_SCAN" "$lastRun")
     # DIVE-8324: tier-held counts the TIER guard's holds only. A pace hold is
     # already in sk_pace; adding it here too counted it twice and blamed it on
     # the wrong guard.

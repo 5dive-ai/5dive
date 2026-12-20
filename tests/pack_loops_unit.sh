@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# DIVE-11019 — a pack declares its standing loops, and `agent import` sets them up.
+#
+# THE DEFECT: a hired Root sat idle ("no new tasks, it takes tasks from the
+# board"): a pack could name one-off first jobs but no recurring work, so nothing
+# an agent of that kind does every day existed until the owner asked for it.
+#
+#   P1  every well-formed loop becomes ONE recurring row for the agent, through
+#       the REAL `5dive task add` (this tree's built ./5dive on a scratch store), with
+#       the team-yaml marker in its body and the cron as its schedule.
+#   P2  a second import (or a team yaml that declares the same loop) makes no
+#       second row: matched on the marker, as `up` does.
+#   P3  malformed entries are skipped, not fatal: a bad id, no title, a 6-field
+#       cron, and an entry naming another marketplace pack (a pack never pulls in
+#       another one); the good loop beside them still lands.
+#   P4  a manifest with no loops, or a non-array loops value, changes nothing.
+#   P5  the import calls it after the skills land (source-level: the call sits
+#       below the skills loop in cmd_import).
+#
+# Run: bash tests/pack_loops_unit.sh
+set +e -o pipefail
+# DIVE-2211: name the tree this harness grades (tests/lib/grading_tree.sh).
+. "$(dirname "${BASH_SOURCE[0]}")/lib/grading_tree.sh" \
+  || printf 'grading tree: UNRESOLVED (tests/lib/grading_tree.sh not reachable; no tree named)\n' >&2
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; ROOT="$(cd "$HERE/.." && pwd)"
+TMP="$(mktemp -d)"; trap 'rc=$?; rm -rf "$TMP"; echo "HARNESS-RC=$rc"' EXIT
+PASS=0; FAIL=0
+ok_t()  { PASS=$((PASS+1)); printf 'ok   - %s\n' "$1"; }
+bad_t() { FAIL=$((FAIL+1)); printf 'FAIL - %s\n   %s\n' "$1" "${2:-}"; }
+check() { if eval "$2"; then ok_t "$1"; else bad_t "$1" "${3:-}"; fi; }
+
+export STATE_DIR="$TMP/state" TASKS_DIR="$TMP/state/tasks"; mkdir -p "$TASKS_DIR"
+DB="$TASKS_DIR/tasks.db"
+CLI="$ROOT/5dive"   # the built CLI (build.sh), as the e2e harnesses use it
+if [[ ! -x "$CLI" ]] && ! { bash "$ROOT/build.sh" >/dev/null 2>&1 && [[ -x "$CLI" ]]; }; then
+  echo "FAIL - P0 could not build ./5dive, so the real task add cannot be graded"; FAIL=1; exit 1
+fi
+# The verb under test, and the helpers it shares with compose, from THIS tree.
+for f in src/lib/output.sh src/lib/tasks_db.sh; do . "$ROOT/$f" 2>/dev/null; done
+eval "$(sed -n '/^_PACK_LOOPS_MAX=/,/^cmd_import() {/p' "$ROOT/src/cmd_pack.sh" | sed '$d')"
+eval "$(sed -n '/^_compose_loop_marker()/p; /^_compose_loop_present() {/,/^}/p' "$ROOT/src/cmd_compose.sh")"
+_compose_self() { printf '%s' "$CLI"; }
+lazy_need() { :; }
+step() { printf 'STEP %s\n' "$*" >>"$TMP/out"; }
+warn() { printf 'WARN %s\n' "$*" >>"$TMP/out"; }
+tasks_db_init >/dev/null 2>&1
+rows() { sqlite3 "$DB" "SELECT COUNT(*) FROM tasks WHERE kind='recurring' AND assignee='$1';"; }
+
+cat >"$TMP/m1.json" <<'J'
+{"agentName":"root","loops":[
+  {"id":"watch","title":"Root: watch this server","cron":"*/20 * * * *","prompt":"Run the watch skill."},
+  {"id":"weekly-all-clear","title":"Root: weekly all clear","cron":"0 9 * * 1","prompt":"Send the week.","ceiling":200000}
+]}
+J
+: >"$TMP/out"; _pack_apply_loops "$TMP/m1.json" root; P1RC=$?
+P1=$(sqlite3 "$DB" "SELECT schedule||'|'||title FROM tasks WHERE kind='recurring' AND assignee='root' ORDER BY id;" | paste -sd'#')
+P1B=$(sqlite3 "$DB" "SELECT body FROM tasks WHERE kind='recurring' AND assignee='root' AND title='Root: watch this server';")
+check "P1 each loop is one recurring row through the real task add: cron as schedule, the declared-loop marker in the body" \
+  '[[ $P1RC == 0 && "$P1" == "*/20 * * * *|Root: watch this server#0 9 * * 1|Root: weekly all clear" \
+     && "$P1B" == *"Run the watch skill."* && "$P1B" == *"declared loop: watch (5dive.yaml)"* ]] && grep -q "STEP Standing loops: 2 set up, 0 already there" "$TMP/out"' \
+  "rc=$P1RC rows=$P1 body=$P1B out=$(cat "$TMP/out")"
+
+: >"$TMP/out"; _pack_apply_loops "$TMP/m1.json" root
+check "P2 a second import makes no second row" \
+  '[[ $(rows root) == 2 ]] && grep -q "STEP Standing loops: 0 set up, 2 already there" "$TMP/out"' "$(rows root) $(cat "$TMP/out")"
+
+cat >"$TMP/m3.json" <<'J'
+{"loops":[
+  {"id":"Bad Id","title":"x","cron":"0 * * * *"},
+  {"id":"no-title","cron":"0 * * * *"},
+  {"id":"six-field","title":"six","cron":"0 0 * * * *"},
+  {"id":"other","title":"pulls a pack","cron":"0 * * * *","pack":"ci-analyst"},
+  {"id":"good","title":"the good one","cron":"15 * * * *","prompt":"p"}
+]}
+J
+: >"$TMP/out"; _pack_apply_loops "$TMP/m3.json" ada; P3RC=$?
+check "P3 malformed loops and one naming another pack are skipped with a warning; the good one still lands" \
+  '[[ $(rows ada) == 1 && $(sqlite3 "$DB" "SELECT title FROM tasks WHERE assignee=\"ada\";") == "the good one" && $P3RC != 0 ]] \
+   && grep -q "3 of them are malformed" "$TMP/out" && grep -q "six-field" "$TMP/out"' "rc=$P3RC $(cat "$TMP/out")"
+
+printf '{"agentName":"x"}' >"$TMP/m4a.json"; printf '{"loops":"daily"}' >"$TMP/m4b.json"
+: >"$TMP/out"; _pack_apply_loops "$TMP/m4a.json" bo; R4A=$?; _pack_apply_loops "$TMP/m4b.json" bo; R4B=$?
+check "P4 no loops changes nothing; a non-array loops value is skipped with a warning" \
+  '[[ $R4A == 0 && $(rows bo) == 0 ]] && ! grep -q "STEP" "$TMP/out" && grep -q "malformed" "$TMP/out"' "$R4A $R4B $(cat "$TMP/out")"
+
+imp=$(grep -n '^cmd_import() {' "$ROOT/src/cmd_pack.sh" | cut -d: -f1)
+sk=$(awk -v s="$imp" 'NR > s && index($0, "done < <(jq -r '"'"'.skills[]? // empty'"'"' \"$stage/manifest.json\")") { print NR; exit }' "$ROOT/src/cmd_pack.sh")
+lp=$(grep -n '^  _pack_apply_loops "\$stage/manifest.json" "\$as"' "$ROOT/src/cmd_pack.sh" | cut -d: -f1)
+check "P5 (source-level) cmd_import calls it once, after the skills loop" \
+  '[[ -n "$sk" && -n "$lp" && $lp -gt $sk && $sk -gt $imp && $(grep -c "^  _pack_apply_loops " "$ROOT/src/cmd_pack.sh") == 1 ]]' "skills=$sk loops=$lp import=$imp"
+
+printf '\npack_loops_unit: %d passed, %d failed\n' "$PASS" "$FAIL"
+(( FAIL == 0 ))

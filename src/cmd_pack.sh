@@ -3758,6 +3758,58 @@ _import_connect_ai() { # <type> <agent>
   return 0
 }
 
+# DIVE-11019: a pack declares its STANDING LOOPS, the recurring work an agent of
+# that kind does from the moment it is hired (Root's watch, for one), in the
+# manifest: "loops": [{"id","title","cron","prompt"[,"ceiling"]}]. Each becomes
+# the same recurring row a team yaml's inline loop makes (_compose_apply_loops),
+# with the same marker, so a later `team update` or `up` sees it as present and
+# never doubles it. Only inline loops: a pack never pulls in another marketplace
+# pack. A malformed entry is skipped with a warning; the import still succeeds,
+# because a loop that will not register must not undo an agent that came up.
+_PACK_LOOPS_MAX=8
+_pack_loops_valid() {  # <manifest.json> -> JSON array of the well-formed loops
+  jq -c '[(.loops // []) | if type == "array" then .[] else empty end
+          | select(type == "object" and (.pack == null)
+                   and ((.id // "") | type == "string" and test("^[a-z][a-z0-9-]{0,39}$"))
+                   and ((.title // "") | type == "string" and length > 0 and length <= 120)
+                   and ((.cron // "") | type == "string" and length > 0)
+                   and ((.prompt // "") | type == "string" and length <= 4000))
+          | {id, title, cron, prompt: (.prompt // ""), ceiling: (.ceiling // null)}]' "$1" 2>/dev/null || printf '[]'
+}
+_pack_apply_loops() {  # <manifest.json> <agent>
+  local mf="$1" as="$2" all valid n_all n
+  n_all=$(jq '(.loops // []) | if type == "array" then length else 1 end' "$mf" 2>/dev/null || echo 0)
+  [[ "$n_all" =~ ^[0-9]+$ ]] && (( n_all > 0 )) || return 0
+  valid=$(_pack_loops_valid "$mf"); n=$(jq 'length' <<<"$valid")
+  (( n == n_all )) || warn "the pack declares $n_all loop(s) and $((n_all - n)) of them are malformed or name another pack: skipped"
+  (( n > _PACK_LOOPS_MAX )) && { warn "the pack declares $n loops; only the first $_PACK_LOOPS_MAX are set up"; n=$_PACK_LOOPS_MAX; }
+  lazy_need _compose_self _compose_loop_present _compose_loop_marker
+  local self i L lid title cron prompt ceiling body made=0 had=0 bad=0
+  self=$(_compose_self)
+  for (( i = 0; i < n; i++ )); do
+    L=$(jq -c ".[$i]" <<<"$valid")
+    lid=$(jq -r .id <<<"$L"); title=$(jq -r .title <<<"$L"); cron=$(jq -r .cron <<<"$L")
+    prompt=$(jq -r .prompt <<<"$L"); ceiling=$(jq -r '.ceiling // empty' <<<"$L")
+    if ! valid_cron_expr "$cron" 2>/dev/null; then
+      warn "pack loop '$lid' has a schedule that is not a 5-field cron ('$cron'): skipped"; ((bad++)) || true; continue
+    fi
+    if _compose_loop_present "$as" "$lid" "$title"; then ((had++)) || true; continue; fi
+    body="$prompt"; [[ -n "$body" ]] && body+=$'\n\n'
+    body+="— $(_compose_loop_marker "$lid") runs on '${cron}'."
+    [[ -n "$ceiling" ]] && body+=" advisory budget: ${ceiling} tokens/run (bound hard with: 5dive usage budget $as)."
+    if bash "$self" task add --materialized "--body=$body" "--recurring=$cron" \
+         "--assignee=$as" --no-verify -- "$title" </dev/null >/dev/null 2>&1; then
+      ((made++)) || true
+    else
+      warn "pack loop '$lid' did not register: '$title' on '$cron' has no recurring row (re-run the import to retry)"
+      ((bad++)) || true
+    fi
+  done
+  local tail=""; (( bad > 0 )) && tail=", $bad failed"
+  (( made + had + bad > 0 )) && step "Standing loops: $made set up, $had already there$tail"
+  (( bad == 0 ))
+}
+
 cmd_import() {
   require_root
   local pack="" as="" channels="" tg_token="" dc_token="" profile="" workdir=""
@@ -4632,6 +4684,10 @@ cmd_import() {
       fi
     done
   fi
+
+  # DIVE-11019: the pack's standing loops (manifest .loops[]), after its skills,
+  # so a hired agent starts its own recurring work with no owner step.
+  _pack_apply_loops "$stage/manifest.json" "$as" || true
 
   # DIVE-5205: remember WHICH pack this agent came from and the exact skill
   # bodies it installed, so `agent pack-sync` can bring it up to the pack's later

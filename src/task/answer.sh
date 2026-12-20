@@ -2441,12 +2441,13 @@ _task_model_escalate() {
 
 cmd_task_escalate() {
   tasks_db_init
-  local from="" model_why="" model_why_set=0
+  local from="" model_why="" model_why_set=0 ask=""
   local -a positional=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --from=*) from="${1#*=}" ;;
       --why=*)  model_why="${1#*=}"; model_why_set=1 ;;   # DIVE-9565: the model escalation
+      --ask=*)  ask="${1#*=}" ;;                          # DIVE-11016: the decision, for the owner
       --)       shift; positional+=("$@"); break ;;
       -*)       fail "$E_USAGE" "unknown flag: $1" ;;
       *)        positional+=("$1") ;;
@@ -2499,7 +2500,19 @@ cmd_task_escalate() {
   # Ping the paired human so an escalation surfaces on their phone (best-effort,
   # mirrors task_need_notify's owner-channel resolution + send path).
   local notified_human=0
-  if _task_owner_channel; then
+  if [[ -n "$ask" ]]; then
+    # DIVE-11016 (a customer's video team, 12-19): a stalled step reached its owner
+    # as nothing at all. The heartbeat that gives up on it runs as root, which has
+    # no channel of its own, so _task_owner_channel came back empty and the notice
+    # below was never sent. A caller that names the decision (--ask) is routed from
+    # the row's own agent: its channel, else the nearest one up its org chart (in a
+    # team that is the lead, who holds the team's one bot). The text is the
+    # decision, in plain words, not "needs attention" and a priority band.
+    if _task_owner_channel || _task_agent_channel "$owner" || _task_chain_channel "$owner"; then
+      _task_send_owner "⏳ ${title}"$'\n\n'"${ask}" ""
+      [[ "${TASK_SEND_DELIVERED:-0}" == "1" ]] && notified_human=1
+    fi
+  elif _task_owner_channel; then
     local htext="🔺 [${ident}] escalated by ${actor} — needs attention"$'\n\n'"${title}"$'\n\n'"priority ${pri_note}"
     _task_send_owner "$htext" "" && notified_human=1 || true
   fi

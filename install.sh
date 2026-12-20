@@ -2186,7 +2186,12 @@ _agent_mail_ensure() {
   local api="${FIVEDIVE_API_BASE:-https://api.5dive.com}" tok domain
   offline_update && return 0
   [[ -f "$prov" ]] || return 0
-  tok=$(sed -n 's/^CONNECTORD_TOKEN=//p' "$tok_file" 2>/dev/null | tail -1 | tr -d "\"'") || tok=""
+  # DIVE-11001: the box's API key (box-api.env, next to connectord.env) when it is there.
+  if [[ -e "${tok_file%/*}/box-api.env" ]]; then
+    tok=$(sed -n 's/^BOX_API_TOKEN=//p' "${tok_file%/*}/box-api.env" 2>/dev/null | tail -1 | tr -d "\"'") || tok=""
+  else
+    tok=$(sed -n 's/^CONNECTORD_TOKEN=//p' "$tok_file" 2>/dev/null | tail -1 | tr -d "\"'") || tok=""
+  fi
   [[ -n "$tok" ]] || return 0
   # The bearer goes to curl on stdin (-H @-), never on its argv (DIVE-10951).
   domain=$(printf 'authorization: Bearer %s\n' "$tok" | curl -fsS -m 20 -H @- "${api%/}/server/mail" 2>/dev/null | jq -r '.domain // empty' 2>/dev/null) || domain=""

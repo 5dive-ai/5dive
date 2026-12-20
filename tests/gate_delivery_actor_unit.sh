@@ -67,7 +67,7 @@ TMP="$(mktemp -d /tmp/gate-actor-unit.XXXXXX)"
 for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh \
          lib/agent_setup.sh lib/state.sh lib/broker.sh lib/audit.sh \
          lib/registry.sh lib/tasks_db.sh lib/actor.sh  \
-         cmd_agent_pairing.sh cmd_task.sh; do
+         lib/box_token.sh cmd_agent_pairing.sh cmd_task.sh; do
   source "$SRC/$f"
 done
 

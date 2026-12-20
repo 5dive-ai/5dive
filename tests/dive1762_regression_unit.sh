@@ -40,6 +40,7 @@ die()  { echo "FAIL: $*" >&2; exit 1; }
 # shellcheck disable=SC1091
 source src/lib/validation.sh
 # shellcheck disable=SC1091
+source src/lib/box_token.sh
 source src/cmd_agent_pairing.sh
 
 # Decouple cmd_pair from real state: ensure_state is a no-op, registry_read

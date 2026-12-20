@@ -640,7 +640,7 @@ _owner_app_linked() {
   OWNER_APP_API="" OWNER_APP_TOKEN=""
   env=$(_sp_connectord_env)
   [[ -r "$env" ]] || return 1
-  tok=$(sed -n 's/^CONNECTORD_TOKEN=//p' "$env" 2>/dev/null | head -n 1)
+  tok=$(_box_api_key_for "$env") || tok=""
   [[ -n "$tok" ]] || return 1
   api=$(sed -n 's/^API=//p' "$mark" 2>/dev/null | head -n 1)
   [[ "$api" =~ ^https?://[A-Za-z0-9.:-]+(/[A-Za-z0-9._/-]*)?$ ]] || api=$(_dash_relay_api_base)

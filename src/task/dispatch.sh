@@ -162,6 +162,8 @@ _task_usage() {
   park <id> --reason="..." --wake=<date|+Nm|+Nh|+Nd>   quiet timed wait; auto-unparks at --wake (a date is UTC)
   unpark <id>                                   clear a park early
   escalate <id> [--from=<who>]                  bump priority a tier, ping the owner
+  escalate <id> --ask=<decision>                same, and the owner reads the decision in plain words,
+                                                sent through the row agent's team channel
   escalate <id> --why=<reason>                  on an Auto-model agent: this row is harder than its
                                                 faster model can do — re-run it fresh on the agent's
                                                 set model. Once per row; no priority bump, no ping

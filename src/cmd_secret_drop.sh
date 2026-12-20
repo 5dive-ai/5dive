@@ -895,7 +895,9 @@ _secret_https_ask_app_name() {
   api=$(sed -n 's/^API=//p' "$SECRET_HTTPS_CHAT_ONLY_FILE" 2>/dev/null | head -1)
   [[ "$api" =~ ^https?://[A-Za-z0-9.:-]+(/[A-Za-z0-9._/-]*)?$ ]] || { SECRET_HTTPS_APP_WHY="not_linked"; return 1; }
   hdr=$(umask 077; mktemp) || return 1
-  sed -n 's/^CONNECTORD_TOKEN=\(.*\)$/Authorization: Bearer \1/p' "$SECRET_HTTPS_CONNECTORD_ENV" 2>/dev/null | head -1 > "$hdr"
+  local tok; tok=$(_box_api_key_for "$SECRET_HTTPS_CONNECTORD_ENV" 2>/dev/null) || tok=""
+  [[ -z "$tok" ]] || printf 'Authorization: Bearer %s\n' "$tok" > "$hdr"
+  tok=""
   if [[ ! -s "$hdr" ]]; then rm -f "$hdr"; SECRET_HTTPS_APP_WHY="not_linked"; return 1; fi
   out=$(curl -sS --ipv4 --max-time 20 -X POST -H @"$hdr" "${api%/}/server/selfhost/name?new=1" 2>/dev/null)
   rm -f "$hdr"

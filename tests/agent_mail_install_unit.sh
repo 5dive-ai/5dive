@@ -100,6 +100,12 @@ disable; STUB_API=$NAMED case_run 1 1
 # M2s (DIVE-10951): the box token never reaches curl's argv.
 [[ -n "$CURLS" && "$CURLS" != *tok-abc* ]] \
   && ok_t "M2s the box token is not on curl's argv" || bad_t "M2s token on argv" "$CURLS"
+# M2k (DIVE-11001): box-api.env next to connectord.env -> its key is the bearer.
+printf 'BOX_API_TOKEN="api-key-xyz"\n' >"$TMP/box-api.env"
+disable; STUB_API=$NAMED case_run 1 1
+[[ "$CURL_IN" == "authorization: Bearer api-key-xyz" ]] \
+  && ok_t "M2k box-api.env there: the API is asked with its key, not the dashboard key" || bad_t "M2k api key" "stdin=$CURL_IN"
+rm -f "$TMP/box-api.env"
 disable; STUB_API='{"domain":null,"sending":"no_name"}' case_run 1 1
 [[ -z "$CALLS" && $RC -eq 0 ]] && ok_t "M3 5dive gives no name (a partner's or a test box): nothing added, nothing set up" || bad_t "M3 no name" "calls=$CALLS"
 # P1-P2 — DIVE-10295: a box sold under a partner's offer is named under the partner's mail domain.

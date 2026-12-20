@@ -22,7 +22,7 @@ SRC=src
 TMP=$(mktemp -d /tmp/welcome-403.XXXXXX)
 
 # shellcheck disable=SC1090
-for f in header.sh lib/error_codes.sh lib/output.sh cmd_agent_pairing.sh; do
+for f in header.sh lib/error_codes.sh lib/output.sh lib/box_token.sh cmd_agent_pairing.sh; do
   source "$SRC/$f"
 done
 set +e

@@ -26,6 +26,8 @@
 # the lead, says retest + drop the workaround, never "tell your owner", and says
 # "not now" while the box is older than the fix; a removed seat -> the lead, once;
 # a self-installed notice still goes to the lead with "tell your owner".
+# DIVE-11001 (5g-5l): box-api.env's key is the bearer when the file is there;
+# the dashboard key only while it is absent or empty, never when it is unreadable.
 set -uo pipefail
 
 TMP=""; SRV_PID=""
@@ -252,6 +254,50 @@ chk "5f key file with no key: exits E_TIMEOUT (spooled)" "$E_TIMEOUT" "$?"
 [[ "$err" == *"holds no 5dive key"* ]] && ok_t "5f says the file holds no key" || fail_t "5f text: $err"
 chk "5f nothing reached the endpoint" 0 "$(nreq)"
 rm -f "$SPOOL"/*.json
+
+# 5g-5k. DIVE-11001: the box calls the API with box-api.env's key when that
+# file is there, next to connectord.env; the dashboard key only while it is not.
+mkdir -p "$TMP/k1"; printf 'CONNECTORD_TOKEN="web-key-3333"\n' > "$TMP/k1/connectord.env"
+printf 'BOX_API_TOKEN=api-key-4444\n' > "$TMP/k1/box-api.env"
+rm -f "$TMP"/reqs/*
+( CONNECTORD_TOKEN="" BOX_API_TOKEN="" FIVE_CONNECTORD_ENV="$TMP/k1/connectord.env" cmd_bug --verb=task --exit=1 --what="api key file" --no-probes --file --owner-approved </dev/null ) >/dev/null 2>&1
+chk "5g box-api.env there: exits 0" 0 "$?"
+chk "5g ...and its key is the bearer, not the dashboard key" "Bearer api-key-4444" "$(req 0 .auth)"
+printf 'BOX_API_TOKEN=\n' > "$TMP/k1/box-api.env"
+chk "5h an empty box-api.env: the dashboard key, so the box still reaches us" "web-key-3333" \
+  "$(CONNECTORD_TOKEN="" BOX_API_TOKEN="" FIVE_CONNECTORD_ENV="$TMP/k1/connectord.env" _box_token)"
+chk "5i an inherited BOX_API_TOKEN wins" "env-api-5555" \
+  "$(BOX_API_TOKEN=env-api-5555 CONNECTORD_TOKEN=x FIVE_CONNECTORD_ENV="$TMP/k1/connectord.env" _box_token)"
+chk "5j FIVE_BOX_API_ENV moves the api key file" "moved-6666" \
+  "$(printf 'BOX_API_TOKEN="moved-6666"\n' > "$TMP/moved.env"; CONNECTORD_TOKEN="" BOX_API_TOKEN="" FIVE_BOX_API_ENV="$TMP/moved.env" FIVE_CONNECTORD_ENV="$TMP/k1/connectord.env" _box_token)"
+if [[ $EUID -ne 0 ]]; then
+  printf 'BOX_API_TOKEN=api-key-4444\n' > "$TMP/k1/box-api.env"; chmod 000 "$TMP/k1/box-api.env"
+  t=$(CONNECTORD_TOKEN="" BOX_API_TOKEN="" FIVE_CONNECTORD_ENV="$TMP/k1/connectord.env" _box_token); rc=$?
+  chk "5k an unreadable box-api.env is rc 1 ..." 1 "$rc"
+  chk "5k ...and never falls back to the dashboard key" "" "$t"
+  chmod 600 "$TMP/k1/box-api.env"
+fi
+# 5l. census: no CLI file reads the dashboard key line for itself any more; every
+# box->API caller goes through _box_api_key_for (install.sh keeps one fallback).
+chk "5l no src file sed-reads CONNECTORD_TOKEN" "" \
+  "$(grep -rlE "s/\^CONNECTORD_TOKEN=" src | sort | tr '\n' ' ')"
+chk "5l install.sh reads it once, as the fallback" 1 "$(grep -cE "s/\^CONNECTORD_TOKEN=" install.sh)"
+# 5m. every harness that loads a caller of _box_api_key_for from src/ also loads
+# lib/box_token.sh: the built bundle autoloads it, a single-file source does not,
+# and a missing helper is an empty key, which reads as "not a managed box".
+_bt_orphans() {
+  local c rel t body
+  for c in $(grep -rl '_box_api_key_for' src | grep -v '^src/lib/box_token\.sh$'); do
+    rel="${c#src/}"
+    for t in tests/*.sh; do
+      grep -q 'box_token\.sh' "$t" && continue
+      # Capture first, then match: a piped grep -q can SIGPIPE the reader and, under pipefail, miss an orphan.
+      body=$(grep -vE '^[[:space:]]*#|grep|sed |cmp |gone_texts' "$t")
+      grep -qE "(^|[[:space:]\"/])${rel//./\\.}([[:space:]\";]|$)" <<<"$body" && printf '%s<-%s ' "$t" "$rel"
+    done
+  done
+}
+chk "5m every harness sourcing a _box_api_key_for caller sources box_token.sh" "" "$(_bt_orphans)"
 
 # ── 6. never ask twice about one defect; at most one ask a day ────────────────
 rm -f "$FIVE_BUG_ASKED_LEDGER" "$XDG_STATE_HOME/5dive/bug-asked.tsv"; rm -f "$TMP"/reqs/*

@@ -771,6 +771,34 @@ run --distiller="$EMPTY" --idle-min=-1 >/dev/null 2>&1; [ "$?" -ne 0 ] && ok "--
 run --distiller="$EMPTY" --max-chars=10 >/dev/null 2>&1; [ "$?" -ne 0 ] && ok "--max-chars floor is enforced" || bad "--max-chars floor is enforced"
 run --distiller="$EMPTY" --nope >/dev/null 2>&1; [ "$?" -ne 0 ] && ok "unknown flag refused" || bad "unknown flag refused"
 
+echo "── --sheet (DIVE-11004): a sheet seat keeps reference + the owner's corrections only ──"
+OLDHOME="$HOME"; export HOME="$TMP/sheethome"
+SPROJ="$HOME/.claude/projects/proj"; SSTORE="$SPROJ/memory"
+mkdir -p "$SSTORE"; : > "$SSTORE/MEMORY.md"
+mk_transcript "$SPROJ/ssss-1111.jsonl" "a sheet seat session" "Noted."
+touch -d '3 hours ago' "$SPROJ/ssss-1111.jsonl"
+SHEETMIX=$(stub sheetmix '{"atoms":[
+ {"type":"reference","name":"ci-box-ssh-route","description":"how to reach the ci box","body":"The ci box is reached through the main seat key.","confidence":"high"},
+ {"type":"feedback","name":"owner-wants-short-chat","description":"lodar wants chat replies short","body":"lodar said: shorter please, in chat.","confidence":"high"},
+ {"type":"feedback","name":"seat-habit-no-owner","description":"run the lint before pushing","body":"Running the lint first saves a round.","confidence":"medium"},
+ {"type":"project","name":"row-log-entry","description":"a row was delivered today","body":"The row was delivered at a sha.","confidence":"low"},
+ {"type":"user","name":"owner-on-phone","description":"the owner reads on a phone","body":"He reads on a phone.","confidence":"low"}]}')
+OUT=$(run --distiller="$SHEETMIX" --max-sessions=1 --sheet 2>&1); RC=$?
+check "--sheet pass exits 0" "$RC" "0"
+[ -f "$SSTORE/reference_ci_box_ssh_route.md" ] && ok "--sheet keeps a reference atom" || bad "--sheet keeps a reference atom"
+[ -f "$SSTORE/feedback_owner_wants_short_chat.md" ] && ok "--sheet keeps feedback naming the owner (the sheet's feed)" || bad "--sheet keeps feedback naming the owner"
+[ -f "$SSTORE/feedback_seat_habit_no_owner.md" ] && bad "--sheet drops feedback that does not name the owner" || ok "--sheet drops feedback that does not name the owner"
+[ -f "$SSTORE/project_row_log_entry.md" ] && bad "--sheet drops a project atom" || ok "--sheet drops a project atom"
+[ -f "$SSTORE/user_owner_on_phone.md" ] && bad "--sheet drops a user atom" || ok "--sheet drops a user atom"
+grep -qF '3 atom(s) left out' <<<"$OUT" && ok "--sheet reports what it left out" || bad "--sheet reports what it left out (got: $OUT)"
+JOUT=$( JSON_MODE=1; run --distiller="$SHEETMIX" --max-sessions=1 --sheet --force 2>/dev/null )
+check "--json carries sheet_dropped" "$(jq -r '.data.sheet_dropped' <<<"$JOUT" 2>/dev/null)" "3"
+# Control: the same batch without --sheet writes all five.
+rm -rf "$SSTORE"; mkdir -p "$SSTORE"; : > "$SSTORE/MEMORY.md"
+run --distiller="$SHEETMIX" --max-sessions=1 >/dev/null 2>&1
+check "control: without --sheet all 5 atoms land" "$(find "$SSTORE" -maxdepth 1 -name '*_*.md' | wc -l)" "5"
+export HOME="$OLDHOME"
+
 echo "── no store bootstrapped ⇒ clear failure, never an invented dir ──"
 OLDHOME="$HOME"; export HOME="$TMP/blank"; mkdir -p "$HOME/.claude/projects"
 run --distiller="$EMPTY" >/dev/null 2>&1; [ "$?" -ne 0 ] && ok "fails when no memory store exists" || bad "fails when no memory store exists"

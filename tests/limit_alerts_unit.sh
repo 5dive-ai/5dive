@@ -58,6 +58,7 @@ meter() { jq -cn --argjson p "$1" --argjson r "$2" --argjson a "$NOW" \
 fresh() { rm -f "$TMP/store.json" "$LOG" "$TMP/answer"; : >"$LOG"; }
 cnt() { grep -c "^$1" "$LOG" 2>/dev/null || true; }
 
+source src/lib/box_token.sh   # DIVE-11001: _la_push reads the key through _box_api_key_for
 load src/lib/limit_alerts.sh
 
 # ── L1–L5: all three events on ────────────────────────────────────────────────
