@@ -94,6 +94,10 @@ _task_usage() {
   set-body <id> <text...>|--file=<path> [--append]   replace the body, or append to it
                                                 (--body-file=<path> is the same as --file=)
   set-title <id> <text...>                      overwrite the title (audited; refused once closed)
+  file <id> [<path>|--clear]                    attach the step's latest output file (a cut, a
+                                                report): the app's Tasks tab shows its name and
+                                                time and opens it. A new file replaces the last;
+                                                no path prints the one attached
   set-branch <id> <branch>                      bind the row to a git branch
   set-parent <id> <TASK-N|none>                 attach the row to its parent (audited; works on a
                                                 closed row; 'none' detaches). Name the parent by
@@ -476,6 +480,7 @@ cmd_task() {
     set-branch)      cmd_task_set_branch "$@" ;;
     set-body)        cmd_task_set_body "$@" ;;
     set-title)       cmd_task_set_title "$@" ;;
+    file)            cmd_task_file "$@" ;;         # DIVE-11021 the step's latest output file
     set-parent)      cmd_task_set_parent "$@" ;;   # DIVE-3275 re-parent a filed row
     set-budget)      cmd_task_set_budget "$@" ;;
     set-overlap)     cmd_task_set_overlap "$@" ;;
@@ -1091,6 +1096,93 @@ cmd_task_set_title() {
   ok "$ident retitled: \"$prior\" -> \"$text\"" \
      '{ident:$id, changed:true, prior_title:$p, title:$t}' \
      --arg id "$ident" --arg p "$prior" --arg t "$text"
+}
+
+# ---------------------------------------------------------------------------
+# `5dive task file <id|DIVE-N> [<path>|--clear]` — DIVE-11021.
+#
+# A step's output had nowhere to live on the row: `result` is text and
+# `delivery_ref` is a pull request, so the app's Tasks tab could say who owns a
+# step and whether it was picked up, but not "here is the latest cut" (a video
+# team was promised exactly that, 12-19). This records ONE file per row, the
+# newest: a second attach replaces the first, because the owner wants the cut
+# the agent handed off last, not a history of every export.
+#
+# The path is stored ABSOLUTE (resolved against the caller's cwd) and must be a
+# regular file that exists now; the app opens it through the API's file
+# download, which reads it off this box, so a relative or vanished path would be
+# a dead link on the owner's phone. The file is not copied: it stays where the
+# agent wrote it, and moving it later breaks the link — say so in the receipt.
+#
+# A CLOSED ROW TAKES A FILE — not set-title's refusal. A maker routinely closes
+# the step and then exports the final cut, and a file is a pointer to the
+# deliverable, not a claim about it. Audited with the PRIOR path, like
+# set-title, so a replaced file is never lost from the record.
+#
+# ONLY UNDER /home: the API's file download serves /home and nothing else, so a
+# file outside it would show on the line and fail to open (quinn, it1 reject).
+cmd_task_file() {
+  tasks_db_init
+  local task="" path="" clear=0
+  local -a pos=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --clear)  clear=1 ;;
+      --)       shift; pos+=("$@"); break ;;
+      -?*)      fail "$E_USAGE" "unknown flag: $1" ;;
+      *)        pos+=("$1") ;;
+    esac
+    shift
+  done
+  (( ${#pos[@]} <= 2 )) || fail "$E_USAGE" "one file per step: 5dive task file <id|TASK-N> <path> (a new file replaces the last)"
+  task="${pos[0]:-}"; path="${pos[1]:-}"
+  [[ -n "$task" ]] || fail "$E_USAGE" "usage: 5dive task file <id|TASK-N> [<path>|--clear]"
+  (( clear )) && [[ -n "$path" ]] && fail "$E_USAGE" "give a path or --clear, not both"
+  resolve_task_id "$task"; local id="$RESOLVED_TASK_ID" ident="$RESOLVED_TASK_IDENT"
+  local prior prior_at
+  IFS=$'\t' read -r prior prior_at < <(db "SELECT COALESCE(file_path,'')||char(9)||COALESCE(file_at,'') FROM tasks WHERE id=${id};") || true
+  if (( clear )); then
+    if [[ -z "$prior" ]]; then
+      ok "$ident has no file attached" '{ident:$i, changed:false, file_path:null, file_at:null}' --arg i "$ident"
+      return 0
+    fi
+    db "UPDATE tasks SET file_path=NULL, file_at=NULL, updated_at=datetime('now') WHERE id=${id};"
+    _task_store_audit_log "task file" "ok" 0 -- "task=$ident" "actor=$(task_actor)" "prior=$prior" "new=" || true
+    ok "$ident file cleared (was $prior)" '{ident:$i, changed:true, prior_path:$p, file_path:null, file_at:null}' \
+       --arg i "$ident" --arg p "$prior"
+    return 0
+  fi
+  if [[ -z "$path" ]]; then
+    if [[ -z "$prior" ]]; then
+      ok "$ident has no file attached (attach one: 5dive task file $ident <path>)" '{ident:$i, file_path:null, file_at:null}' --arg i "$ident"
+    else
+      ok "$ident latest file: $prior (attached $prior_at UTC)" '{ident:$i, file_path:$p, file_at:$a}' \
+         --arg i "$ident" --arg p "$prior" --arg a "$prior_at"
+    fi
+    return 0
+  fi
+  [[ "$path" != *$'\n'* && "$path" != *$'\t'* ]] || fail "$E_VALIDATION" "a file path with a newline or tab cannot be shown on a Tasks line; rename the file"
+  local abs
+  abs=$(realpath -e -- "$path" 2>/dev/null) || fail "$E_VALIDATION" "no such file: $path"
+  [[ -f "$abs" ]] || fail "$E_VALIDATION" "$abs is not a regular file (attach the file itself, not a folder)"
+  # The app opens the file through the API's file download, which serves /home
+  # only (5dive-api routes/files.ts ROOT) and answers 403 for anything else, so
+  # a cut exported to /tmp, a scratchpad, /mnt or /srv would show on the Tasks
+  # line and fail to open. Checked on the RESOLVED path, so a link under /home
+  # that points outside is refused too. _TASK_FILE_ROOT is the harness's seam.
+  local root="${_TASK_FILE_ROOT:-/home}"
+  root=$(realpath -m -- "$root" 2>/dev/null) || root="/home"
+  [[ "$abs" == "$root/"* ]] \
+    || fail "$E_VALIDATION" "the app opens files under $root only, and $abs is not; save it in your home or project folder and attach it again"
+  [[ ${#abs} -le 1024 ]] || fail "$E_VALIDATION" "path is ${#abs} chars; keep it under 1024"
+  db "UPDATE tasks SET file_path=$(sqlq "$abs"), file_at=datetime('now'), updated_at=datetime('now') WHERE id=${id};"
+  local at; at=$(db "SELECT file_at FROM tasks WHERE id=${id};")
+  _task_store_audit_log "task file" "ok" 0 -- "task=$ident" "actor=$(task_actor)" "prior=$prior" "new=$abs" || true
+  local was=""
+  [[ -n "$prior" && "$prior" != "$abs" ]] && was=" (replaces ${prior##*/})"
+  ok "$ident file: ${abs##*/}${was}. The owner opens it from the Tasks tab; it stays at $abs, so do not move or delete it." \
+     '{ident:$i, changed:true, prior_path:(if $p == "" then null else $p end), file_path:$f, file_at:$a}' \
+     --arg i "$ident" --arg p "$prior" --arg f "$abs" --arg a "$at"
 }
 
 # ---------------------------------------------------------------------------

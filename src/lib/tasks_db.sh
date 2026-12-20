@@ -547,6 +547,13 @@ CREATE TABLE IF NOT EXISTS tasks (
   model_pick  TEXT,
   model_why   TEXT,
   model_escalated_at TEXT,
+  -- DIVE-11021: the step's latest output file (`task file <id> <path>`): its
+  -- absolute path on this box and when it was attached. One file, the newest:
+  -- a second attach replaces it, so the app's Tasks line always shows the cut
+  -- the agent handed off last. NULL on every row no agent attached a file to.
+  -- Declared HERE as well as in _TASKS_ADDITIVE_COLUMNS.
+  file_path   TEXT,
+  file_at     TEXT,
   parent_id   INTEGER REFERENCES tasks(id) ON DELETE CASCADE,
   created_at  TEXT NOT NULL DEFAULT (datetime('now')),
   started_at  TEXT,
@@ -2318,6 +2325,8 @@ _TASKS_ADDITIVE_COLUMNS=(
   'asked_by TEXT'
   # DIVE-9565: the per-row Auto model pick. See the CREATE TABLE comment.
   'model_pick TEXT' 'model_why TEXT' 'model_escalated_at TEXT'
+  # DIVE-11021: the step's latest output file. See the CREATE TABLE comment.
+  'file_path TEXT' 'file_at TEXT'
 )
 
 # DIVE-3098 - TERMINAL FOR THE VERIFIER, as ONE SQL boolean expression.
