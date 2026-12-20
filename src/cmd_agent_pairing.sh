@@ -1558,3 +1558,83 @@ EOF
 
 # -------- lifecycle / inspection (start, stop, logs, send, clone, stats) --------
 
+
+# DIVE-10997 (teal-fox report 4037): reset the key (token) of an agent's
+# Telegram bot after it may have leaked, and put the new key on the agent.
+#
+#   5dive agent telegram rotate --agent=<name>      (root)
+#
+# A bot 5dive's manager made (the Connect Telegram tap) can be rotated only
+# with the manager's token, which only 5dive's API holds. So this asks the API
+# with the box's own key (POST /server/telegram/agents/<name>/rotate); the API
+# rotates it and puts the new key on the agent through this box's connectord
+# with the token on stdin (`agent config <name> set telegram.token=-`, which
+# restarts the seat). The new key never comes back in the answer, and this
+# writes nothing itself on that path.
+# A bot this box's own Chief of Staff made (the API answers not_managed, or
+# the box has no 5dive account) goes through `agent cos rotate --agent`,
+# which rotates and applies it with the CoS token. A BotFather bot can only be
+# reset in BotFather, and the error says how.
+# data: {agent, via: "5dive"|"cos", botId, queued?}
+cmd_agent_telegram_rotate() {
+  local name="" a
+  for a in "$@"; do
+    case "$a" in
+      --agent=*) name="${a#--agent=}" ;;
+      *) fail "$E_USAGE" "usage: 5dive agent telegram rotate --agent=<name>" ;;
+    esac
+  done
+  [[ -n "$name" ]] || fail "$E_USAGE" "usage: 5dive agent telegram rotate --agent=<name>"
+  _gate_is_root || fail "$E_PERMISSION" "resetting a bot key runs as root: sudo 5dive agent telegram rotate --agent=${name}"
+  [[ "$name" =~ ^[a-z][a-z0-9-]{1,15}$ ]] || fail "$E_VALIDATION" "invalid agent name"
+  ensure_state
+  local reg channels
+  reg=$(registry_read)
+  jq -e --arg n "$name" '.agents[$n] != null' <<<"$reg" >/dev/null \
+    || fail "$E_NOT_FOUND" "no agent named '$name'"
+  channels=$(jq -r --arg n "$name" '.agents[$n].channels // ""' <<<"$reg")
+  [[ ",$channels," == *",telegram,"* ]] \
+    || fail "$E_VALIDATION" "agent '$name' has no Telegram bot (channels=$channels)"
+
+  local token out code body err
+  # DIVE-11001: box-api.env's key when it is there, the dashboard key only while it is not.
+  token=$(_box_api_key_for "$(_tg_app_env_file)") || token=""
+  if [[ -n "$token" ]]; then
+    # The API's push to the box waits up to 120s for `agent config`; leave room.
+    out=$(printf 'header = "authorization: Bearer %s"\n' "$token" \
+      | curl -sS --max-time 150 -K - -X POST -w '\n%{http_code}' \
+          "$(_tg_app_api)/server/telegram/agents/${name}/rotate" 2>/dev/null) || out=""
+    code="${out##*$'\n'}"; body="${out%$'\n'*}"
+    [[ "$code" =~ ^[0-9]{3}$ ]] \
+      || fail "$E_GENERIC" "5dive could not be reached to reset ${name}'s bot key. Nothing changed; try again in a minute."
+    if [[ "$code" == 200 ]] && jq -e '.rotated == true' >/dev/null 2>&1 <<<"$body"; then
+      local bot queued
+      bot=$(jq -r '.botId // ""' <<<"$body")
+      queued=$(jq -r '.queued == true' <<<"$body")
+      if [[ "$queued" == true ]]; then
+        ok "${name}'s bot has a new key; the old one no longer works. This server picks the new key up within a minute." \
+          '{agent:$a, via:"5dive", botId:$b, queued:true}' --arg a "$name" --arg b "$bot"
+      else
+        ok "${name}'s bot has a new key and ${name} is restarting with it; the old key no longer works." \
+          '{agent:$a, via:"5dive", botId:$b}' --arg a "$name" --arg b "$bot"
+      fi
+      return 0
+    fi
+    if ! { [[ "$code" == 200 ]] && jq -e '.reason == "not_managed"' >/dev/null 2>&1 <<<"$body"; }; then
+      err=$(jq -r '.error // empty' <<<"$body" 2>/dev/null || true)
+      case "$err" in
+        box_refused) fail "$E_GENERIC" "${name}'s old bot key no longer works, but this server did not take the new one. Run the same command again." ;;
+        busy) fail "$E_CONFLICT" "a key reset for ${name}'s bot is already running; wait a minute and check that ${name} answers." ;;
+        partner_box) fail "$E_PERMISSION" "${name}'s bot belongs to your provider's account; reset it in your provider's app." ;;
+        telegram_refused) fail "$E_GENERIC" "Telegram refused to reset ${name}'s bot key (was the bot deleted in Telegram?). Nothing changed." ;;
+        *) fail "$E_GENERIC" "5dive could not reset ${name}'s bot key (HTTP ${code}${err:+, $err}). Nothing changed." ;;
+      esac
+    fi
+  fi
+  # Not a bot 5dive's manager made: this box's own Chief of Staff, if it has one.
+  if [[ -r "${COS_ENV_FILE:-$COS_ENV_DEFAULT}" ]]; then
+    cmd_agent_cos rotate "--agent=${name}"
+    return $?
+  fi
+  fail "$E_NOT_FOUND" "${name}'s bot was made in @BotFather, so only BotFather can reset its key: send /revoke there, pick the bot, then give ${name} the new key with: sudo 5dive agent config ${name} set telegram.token=- (paste the key, press Enter, then Ctrl-D)"
+}

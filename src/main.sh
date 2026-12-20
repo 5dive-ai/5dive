@@ -229,6 +229,8 @@ Agents:
                                                      # caches botUsername in the registry. Used by the dashboard
                                                      # to backfill @handles for agents created before the
                                                      # botUsername-on-create change. --refresh forces re-fetch.
+  5dive agent telegram rotate --agent=<name>         # reset the agent's bot key (it may have leaked) and restart
+                                                     # the agent on the new one; the old key stops working. Root.
   5dive agent telegram-access get <name>             # read access.json: who can DM the bot, group settings.
   5dive agent telegram-access set <name>             # write access.json from {dmPolicy,allowFrom,groups} JSON
                                                      # piped on stdin. Plugin re-reads per-message — no restart.
@@ -1006,6 +1008,13 @@ _agent_verb_dispatch() {
               cmd_telegram_access_seed_names "$@" ;;
             *) fail "$E_USAGE" "unknown telegram-access command: $accesscmd" ;;
           esac ;;
+        telegram)
+          # DIVE-10997: `agent telegram rotate --agent=<n>` resets a bot's key
+          # (5dive's manager through the API, else the box's CoS) and applies it.
+          [[ "${1:-}" == rotate ]] || fail "$E_USAGE" "usage: 5dive agent telegram rotate --agent=<name>"
+          shift
+          AUDIT_CMD="agent telegram rotate"; AUDIT_ARGS=("$@")
+          cmd_agent_telegram_rotate "$@" ;;
         telegram-pending-ignore)
           AUDIT_CMD="agent telegram-pending-ignore"; AUDIT_ARGS=("$@")
           cmd_telegram_pending_ignore "$@" ;;
