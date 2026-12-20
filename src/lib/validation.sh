@@ -1376,8 +1376,10 @@ proc_blind_to() {
   (( EUID == 0 )) && return 1
   [[ "$1" == "$(id -un 2>/dev/null)" ]] && return 1
   _ph_hidden "$(_ph_live_opts)" || return 1
-  local gid; gid=$(_ph_gid "$PROC_GROUP")
-  [[ -n "$gid" ]] && id -G 2>/dev/null | tr ' ' '\n' | grep -qxF "$gid" && return 1
+  local gid gs; gid=$(_ph_gid "$PROC_GROUP")
+  [[ -n "$gid" ]] || return 0
+  gs=" $(id -G 2>/dev/null) "
+  [[ "$gs" == *" $gid "* ]] && return 1
   return 0
 }
 
