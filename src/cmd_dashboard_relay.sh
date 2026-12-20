@@ -63,7 +63,7 @@ _dash_relay_token() {
   local f t=""
   f=$(_sp_connectord_env)
   declare -F _lc_token_for_base >/dev/null && f=$(_lc_token_for_base "$(_dash_relay_api_base)" "$f")
-  [[ -r "$f" ]] || return 0
+  _box_key_readable "$f" || return 0
   t=$(_box_api_key_for "$f") || t=""   # DIVE-11001: box-api.env when it is there
   printf '%s' "$t"
 }

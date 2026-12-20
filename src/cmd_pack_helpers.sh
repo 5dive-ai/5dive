@@ -98,7 +98,7 @@ _helper_cap_call() {
   HELPER_CAP_CODE=""; HELPER_CAP_BODY=""
   lazy_need _tg_app_env_file _tg_app_api
   env_file=$(_tg_app_env_file)
-  [[ -r "$env_file" ]] || return 0
+  _box_key_readable "$env_file" || return 0
   tok=$(_box_api_key_for "$env_file") || tok=""
   [[ -n "$tok" ]] || return 0
   out=$(printf 'header = "authorization: Bearer %s"\n' "$tok" \

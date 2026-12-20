@@ -103,7 +103,7 @@ cmd_telegram_app() {
     return 0
   fi
   # Exists but unreadable as this seat: the one answer that asks for root.
-  [[ -r "$env_file" ]] || fail "$E_PERMISSION" "reading this box's identity needs root: sudo 5dive telegram-app link"
+  _box_key_readable "$env_file" || fail "$E_PERMISSION" "reading this box's identity needs root: sudo 5dive telegram-app link"
   token=$(_box_api_key_for "$env_file") || token=""
   if [[ -z "$token" ]]; then
     _tg_app_answer unavailable "this box has no 5dive account identity (no CONNECTORD_TOKEN)"

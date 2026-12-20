@@ -639,7 +639,7 @@ _owner_app_linked() {
   local env api tok mark="${FIVEDIVE_CHAT_ONLY_MARK:-/etc/5dive/chat-only}"
   OWNER_APP_API="" OWNER_APP_TOKEN=""
   env=$(_sp_connectord_env)
-  [[ -r "$env" ]] || return 1
+  _box_key_readable "$env" || return 1
   tok=$(_box_api_key_for "$env") || tok=""
   [[ -n "$tok" ]] || return 1
   api=$(sed -n 's/^API=//p' "$mark" 2>/dev/null | head -n 1)
