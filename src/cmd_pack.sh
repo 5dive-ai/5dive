@@ -3766,6 +3766,12 @@ _import_connect_ai() { # <type> <agent>
 # never doubles it. Only inline loops: a pack never pulls in another marketplace
 # pack. A malformed entry is skipped with a warning; the import still succeeds,
 # because a loop that will not register must not undo an agent that came up.
+# DIVE-11060: a loop may say "atHire": true, and its first run fires at import
+# instead of waiting for the first cron slot. That lets a watch run every 6 hours
+# and still start the minute the agent is hired. The fire is the heartbeat
+# materializer's: one standard todo cloned from the new template, with the
+# template stamped last_fired_at, so the next slot's dedup sees it. It fires only
+# for a loop this import registered, never on a re-import that found it there.
 _PACK_LOOPS_MAX=8
 _pack_loops_valid() {  # <manifest.json> -> JSON array of the well-formed loops
   jq -c '[(.loops // []) | if type == "array" then .[] else empty end
@@ -3773,8 +3779,26 @@ _pack_loops_valid() {  # <manifest.json> -> JSON array of the well-formed loops
                    and ((.id // "") | type == "string" and test("^[a-z][a-z0-9-]{0,39}$"))
                    and ((.title // "") | type == "string" and length > 0 and length <= 120)
                    and ((.cron // "") | type == "string" and length > 0)
-                   and ((.prompt // "") | type == "string" and length <= 4000))
-          | {id, title, cron, prompt: (.prompt // ""), ceiling: (.ceiling // null)}]' "$1" 2>/dev/null || printf '[]'
+                   and ((.prompt // "") | type == "string" and length <= 4000)
+                   and ((.atHire // false) | type == "boolean"))
+          | {id, title, cron, prompt: (.prompt // ""), ceiling: (.ceiling // null), atHire: (.atHire == true)}]' "$1" 2>/dev/null || printf '[]'
+}
+# <agent> <loop id> -> rc 0 when the loop's first run was made. Materializes the
+# template this import just registered exactly as a heartbeat fire does
+# (_hb_materialize_recurring), unless an instance of it is already open.
+_pack_loop_fire_now() {
+  local as="$1" lid="$2" tid made
+  tid=$(db "SELECT id FROM tasks WHERE kind='recurring' AND assignee=$(sqlq "$as")
+              AND body LIKE '%'||$(sqlq "$(_compose_loop_marker "$lid")")||'%'
+            ORDER BY id DESC LIMIT 1;" 2>/dev/null | head -1)
+  [[ "$tid" =~ ^[0-9]+$ ]] || return 1
+  made=$(db "INSERT INTO tasks (title, body, priority, assignee, created_by, kind, from_template_id, fresh)
+               SELECT title, body, priority, assignee, created_by, 'standard', id, fresh FROM tasks
+               WHERE id=${tid} AND NOT EXISTS (SELECT 1 FROM tasks i WHERE i.from_template_id=${tid}
+                                                 AND i.status NOT IN ('done','cancelled'));
+             SELECT changes();" 2>/dev/null | tail -1)
+  [[ "$made" == "1" ]] || return 1
+  db "UPDATE tasks SET last_fired_at=datetime('now') WHERE id=${tid};" >/dev/null 2>&1 || true
 }
 _pack_apply_loops() {  # <manifest.json> <agent>
   local mf="$1" as="$2" all valid n_all n
@@ -3784,12 +3808,13 @@ _pack_apply_loops() {  # <manifest.json> <agent>
   (( n == n_all )) || warn "the pack declares $n_all loop(s) and $((n_all - n)) of them are malformed or name another pack: skipped"
   (( n > _PACK_LOOPS_MAX )) && { warn "the pack declares $n loops; only the first $_PACK_LOOPS_MAX are set up"; n=$_PACK_LOOPS_MAX; }
   lazy_need _compose_self _compose_loop_present _compose_loop_marker
-  local self i L lid title cron prompt ceiling body made=0 had=0 bad=0
+  local self i L lid title cron prompt ceiling athire body made=0 had=0 bad=0 fired=0
   self=$(_compose_self)
   for (( i = 0; i < n; i++ )); do
     L=$(jq -c ".[$i]" <<<"$valid")
     lid=$(jq -r .id <<<"$L"); title=$(jq -r .title <<<"$L"); cron=$(jq -r .cron <<<"$L")
     prompt=$(jq -r .prompt <<<"$L"); ceiling=$(jq -r '.ceiling // empty' <<<"$L")
+    athire=$(jq -r .atHire <<<"$L")
     if ! valid_cron_expr "$cron" 2>/dev/null; then
       warn "pack loop '$lid' has a schedule that is not a 5-field cron ('$cron'): skipped"; ((bad++)) || true; continue
     fi
@@ -3800,12 +3825,16 @@ _pack_apply_loops() {  # <manifest.json> <agent>
     if bash "$self" task add --materialized "--body=$body" "--recurring=$cron" \
          "--assignee=$as" --no-verify -- "$title" </dev/null >/dev/null 2>&1; then
       ((made++)) || true
+      if [[ "$athire" == "true" ]]; then
+        if _pack_loop_fire_now "$as" "$lid"; then ((fired++)) || true
+        else warn "pack loop '$lid' is set up but its first run did not start now: it starts at the first '$cron' slot"; fi
+      fi
     else
       warn "pack loop '$lid' did not register: '$title' on '$cron' has no recurring row (re-run the import to retry)"
       ((bad++)) || true
     fi
   done
-  local tail=""; (( bad > 0 )) && tail=", $bad failed"
+  local tail=""; (( fired > 0 )) && tail+=", $fired running now"; (( bad > 0 )) && tail+=", $bad failed"
   (( made + had + bad > 0 )) && step "Standing loops: $made set up, $had already there$tail"
   (( bad == 0 ))
 }
