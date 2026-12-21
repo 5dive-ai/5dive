@@ -34,6 +34,23 @@ box_seat_rule() {
   printf '%s' "${v:-by-role}"
 }
 
+# DIVE-11084 (lodar 2026-12-21): no memory cap by default; an owner opts in.
+# on  = a template drop-in capping every seat at 90% of the box's RAM (a share,
+#       never a fixed size) with a small swap allowance; daemon-reload applies it
+#       to running seats with no restart (measured, systemd 255).
+# off = the drop-in is removed, seats go back to no cap.
+# A sandboxed seat's own instance drop-in (MemoryMax=512M) still wins.
+MEMORY_CAP_DROPIN="${MEMORY_CAP_DROPIN:-/etc/systemd/system/5dive-agent@.service.d/50-memory-cap.conf}"
+_memory_cap_apply() {
+  if [[ "$1" == on ]]; then
+    mkdir -p "$(dirname "$MEMORY_CAP_DROPIN")"
+    printf '[Service]\n# DIVE-11084: opted in with 5dive config memory-cap=on\nMemoryMax=90%%\nMemorySwapMax=512M\n' > "$MEMORY_CAP_DROPIN"
+  else
+    rm -f "$MEMORY_CAP_DROPIN"
+  fi
+  [[ -n "${FIVE_NO_DAEMON_RELOAD:-}" ]] || systemctl daemon-reload 2>/dev/null || true
+}
+
 cmd_box_config() {
   local -a sets=()
   while (( $# )); do
@@ -48,6 +65,7 @@ cmd_box_config() {
         "       5dive config verify=<always|delivered-only|never>" \
         "       5dive config verify-small=<lines>|off" \
         "       5dive config coauthor=<on|off>" \
+        "       5dive config memory-cap=<on|off>   # opt in: cap each agent at 90% of RAM (default off)" \
         "       5dive config pace-week=<soft>/<hard>|off|default" \
         "       5dive config pace-5h=<pct>|off|default" \
         "       5dive config reflex-receipts=on|off|default" \
@@ -179,7 +197,7 @@ cmd_box_config() {
         return 0 ;;
       -*) fail "$E_USAGE" "unknown flag: $1" ;;
       *=*) sets+=("$1") ;;
-      *)  fail "$E_USAGE" "usage: 5dive config [<key>=<value>]  (keys: verify, verify-small, coauthor, pace-week, pace-5h, reflex-receipts, reflex-model, reflex-key, reflex-endpoint, reflex-api, reflex-endpoint-key, openrouter-key, openrouter-key.<plugin>, mod-seat, telegram-app, seat-isolation, unbranded-links, unbranded-app-name, unbranded-app-url, account-poll, gate-reminders, agent-task-cap, wake-protected, own-orgs, principals, projects-root)" ;;
+      *)  fail "$E_USAGE" "usage: 5dive config [<key>=<value>]  (keys: verify, verify-small, coauthor, pace-week, pace-5h, reflex-receipts, reflex-model, reflex-key, reflex-endpoint, reflex-api, reflex-endpoint-key, openrouter-key, openrouter-key.<plugin>, mod-seat, telegram-app, seat-isolation, unbranded-links, unbranded-app-name, unbranded-app-url, account-poll, gate-reminders, agent-task-cap, wake-protected, own-orgs, principals, projects-root, memory-cap)" ;;
     esac
     shift
   done
@@ -404,6 +422,9 @@ projects-root = ${prt}" \
                 || fail "$E_VALIDATION" "verify-small takes a positive number of changed lines, or 'off' — got '$v'" ;;
       coauthor) [[ "$v" == on || "$v" == off ]] \
                 || fail "$E_VALIDATION" "coauthor takes one of: on, off — got '$v'" ;;
+      # DIVE-11084: the agent memory cap is OPT-IN (lodar 2026-12-21).
+      memory-cap|memory_cap) [[ "$v" == on || "$v" == off ]] \
+                || fail "$E_VALIDATION" "memory-cap takes one of: on, off — got '$v'" ;;
       # DIVE-4936. Stored as .mod_seat; `default` clears it (= off).
       mod-seat|mod_seat) [[ "$v" == on || "$v" == off || "$v" == default ]] \
                 || fail "$E_VALIDATION" "mod-seat takes one of: on, off, default — got '$v'" ;;
@@ -445,7 +466,7 @@ projects-root = ${prt}" \
                 || fail "$E_VALIDATION" "pace-week takes <soft>/<hard> (integers, soft <= hard <= 100, e.g. 85/95), off, or default — got '$v'" ;;
       pace-5h|pace_5h) _pace_5h_valid "$v" \
                 || fail "$E_VALIDATION" "pace-5h takes a percentage (an integer 0-100, e.g. 85), off, or default — got '$v'" ;;
-      *) fail "$E_VALIDATION" "unknown box setting: $k (keys: verify, verify-small, coauthor, pace-week, pace-5h, reflex-receipts, reflex-model, reflex-key, reflex-endpoint, reflex-api, reflex-endpoint-key, openrouter-key, openrouter-key.<plugin>, mod-seat, telegram-app, seat-isolation, unbranded-links, unbranded-app-name, unbranded-app-url, account-poll, gate-reminders, agent-task-cap, wake-protected, own-orgs, principals, projects-root)" ;;
+      *) fail "$E_VALIDATION" "unknown box setting: $k (keys: verify, verify-small, coauthor, pace-week, pace-5h, reflex-receipts, reflex-model, reflex-key, reflex-endpoint, reflex-api, reflex-endpoint-key, openrouter-key, openrouter-key.<plugin>, mod-seat, telegram-app, seat-isolation, unbranded-links, unbranded-app-name, unbranded-app-url, account-poll, gate-reminders, agent-task-cap, wake-protected, own-orgs, principals, projects-root, memory-cap)" ;;
     esac
   done
   require_root
@@ -509,6 +530,9 @@ projects-root = ${prt}" \
     local gr_after; gr_after="$(gate_reminders_text)"
     [[ "$gr_after" != "$gr_before" ]] && _gate_reminders_tell_owner "$gr_before" "$gr_after"
   fi
+  local _mc; for _mc in "${applied[@]}"; do
+    [[ "$_mc" == memory-cap || "$_mc" == memory_cap ]] && _memory_cap_apply "$(jq -r '.memory_cap // "off"' <<<"$json")"
+  done
   if [[ -n "$key_op" ]]; then _reflex_key_write "$key_op" "$key_val"; key_val=""; fi
   if [[ -n "$ekey_op" ]]; then _reflex_key_write "$ekey_op" "$ekey_val" "$(_reflex_endpoint_key_file)"; ekey_val=""; fi
   if [[ -n "$okey_op" ]]; then _openrouter_key_write "$okey_op" "$okey_val" "$okey_for"; okey_val=""; fi
