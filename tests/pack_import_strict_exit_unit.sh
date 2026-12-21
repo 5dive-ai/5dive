@@ -111,6 +111,7 @@ chown() { :; }
 # Prints the exit code; stdout/stderr land in $TMP/out / $TMP/err.
 import_rc() { # <as> <profile> <model>
   rm -rf "$TMP/pack"; mkpack "$TMP/pack" "$3"
+  [[ -z "${GAPS:-}" ]] || printf '%s\n' "$GAPS" >"$TMP/pack/$PACK_GAPS_FILE"
   printf '%s' '{"agents":{}}' >"$TMP/reg"
   rm -rf "$AGENT_HOME_ROOT"; mkdir -p "$AGENT_HOME_ROOT/agent-$1/.claude"
   ( set -euo pipefail; JSON_MODE=1; cmd_import olivia --as="$1" --isolation=standard --auth-profile="$2" ) \
@@ -138,6 +139,13 @@ eq_t 'settings.json carries the account-mapped model' "$FLASH" \
 
 echo '== 2. the same pack on a plain Claude account =='
 eq_t 'import exits 0' 0 "$(import_rc olivia2 client-claude opus)"
+eq_t 'a whole pack reports no missing files' '[]' "$(jq -c 'select(.ok == true) | .data.filesMissing' "$TMP/out" | tail -n1)"
+
+echo '== 2b. DIVE-11179: the registry could not list the pack: hired, and the gap is named =='
+eq_t 'import still exits 0' 0 "$(GAPS='list pitch-deck' import_rc olivia2 client-claude opus)"
+eq_t 'the envelope names the skill that came without its files' '["pitch-deck"]' "$(jq -c 'select(.ok == true) | .data.filesMissing' "$TMP/out" | tail -n1)"
+grep -q "could not list the pack's files.*pitch-deck.*agent update olivia2 --from-pack" "$TMP/err" \
+  && ok_t 'the warning names it and the way to fill it in' || bad_t 'no warning about the gap' "$(last_err)"
 eq_t 'the ok envelope names the imported agent' olivia2 "$(ok_name)"
 
 echo '== 3. a pack that pins a vendor id (no alias to resolve) =='
