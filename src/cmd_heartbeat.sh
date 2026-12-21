@@ -226,6 +226,10 @@ _HB_RECURRING_STALL_HOURS="${HEARTBEAT_RECURRING_STALL_HOURS:-24}"
 # and 4 days. Tighten it and the arm starts announcing rows that are merely queued.
 _HB_STRANDED_HOURS="${HEARTBEAT_STRANDED_HOURS:-24}"
 [[ "$_HB_STRANDED_HOURS" =~ ^[0-9]+$ ]] || _HB_STRANDED_HOURS=24
+# DIVE-11118: the stranded rail's age clock. The later of the drop/creation clock
+# and the end of the row's last park (unparked_at). SQLite's multi-arg MAX() is
+# NULL if any argument is, hence the inner COALESCE.
+_HB_STRANDED_CLOCK_SQL="MAX(COALESCE(first_started_at,created_at), COALESCE(unparked_at, first_started_at, created_at))"
 # DIVE-2853: how long AFTER that one-shot notice an instance may still sit
 # todo-and-never-started before the ladder CHANGES HANDS. Same default window as
 # the first rung, so a daily beat gets one full extra cadence with its original
@@ -2016,8 +2020,10 @@ _hb_mark_run() {
 }
 
 # DIVE-3218 — drop ONE task's nudge entry for one agent, under the registry lock.
-# _hb_mark_run's own prune already clears an entry once the row leaves 'todo', so
-# park and start reset the counter for free. The RE-ASSIGN rung does not: it
+# _hb_mark_run's own prune clears an entry once the row leaves 'todo', so a start
+# resets the counter. A PARK DOES NOT (DIVE-11118): the prune runs only at the
+# seat's next nudge, and by then a row unparked on schedule is back in 'todo' —
+# so _hb_gate_ttl_sweep calls this on every unpark. The RE-ASSIGN rung: it
 # leaves the row in 'todo' under new hands, and without this the previous
 # assignee's count stays pegged at 2N forever — a stale number that reads as an
 # ongoing starvation nobody is experiencing. Must run under with_registry_lock,
@@ -7451,17 +7457,34 @@ _hb_gate_backlog_bullets() { # <sql: SELECT id||x'1f'||bullet ...> -> bullets, e
 }
 
 _hb_gate_ttl_sweep() {
-  local tid
+  local tid prow pasg
   # (1) wake parked
-  while IFS= read -r tid; do
+  # DIVE-11118: A PARK THAT ENDS ON SCHEDULE IS A FRESH START, on both rails that
+  # judge a row by how long it has sat:
+  #   * the nudge counter. _hb_mark_run's prune drops an entry only when it next
+  #     runs for this seat, and a parked row is 'blocked' only until this UPDATE —
+  #     so unless the seat happened to be nudged on ANOTHER row during the park,
+  #     the pre-park count survived it and kept climbing toward the
+  #     _HB_STARVE_AFTER WARN and the DIVE-3218 bump/REASSIGN rungs. Clear it here.
+  #   * the stranded rail (a6) dated the row from created_at, so a row parked for
+  #     a week was "stranded 7d" in the very tick that woke it. unparked_at moves
+  #     that clock to now.
+  while IFS= read -r prow; do
+    [[ -n "$prow" ]] || continue
+    IFS=$'\x1f' read -r tid pasg <<<"$prow"
     [[ -n "$tid" ]] || continue
     db "UPDATE tasks SET parked_at=NULL, park_reason=NULL, wake_at=NULL,
+          unparked_at=datetime('now'),
           status=CASE WHEN status='blocked'
                        AND NOT EXISTS (SELECT 1 FROM task_deps WHERE task_id=${tid})
                       THEN 'todo' ELSE status END
         WHERE id=${tid};"
+    # In a SUBSHELL: with_registry_lock's ensure_state EXITS the process when the
+    # state dir cannot be made, and a registry miss must cost one stale counter,
+    # never the rest of this sweep (the T1 TTL and T2 reminder passes below).
+    [[ -n "$pasg" ]] && { ( with_registry_lock _hb_clear_nudge "$pasg" "$tid" ) >/dev/null 2>&1 || true; }
     _hb_log "[gate-ttl] $(_hb_ident "$tid") wake_at passed -> unparked"
-  done < <(db "SELECT id FROM tasks
+  done < <(db "SELECT id||x'1f'||COALESCE(assignee,'') FROM tasks
                WHERE parked_at IS NOT NULL AND wake_at IS NOT NULL
                  AND wake_at <= datetime('now') AND status NOT IN ('done','cancelled');")
 
@@ -9319,10 +9342,10 @@ _hb_stall_sweep() {
   # muted, and recreates the silent-monitoring defect DIVE-3460 exists to remove. So
   # it is one ping per ROW (stranded_pinged_at, the shipped_flag_at pattern), never
   # one per sweep. A row is announced once and then never again.
-  local srow sid sident sasg ssince sstarted stmpl sdays sbusy sload sphase slane
+  local srow sid sident sasg ssince sstarted sunparked stmpl sdays sbusy sload sphase slane
   while IFS= read -r srow; do
     [[ -n "$srow" ]] || continue
-    IFS=$'\x1f' read -r sid sident sasg ssince sstarted <<<"$srow"
+    IFS=$'\x1f' read -r sid sident sasg ssince sstarted sunparked <<<"$srow"
     [[ -n "$sid" && -n "$sasg" ]] || continue
     sdays=$(( ($(date -u +%s) - $(date -u -d "$ssince" +%s 2>/dev/null || date -u +%s)) / 86400 ))
     # DIVE-3483 deliberately selects a row STARTED ONCE AND DROPPED as well as one
@@ -9334,7 +9357,11 @@ _hb_stall_sweep() {
     # field over — a sentence broader than its predicate is read wrong by everyone
     # who has not read the query — and it fails expensively, because "untouched" is
     # the one claim that makes a reader reach for cancel.
-    if [[ -n "$sstarted" ]]; then
+    # DIVE-11118: when the end of a park is the clock, say so — "without ever
+    # being started" counted from creation would be the same over-claim again.
+    if [[ -n "$sunparked" && "$ssince" == "$sunparked" ]]; then
+      sphase="came out of a park ${sunparked%% *} and has not moved since"
+    elif [[ -n "$sstarted" ]]; then
       sphase="was started ${sstarted%% *} and has not moved since"
     else
       sphase="has sat todo for ${sdays} day(s) without ever being started"
@@ -9375,7 +9402,7 @@ _hb_stall_sweep() {
         "🧊 Stranded ${sdays}d: ${sident} ${sphase} on '${sasg}'${sbusy:+, while that seat is ACTIVE on ${sbusy}}${sload:+ and holds ${sload} other todo row(s)} — ${slane} (reassign; cancel it if it is dead; or, if it is waiting on a date or an event, give that wait its verb — \`5dive task park --wake=\` — because a wait written only in the body leaves the row in the rotation and lands here). Surfaced once per row and never again (DIVE-3483)."
     db "UPDATE tasks SET stranded_pinged_at=datetime('now') WHERE id=${sid};"
     _hb_log "[stranded] ${sident} todo ${sdays}d on ${sasg}${sbusy:+ (active on ${sbusy})} -> surfaced"
-  done < <(db "SELECT id||x'1f'||COALESCE(ident,'DIVE-'||id)||x'1f'||COALESCE(assignee,'')||x'1f'||COALESCE(first_started_at,created_at)||x'1f'||COALESCE(first_started_at,'')
+  done < <(db "SELECT id||x'1f'||COALESCE(ident,'DIVE-'||id)||x'1f'||COALESCE(assignee,'')||x'1f'||${_HB_STRANDED_CLOCK_SQL}||x'1f'||COALESCE(first_started_at,'')||x'1f'||COALESCE(unparked_at,'')
                FROM tasks
                WHERE kind='standard' AND status='todo' AND assignee IS NOT NULL
                  AND stranded_pinged_at IS NULL
@@ -9393,7 +9420,9 @@ _hb_stall_sweep() {
                  -- measured from the DROP for a row started once and abandoned, from
                  -- creation otherwise. Deliberately not updated_at: any row touch
                  -- bumps that, so it cannot answer 'how long has this not moved'.
-                 AND COALESCE(first_started_at,created_at) <= datetime('now','-${_HB_STRANDED_HOURS} hours');")
+                 -- DIVE-11118: and from the END OF A PARK when that is later — a
+                 -- park is a deliberate wait, not time the row sat unchosen.
+                 AND ${_HB_STRANDED_CLOCK_SQL} <= datetime('now','-${_HB_STRANDED_HOURS} hours');")
 
   # (b) GAP#3 core — fleet-idle-while-actionable-work-is-open, persisting.
   local in_prog running_loops stranded_todo open_gates parked_gates parked_todo total_stranded _dl_clause=""

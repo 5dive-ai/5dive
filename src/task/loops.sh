@@ -2520,10 +2520,23 @@ cmd_task_unpark() {
   local task="${1:-}"
   [[ -n "$task" ]] || fail "$E_USAGE" "usage: 5dive task unpark <id|TASK-N>"
   resolve_task_id "$task"; local tid="$RESOLVED_TASK_ID" tident="$RESOLVED_TASK_IDENT"
+  # DIVE-11118: a manual unpark is a fresh start, as the heartbeat's scheduled
+  # unpark is: unparked_at restarts the stranded rail's clock, and the row's
+  # nudge entry is cleared below (the _hb_mark_run prune never sees it, since
+  # the row is todo again by the seat's next nudge). Read before the UPDATE
+  # clears parked_at.
+  local was_parked asg
+  was_parked=$(db "SELECT COUNT(*) FROM tasks WHERE id=${tid} AND parked_at IS NOT NULL AND status NOT IN ('done','cancelled');")
+  asg=$(db "SELECT COALESCE(assignee,'') FROM tasks WHERE id=${tid};")
   db "UPDATE tasks SET parked_at=NULL, park_reason=NULL, wake_at=NULL,
+        unparked_at=CASE WHEN parked_at IS NOT NULL THEN datetime('now') ELSE unparked_at END,
         status=CASE WHEN status='blocked'
                      AND NOT EXISTS (SELECT 1 FROM task_deps WHERE task_id=${tid})
                     THEN 'todo' ELSE status END
       WHERE id=${tid} AND status NOT IN ('done','cancelled');"
+  # Subshell + `|| true`: a registry hiccup must not fail an unpark that landed.
+  if [[ "${was_parked:-0}" -gt 0 && -n "$asg" ]] && declare -F _hb_clear_nudge >/dev/null 2>&1; then
+    ( with_registry_lock _hb_clear_nudge "$asg" "$tid" ) >/dev/null 2>&1 || true
+  fi
   ok "$tident unparked" '{task:($t|tonumber), task_ident:$ti}' --arg t "$tid" --arg ti "$tident"
 }
