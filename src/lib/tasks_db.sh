@@ -804,6 +804,14 @@ CREATE TABLE IF NOT EXISTS tasks (
   -- "this is a lane problem", and repeating it at the same seat is precisely the
   -- non-remedy the arm exists to point out.
   stranded_pinged_at TEXT,
+  -- DIVE-11118: unparked_at is when a park last ended (on schedule, or by
+  -- `task unpark`). The stranded rail (a6) dates a row from
+  -- MAX(COALESCE(first_started_at,created_at), unparked_at): a park is a
+  -- deliberate wait, so the clock restarts when it ends. Without it a row
+  -- created 7d ago and parked the whole time was pinged [stranded] in the
+  -- same tick that unparked it (78 of 258 pings on teal-fox). Never cleared;
+  -- only a later unpark moves it.
+  unparked_at TEXT,
   -- DIVE-2853: recurring_stall_escalated_at throttles the SECOND rung — the one
   -- that changes hands — to once per instance. The first rung's notice goes to the
   -- row's assignee, i.e. to the party whose non-pickup IS the fault, so repeating it
@@ -2213,7 +2221,7 @@ _TASKS_ADDITIVE_COLUMNS=(
   'iteration INTEGER' 'maker_agent TEXT' 'handoff_ack_at TEXT' 'task_budget TEXT'
   'handoff_delivered_at TEXT' 'handoff_stale_pinged_at TEXT' 'handoff_rejected_at TEXT'
   'recurring_stall_pinged_at TEXT' 'recurring_stall_escalated_at TEXT'
-  'stranded_pinged_at TEXT'
+  'stranded_pinged_at TEXT' 'unparked_at TEXT'
   'gate_answered_nudged_at TEXT'
   'nudge_escalated_at TEXT' 'nudge_escalated_n INTEGER' 'nudge_parked_at TEXT'
   'reap_escalated_at TEXT' 'reap_escalated_n INTEGER'

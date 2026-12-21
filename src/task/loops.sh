@@ -2520,7 +2520,10 @@ cmd_task_unpark() {
   local task="${1:-}"
   [[ -n "$task" ]] || fail "$E_USAGE" "usage: 5dive task unpark <id|TASK-N>"
   resolve_task_id "$task"; local tid="$RESOLVED_TASK_ID" tident="$RESOLVED_TASK_IDENT"
+  # DIVE-11118: unparked_at restarts the stranded rail's clock, as the
+  # heartbeat's scheduled unpark does — a manual unpark is not a stall either.
   db "UPDATE tasks SET parked_at=NULL, park_reason=NULL, wake_at=NULL,
+        unparked_at=CASE WHEN parked_at IS NOT NULL THEN datetime('now') ELSE unparked_at END,
         status=CASE WHEN status='blocked'
                      AND NOT EXISTS (SELECT 1 FROM task_deps WHERE task_id=${tid})
                     THEN 'todo' ELSE status END
