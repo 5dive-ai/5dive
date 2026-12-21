@@ -71,6 +71,12 @@ _guard_usage() {
   5dive guard keep <id>                      the block stays until someone undoes it
   5dive guard ls [--all] [--json]            every block, undo, keep, on and off: who, when, why
   5dive guard look auth-fails|logins|ports|users|keys|cron [--since=<unix time>] [--json]
+  5dive guard look posture [--json]          what only root sees: who can read each secret file,
+                                             sshd's real settings, ports against the firewall,
+                                             sudoers, root's PATH, what root runs (DIVE-11132)
+  5dive guard look web [--since=<unix time>] [--json]
+                                             the web access log: sources refused 15+ times and
+                                             leak-shaped paths that answered 2xx
 
   The steps (a fixed list, nothing adds to it):
     ip    <address>       drop everything coming in from one address
@@ -1135,10 +1141,14 @@ _guard_look() {
   for a in "$@"; do
     case "$a" in
       --since=*) since="${a#*=}"; [[ "$since" =~ ^[0-9]{1,12}$ ]] || fail "$E_VALIDATION" "--since is a unix time in seconds." ;;
-      *) fail "$E_USAGE" "usage: 5dive guard look auth-fails|logins|ports|users|keys|cron [--since=<unix time>] [--json]" ;;
+      *) fail "$E_USAGE" "usage: 5dive guard look auth-fails|logins|ports|users|keys|cron|posture|web [--since=<unix time>] [--json]" ;;
     esac
   done
   local now; now=$(_guard_now)
+  case "$view" in
+    posture) _guard_look_posture; return ;;   # src/guard_posture.sh (DIVE-11132)
+    web)     _guard_look_web "$since"; return ;;
+  esac
   local items
   case "$view" in
     auth-fails)
@@ -1183,7 +1193,7 @@ _guard_look() {
                 [[ -n "$h" ]] || continue
                 printf '%s\t%s\t%s\n' "$where" "$h" "$(_guard_seen cron "$where:$h" "$now")"
               done | jq -Rcs 'split("\n") | map(select(length>0) | split("\t") | {where:.[0], line_hash:.[1], first_seen:(.[2]|tonumber)})') || items="[]" ;;
-    *) fail "$E_USAGE" "usage: 5dive guard look auth-fails|logins|ports|users|keys|cron [--since=<unix time>] [--json]" ;;
+    *) fail "$E_USAGE" "usage: 5dive guard look auth-fails|logins|ports|users|keys|cron|posture|web [--since=<unix time>] [--json]" ;;
   esac
   [[ -n "$items" ]] || items="[]"
   # for the inventories, --since keeps only what was first seen at or after it
