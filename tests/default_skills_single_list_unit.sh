@@ -62,7 +62,7 @@ t_eq()  { [[ "$2" == "$3" ]] && t_ok "$1" || { t_bad "$1"; printf '    want: %s\
 echo "== 1. the list is DIVE-4130's keep-set =="
 list_now=$(default_agent_skill_specs)
 t_eq "resolved list" "$list_now" \
-  "$(printf '5dive-ai/skills:5dive-cli\n5dive-ai/skills:compile-knowledge')"
+  "$(printf '5dive-ai/skills:5dive-cli\n5dive-ai/skills:5dive-plugin\n5dive-ai/skills:compile-knowledge')"
 
 # The two skills DIVE-4130 removed fleet-wide. Named individually, because a
 # whole-list equality check above would silently start passing again if someone

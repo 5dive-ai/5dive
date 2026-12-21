@@ -217,7 +217,8 @@ install_agent_coauthor_hook() {
 # and a resolved list could not be a static, diffable constant.
 DEFAULT_AGENT_SKILLS=(
   "@org/skills:5dive-cli"          # spawn sub-agents on this VM via the local 5dive CLI
-  "@org/skills:compile-knowledge"  # karpathy-method compile into the shared wiki
+  "@org/skills:5dive-plugin"       # DIVE-11111: build a plugin (a new `5dive <verb>` + skill) for the owner's own need
+  "@org/skills:compile-knowledge"  # karpathy-method compile into the shared wiki (keep LAST: tests/default_skills_single_list_unit.sh arm 4 appends after it)
 )
 
 # DIVE-9740: skills that are defaults only on a box where the owner connected
