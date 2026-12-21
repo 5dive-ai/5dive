@@ -7004,6 +7004,15 @@ _hb_wake() {
     _hb_log "[$name] wake skipped — ${task_ident} is ${_wt_status:-nonexistent}, not actionable; no /goal injected"
     return 0
   fi
+  # DIVE-11163: never wake a seat ON a recurring template. Its text is written
+  # for a run ("end this row with ..."), so a seat woken on the template itself
+  # closes the template and the schedule stops. Every wake path (tick, forced
+  # wake-task, a body edit's re-dispatch) passes through here; the seat is woken
+  # on the runs the template fires, never on the template.
+  if [[ "$(db "SELECT COALESCE(kind,'') FROM tasks WHERE id=${task_id};" 2>/dev/null || true)" == "recurring" ]]; then
+    _hb_log "[$name] wake skipped — ${task_ident} is a recurring TEMPLATE; seats are woken on the runs it fires, never on the template (DIVE-11163); no /goal injected"
+    return 0
+  fi
   _hb_wake_start_unit_if_needed "$name" "$task_ident" || return $?
   local _ts_err _ts_rc=0
   _ts_err=$(sudo -u "agent-${name}" tmux has-session -t "agent-${name}" 2>&1 >/dev/null) || _ts_rc=$?

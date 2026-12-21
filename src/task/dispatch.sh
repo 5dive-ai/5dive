@@ -136,6 +136,8 @@ _task_usage() {
   set-tz <tmpl> <zone|box>                      recurring template: the zone its schedule is read in (box = this box's zone)
   set-schedule <tmpl> <cron>                    recurring template: change WHEN it fires (5-field cron, read in its zone);
                                                 keeps its ident, history and last run
+  rearm <tmpl> --reason=<why>                   recurring template closed by mistake: put its schedule back
+                                                (same ident; the next slot fires, missed ones are not backfilled)
 
   start <id>                                    -> in_progress
   done <id> [--result=<text>|--result-file=<path>] [--no-graded-sha]
@@ -485,6 +487,7 @@ cmd_task() {
     set-budget)      cmd_task_set_budget "$@" ;;
     set-overlap)     cmd_task_set_overlap "$@" ;;
     set-tz)          cmd_task_set_tz "$@" ;;
+    rearm)           cmd_task_rearm "$@" ;;
     set-schedule)    cmd_task_set_schedule "$@" ;;
     wip-cap-install) cmd_task_wip_cap_install "$@" ;;
     orphans)         cmd_task_orphans "$@" ;;       # DIVE-3344 undispatchable rows
@@ -977,6 +980,49 @@ cmd_task_set_tz() {
   ok "$ident schedule '${sched}' now reads in ${zone} (was ${prior})." \
      '{ident:$i, schedule:$s, schedule_tz:$z, prior:$p}' \
      --arg i "$ident" --arg s "$sched" --arg z "$zone" --arg p "$prior"
+}
+
+# DIVE-11163. Put a CLOSED recurring template's schedule back. A template closed
+# by mistake (its assignee ran `task done` on it from a wake on the template)
+# used to be recoverable only by re-filing it under a new ident, which loses
+# the history and every reference to the old one. This reopens ONLY a
+# kind='recurring' row, with a stated reason, audited. The materializer's
+# catch-up is keyed on its own last pass, not on last_fired_at, so slots missed
+# while the template was closed are NOT backfilled: the next slot fires.
+cmd_task_rearm() {
+  tasks_db_init
+  local task="" reason=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --reason=*) reason="${1#*=}" ;;
+      -*) fail "$E_USAGE" "unknown flag: $1" ;;
+      *)  if [[ -z "$task" ]]; then task="$1"
+          else fail "$E_USAGE" "unexpected extra argument '$1'"; fi ;;
+    esac
+    shift
+  done
+  [[ -n "$task" && -n "$reason" ]] \
+    || fail "$E_USAGE" "usage: 5dive task rearm <template|TASK-N> --reason=\"<why its schedule should run again>\""
+  resolve_task_id "$task"; local id="$RESOLVED_TASK_ID" ident="$RESOLVED_TASK_IDENT"
+  local kind st sched
+  kind=$(db "SELECT COALESCE(kind,'') FROM tasks WHERE id=${id};")
+  [[ "$kind" == "recurring" ]] \
+    || fail "$E_VALIDATION" "$ident is kind='$kind', not a recurring TEMPLATE — rearm only puts a schedule back. Did you mean the template this run came from? (5dive task show $ident)"
+  st=$(db "SELECT COALESCE(status,'') FROM tasks WHERE id=${id};")
+  [[ "$st" == "done" || "$st" == "cancelled" ]] \
+    || fail "$E_VALIDATION" "$ident is $st, not closed — its schedule is already armed (blocked or parked: 5dive task unblock/unpark $ident)"
+  sched=$(db "SELECT COALESCE(schedule,'') FROM tasks WHERE id=${id};")
+  [[ -n "$sched" ]] || fail "$E_VALIDATION" "$ident has no schedule to put back — set one first: 5dive task set-schedule $ident \"<cron>\""
+  local actor; actor=$(task_actor)
+  local note="--- rearmed $(date -u +%Y-%m-%dT%H:%MZ) by ${actor} (was ${st}): ${reason}"
+  db "UPDATE tasks SET status='todo', done_at=NULL, updated_at=datetime('now'),
+        result=CASE WHEN COALESCE(result,'')='' THEN $(sqlq "$note") ELSE result||char(10)||$(sqlq "$note") END
+      WHERE id=${id} AND kind='recurring' AND status IN ('done','cancelled');"
+  _task_store_audit_log "task rearm" "ok" 0 -- \
+    "task=$ident" "actor=$actor" "was=$st" "reason=$reason" 2>/dev/null || true
+  ledger_emit "task.rearmed" ident="$ident" task_id="$id" actor="$actor" detail="was ${st}: ${reason}" 2>/dev/null || true
+  ok "$ident rearmed: '${sched}' fires again from its next slot (was ${st}; missed slots are not backfilled)." \
+     '{ident:$i, schedule:$s, was:$w}' --arg i "$ident" --arg s "$sched" --arg w "$st"
 }
 
 # Change WHEN an existing recurring template fires. Without this an owner who
