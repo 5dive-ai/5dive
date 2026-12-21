@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # DIVE-5190 — `5dive disk sweep|alarm|tick`: the SAFE box-disk sweep and the
-# once-per-episode low-disk alarm (src/cmd_disk.sh).
+# low-disk alarm, told once per episode and again if it keeps dropping (src/cmd_disk.sh).
 #
 # The sweep DELETES, so every guard is graded twice: the arm on the real code,
 # and a MUTATION arm that sources a copy with that guard removed and must see the
@@ -269,7 +269,7 @@ echo "== alarm: once per low episode, re-armed on recovery, retried if undeliver
 for p in "${HOLDERS[@]}"; do kill "$p" 2>/dev/null; done; HOLDERS=()
 rm -f "$STATE_DIR/disk.json"
 alarm() {
-  ( source "$SRC/cmd_disk.sh"
+  ( source "${ALARM_SRC:-$SRC/cmd_disk.sh}"
     _disk_alarm_deliver() { echo "SENT $1" >>"$TMP/sent"; return "${DELIVER_RC:-0}"; }
     cmd_disk_alarm ) >>"$TMP/alarm.out" 2>&1
 }
@@ -292,6 +292,46 @@ FIVEDIVE_DISK_FAKE_DF="96 4" DELIVER_RC=1 alarm
 FIVEDIVE_DISK_FAKE_DF="96 4" DELIVER_RC=0 alarm
 FIVEDIVE_DISK_FAKE_DF="96 4" DELIVER_RC=0 alarm
 check "an undelivered alarm is retried, then told once"    '[[ $(sent) == 2 ]] && grep -q UNDELIVERED "$TMP/alarm.out"' "sent=$(sent)"
+
+echo "== alarm: told again when it keeps dropping, never for holding steady (DIVE-11122)"
+# retell_walk — the chill-gorge shape: told at 4%, then it sits, then slides to 0.
+# Prints the SENT count after each step so one walk grades every rule.
+retell_walk() {
+  rm -f "$STATE_DIR/disk.json"; : >"$TMP/sent"; local df out=""
+  for df in "96 4" "96 4" "96 4" "96 4" "97 3" "98 2" "98 2" "98 2" "99 1" "99 1" "100 0" "100 0"; do
+    FIVEDIVE_DISK_FAKE_DF="$df" alarm; out+="$(sent) "
+  done
+  printf '%s' "$out"
+}
+W=$(retell_walk)
+#                 4 4 4 4 3 2 2 2 1 1 0 0
+check "holding at 4% after the tell sends nothing more (no daily nag)" '[[ "$W" == "1 1 1 1 "* ]]' "walk=$W"
+check "one point lower (3%) is not yet a repeat"                     '[[ "$(cut -d" " -f5 <<<"$W")" == 1 ]]' "walk=$W"
+check "two points under the last tell (4% -> 2%) tells again"         '[[ "$(cut -d" " -f6 <<<"$W")" == 2 ]]' "walk=$W"
+check "holding at 2% after that repeat sends nothing more"            '[[ "$(cut -d" " -f7-8 <<<"$W")" == "2 2" ]]' "walk=$W"
+check "reaching 1% always tells, once"                               '[[ "$(cut -d" " -f9-10 <<<"$W")" == "3 3" ]]' "walk=$W"
+check "0% after the 1% tell adds nothing (1% was the last word)"      '[[ "$W" == *"3 3 3 3 " ]]' "walk=$W"
+check "the repeat says it is still filling and from where"           'grep -q "SENT Your 5dive box .* still filling up: 2% free now, down from 4%" "$TMP/sent"'
+check "the 1% repeat measures from the last tell (2%), not the first" 'grep -q "1% free now, down from 2%" "$TMP/sent"'
+check "the log records the told value it compares against"           'grep -q "already_told=1 told_at_pct=4" "$TMP/alarm.out"'
+rm -f "$STATE_DIR/disk.json"; : >"$TMP/sent"
+FIVEDIVE_DISK_FAKE_DF="97 3" alarm; FIVEDIVE_DISK_FAKE_DF="99 1" alarm; FIVEDIVE_DISK_FAKE_DF="99 1" alarm
+check "a jump from 3% straight to 1% is one repeat, not two"          '[[ $(sent) == 2 ]]' "sent=$(sent)"
+FIVEDIVE_DISK_FAKE_DF="93 7" alarm; FIVEDIVE_DISK_FAKE_DF="50 50" alarm; FIVEDIVE_DISK_FAKE_DF="96 4" alarm
+check "the 10% re-arm is unchanged: 7% stays quiet, recovery then 4% is a fresh first alarm" \
+  '[[ $(sent) == 3 ]] && [[ "$(tail -1 "$TMP/sent")" == *"almost out of disk space: 4% free"* ]] && grep -q "disk-alarm re-armed free_pct=50" "$TMP/alarm.out"' "sent=$(sent)"
+rm -f "$STATE_DIR/disk.json"; : >"$TMP/sent"
+FIVEDIVE_DISK_FAKE_DF="96 4" alarm
+FIVEDIVE_DISK_FAKE_DF="98 2" DELIVER_RC=1 alarm; FIVEDIVE_DISK_FAKE_DF="98 2" alarm; FIVEDIVE_DISK_FAKE_DF="98 2" alarm
+check "an undelivered repeat is retried next tick, then told once"   '[[ $(sent) == 3 ]] && [[ "$(jq -r .alarm_free_pct "$STATE_DIR/disk.json")" == 2 ]]' "sent=$(sent) state=$(cat "$STATE_DIR/disk.json")"
+printf '{"alarm_told":true}' >"$STATE_DIR/disk.json"; : >"$TMP/sent"
+FIVEDIVE_DISK_FAKE_DF="96 4" alarm; FIVEDIVE_DISK_FAKE_DF="97 3" alarm
+check "a state from before this fix (no told value) measures from the 5% line" '[[ $(sent) == 1 ]] && grep -q "down from 5%" "$TMP/sent"' "sent=$(sent)"
+# Mutation arm: the pre-fix one-shot (told -> return) must fail the same walk.
+if mutant 's/^  if \[\[ "\$told" == true \]\]; then$/  if [[ "$told" == true ]]; then _disk_log "disk-alarm low free_pct=$pct already_told=1"; return 0; fi; if false; then/'; then
+  W=$(ALARM_SRC="$TMP/mut.sh" retell_walk)
+  check "MUTANT one-shot alarm (pre-DIVE-11122) stays silent from 4% down to 0" '[[ "$W" == "1 1 1 1 1 1 1 1 1 1 1 1 " ]]' "walk=$W"
+fi
 
 echo "== tick: sweeps daily, hourly under pressure"
 rm -f "$STATE_DIR/disk.json"; : >"$FIVEDIVE_DISK_SWEEP_LOG"
