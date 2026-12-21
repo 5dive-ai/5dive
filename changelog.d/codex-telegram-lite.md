@@ -1,3 +1,0 @@
-## Unreleased — feat(agents): a Codex agent's Telegram bot can be the partner-client bot
-
-`5dive agent config <name> set telegram.profile=lite` (and `telegram.account-url=`) now works on a Codex agent too, and `agent create --telegram-profile=` accepts it. The lines go into the Codex bridge's own Telegram settings, and a sandboxed Codex agent starts with the client bot, the same as a sandboxed Claude agent. Switching an agent between Claude and Codex keeps its bot in the same mode. `agent list --json` says which agents can take it (`liteProfile`), so the dashboard only sends it where the box accepts it. The Codex bridge needs telegram-codex 0.5.61 or newer to act on it; an older one runs the usual bot until it updates. Other agent types still refuse it.
