@@ -2400,6 +2400,15 @@ _agent_tui_composer_clear() { # <name> <payload>
   return 1
 }
 
+# DIVE-11121 — _send_receipt <ok|warn|error> <prose> [jq-expr] [jq-args…]: one
+# receipt expression for the not-delivered branch of `send` and `_deliver`,
+# whose headline depends on whether the message is queued (ok) or unconfirmed
+# (error). Same JSON either way.
+_send_receipt() {
+  local _l="$1"; shift
+  if [[ "$_l" == ok ]]; then ok "$@"; else receipt_not_done "$_l" "$@"; fi
+}
+
 # DIVE-9767 — the next step an unconfirmed typed send can honestly offer. Only
 # "not in the transcript AND our text is out of the composer" makes one more send
 # safe; anything else (the transcript could not be read, or the text may still be
@@ -2570,7 +2579,8 @@ _agent_ask_unconfirmed() {
        --arg n "$name" --arg s "$sender" --arg i "$msg_id" --arg r "$reason"
     return 0
   fi
-  ok "question to agent '$name' is unconfirmed — ${reason}." \
+  # DIVE-11121: not asked is not OK — warn, not the "OK —" headline. Exit stays 0.
+  receipt_not_done warn "question to agent '$name' is unconfirmed — ${reason}." \
      '{name:$n, sent:false, from:$s, msg_id:$i, reason:$r}' \
      --arg n "$name" --arg s "$sender" --arg i "$msg_id" --arg r "$reason"
 }
@@ -3543,7 +3553,10 @@ cmd_deliver() {
       [[ -n "$_next" ]] && _summary="${_summary} Next step: ${_next}."
       local _ak _aks; _aks=$(_agent_send_audit_keys); while IFS= read -r _ak; do [[ -n "$_ak" ]] && AUDIT_ARGS+=("$_ak"); done <<<"$_aks"
     fi
-    ok "$_summary" \
+    # DIVE-11121: queued is a kept promise (exit 0, "OK —"); unconfirmed exits 12
+    # and must not headline "OK —" — `| tail -1` drops the exit code.
+    local _lvl=ok; (( _queued )) || _lvl=error
+    _send_receipt "$_lvl" "$_summary" \
        '({name:$n, delivered:false, from:$s}
          + (if ($nx|length) > 0 then {landed:(if $ld == "true" then true elif $ld == "false" then false else "unknown" end), cleared:($cl == "1"), next_step:$nx} else {} end)
          + (if ($t|length) > 0 then {tier:$t} else {} end)
@@ -4185,8 +4198,14 @@ cmd_send() {
   # `_deliver` and drop the flag: a silently-ignored --wake is the same lost
   # message the flag exists to prevent, with an exit 0 printed over it. Checked
   # BEFORE the exec for that reason.
+  # DIVE-11121: but "refuse" is require_root's job, not a bare fail: a seat whose
+  # sudo grant covers `5dive agent send … --wake` (an admin seat on cli-root) is
+  # re-run under it, as every other root-only verb is; only a seat without that
+  # grant is refused, with require_root's message (who on the box can run it).
+  # The bare fail refused the first kind too, and told it — untruly — that it
+  # held only the a2a grant (334 refused cron alerts on a customer box).
   if (( wake )) && a2a_needs_scoped "$name"; then
-    fail "$E_PERMISSION" "--wake needs admin/root; this caller holds only the a2a delivery grant — re-run via sudo, or file a task row"
+    require_root agent send --wake
   fi
   # DIVE-9004: a sandboxed seat holds no `_deliver` grant; it crosses through its
   # own team rail, which hands the same target and message to cmd_deliver as root
@@ -4591,7 +4610,10 @@ cmd_send() {
       [[ -n "$_next" ]] && _summary="${_summary} Next step: ${_next}."
       local _ak _aks; _aks=$(_agent_send_audit_keys); while IFS= read -r _ak; do [[ -n "$_ak" ]] && AUDIT_ARGS+=("$_ak"); done <<<"$_aks"
     fi
-    ok "$_summary" \
+    # DIVE-11121: queued is a kept promise (exit 0, "OK —"); unconfirmed exits 12
+    # and must not headline "OK —" — `| tail -1` drops the exit code.
+    local _lvl=ok; (( _queued )) || _lvl=error
+    _send_receipt "$_lvl" "$_summary" \
        '({name:$n, sent:false, bytes:($p|length), woken:($w=="1")}
          + (if ($nx|length) > 0 then {landed:(if $ld == "true" then true elif $ld == "false" then false else "unknown" end), cleared:($cl == "1"), next_step:$nx} else {} end)
          + (if $q == "1" then {queued:true} else {} end)

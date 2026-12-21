@@ -289,6 +289,29 @@ ok() {
   return 0
 }
 
+# receipt_not_done <warn|error> <prose-line> [jq-expr] [jq-args...]
+# The receipt of a call that did NOT do what was asked (DIVE-11121): an
+# unconfirmed `agent send` or `ask`. JSON mode is byte-identical to `ok` — the
+# envelope and its data (sent:false, landed, reason …) are the machine contract
+# and stay as they were. Prose mode prints "<level>: <prose>" to stdout, the same
+# stream and line `ok` would have used, so `2>&1 | tail -1` and `$(…)` callers
+# still get the summary — but it no longer starts with "OK —", which a reader who
+# skims (or a pipe that drops the exit code) took for "delivered". Never exits:
+# the caller decides the exit code.
+receipt_not_done() {
+  local level="${1:-warn}"; shift || true
+  local prose="${1:-}"; shift || true
+  if (( JSON_MODE )); then
+    local expr="${1:-}"
+    [[ $# -gt 0 ]] && shift
+    [[ -z "$expr" ]] && expr='{}'
+    jq -cn "$@" "{ok:true, data: ($expr)}"
+  else
+    [[ -n "$prose" ]] && echo "${level}: $prose"
+  fi
+  return 0
+}
+
 # -------- subverb `--help`, shared across surfaces (DIVE-569) --------
 #
 # `5dive <surface> <verb> --help` must answer with THAT verb's usage. It shipped
