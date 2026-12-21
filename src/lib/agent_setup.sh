@@ -232,7 +232,7 @@ DEFAULT_AGENT_SKILLS=(
 TOOL_AGENT_SKILLS=(
   "VAPI_API_KEY RETELL_API_KEY TWILIO_ACCOUNT_SID TELNYX_API_KEY|@org/skills:phone-assistant"  # place and answer phone calls; Twilio: numbers abroad, text codes (DIVE-9883); Telnyx: DIVE-9959
   "MAILBOX_BOT_API_KEY|@org/skills:postal-mail"  # read scanned letters, send paper letters after the owner's yes (DIVE-10569)
-  "ICLOUD_APP_PASSWORD|@org/skills:icloud-calendar"  # read iCloud events; add or change one only after the owner's yes (DIVE-10823)
+  "ICLOUD_APP_PASSWORD|@org/skills:icloud-calendar"  # iCloud Calendar, Contacts and Mail; a write or a send only after the owner's yes (DIVE-10823, DIVE-11133)
   "QUICKBOOKS_ACCESS_TOKEN XERO_ACCESS_TOKEN|@org/skills:chase-invoices"  # DIVE-10695: QuickBooks/Xero sign-in; list overdue invoices, draft reminders, never send
 )
 

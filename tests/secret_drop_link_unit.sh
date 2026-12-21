@@ -1307,10 +1307,10 @@ code2=$(curl -s -o "$TMP/t5.html" -w '%{http_code}' --data-urlencode "k0=ACfixtu
 oi=$(mint --tool=icloud-calendar); ti=$(tok_of "$oi"); hi=$(hash_of "$ti")
 code=$(curl -s -o "$TMP/t6.html" -w '%{http_code}' "$B9/$ti")
 [[ "$(jq -r '.data.key' <<<"$oi")" == ICLOUD_LOGIN,ICLOUD_APP_PASSWORD && "$code" == 200 ]] \
-  && grep -q 'Connect <b>iCloud Calendar</b>' "$TMP/t6.html" \
+  && grep -q 'Connect <b>iCloud</b>' "$TMP/t6.html" && ! grep -q 'iCloud Calendar' "$TMP/t6.html" \
   && grep -q '>Apple ID (email or phone)</label>' "$TMP/t6.html" && grep -q '>App-specific password</label>' "$TMP/t6.html" \
   && grep -q 'account.apple.com' "$TMP/t6.html" && ! grep -q 'ICLOUD_' "$TMP/t6.html" \
-  && ok_t "L19j the iCloud page names iCloud Calendar, says Apple ID and App-specific password (no variable names) and carries the app-password how-to" \
+  && ok_t "L19j the iCloud page names iCloud (Calendar, Contacts and Mail on one password; DIVE-11133), says Apple ID and App-specific password (no variable names) and carries the app-password how-to" \
   || bad_t "L19j icloud page" "code=$code $(sed -n 's#.*<main>\(.*\)</main>.*#\1#p' "$TMP/t6.html" | head -c 600)"
 code=$(curl -s -o "$TMP/t7.html" -w '%{http_code}' --data-urlencode "k0=owner@icloud.com" --data-urlencode "k1=MyRealApplePassword1" "$B9/$ti")
 [[ "$code" == 400 && -f "$SECRET_DROP_DIR/$hi" ]] && grep -q 'app-specific password' "$TMP/t7.html" \
@@ -1318,7 +1318,7 @@ code=$(curl -s -o "$TMP/t7.html" -w '%{http_code}' --data-urlencode "k0=owner@ic
   && ok_t "L19k a password that is not an app-specific one (the Apple ID's own) is refused: nothing saved, the link still works, never echoed" \
   || bad_t "L19k icloud refused" "code=$code body=$(sed -n 's#.*<main>\(.*\)</main>.*#\1#p' "$TMP/t7.html" | head -c 400)"
 code=$(curl -s -o "$TMP/t8.html" -w '%{http_code}' --data-urlencode "k0=owner@icloud.com" --data-urlencode "k1=abcd-efgh-ijkl-mnop" "$B9/$ti")
-[[ "$code" == 200 ]] && grep -q '<b>iCloud Calendar</b> is on your server now' "$TMP/t8.html" \
+[[ "$code" == 200 ]] && grep -q '<b>iCloud</b> is on your server now' "$TMP/t8.html" \
   && grep -qx "export ICLOUD_LOGIN='owner@icloud.com'" "$TOOLS_ENV_FILE" && grep -qx "export ICLOUD_APP_PASSWORD='abcd-efgh-ijkl-mnop'" "$TOOLS_ENV_FILE" \
   && ! grep -qF abcd-efgh-ijkl-mnop "$TMP/t8.html" "$TMP/server9.log" \
   && ok_t "L19l the Apple ID and an app-specific password save in one tap as tool set saves them, never echoed" \
