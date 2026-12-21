@@ -56,10 +56,14 @@
 # holders it cannot see; it can only unlink its OWN entries anyway (sticky /tmp).
 #
 # THE ALARM. Under 5% free (lodar 2026-09-30: tell them at 95% full, not 90%)
-# the box owner is told ONCE, through the same paired
-# chat the gate alerts use, and is not told again until the disk recovers past
-# the re-arm line. A tick that cannot deliver does not mark the episode told, so
-# it retries next hour rather than going silent.
+# the box owner is told through the same paired chat the gate alerts use. After
+# that tell the alarm stays quiet while the disk holds steady (no daily nag about
+# a disk the owner chose to live with), but it tells again when free space drops
+# DISK_RETELL_DROP points (2) below the last told value, and always once at 1%
+# (DIVE-11122: one message 13 days before a full-box outage was too thin). The
+# episode ends, and the alarm re-arms, when the disk recovers past the re-arm line.
+# A tick that cannot deliver does not mark the episode told, so it retries next
+# hour rather than going silent.
 #
 # CADENCE: /etc/cron.d/5dive-disk runs `disk tick` hourly. The tick sweeps once a
 # day, or every hour while the disk is under the pressure line (10% free), then
@@ -77,6 +81,8 @@ DISK_SWEEP_LOG="${FIVEDIVE_DISK_SWEEP_LOG:-/var/log/5dive/disk-sweep.log}"
 DISK_ALARM_PATH="${FIVEDIVE_DISK_ALARM_PATH:-/}"
 DISK_ALARM_PCT="${FIVEDIVE_DISK_ALARM_PCT:-5}"
 DISK_REARM_PCT="${FIVEDIVE_DISK_REARM_PCT:-10}"
+DISK_RETELL_DROP="${FIVEDIVE_DISK_RETELL_DROP:-2}"   # DIVE-11122: points below the last tell that earn another
+DISK_LAST_PCT=1                                        # always told once on reaching this
 DISK_PRESSURE_PCT="${FIVEDIVE_DISK_PRESSURE_PCT:-10}"   # hourly sweeps start here, ahead of the alarm
 DISK_SWEEP_EVERY="${FIVEDIVE_DISK_SWEEP_EVERY_S:-82800}"   # ~daily; the cron is hourly
 DISK_PRESSURE_SWEEP_EVERY="${FIVEDIVE_DISK_PRESSURE_SWEEP_EVERY_S:-3600}"
@@ -472,7 +478,7 @@ _disk_state_set() { # <jq filter> [--arg k v]...
 }
 
 cmd_disk_alarm() {
-  local pct told msg host
+  local pct told last msg host
   pct=$(_disk_free_pct "$DISK_ALARM_PATH") || { _disk_log "disk-alarm unreadable path=$DISK_ALARM_PATH"; return 0; }
   told=$(_disk_state_get '.alarm_told')
   if (( pct >= DISK_REARM_PCT )); then
@@ -480,12 +486,24 @@ cmd_disk_alarm() {
     return 0
   fi
   (( pct < DISK_ALARM_PCT )) || return 0
-  if [[ "$told" == true ]]; then _disk_log "disk-alarm low free_pct=$pct already_told=1"; return 0; fi
   host=$(hostname -s 2>/dev/null || echo 'your box')
-  msg="Your 5dive box ${host} is almost out of disk space: ${pct}% free. I already cleared the caches that are safe to delete, and it is still low. When it reaches 0, agents and the browser stop working. Ask your agent what is using the space and what you would like to remove."
+  if [[ "$told" == true ]]; then
+    # DIVE-11122: told already this episode. Quiet while it holds; tell again
+    # only when it got worse: DISK_RETELL_DROP points under the last tell, or
+    # the first time it reaches DISK_LAST_PCT. A state written before this fix
+    # may lack alarm_free_pct: measure from the alarm line then.
+    last=$(_disk_state_get '.alarm_free_pct')
+    [[ "$last" =~ ^[0-9]+$ ]] || last=$DISK_ALARM_PCT
+    if (( pct > last - DISK_RETELL_DROP )) && ! (( pct <= DISK_LAST_PCT && last > DISK_LAST_PCT )); then
+      _disk_log "disk-alarm low free_pct=$pct already_told=1 told_at_pct=$last"; return 0
+    fi
+    msg="Your 5dive box ${host} is still filling up: ${pct}% free now, down from ${last}% when I last told you. When it reaches 0, agents and the browser stop working. Ask your agent what is using the space and what you would like to remove."
+  else
+    msg="Your 5dive box ${host} is almost out of disk space: ${pct}% free. I already cleared the caches that are safe to delete, and it is still low. When it reaches 0, agents and the browser stop working. Ask your agent what is using the space and what you would like to remove."
+  fi
   if _disk_alarm_deliver "$msg"; then
     _disk_state_set '.alarm_told=true | .alarm_told_at=$t | .alarm_free_pct=($p|tonumber)' --arg t "$(date -u +%FT%TZ)" --arg p "$pct"
-    _disk_log "disk-alarm told owner free_pct=$pct"
+    _disk_log "disk-alarm told owner free_pct=$pct${last:+ previous_told_pct=$last}"
   else
     if (( ${_DISK_ALARM_BLIND:-0} > 0 )); then
       _disk_log "disk-alarm UNDELIVERED free_pct=$pct (${_DISK_ALARM_BLIND} seat bot(s) readable only by root; handed to the root tick, cron.d/5dive-disk)"
@@ -621,7 +639,7 @@ usage: 5dive disk sweep [--dry-run]   delete ONLY caches a tool rebuilds on its 
                                       (never the current or newest one); npm, nvm and
                                       pip download caches (via npm/nvm/pip); apt-get
                                       clean; disabled snap revisions. Logs what it freed.
-       5dive disk alarm               tell the box owner once when the disk is under 5% free
+       5dive disk alarm               tell the box owner when the disk is under 5% free, again if it keeps dropping
        5dive disk grow [--dry-run]    on a box 5dive built: grow / (ext4, last partition)
                                       into the rest of its disk after a move to a bigger
                                       server; does nothing when there is nothing to grow
