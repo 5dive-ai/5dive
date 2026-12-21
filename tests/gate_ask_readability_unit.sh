@@ -373,5 +373,30 @@ _g5c=$(_task_gate_ask_line "One two three four five six seven eight nine ten ele
 eq_t "G5c: a question BEYOND the budget still gets the ellipsis cut" \
      "$_g5c" "One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen…"
 
+# ============ H. DIVE-11098 — THE QUESTION PAST WORD 18 (report 4171) ========
+# A customer's owner got a gate alert reading only "Disk is 96% full.": the ask
+# opened with a status sentence and its '?' landed at word 22, outside SOFT_MAX,
+# so G5's rule never saw it. The report's exact ask, verbatim.
+_H1_IN="Disk is 96% full. Remove unused desktop apps nobody can run here (frees 2GB, reinstallable), or leave them until the server upgrade?"
+_h1=$(_task_gate_ask_line "$_H1_IN")
+has_t "H1: the report's ask renders its question (not just the status)" "$_h1" "Remove unused desktop apps"
+has_t "H1b: ... and the question mark reaches the owner" "$_h1" "?"
+# 22 words is under HARD_MAX, so the whole ask is the render: the scene stays.
+eq_t "H1c: a status-first ask under 30 words renders whole" "$_h1" "$_H1_IN"
+# Over HARD_MAX: the question sentence alone, never the status alone.
+_H2_IN="The nightly backup job failed twice this week on the second disk and the retry also failed. Move the backups to the larger volume now, or wait for the scheduled maintenance window on Friday?"
+_h2=$(_task_gate_ask_line "$_H2_IN")
+eq_t "H2: over 30 words, the question sentence is rendered by itself" \
+     "$_h2" "Move the backups to the larger volume now, or wait for the scheduled maintenance window on Friday?"
+# A question sentence that alone overruns SOFT_MAX gets the WORD_MAX cut — of the
+# QUESTION, not of the status.
+_H3_IN="The disk is full now. one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twenty-one twenty-two twenty-three twenty-four twenty-five twenty-six twenty-seven?"
+_h3=$(_task_gate_ask_line "$_H3_IN")
+eq_t "H3: an overlong question sentence is cut at 15 words of the question" \
+     "$_h3" "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen…"
+# Control: the same report shape with no '?' anywhere keeps DIVE-3661's budget.
+_h4=$(_task_gate_ask_line "${_H1_IN%\?}.")
+eq_t "H4: with no question anywhere, the first sentence still wins" "$_h4" "Disk is 96% full."
+
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" == "0" ]]

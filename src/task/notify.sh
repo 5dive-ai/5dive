@@ -2370,6 +2370,38 @@ _task_gate_ask_line() { # <ask>
     esac
   done
   (( qend > 0 )) && end=$qend
+  # DIVE-11098 — A QUESTION PAST THE BUDGET STILL BEATS THE STATUS SENTENCE.
+  # Report 4171: an owner's whole alert read "Disk is 96% full." The ask set the
+  # scene in four words and its question ended at word 22, outside SOFT_MAX, so
+  # DIVE-4431's rule never saw the '?' and the status sentence won alone — the
+  # same statement-with-buttons. So when a sentence end inside the budget is a
+  # statement and the ask DOES carry a question later, never emit the statement
+  # alone: the whole ask if it is under HARD_MAX words (the scene often matters
+  # to the answer), else the question sentence by itself, cut at WORD_MAX with
+  # an ellipsis only if that sentence alone runs past SOFT_MAX. An ask with no
+  # question keeps DIVE-3661's budget exactly; so does one whose FIRST sentence
+  # overruns the budget (end == 0), which was always the ellipsis cut.
+  if (( end > 0 && qend == 0 )); then
+    local HARD_MAX=30 i=0 s=0 q=0
+    for w in "$@"; do
+      i=$((i+1))
+      case "$w" in
+        e.g.|i.e.|etc.|vs.|cf.) : ;;
+        *\?) q=$i; break ;;
+        *\!|*.) s=$i ;;
+      esac
+    done
+    if (( q > 0 )); then
+      if (( $# <= HARD_MAX )); then
+        printf '%s' "$a"
+      elif (( q - s <= SOFT_MAX )); then
+        printf '%s' "${*:s+1:q-s}"
+      else
+        printf '%s…' "${*:s+1:WORD_MAX}"
+      fi
+      return 0
+    fi
+  fi
   # Pass 2: emit — a found sentence whole, else WORD_MAX words + ellipsis.
   if (( end > 0 )); then
     printf '%s' "${*:1:end}"
