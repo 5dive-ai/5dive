@@ -806,6 +806,7 @@ cmd_config() {
   if [[ -n "$new_effort" ]]; then
     step "Writing effort=$new_effort into $type runtime config"
     write_runtime_effort "$type" "$name" "$new_effort"
+    [[ "$type:$new_effort" != claude:max ]] || warn "Claude Code does not save max per model, so '$name' will run at xhigh (DIVE-11177)"
   fi
   if [[ -n "$new_approval_policy" ]]; then
     step "Writing approval_policy=$new_approval_policy into codex runtime config"

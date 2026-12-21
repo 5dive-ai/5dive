@@ -496,9 +496,17 @@ model_effort_ids_json() {
 # jq definitions shared by every settings.json effort writer and reader.
 #   apply_effort($e; $ids)  set the top-level key and the per-model key of every
 #                           id in $ids (overwrites: an explicit set is the truth).
-#   heal_effort($ids)       fill ONLY the per-model keys that are missing, from
-#                           the top-level value — never overwrite one, since a
-#                           per-model value is what `/effort` chose last.
+#   heal_effort($ids)       carry the level the seat really ran at (DIVE-11177).
+#                           `/effort` writes only the exact id key, so the alias
+#                           and top-level keys go stale, and a new release has no
+#                           exact key. The alias key in $ids takes the level of
+#                           the newest exact id of its family that has one. A
+#                           MISSING exact key takes the newest same-or-older id's
+#                           level, else the alias key's, else the top-level one.
+#                           An existing exact key is never overwritten: that is
+#                           what `/effort` chose last. Newest is by version, not
+#                           by our table, so a key for a release the table does
+#                           not know yet still wins.
 #   float_model($fam; $ids; $a)  set .model to the bare family alias and set
 #                           the per-model keys in $ids to the level the seat
 #                           ran at before the move (DIVE-6788). Overwrites: a
@@ -515,16 +523,33 @@ def apply_effort($e; $ids):
   .effortLevel = $e
   | .modelSettings = (reduce $ids[] as $id (_ms;
       .[$id] = ((if (.[$id] | type) == "object" then .[$id] else {} end) + {effortLevel: ($e | _pm_effort)})));
+def _set_effort($id; $l):
+  .[$id] = ((if (.[$id] | type) == "object" then .[$id] else {} end) + {effortLevel: $l});
+def _level: if IN("low", "medium", "high", "xhigh", "max") then _pm_effort else null end;
+def _key_level($id): .[$id] | if type == "object" then (.effortLevel | _level) else null end;
+def _id_family: ((capture("^claude-(?<f>[a-z]+)-[0-9]") | .f) // null);
+def _id_version: [scan("[0-9]+") | select(length < 8) | tonumber];
+def _carried($fam; $upto):
+  . as $ms
+  | [keys[] | select(_id_family == $fam and ($upto == null or _id_version <= $upto))
+     | . as $id | {v: _id_version, l: ($ms | _key_level($id))} | select(.l != null)]
+  | if length == 0 then null else (max_by(.v) | .l) end;
 def heal_effort($ids):
-  if (.effortLevel | type) == "string"
-     and (.effortLevel | IN("low", "medium", "high", "xhigh", "max"))
-     and ((.modelSettings == null) or ((.modelSettings | type) == "object"))
-  then .effortLevel as $e
-    | .modelSettings = (reduce $ids[] as $id (_ms;
+  if (.modelSettings != null) and ((.modelSettings | type) != "object") then .
+  else (.effortLevel | _level) as $top
+    | _ms as $old
+    | (reduce ($ids[] | select(startswith("claude-") | not)) as $fam ($old;
+        (_carried($fam; null) // (if .[$fam].effortLevel? != null then null else $top end)) as $l
+        | if $l == null or _key_level($fam) == $l then . else _set_effort($fam; $l) end)) as $ms
+    | (reduce ($ids[] | select(startswith("claude-"))) as $id ($ms;
         if (.[$id] | type) == "object" and .[$id].effortLevel != null then .
-        else .[$id] = ((if (.[$id] | type) == "object" then .[$id] else {} end) + {effortLevel: ($e | _pm_effort)})
-        end))
-  else . end;
+        else ($id | _id_family) as $fam
+          | ((if $fam == null then null
+              else _carried($fam; $id | _id_version) // _key_level($fam) end) // $top) as $l
+          | if $l == null then . else _set_effort($id; $l) end
+        end)) as $new
+    | if $new == $old then . else .modelSettings = $new end
+  end;
 def _canon_model($a):
   ((if (.model | type) == "string" then .model else "" end) | sub("\\[[^\\]]*\\]$"; "")) as $s
   | ($a[$s] // $s);
