@@ -8262,7 +8262,7 @@ _HB_GATE_FIRST_PING_WHERE="need_type IS NOT NULL
   AND need_asked_at IS NOT NULL AND need_answered_at IS NULL
   AND (need_answer IS NULL OR trim(need_answer)='')
   AND status NOT IN ('done','cancelled')
-  AND COALESCE(tier,2)=2
+  AND ${_GATE_HUMAN_TIER_SQL:-COALESCE(tier,2)=2}
   AND gate_pinged_at IS NULL
   AND NOT ${_GATE_OFFBOX_HELD_SQL:-0}
   AND need_asked_at > datetime('now','-${_HB_GATE_FIRST_PING_LOOKBACK_HOURS} hours')
@@ -8293,6 +8293,9 @@ _hb_gate_held_first_ping_sweep() {
   # stamped gate_renag_failed_at, which keeps it out of this pass until re-asked.
   # The WHERE is re-applied with the ids, so a gate answered since the list was
   # read is not sent.
+  # DIVE-11117: the lane's own tier filter widened to match, or an unrouted
+  # tier-1 row selected above would be dropped again inside it.
+  local _HB_T2_LANE_TIER_SQL="${_GATE_HUMAN_TIER_SQL:-COALESCE(tier,2)=2}"
   TASK_GATE_HELD_SWEEP=1 _hb_gate_renag_t2_lane "id IN (${_ids}) AND ${_HB_GATE_FIRST_PING_WHERE}"
   return 0
 }
@@ -8327,7 +8330,7 @@ _hb_gate_renag_t2_lane() { # <where>
   _renag_coord=$(_task_resolve_gate_notifier 2>/dev/null || true)
   if [[ -n "$_renag_coord" ]] && _task_agent_channel "$_renag_coord"; then
     ids=$(db "SELECT id FROM tasks WHERE ${_t2w}
-              AND COALESCE(tier,2)=2
+              AND ${_HB_T2_LANE_TIER_SQL:-COALESCE(tier,2)=2}
               ORDER BY COALESCE(need_asked_at,updated_at,created_at),id;" | paste -sd, -)
     if [[ -n "$ids" ]]; then
       _hb_log "[gate-renag] T2 collapsed onto gate notifier ${_renag_coord}; rows=${ids} (DIVE-3742/4365)"
@@ -8344,19 +8347,19 @@ _hb_gate_renag_t2_lane() { # <where>
     # still fan out per filer inside _hb_gate_renag_unowned.
     if _human_registry_active; then
       ids=$(db "SELECT id FROM tasks WHERE ${_t2w}
-                AND COALESCE(tier,2)=2
+                AND ${_HB_T2_LANE_TIER_SQL:-COALESCE(tier,2)=2}
                 ORDER BY COALESCE(need_asked_at,updated_at,created_at),id;" | paste -sd, -)
       [[ -n "$ids" ]] && _hb_gate_renag_batch "" "$ids" "paired human"
     else
     while IFS= read -r owner; do
       [[ -n "$owner" ]] || continue
       ids=$(db "SELECT id FROM tasks WHERE ${_t2w}
-                AND COALESCE(tier,2)=2
+                AND ${_HB_T2_LANE_TIER_SQL:-COALESCE(tier,2)=2}
                 AND COALESCE(NULLIF(created_by,''),assignee,'')=$(sqlq "$owner")
                 ORDER BY COALESCE(need_asked_at,updated_at,created_at),id;" | paste -sd, -)
       [[ -n "$ids" ]] && _hb_gate_renag_batch "$owner" "$ids" "paired human"
     done < <(db "SELECT DISTINCT COALESCE(NULLIF(created_by,''),assignee,'') FROM tasks
-                 WHERE ${_t2w} AND COALESCE(tier,2)=2;")
+                 WHERE ${_t2w} AND ${_HB_T2_LANE_TIER_SQL:-COALESCE(tier,2)=2};")
     fi
   fi
 }
@@ -8439,7 +8442,7 @@ _hb_gate_renag_sweep_locked() {
   # it is a whose-ask-is-this question and takes gate_filed_by — unlike the T2
   # sweep above, which batches by the channel OWNER and correctly stays on
   # created_by. Same COALESCE fallback for pre-column gates.
-  local grow gid filer reviewer routed
+  local grow gid filer reviewer routed _t1_human_ids=""
   declare -A lead_ids=()
   # DIVE-8398: the T1 fresh lane (agent rail) keeps the per-gate clock; only the
   # stale lane (the human channel) reads _hw. Identical strings in per-gate mode.
@@ -8457,6 +8460,13 @@ _hb_gate_renag_sweep_locked() {
     reviewer="$routed"
     [[ -n "$reviewer" ]] || reviewer=$(_gate_route_reviewer "$filer")
     [[ -n "$reviewer" ]] || reviewer=$(_task_resolve_coordinator "$filer")   # DIVE-4823: the filer's team
+    if [[ -z "$reviewer" && -z "$routed" ]]; then
+      # DIVE-11117: an UNROUTED tier-1 gate with no lead to remind sits on a
+      # person (task need says so). Remind that person through the human lane
+      # rather than stamping a backoff that tells nobody.
+      _t1_human_ids="${_t1_human_ids:+${_t1_human_ids},}${gid}"
+      continue
+    fi
     if [[ -z "$reviewer" ]]; then
       warn "gate re-nag for task row ${gid}: no org lead resolved; will retry in 24h"
       _hb_log "[gate-renag] no org lead for T1 row ${gid} (filer=${filer:-unknown})"
@@ -8472,6 +8482,12 @@ _hb_gate_renag_sweep_locked() {
   # the paired-human channel, because in-band nagging has demonstrably not worked
   # by then. A rail that refuses or fails hands its rows straight back to the
   # human batch — the failure direction is LOUD, never dropped.
+  if [[ -n "$_t1_human_ids" ]]; then
+    _hb_log "[gate-renag] unrouted tier-1 rows with no org lead go to their person: ${_t1_human_ids} (DIVE-11117)"
+    local _HB_T2_LANE_TIER_SQL="${_GATE_HUMAN_TIER_SQL:-COALESCE(tier,2)=2}"
+    _hb_gate_renag_t2_lane "id IN (${_t1_human_ids}) AND ${_t1_where}"
+    _HB_T2_LANE_TIER_SQL="COALESCE(tier,2)=2"
+  fi
   local _rail_h _fresh _stale
   _rail_h="${FIVEDIVE_GATE_RENAG_AGENT_RAIL_HOURS:-24}"
   [[ "$_rail_h" =~ ^[0-9]+$ ]] || _rail_h=24

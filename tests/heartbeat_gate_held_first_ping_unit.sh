@@ -206,13 +206,20 @@ tick
   || bad_t "D2 posts=$(cat "$POSTS")"
 
 # ── E. SCOPE: only a held gate the child could have lost ──────────────────────
-mkgate DIVE-9606 '-2 hours' 1        # tier 1: never a phone ping
+# DIVE-11117: a tier-1 gate ROUTED to a lead is the lead's (agent rail), never a
+# phone ping. An UNROUTED tier-1 gate sits on a person and its file-time ping is
+# held and can be lost like a tier-2 one, so it is this pass's (DIVE-9607).
+mkgate DIVE-9606 '-2 hours' 1        # tier 1, routed to a lead
+db "UPDATE tasks SET routed_reviewer='main' WHERE ident='DIVE-9606';"
 mkgate DIVE-9608 '-25 hours'         # older than the lookback: doctor's, not a page
+mkgate DIVE-9607 '-2 hours' 1        # tier 1, unrouted: a person's gate
 FIVEDIVE_GATE_RENAG=0 tick
 for g in 9606 9608; do
-  [[ "$(pings DIVE-$g)" == 0 ]] && ok_t "E DIVE-$g (tier 1 / past the lookback) is not the first-ping pass's" \
+  [[ "$(pings DIVE-$g)" == 0 ]] && ok_t "E DIVE-$g (routed tier 1 / past the lookback) is not the first-ping pass's" \
     || bad_t "E DIVE-$g was pinged by the first-ping pass"
 done
+[[ "$(first_pings DIVE-9607)" == 1 ]] && ok_t "E DIVE-9607 an unrouted tier-1 gate's lost ping is sent once by the first-ping pass (DIVE-11117)" \
+  || bad_t "E DIVE-9607 unrouted tier 1 not first-pinged" "posts=$(cat "$POSTS")"
 # Two never-asked gates past the hold go in ONE message (the DIVE-6760 batch).
 mkgate DIVE-9611 '-2 minutes'; mkgate DIVE-9612 '-2 minutes'
 n0=$(grep -c . "$POSTS")

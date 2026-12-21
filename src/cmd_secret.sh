@@ -888,6 +888,27 @@ _secret_open_gate_for() { # <key> <connector>
   printf '%s' "$rows"
 }
 
+# DIVE-11117: a REWRITE keeps the readers the file already had. The write goes
+# through a 600 root:claude temp file and a rename, so without this the rename
+# replaced the old inode, its owner, its mode and its ACL with the temp file's.
+# A rotated telegram-<seat>.env lost `user:<seat>:r` that way, and the seat's own
+# gates then logged "no paired channel" though its bot was paired.
+# Only an existing regular file is copied from: a NEW file stays 600 root:claude
+# with no reader added (secret_file_secure, by design, adds none to a 600 file).
+# World bits are never carried over: a secret file readable by everyone is a
+# leak to close, not a posture to keep.
+_secret_keep_posture() { # <existing target> <new temp file>
+  local old="$1" new="$2"
+  [[ -f "$old" && ! -L "$old" && -f "$new" ]] || return 0
+  chown --reference="$old" "$new" 2>/dev/null || true
+  chmod --reference="$old" "$new" 2>/dev/null || true
+  if command -v getfacl >/dev/null 2>&1 && command -v setfacl >/dev/null 2>&1; then
+    getfacl -p "$old" 2>/dev/null | setfacl --set-file=- "$new" 2>/dev/null || true
+  fi
+  chmod o-rwx "$new" 2>/dev/null || true
+  return 0
+}
+
 _secret_write() {
   local key="" connector="" task=""
   while [[ $# -gt 0 ]]; do
@@ -1079,6 +1100,7 @@ _secret_write() {
     printf '%s\n' "$value" > "$vtmp"
     chown root:claude "$vtmp" 2>/dev/null || true
     chmod 600 "$vtmp"
+    _secret_keep_posture "$vfile" "$vtmp"
     mv -f "$vtmp" "$vfile"
   fi
 
@@ -1105,6 +1127,7 @@ _secret_write() {
   fi
   chown root:claude "$tmp" 2>/dev/null || true
   chmod 600 "$tmp"
+  _secret_keep_posture "$target" "$tmp"
   mv -f "$tmp" "$target"
   # A single line replacing a multi-line value: the old file is no longer named.
   (( multi )) || rm -f "$vfile"

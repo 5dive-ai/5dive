@@ -254,6 +254,76 @@ _task_chain_paired() {
   return 1
 }
 
+# DIVE-11117: THE GATE OWNER'S OWN BOTS, when nobody up the filer's chain is
+# paired. `task need` already tells the filer which person an unrouted gate sits
+# on (_human_gate_recipient: the stamped gate owner first), and `human recipient`
+# lists the bots that reach that person (_human_gate_sender_candidates). The
+# file-time path walked only the filer's org chain, so a seat outside the chart
+# (shape absent-from-org) logged "gate filed unnotified" while both of those
+# named a person and four working bots. This asks the same two resolvers.
+#
+# Sets TASK_CH_* on a READABLE bot whose access.json lists the person's chat
+# (the narrowing rule _task_send_gate_owner applies at the send, checked here so
+# a bot that would refuse is never chosen) and returns 0. Returns 2 when a
+# candidate is paired but unreadable from this uid (TASK_GATE_OWNER_FB_BLIND
+# names it; the caller hands the send to root), 1 when nothing resolves.
+# Never in a command substitution (it sets globals). Registry boxes only: with
+# no `humans` rows there is no person to resolve, and the legacy path is
+# unchanged. Not taken when someone up the chain is paired: that is the
+# privileged re-send's case, and its order is not changed here.
+TASK_GATE_OWNER_FB_HUMAN="" TASK_GATE_OWNER_FB_BLIND=""
+_task_gate_owner_route() { # <numid> <filer>
+  local numid="${1:-}" filer="${2:-}" hid chat c rc blind=""
+  TASK_GATE_OWNER_FB_HUMAN="" TASK_GATE_OWNER_FB_BLIND=""
+  [[ "$numid" =~ ^[0-9]+$ ]] || return 1
+  declare -F _human_gate_recipient >/dev/null 2>&1 || return 1
+  declare -F _human_gate_sender_candidates >/dev/null 2>&1 || return 1
+  declare -F _human_registry_active >/dev/null 2>&1 || return 1
+  _human_registry_active 2>/dev/null || return 1
+  [[ -z "$(_task_chain_paired "$filer" 2>/dev/null)" ]] || return 1
+  _human_gate_recipient "$numid" >/dev/null 2>&1 || true
+  hid="${HUMAN_RECIPIENT_ID:-}"
+  [[ -n "$hid" ]] || return 1
+  TASK_GATE_OWNER_FB_HUMAN="$hid"
+  chat=$(_human_transport_id "$hid" telegram 2>/dev/null) || chat=""
+  [[ -n "$chat" ]] || return 1
+  local -a cands=()
+  mapfile -t cands < <(_human_gate_sender_candidates "$hid" "")
+  for c in "${cands[@]}"; do
+    [[ -n "$c" ]] || continue
+    if _task_agent_channel "$c"; then
+      jq -e --arg c "$chat" '(.allowFrom // []) | index($c) != null' "$TASK_CH_ACCESS" >/dev/null 2>&1 && return 0
+      continue
+    fi
+    rc=0; _task_agent_paired "$c" || rc=$?
+    [[ -z "$blind" && "$rc" == "2" ]] && blind="$c"
+  done
+  TASK_CH_TOKEN="" TASK_CH_ACCESS="" TASK_CH_TYPE="" TASK_CH_AGENT="" TASK_CH_BLIND=0
+  [[ -n "$blind" ]] && { TASK_GATE_OWNER_FB_BLIND="$blind"; return 2; }
+  return 1
+}
+
+# DIVE-11117: would this gate reach anyone? A read-only preview for `task need`,
+# whose ping is usually held by the undo window and sent from a detached child
+# whose warning the filer never sees. Same resolvers, same order as the
+# deliverer: the filer's own channel (or its bot, present but unreadable, which
+# root can send through), the chain, the gate owner's bots. Returns 0 when one of
+# them may carry it, 1 when none can. Sets TASK_CH_* as a side effect, so call
+# it bare, never in $( ).
+_task_gate_reach_preview() { # <numid> <filer>
+  local numid="${1:-}" filer="${2:-}" rc=0
+  _task_gate_preview_channel "$filer" 2>/dev/null && return 0
+  if [[ -n "$filer" ]] && _tg_token_unreadable "${CONNECTORS_DIR}/telegram-${filer}.env"; then
+    _task_agent_paired "$filer" || rc=$?
+    [[ "$rc" == "2" ]] && return 0
+  fi
+  _task_chain_channel "$filer" 2>/dev/null && return 0
+  [[ -n "$(_task_chain_paired "$filer" 2>/dev/null)" ]] && return 0
+  rc=0; _task_gate_owner_route "$numid" "$filer" || rc=$?
+  [[ "$rc" == "0" || "$rc" == "2" ]] && return 0
+  return 1
+}
+
 # DIVE-1927: re-run this gate's alert as root, which can read every agent's
 # access.json. Agents carry NOPASSWD sudo for the 5dive binary, so this is the
 # one privilege step that turns a reachable-but-unreadable manager channel into a
@@ -3622,11 +3692,36 @@ _task_need_notify_deliver_now() {
     warn "$ident: filing agent (${_self:-?}) has no paired channel — escalating up the org chart for the gate alert"
     local _fb=""
     _task_chain_channel "$_self" && _fb="$TASK_CH_AGENT"
+    # DIVE-11117: the filer's OWN bot, present but unreadable here (rc 2), is not
+    # "no paired channel" (DIVE-9491): root can read it, and it is still the
+    # filer's own human, so it goes first. Only without it is the gate owner's
+    # bot tried.
+    local _ofb_rc=1 _own_rc=1
+    TASK_GATE_OWNER_FB_HUMAN="" TASK_GATE_OWNER_FB_BLIND=""   # never a previous gate's
+    if [[ -z "$_fb" ]]; then
+      if [[ -n "$_self" ]] && _tg_token_unreadable "${CONNECTORS_DIR}/telegram-${_self}.env"; then
+        _own_rc=0; _task_agent_paired "$_self" || _own_rc=$?
+      fi
+      if [[ "$_own_rc" != "2" ]]; then _ofb_rc=0; _task_gate_owner_route "$numid" "$_self" || _ofb_rc=$?; fi
+    fi
     if [[ -n "$_fb" ]]; then
       TASK_NOTIFY_ESCALATED_FROM="$_self"
       warn "$ident: gate alert escalated to ${_fb} (nearest paired agent above the unpaired filer ${_self:-?})"
+    elif [[ "$_ofb_rc" == "0" ]]; then
+      # DIVE-11117: nobody up the chain is paired, and the person this gate sits
+      # on has a bot that reaches them. Send through it, as `human recipient` says.
+      TASK_NOTIFY_ESCALATED_FROM="$_self"
+      warn "$ident: nobody up ${_self:-?}'s org chain is paired — gate alert sent to gate owner ${TASK_GATE_OWNER_FB_HUMAN} through ${TASK_CH_AGENT}'s bot (DIVE-11117)"
     else
-      local _paired; _paired=$(_task_chain_paired "$_self") || _paired=""
+      local _paired=""
+      # DIVE-11117: hand an unreadable OWN bot to root (see above), then the
+      # chain as before, then a gate owner's bot that only root can read.
+      if [[ "$_own_rc" == "2" ]]; then _paired="$_self"
+      else _paired=$(_task_chain_paired "$_self") || _paired=""
+      fi
+      if [[ -z "$_paired" && "$_ofb_rc" == "2" && -n "$TASK_GATE_OWNER_FB_BLIND" ]]; then
+        _paired="$TASK_GATE_OWNER_FB_BLIND"
+      fi
       if [[ -n "$_paired" && $EUID -ne 0 && -z "${TASK_GATE_ESCALATING:-}" ]]; then
         if _task_gate_escalate_via_sudo "$ident" "$human_nonce"; then
           warn "$ident: gate alert delivered to ${_paired} via a privileged re-send (its channel is not readable as this agent)"
@@ -3680,8 +3775,11 @@ _task_need_notify_deliver_now() {
       if _task_deployment_has_channels; then
         local _shape; _shape=$(_task_filer_chain_shape "${_self:-}")
         TASK_NOTIFY_FAIL_REASON="${_self:-the filer} has no paired channel and neither does anyone above it in the org chart (${_shape})"
-        warn "$ident: NO paired channel for ${_self:-?} or anyone above it in the org chart [${_shape}] — gate FILED UNNOTIFIED on a deployment that notifies. Nobody was pinged; $(_task_gate_answer_where "$ident")"
-        _task_gate_delivery_log error "$numid" "" "" "no paired channel for filer ${_self:-?} or anyone above it; shape=${_shape}; gate filed unnotified on a channel-having deployment"
+        local _ofb_note=""
+        [[ -n "$TASK_GATE_OWNER_FB_HUMAN" ]] && _ofb_note="; gate owner ${TASK_GATE_OWNER_FB_HUMAN} has no bot this box can reach them through"
+        TASK_NOTIFY_FAIL_REASON+="${_ofb_note}"
+        warn "$ident: NO paired channel for ${_self:-?} or anyone above it in the org chart [${_shape}]${_ofb_note} — gate FILED UNNOTIFIED on a deployment that notifies. Nobody was pinged; $(_task_gate_answer_where "$ident")"
+        _task_gate_delivery_log error "$numid" "" "" "no paired channel for filer ${_self:-?} or anyone above it; shape=${_shape}${_ofb_note}; gate filed unnotified on a channel-having deployment"
       else
         TASK_NOTIFY_FAIL_REASON=""
         warn "$ident: no channels configured on this deployment — gate filed UNNOTIFIED. Nobody was pinged; $(_task_gate_answer_where "$ident")"

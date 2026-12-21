@@ -4489,6 +4489,14 @@ _GATE_OFFBOX_HELD_SQL="(need_type IN ('approval','decision')
       AND CAST(COALESCE(NULLIF(tier,''),'2') AS INTEGER) < 2
       AND EXISTS (SELECT 1 FROM task_prefs
                    WHERE key='gate_offbox_owner' AND trim(COALESCE(value,''))<>''))"
+# DIVE-11117: THE GATES WHOSE PING BELONGS TO A PERSON. Tier 2, and a tier-1
+# gate that routed to nobody: `task need` tells its filer it "sits on" a human,
+# the file-time path pings that human, and `task inbox` lists it as theirs
+# (routed_reviewer empty). The first-ping sweep, the no-lead re-nag and doctor's
+# gate-owner-delivery read only tier 2, so a lost tier-1 ping had no retry and no
+# alarm. A routed tier-1 gate is still the lead's, on the agent rail.
+_GATE_HUMAN_TIER_SQL="(COALESCE(tier,2)=2
+      OR (CAST(COALESCE(NULLIF(tier,''),'2') AS INTEGER)=1 AND COALESCE(routed_reviewer,'')=''))"
 _gate_offbox_owner() {
   local v; v=$(_task_pref_get gate_offbox_owner 2>/dev/null) || v=""
   printf '%s' "${v//[[:space:]]/}"

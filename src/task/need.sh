@@ -5805,6 +5805,24 @@ db "BEGIN IMMEDIATE;
     _plan=$(_task_legacy_owner_destinations "${TASK_CH_ACCESS:-}") || _plan=""
     [[ -n "$_plan" ]] && dest_note=" [ping not sent yet (held by the undo window) — it goes to ${_plan}]"
   fi
+  # DIVE-11117: A HELD PING THAT CAN REACH NOBODY IS SAID NOW. The undo window
+  # sends the ping from a detached child, whose "FILED UNNOTIFIED" warning goes
+  # to /dev/null, so this line was the filer's only word and it read "needs a
+  # human" while the child would ping nobody. Ask the deliverer's own resolvers
+  # (read-only) and say so here. A root-minted key ask is sent from root, which
+  # reads what this seat cannot, so it is not previewed.
+  if [[ "$notified" == "1" && -z "$_dest" && -z "$_offbox_owner" ]] \
+     && ! [[ "$type" == secret && -n "$secret_key" && -n "$connector" ]] \
+     && declare -F _task_gate_reach_preview >/dev/null 2>&1 \
+     && _task_deployment_has_channels \
+     && ! _task_gate_reach_preview "$id" "$actor"; then
+    notified=0
+    dest_note=""
+    local _nb_owner=""
+    [[ -n "${TASK_GATE_OWNER_FB_HUMAN:-}" ]] && _nb_owner=", or the bots of gate owner ${TASK_GATE_OWNER_FB_HUMAN}"
+    unnotified_note=" [NOBODY WILL BE PINGED — no paired channel for ${actor}, anyone above it in the org chart${_nb_owner}; $(_task_gate_answer_where "$ident")]"
+    warn "$ident: nobody will be pinged for this gate — no paired channel for ${actor}, anyone above it${_nb_owner}. Tell the person yourself; $(_task_gate_answer_where "$ident")"
+  fi
   [[ -n "$_ul_iso" ]] && _lk_iso="$_ul_iso"
   if (( _legacy )) && [[ -z "$_offbox_owner" ]] && _task_deployment_has_channels; then
     local _bcast="${_dest:-$_plan}"
