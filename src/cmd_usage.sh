@@ -1899,10 +1899,16 @@ usage_budget_load() {
   [[ -s "$USAGE_BUDGETS_FILE" ]] && cat "$USAGE_BUDGETS_FILE" 2>/dev/null || echo '{}'
 }
 
-usage_budget_save() {
-  printf '%s\n' "$1" > "$USAGE_BUDGETS_FILE"
-  chmod 0664 "$USAGE_BUDGETS_FILE" 2>/dev/null || true
+# DIVE-11187: a cap is changed only through the root verbs, so the file is
+# root's to write and the group's to read. The mode is set BEFORE the content
+# lands, so an older, looser file is tightened by its next write.
+usage_private_write() {  # <file> <text>
+  [[ -e "$1" ]] || ( umask 027; : >"$1" )
+  chmod 0640 "$1" 2>/dev/null || true
+  printf '%s\n' "$2" >"$1"
 }
+
+usage_budget_save() { usage_private_write "$USAGE_BUDGETS_FILE" "$1"; }
 
 # Resolve SOME agent's Telegram channel so budget alerts can reach the paired
 # human via _task_send_owner. Mirrors the heartbeat gate-TTL sweep: try the
@@ -2083,8 +2089,7 @@ cmd_usage_budget_check() {
   local since now; now=$(date +%s); since=$(( now - 86400 ))
   # empty store → clear the cache and return quietly.
   if [[ "$(jq -r 'length' <<<"$b")" == "0" ]]; then
-    printf '%s\n' "$(jq -cn --argjson t "$now" '{updatedAt:$t,agents:{}}')" > "$USAGE_BUDGET_STATE_FILE"
-    chmod 0664 "$USAGE_BUDGET_STATE_FILE" 2>/dev/null || true
+    usage_private_write "$USAGE_BUDGET_STATE_FILE" "$(jq -cn --argjson t "$now" '{updatedAt:$t,agents:{}}')"
     if (( JSON_MODE )); then jq -cn '{ok:true,data:{checked:0,soft:0,hard:0,stopped:0}}'; else echo "no budgets set — nothing to check"; fi
     return 0
   fi
@@ -2222,8 +2227,7 @@ cmd_usage_budget_check() {
 
   # Persist store (dry-run leaves notified/stopped untouched) + state cache.
   (( ! dry )) && usage_budget_save "$new_store"
-  printf '%s\n' "$(jq -c --argjson t "$now" '{updatedAt:$t, agents:.state}' <<<"$plan")" > "$USAGE_BUDGET_STATE_FILE"
-  chmod 0664 "$USAGE_BUDGET_STATE_FILE" 2>/dev/null || true
+  usage_private_write "$USAGE_BUDGET_STATE_FILE" "$(jq -c --argjson t "$now" '{updatedAt:$t, agents:.state}' <<<"$plan")"
 
   local checked; checked=$(jq -r 'length' <<<"$b")
   # DIVE-1937: budgeted agents this read could not see. Counted and NAMED — a

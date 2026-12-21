@@ -748,7 +748,7 @@ _reflex_shadow_one() {
   local tmp; tmp=$(mktemp -d "${TMPDIR:-/tmp}/reflex-shadow.XXXXXX") || return 0
   printf '%s\n' "$req" >"$tmp/req"
   if [[ -n "${FIVEDIVE_REFLEX_SHADOW_BACKEND:-}" ]]; then
-    timeout "$to" bash -c "$FIVEDIVE_REFLEX_SHADOW_BACKEND" <"$tmp/req" >"$tmp/resp" 2>/dev/null; rc=$?
+    _own_rights_run timeout "$to" bash -c "$FIVEDIVE_REFLEX_SHADOW_BACKEND" <"$tmp/req" >"$tmp/resp" 2>/dev/null; rc=$?
   else
     _reflex_endpoint_decide "$model" "$to" <"$tmp/req" >"$tmp/resp" 2>/dev/null; rc=$?
   fi

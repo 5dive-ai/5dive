@@ -711,7 +711,7 @@ jobs:
           if grep -q '^skip - R' root-arms-bd.txt; then echo "R was skipped under root"; exit 1; fi
           n=$(grep -c '^ok   - R' root-arms-bd.txt) || n=0
           echo "R ok lines: $n"
-          test "$n" -ge 9
+          test "$n" -ge 20
 
   rails-pristine:
     runs-on: ubuntu-latest

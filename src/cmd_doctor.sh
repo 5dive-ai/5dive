@@ -2169,7 +2169,7 @@ cmd_doctor() {
         doctor_add types "$type" warn "$bin missing (local-only mode is on: an update file brings it, not an internet install)" false false
       elif (( DOCTOR_REPAIR )) && [[ -n "$recipe" ]]; then
         step "Installing $type CLI"
-        if sudo -u claude -i bash -lc "$recipe" >&2 && [[ -x "$bin" ]]; then
+        if sudo -u claude -i bash -lc "umask 022; $recipe" >&2 && [[ -x "$bin" ]]; then
           doctor_add types "$type" ok "$type installed at $bin" true true
         else
           doctor_add types "$type" error "$type install recipe failed" true false

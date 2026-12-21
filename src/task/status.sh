@@ -281,6 +281,7 @@ _task_status_cmd() {
   local newstatus="$1" extra="$2" verb="$3"; shift 3
   tasks_db_init
   local _TASK_CLOSE_EMPTY=0   # DIVE-9171 --empty
+  local _TASK_CHECK_CMD_GIVEN=""   # DIVE-11187 --check-cmd
   local _TASK_STOP_SCHEDULE_REASON=""   # DIVE-11163 --stop-schedule
   local result="" want_result=0 notify=0 no_preflight=0 force_merge_gate=0 keep_wt=0 no_graded_sha=0
   local no_pr=0                          # DIVE-2096: "this close REPORTS ON a PR, it delivers none"
@@ -347,6 +348,9 @@ _task_status_cmd() {
       # in one line, that it may be broken (src/task/heal.sh).
       --empty)         _TASK_CLOSE_EMPTY=1 ;;
       --force-result)  force_result=1 ;;
+      # DIVE-11187: the row's stored check, given back word for word by a closer
+      # who read it. Read by _task_stored_check_at_close.
+      --check-cmd=*)   _TASK_CHECK_CMD_GIVEN="${1#*=}" ;;
       # DIVE-4144: see _task_route_to_verifier. Accepted on the close verbs
       # because `task done` is the verb a maker actually re-delivers with.
       --force-redeliver=*) _TASK_REDELIVER_FORCE_REASON="${1#*=}" ;;
@@ -3782,7 +3786,17 @@ _task_stored_check_at_close() {  # <id> <ident> <actor>
   fi
   local out rc t="${FIVE_DONE_CHECK_TIMEOUT:-900}"
   [[ "$t" =~ ^[1-9][0-9]*$ ]] || t=900
-  if out=$(timeout "$t" bash -c "$cmd" 2>&1); then rc=0; else rc=$?; fi
+  # DIVE-11187: whose rights it runs with. The closer's own words of the exact
+  # command (--check-cmd=) make it the closer's command.
+  local -a runner=(_own_rights_run)
+  if [[ "${_TASK_CHECK_CMD_GIVEN:-}" != "$cmd" ]]; then
+    _task_stored_check_runner "$id"
+    [[ -n "$_TASK_CHECK_REFUSE" ]] \
+      && policy_refuse "$E_CONFLICT" stored-check-author DIVE-11187 "$ident" \
+           "$ident stores a check that must pass before it closes, and ${_TASK_CHECK_REFUSE}, so it was NOT run and the row stays open. Read it, and if it is safe to run as you, close again with it: 5dive task done $ident --check-cmd=\"<that command>\". If it is not, send the row back: 5dive task reject $ident --feedback=\"FINDING/FIX/VERIFY\". The command: ${cmd}"
+    runner=("${_TASK_CHECK_RUNNER[@]}")
+  fi
+  if out=$("${runner[@]}" timeout "$t" bash -c "$cmd" 2>&1); then rc=0; else rc=$?; fi
   if (( rc == 0 )); then
     printf '%s: stored check passed at close (exit 0): %s (DIVE-9175)\n' "$ident" "$cmd" >&2
     declare -F _task_store_audit_log >/dev/null 2>&1 \
@@ -3793,6 +3807,41 @@ _task_stored_check_at_close() {  # <id> <ident> <actor>
   local tail_out; tail_out=$(printf '%s\n' "$out" | tail -n 25)
   policy_refuse "$E_CONFLICT" done-over-red-stored-check DIVE-9175 "$ident" \
     "$ident stores a check, and it FAILED (exit ${rc}) in $(pwd), so the close is refused: this row's reviewer closes it only on a green check (DIVE-9175). Command: ${cmd}"$'\n'"--- output tail ---"$'\n'"${tail_out}"$'\n'"Exits: run it from the tree it grades (the PR checkout) and close again; send it back with '5dive task reject $ident --feedback=\"FINDING/FIX/VERIFY\"'; or record the run with '5dive task verify $ident --no-done'."
+}
+
+# DIVE-11187: _task_stored_check_runner <id> — whose rights a STORED check runs
+# with. The check is its author's code, so it never gets rights its author does
+# not have. Sets _TASK_CHECK_RUNNER (an argv prefix) or _TASK_CHECK_REFUSE (why
+# it may not run by itself; the caller names the way on).
+#   the author is the caller, an admin seat, or not a seat at all (root, the
+#     owner's own login)       -> run as the caller: the author could already
+#   anyone else, caller is root -> run as the author's own user
+#   anyone else                 -> refused: the caller reads it and passes it
+# The author is the MEASURED seat, never the --from claim.
+_TASK_CHECK_RUNNER=(); _TASK_CHECK_REFUSE=""
+_task_stored_check_runner() {  # <id>
+  local author me user
+  _TASK_CHECK_RUNNER=(_own_rights_run); _TASK_CHECK_REFUSE=""
+  author=$(db "SELECT COALESCE(verify_command_by, derived_actor, '?') FROM tasks WHERE id=${1};" 2>/dev/null) || author="?"
+  [[ -n "$author" ]] || author="?"
+  me=$(task_actor "")
+  [[ "$author" == cli ]] && return 0
+  [[ "$author" == "$me" ]] && ! _gate_is_root && return 0
+  case "$(agent_tier "$author")" in admin|beyond-admin) return 0 ;; esac
+  if _gate_is_root && user=$(_loop_seat_user "$author") && [[ "$user" != root ]]; then
+    _TASK_CHECK_RUNNER=(_task_run_as_seat "$user"); return 0
+  fi
+  if [[ "$author" == "?" ]]; then _TASK_CHECK_REFUSE="who wrote it is not on record"
+  else _TASK_CHECK_REFUSE="'${author}' wrote it, not you"; fi
+}
+
+# _task_run_as_seat <unix user> <argv...>: as root, run argv as that user in the
+# current directory, with none of root's environment.
+_task_run_as_seat() {
+  local user="$1" home; shift
+  home=$(getent passwd "$user" | cut -d: -f6); [[ -n "$home" ]] || home=/
+  runuser -u "$user" -- env -i HOME="$home" USER="$user" LOGNAME="$user" \
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 "$@"
 }
 
 # _task_result_stamped_pass <result> <cmd> — 0 when the LAST verify record in the

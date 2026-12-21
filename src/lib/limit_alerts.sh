@@ -50,8 +50,11 @@ _la_load() {
 
 _la_save() {
   local tmp="${LIMIT_ALERTS_FILE}.$$"
-  printf '%s\n' "$1" >"$tmp" && mv -f "$tmp" "$LIMIT_ALERTS_FILE"
-  chmod 0664 "$LIMIT_ALERTS_FILE" 2>/dev/null || true
+  # Root writes it, the group reads it (DIVE-11187).
+  if ( umask 027; printf '%s\n' "$1" >"$tmp" ); then
+    chmod 0640 "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$LIMIT_ALERTS_FILE"
+  fi
 }
 
 # `_la_accounts` — [{account, type, agents:[...]}] for every account at least one

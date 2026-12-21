@@ -144,6 +144,8 @@ _task_usage() {
                                                 -> done, or hand to the verifier if one is set
                                                 verifiers: put \`graded-sha: <sha>\` in the result;
                                                 --no-graded-sha is the audited escape
+                                                --check-cmd=<cmd>: the row's stored check, passed back
+                                                by a reviewer who read it, runs with the reviewer's rights
   deliver <id> --pr=<url> [--result=|--result-file=<path>]   record the delivery PR, hand to the verifier
                                the result must name its EVIDENCE — CHANGED / CHECKED (commands + pass/fail
                                counts) / DELIVERED-SHA / CI / CRITERIA — so the grader RE-RUNS it instead of
