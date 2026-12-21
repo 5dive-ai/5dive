@@ -21,6 +21,7 @@ GP_REFUSED_MIN=15            # refused requests from one source before it is lis
 GP_FIND_CAP=5000             # secret-file candidates examined at most
 GP_LOG_LINES=400000          # access-log lines read at most per file
 GP_ROOT_USER=root            # the one account allowed to own what root runs (a test seam)
+GP_ROOT_GROUP=root           # the one group allowed to write what root runs (a test seam, separate from the account)
 
 # ---------------------------------------------------------------------------
 # seams
@@ -45,7 +46,7 @@ _gp_ipt() { command -v iptables >/dev/null 2>&1 && iptables -S INPUT 2>/dev/null
 _gp_sudoers_files() { printf '%s\n' /etc/sudoers; ls -1 /etc/sudoers.d/* 2>/dev/null; return 0; }
 _gp_secure_path() { grep -hoE '^[[:space:]]*Defaults[[:space:]]+secure_path[[:space:]]*=[[:space:]]*"?[^"]+' /etc/sudoers /etc/sudoers.d/* 2>/dev/null | sed -E 's/.*=[[:space:]]*"?//' | tail -n1; }
 _gp_root_services() {  # "<unit>\t<exec path and argv, space separated>" for running services with no User= (root)
-  local -a units
+  local -a units=()
   mapfile -t units < <(systemctl list-units --type=service --state=running --no-legend --plain 2>/dev/null | awk '$1 ~ /\.service$/ {print $1}')
   (( ${#units[@]} )) || return 0
   systemctl show -p Id -p User -p ExecStart -- "${units[@]}" 2>/dev/null | awk '
@@ -142,7 +143,7 @@ _gp_is_dump() {  # <file> — a database dump, not a migration or a query file
 _gp_posture_secrets() {
   local f n=0 hit=0 own5=0 lines kind mode own grp who sev fix accounts members
   accounts=$(_gp_accounts)
-  local -a roots; mapfile -t roots < <(_gp_roots)
+  local -a roots=(); mapfile -t roots < <(_gp_roots)
   local -a ex=()
   for f in "${roots[@]}"; do [[ -d "$f" ]] && ex+=("$f"); done
   (( ${#ex[@]} )) || { _gp_not "secret files: none of the searched folders exist"; return 0; }
@@ -309,7 +310,7 @@ _gp_writable_by_others() {  # <path> -> who, empty if only root can write it
   m=$(stat -L -c %a -- "$p" 2>/dev/null)
   if _gp_as_nobody test -w "$p"; then printf 'every account'; return; fi
   [[ "$o" != root && "$o" != "$GP_ROOT_USER" ]] && { printf 'account %s (its owner)' "$o"; return; }
-  if (( (8#$m & 8#020) )); then local g; g=$(stat -L -c %G -- "$p"); [[ "$g" != root && "$g" != "$GP_ROOT_USER" ]] && printf 'group %s' "$g"; fi
+  if (( (8#$m & 8#020) )); then local g; g=$(stat -L -c %G -- "$p"); [[ "$g" != root && "$g" != "$GP_ROOT_GROUP" ]] && printf 'group %s' "$g"; fi
   return 0
 }
 
@@ -335,7 +336,7 @@ _gp_posture_root_runs() {
   # root's PATH: a writable folder lets anyone plant a command root runs
   local path; path=$(_gp_secure_path); path=${path:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}
   n=0
-  local -a pdirs; IFS=: read -r -a pdirs <<<"$path"
+  local -a pdirs=(); IFS=: read -r -a pdirs <<<"$path"
   for d in "${pdirs[@]}"; do
     [[ -d "$d" ]] || continue; n=$((n + 1))
     who=$(_gp_writable_by_others "$d")

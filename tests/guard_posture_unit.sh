@@ -69,6 +69,9 @@ declare -F _guard_look_posture >/dev/null || { echo "FAIL - _guard_look_posture 
 NOW=1800000000
 _guard_now() { printf '%s' "$NOW"; }
 GP_ROOT_USER=$(id -un)
+# The group seam never matches a real group, so a group-writable folder is reported whatever the
+# seat's group is called (on CI the user and group are both "runner"; DIVE-11132 iteration 2).
+GP_ROOT_GROUP=gp-no-such-group
 R="$TMP/box"
 mkdir -p "$R/etc/caddy" "$R/srv/shop" "$R/srv/blog" "$R/home/owner/app" "$R/etc/ssh/sshd_config.d" "$R/bin" "$R/opt/job"
 _guard_passwd_lines() { printf 'root:x:0:0::/root:/bin/bash\nowner:x:1000:1000::/home/owner:/bin/bash\nagent-a:x:1001:1001::/home/agent-a:/bin/bash\nagent-b:x:1002:1002::/home/agent-b:/bin/bash\nwww-data:x:33:33::/var/www:/usr/sbin/nologin\n'; }
