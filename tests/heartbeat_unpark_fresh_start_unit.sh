@@ -19,7 +19,8 @@
 #   U5     NEGATIVE CONTROL: real starvation (never parked) still reaches the WARN count.
 #   U6     the unpark clock still expires: unparked 25h ago -> stranded, and the
 #          sentence says it came out of a park rather than "never started".
-#   U7     manual `task unpark` stamps unparked_at too, and only on a parked row.
+#   U7     manual `task unpark` stamps unparked_at and clears the nudge entry too,
+#          and only on a parked row (a never-parked row keeps both).
 # Run: bash tests/heartbeat_unpark_fresh_start_unit.sh (no root, no network).
 set -uo pipefail
 trap 'rc=$?; rm -rf "${TMP:-}"; echo "HARNESS-RC=$rc"' EXIT
@@ -171,15 +172,22 @@ _hb_stall_sweep >/dev/null 2>&1
 reset_all
 m=$(mkrow "parked by hand" todo)
 park_due "$m"; db "UPDATE tasks SET wake_at=NULL WHERE id=$m;"
+v=$(mkrow "never parked" todo)
+seed_nudges "{\"$m\":2,\"$v\":3}"
 ( cmd_task_unpark "$m" ) >/dev/null 2>&1
 isdate "$(col "$m" unparked_at)" && [[ "$(col "$m" status)" == "todo" ]] \
   && ok_t "U7 a manual unpark stamps unparked_at" \
   || bad_t "U7 manual unpark did not stamp" "unparked_at=$(col "$m" unparked_at) status=$(col "$m" status)"
-v=$(mkrow "never parked" todo)
+[[ "$(nudge_of "$m")" == "absent" ]] \
+  && ok_t "U7 a manual unpark clears the row's nudge counter" \
+  || bad_t "U7 nudge counter survived a manual unpark" "nudges[$m]=$(nudge_of "$m")"
 ( cmd_task_unpark "$v" ) >/dev/null 2>&1
 [[ "$(col "$v" unparked_at)" == "NULL" ]] \
   && ok_t "U7 ...and an unpark of a row that was not parked stamps nothing" \
   || bad_t "U7 unpark of an unparked row moved the clock" "unparked_at=$(col "$v" unparked_at)"
+[[ "$(nudge_of "$v")" == "3" ]] \
+  && ok_t "U7 ...nor clears its nudge counter (real starvation keeps counting)" \
+  || bad_t "U7 unpark of a never-parked row cleared its count" "nudges[$v]=$(nudge_of "$v")"
 
 echo "PASS=$PASS FAIL=$FAIL"
 (( FAIL == 0 ))
