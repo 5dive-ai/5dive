@@ -29,6 +29,8 @@
 #   W2  web: query values are masked (a token in a query never prints).
 #   W4  web: the box's own address is never a source; hosts lists the names served.
 #   W3  web: no access log at all is a NOT CHECKED line with the fix, never clean.
+#   W5  under set -euo pipefail, no log / no events / no sshd file match still
+#       prints and exits 0 (a no-match grep -c must not kill the command).
 #   T1  text mode prints severity, who, fix and re-breaks lines.
 #
 # Isolation: sources src/ directly; every reach of the box is a stubbed _gp_*
@@ -229,6 +231,29 @@ check "W2 a query value never prints" '[[ "$OUT" != *SEKRETVALUE* ]]'
 LOGS=""; OUT=$(_guard_look_web "" 2>/dev/null)
 check "W3 no access log: NOT CHECKED with the log line to add, and no sources or leaks" \
   '[[ $(jq -r ".data.not_checked[0]" <<<"$OUT") == *"no access log"*"output file"* && $(jq ".data.leaks | length" <<<"$OUT") == 0 ]]' "$OUT"
+
+# W5 under the CLI's own `set -euo pipefail` (header.sh) an empty probe must fall
+# through, never kill the command silently: no access log (count 0), no events,
+# a file with no secret line, sshd -T saying passwords yes while no listed file
+# sets it. The strict run must print exactly what the lax run prints, rc 0.
+strict() { set -euo pipefail; "$@" 2>/dev/null; echo "RC=$?"; }
+LOGS=""
+OUT=$(strict _guard_look_web "")
+check "W5a strict mode, no access log and zero events: web still prints its NOT CHECKED line and exits 0" \
+  '[[ "$OUT" == *"RC=0" && $(sed "\$d" <<<"$OUT" | jq -r ".data.not_checked[0]") == *"no access log"* ]]' "$OUT"
+LOGS="$LOGF"; LAX=$(_guard_look_web "" 2>/dev/null); OUT=$(strict _guard_look_web "")
+check "W5b strict mode, a real log: web prints the same as the lax run, rc 0" '[[ "$OUT" == "$LAX"$'"'"'\nRC=0'"'"' ]]' "$OUT"
+clean_box; SSHD_T=${SSHD_T/passwordauthentication no/passwordauthentication yes}
+OUT=$(strict _guard_look_posture)
+check "W5c strict mode, sshd -T says passwords yes but no file line matches: named without a file:line, rc 0" \
+  '[[ "$OUT" == *"RC=0" && $(sed "\$d" <<<"$OUT" | jq -r "[.data.items[] | select(.check == \"ssh-passwords\")][0].where") == "sshd PasswordAuthentication yes, port 22" ]]' "$OUT"
+for box in clean planted; do
+  clean_box; [[ "$box" == planted ]] && { plant; noise; }
+  LAX=$(_guard_look_posture 2>/dev/null); OUT=$(strict _guard_look_posture)
+  check "W5d strict mode, $box box: posture prints the same as the lax run, rc 0" \
+    '[[ -n "$LAX" && "$OUT" == "$LAX"$'"'"'\nRC=0'"'"' ]]' "$OUT"
+done
+LOGS=""
 
 # ================================================================ T — text mode
 clean_box; plant

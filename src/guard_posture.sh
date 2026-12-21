@@ -128,7 +128,7 @@ _gp_secret_lines() {
   [[ "${2:-strong}" == env ]] && re+='|^[[:space:]]*(export[[:space:]]+)?[A-Za-z0-9_]*(key|token|secret|passw|pwd|cred|dsn)[A-Za-z0-9_]*[[:space:]]*=[[:space:]]*["'"'"']?[^[:space:]"'"'"'$]{8,}'
   head -c 4194304 -- "$1" 2>/dev/null | grep -nIiE -- "$re" \
     | grep -viE '^[0-9]+:[^=]*=[[:space:]]*["'"'"']?https?://[^@]*$' \
-    | cut -d: -f1 | head -n 12 | paste -sd, -
+    | cut -d: -f1 | head -n 12 | paste -sd, - || true   # no secret line is an answer, not an error (set -e)
 }
 _gp_is_dump() {  # <file> — a database dump, not a migration or a query file
   local d; d=$(dirname -- "$1")
@@ -211,7 +211,7 @@ _gp_posture_ssh() {
   local fix='printf "PasswordAuthentication no\nKbdInteractiveAuthentication no\n" > /etc/ssh/sshd_config.d/00-no-passwords.conf && sshd -t && systemctl reload ssh   (first make sure your own key login works)'
   local rb='sshd keeps the FIRST value it reads: a drop-in that sorts earlier, cloud-init on a rebuild, or an edit to sshd_config can turn it back on. Re-check: sshd -T | grep -i passwordauth'
   if [[ "$pa" == yes ]]; then
-    setat=$(_gp_sshd_files | while IFS= read -r f; do grep -nisE '^[[:space:]]*PasswordAuthentication[[:space:]]+yes' -- "$f" 2>/dev/null | head -n1 | cut -d: -f1 | sed "s#^#$f:#"; done | head -n1)
+    setat=$(_gp_sshd_files | while IFS= read -r f; do grep -nisE '^[[:space:]]*PasswordAuthentication[[:space:]]+yes' -- "$f" 2>/dev/null | head -n1 | cut -d: -f1 | sed "s#^#$f:#"; done | head -n1) || setat=""
     _gp_find high "ssh-passwords" "sshd PasswordAuthentication yes${setat:+ (set at $setat)}, port ${port:-22}" \
       "anyone on the internet who reaches port ${port:-22}" \
       "every account with a password can be guessed; bots try this all day" "$fix" "$rb"
@@ -456,9 +456,9 @@ _gp_web_events() {  # <since> -> TSV events from every access log found
 _guard_look_web() {
   local since="$1" now ev sources leaks nfiles
   now=$(_guard_now); [[ -n "$since" ]] || since=$((now - 86400))
-  nfiles=$(_gp_access_logs | grep -c .)
+  nfiles=$(_gp_access_logs | grep -c .) || nfiles=0
   ev=$(_gp_web_events "$since")
-  local nev; nev=$(printf '%s' "$ev" | grep -c .)
+  local nev; nev=$(printf '%s' "$ev" | grep -c .) || nev=0
   # a query value can carry a token: keep the names, mask the values, except the ones a leak is made of
   local own; own=$(_guard_own_addrs | paste -sd' ' -)   # the box's own probes (the leak probe) are not an outside source
   sources=$(printf '%s\n' "$ev" | awk -F'\t' -v min="$GP_REFUSED_MIN" -v own=" $own " '
