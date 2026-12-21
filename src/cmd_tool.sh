@@ -79,6 +79,8 @@ declare -gA TOOL_ENV=(
   # ID's email or phone) then an app-specific password made at account.apple.com,
   # never the Apple ID's own password. Agents read and, on the owner's yes, add
   # or change events over CalDAV (caldav.icloud.com); they show on the iPhone.
+  # DIVE-11133: the same password opens Contacts (CardDAV) and Mail (IMAP/SMTP),
+  # so the owner sees "iCloud"; the id stays icloud-calendar so a saved key keeps working.
   [icloud-calendar]="ICLOUD_LOGIN ICLOUD_APP_PASSWORD"
 )
 # DIVE-10569: a tool whose key has a known shape is checked on the box, where
@@ -104,7 +106,7 @@ declare -gA TOOL_VAR_LABEL=(
   [ICLOUD_APP_PASSWORD]="App-specific password"
 )
 declare -gA TOOL_NAME=(
-  [icloud-calendar]="iCloud Calendar"
+  [icloud-calendar]="iCloud"
 )
 TOOL_IDS=(github vercel stripe cloudflare meta elevenlabs fal higgsfield aws
   bitrix24 amocrm hubspot pipedrive notion asana calendly lexoffice sevdesk
@@ -160,7 +162,7 @@ _tool_usage() {
   Post (your own account; letters bill there):
     mailbox MAILBOX_BOT_API_KEY   (a postal address, scanned letters, letters sent)
 
-  Calendar (your own Apple ID; events show on your iPhone):
+  iCloud (your own Apple ID; Calendar, Contacts and Mail, as on your iPhone):
     icloud-calendar ICLOUD_LOGIN ICLOUD_APP_PASSWORD   (an app-specific password)
 
   Any other app: name its variables (credential names, or *_LOGIN/_USER/_DOMAIN)
