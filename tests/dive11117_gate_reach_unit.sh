@@ -84,7 +84,7 @@ check 'S3 mode and owner kept' '[[ "$(stat -c %a "$T")" == "$mode_before" && "$(
 N="$CONNECTORS_DIR/telegram-fresh.env"
 printf '333:FIRST\n' | _secret_write TELEGRAM_BOT_TOKEN --connector=telegram-fresh >/dev/null 2>&1
 check 'S4 control: a NEW connector file lands 600' '[[ "$(stat -c %a "$N")" == 600 ]]' "$(stat -c %a "$N" 2>&1)"
-check 'S5 control: and no reader is added to it' '! acl_of "$N" | grep -q "^user:[a-z]"' "$(acl_of "$N")"
+check 'S5 control: and no reader is added to it' '! grep -q "^user:[a-z]" <<<"$(acl_of "$N")"' "$(acl_of "$N")"
 
 W="$CONNECTORS_DIR/telegram-wide.env"
 printf 'TELEGRAM_BOT_TOKEN=444:OLD\n' >"$W"; chmod 644 "$W"
@@ -134,7 +134,7 @@ deliver DIVE-101 mailer; rc=$?
 check 'G1 the ping reaches the gate owner chat through the owner bot' \
   '[[ $rc -eq 0 ]] && grep -qx "$(id_of DIVE-101)|1234567890|helper" "$POSTS"' "rc=$rc posts=[$(cat "$POSTS")] err=[$(cat "$TMP/deliver.err")]"
 check 'G2 and no "no paired channel" row is written for it' \
-  'logtxt | grep -q "tasks=DIVE-101 .*result=ok\|result=ok tasks=DIVE-101 " && ! logtxt | grep "tasks=DIVE-101 " | grep -q "no paired channel"' "$(logtxt)"
+  'grep -q "tasks=DIVE-101 .*result=ok\|result=ok tasks=DIVE-101 " <<<"$(logtxt)" && ! grep -q "no paired channel" <<<"$(grep "tasks=DIVE-101 " <<<"$(logtxt)")"' "$(logtxt)"
 check 'G3 the receipt is stamped (gate_pinged_at set)' \
   '[[ -n "$(db "SELECT gate_pinged_at FROM tasks WHERE ident=\"DIVE-101\";")" ]]'
 
@@ -146,7 +146,7 @@ deliver DIVE-102 mailer; rc=$?
 check 'G4 control: a bot the owner is not on is never chosen (rc 3, nothing posted)' \
   '[[ $rc -eq 3 && ! -s "$POSTS" ]]' "rc=$rc posts=[$(cat "$POSTS")]"
 check 'G5 and the unnotified row names the gate owner as unreachable' \
-  'logtxt | grep "tasks=DIVE-102 " | grep "no paired channel for filer mailer" | grep -q "gate owner lodar has no bot"' "$(logtxt | tail -3)"
+  'grep -q "gate owner lodar has no bot" <<<"$(grep "tasks=DIVE-102 " <<<"$(logtxt)" | grep "no paired channel for filer mailer")"' "$(logtxt | tail -3)"
 check 'G6 the read-only preview agrees: no route' '! _task_gate_reach_preview "$(id_of DIVE-102)" mailer'
 printf '{"allowFrom":["1234567890"]}' >"$TMP/home/agent-helper/.claude/channels/telegram/access.json"
 check 'G7 the read-only preview finds the owner bot once it reaches them' '_task_gate_reach_preview "$(id_of DIVE-102)" mailer'
@@ -163,7 +163,7 @@ deliver DIVE-103 seata; rc=$?
 check 'G8 an unreadable OWN token is handed to the privileged re-send' \
   '[[ $rc -eq 0 ]] && grep -qx DIVE-103 "$ESC"' "rc=$rc esc=[$(cat "$ESC")] err=[$(cat "$TMP/deliver.err")]"
 check 'G9 and is not logged "no paired channel"' \
-  '! logtxt | grep "tasks=DIVE-103 " | grep -q "no paired channel"' "$(logtxt | tail -2)"
+  '! grep -q "no paired channel" <<<"$(grep "tasks=DIVE-103 " <<<"$(logtxt)")"' "$(logtxt | tail -2)"
 chmod 600 "$CONNECTORS_DIR/telegram-seata.env"
 
 # `task need` itself: the filer's OK line when nobody can be reached.
