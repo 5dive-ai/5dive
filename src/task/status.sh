@@ -281,6 +281,7 @@ _task_status_cmd() {
   local newstatus="$1" extra="$2" verb="$3"; shift 3
   tasks_db_init
   local _TASK_CLOSE_EMPTY=0   # DIVE-9171 --empty
+  local _TASK_STOP_SCHEDULE_REASON=""   # DIVE-11163 --stop-schedule
   local result="" want_result=0 notify=0 no_preflight=0 force_merge_gate=0 keep_wt=0 no_graded_sha=0
   local no_pr=0                          # DIVE-2096: "this close REPORTS ON a PR, it delivers none"
   local from_connector=0 _TASK_CLOSE_VIA_CONNECTOR=0   # DIVE-10059
@@ -359,6 +360,9 @@ _task_status_cmd() {
       # DIVE-10059: the owner's AI assistant answering through the hosted tools
       # (the API runs this). Only `connector` is a valid value.
       --from=connector) from_connector=1 ;;
+      # DIVE-11163: the template's own assignee stopping its schedule on purpose.
+      --stop-schedule=*) _TASK_STOP_SCHEDULE_REASON="${1#*=}" ;;
+      --stop-schedule)   fail "$E_USAGE" "--stop-schedule needs a reason: --stop-schedule=\"<why this schedule should stop>\" (DIVE-11163)" ;;
       --)         shift; positional+=("$@"); break ;;
       -*)         fail "$E_USAGE" "unknown flag: $1" ;;
       *)          positional+=("$1") ;;
@@ -421,6 +425,40 @@ _task_status_cmd() {
           AND assignee=$(sqlq "$_done_ack_actor")
           AND handoff_ack_at IS NULL
           AND status NOT IN ('done','cancelled');"
+  fi
+  # DIVE-11163: a recurring TEMPLATE closed by `done`, or by its own assignee,
+  # stops its schedule with no signal. Measured on chill-gorge: a body edit woke
+  # the assignee on the template, the body said "end this row", the seat ran
+  # `task done <template>`, and the next day's run never fired; only an outside
+  # alarm noticed. A template is never "done" (it does no work, its instances
+  # do), so `done` is refused for everyone. `cancel` stays the stop lever
+  # (DIVE-2055), but the assignee is the seat the template's own text talks to,
+  # so its cancel needs the stated intent --stop-schedule=<why>. The filer, or
+  # any other seat, cancels as before. Open templates only: a re-close of a
+  # closed one keeps its existing behaviour.
+  if [[ "$verb" == "done" || "$verb" == "cancel" ]]; then
+    local _rt_row _rt_kind _rt_st _rt_asg _rt_by
+    _rt_row=$(db "SELECT COALESCE(kind,'')||x'1f'||COALESCE(status,'')||x'1f'||COALESCE(assignee,'')||x'1f'||COALESCE(created_by,'') FROM tasks WHERE id=${id};" 2>/dev/null || true)
+    IFS=$'\x1f' read -r _rt_kind _rt_st _rt_asg _rt_by <<<"$_rt_row"
+    if [[ "$_rt_kind" == "recurring" && "$_rt_st" != "done" && "$_rt_st" != "cancelled" ]]; then
+      local _rt_inst
+      _rt_inst=$(db "SELECT ident FROM tasks WHERE from_template_id=${id} AND status NOT IN ('done','cancelled') ORDER BY id DESC LIMIT 1;" 2>/dev/null || true)
+      local _rt_close="close the run it fired instead${_rt_inst:+ (${_rt_inst})}"
+      if [[ "$verb" == "done" ]]; then
+        policy_refuse "$E_CONFLICT" done-on-recurring-template DIVE-11163 "$ident" \
+          "$ident is a recurring TEMPLATE, not a run: closing it would stop its schedule and no later run would fire. To finish today's work, ${_rt_close}. To stop the schedule on purpose: 5dive task cancel $ident --result=\"<why>\""
+      fi
+      local _rt_actor; _rt_actor=$(task_actor "")
+      if [[ -n "$_rt_asg" && "$_rt_actor" == "$_rt_asg" && "$_rt_actor" != "$_rt_by" \
+            && -z "${_TASK_STOP_SCHEDULE_REASON:-}" ]]; then
+        policy_refuse "$E_CONFLICT" cancel-recurring-template-by-assignee DIVE-11163 "$ident" \
+          "$ident is a recurring TEMPLATE you run, filed by ${_rt_by:-someone else}: cancelling it stops its schedule for good. To end today's work, ${_rt_close}. To stop the schedule on purpose: 5dive task cancel $ident --result=\"<why>\" --stop-schedule=\"<why>\""
+      fi
+      if [[ -n "${_TASK_STOP_SCHEDULE_REASON:-}" ]]; then
+        _task_store_audit_log "task cancel" "ok" 0 -- \
+          "task=$ident" "actor=$_rt_actor" "stop_schedule=$_TASK_STOP_SCHEDULE_REASON" 2>/dev/null || true
+      fi
+    fi
   fi
   # DIVE-2059: 'task start' on a recurring TEMPLATE was never meaningful — it
   # sets status='in_progress', and post-DIVE-2055 the materializer's fire
