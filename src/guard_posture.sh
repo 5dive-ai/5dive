@@ -136,8 +136,10 @@ _gp_is_dump() {  # <file> — a database dump, not a migration or a query file
   if (( $(stat -c %s -- "$1" 2>/dev/null || echo 0) < 1048576 )); then   # small and in a code checkout: a migration or a seed
     while [[ "$d" != / && "$d" != . ]]; do [[ -e "$d/.git" ]] && return 1; d=$(dirname -- "$d"); done
   fi
-  case "$1" in *.gz) zcat -- "$1" 2>/dev/null | head -c 4194304 ;; *) head -c 4194304 -- "$1" 2>/dev/null ;; esac \
-    | grep -qaE '^(INSERT INTO |COPY [^ ]+ .*FROM stdin;|-- (MySQL|PostgreSQL) (database )?dump)'
+  # capture first, then match a here-string: no writer is left for an early-exit grep to SIGPIPE
+  local sample=""
+  { sample=$(case "$1" in *.gz) zcat -- "$1" 2>/dev/null | head -c 4194304 ;; *) head -c 4194304 -- "$1" 2>/dev/null ;; esac) || true; } 2>/dev/null
+  grep -qaE '^(INSERT INTO |COPY [^ ]+ .*FROM stdin;|-- (MySQL|PostgreSQL) (database )?dump)' <<<"$sample"
 }
 
 _gp_posture_secrets() {
@@ -347,6 +349,7 @@ _gp_posture_root_runs() {
   _gp_checked "root's PATH: ${n} folders, owner and mode"
   # what root executes: running services and system cron jobs
   n=0
+  local svcs=""; svcs=$(_gp_root_services) || svcs=""   # capture first: no procsub writer to SIGPIPE
   while IFS=$'\t' read -r unit argv; do
     [[ -n "$unit" ]] || continue; n=$((n + 1))
     for a in $argv; do
@@ -359,8 +362,8 @@ _gp_posture_root_runs() {
         "A deploy that writes this file as its own user puts the owner back; move the deploy to write elsewhere."
       break
     done
-  done < <(_gp_root_services)
-  local nc=0
+  done <<<"$svcs"
+  local nc=0 crons=""; crons=$(_gp_root_cron) || crons=""
   while IFS=$'\t' read -r where cmd; do
     [[ -n "$where" ]] || continue; nc=$((nc + 1))
     for a in $cmd; do
@@ -371,7 +374,7 @@ _gp_posture_root_runs() {
         "A deploy that writes this file as its own user puts the owner back."
       break
     done
-  done < <(_gp_root_cron)
+  done <<<"$crons"
   _gp_checked "what root runs: ${n} running services, ${nc} system cron lines (each file they execute, and its folder)"
   # world-writable files where the system reads its own config
   while IFS= read -r f; do
