@@ -16,7 +16,8 @@ bad_(){ FAIL=$((FAIL+1)); printf 'FAIL %s\n' "$1"; }
 TMPD="$(mktemp -d "${TMPDIR:-/tmp}/memcap.XXXXXX")"
 trap 'rc=$?; rm -rf "$TMPD"; echo "--- ${FAIL} failure(s)"; echo "HARNESS-RC=$rc"' EXIT
 
-awk '/^\[Service\]/{s=1;next} /^\[/{s=0} s' systemd/5dive-agent@.service | grep -qE '^Memory(Max|High|SwapMax)=' \
+svc=$(awk '/^\[Service\]/{s=1;next} /^\[/{s=0} s' systemd/5dive-agent@.service)
+grep -qE '^Memory(Max|High|SwapMax)=' <<<"$svc" \
   && bad_ "DEFAULT: the seat template sets a memory cap" || ok_ "DEFAULT: the seat template sets no memory cap"
 
 export MEMORY_CAP_DROPIN="$TMPD/5dive-agent@.service.d/50-memory-cap.conf" FIVE_NO_DAEMON_RELOAD=1
