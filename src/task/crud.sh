@@ -583,6 +583,9 @@ cmd_task_add() {
   if [[ -n "$verifier" && -n "$assignee" && "$verifier" == "$assignee" ]]; then
     fail "$E_VALIDATION" "'$verifier' is this task's own assignee ('$assignee') — a maker can't grade itself (pick a different --verifier, or drop --assignee and let it default so the two can't collide)"
   fi
+  # DIVE-11154: never file a row onto, or name as its grader, a seat whose sign-in is dead.
+  _task_refuse_dead_seat "$assignee" assignee
+  _task_refuse_dead_seat "$verifier" verifier
   # DIVE-2681 / DIVE-9262: the title-word classifier and its 1-in-4 refusal are
   # the devteam plugin's (core/task/filing_cap.sh), not the core's: they judge a
   # row by 5dive's own vocabulary, which refused customers' own rows. Without the
@@ -2010,6 +2013,7 @@ cmd_task_assign() {
   if [[ -n "$_asg_cur_vfier" && "$who" == "$_asg_cur_vfier" && "$_asg_cur_assignee" != "$_asg_cur_vfier" && "$_asg_undelivered" == "1" ]]; then
     fail "$E_VALIDATION" "'$who' is $ident's own verifier — a maker can't grade itself (pick a different assignee, or re-point the verifier first with '5dive task verifier $ident <agent>')"
   fi
+  _task_refuse_dead_seat "$who" assignee   # DIVE-11154
   # Handing a task to a NEW owner resets its in_progress clock: SQLite evaluates
   # SET column refs against the pre-update row, so `assignee IS NOT <who>` is the
   # OLD assignee. Without this, an inherited in_progress task keeps the prior
@@ -2144,6 +2148,7 @@ cmd_task_verifier() {
   (( mid_handoff )) && _maker="${maker:-$asignee}"
   [[ "$who" != "$_maker" ]] \
     || fail "$E_VALIDATION" "'$who' is $ident's own $( (( mid_handoff )) && echo maker || echo assignee) — a maker can't grade itself; reassign first"
+  _task_refuse_dead_seat "$who" verifier   # DIVE-11154
   local new_accept="$cur_accept"
   [[ -n "$accept" ]] && new_accept="$accept"
   [[ -z "$new_accept" ]] \

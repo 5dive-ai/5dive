@@ -1088,6 +1088,20 @@ _task_verify_excluded() {
 # every row the board files while it is missing; UNKNOWN degrades to the status
 # quo, the same direction `_human_registry_active` takes. Only a DECIDED
 # not-wakeable (rc 1) skips a candidate.
+# DIVE-11154 (report 4213): a seat whose AI sign-in is dead cannot run any row
+# handed to it: two Codex seats on a customer box kept getting rows and verifier
+# handoffs for weeks after their sign-in expired, and nobody was told. Filing,
+# assigning or pointing a verifier at one is refused with the plain reason, so
+# the filer re-routes now instead of the row stranding at handoff. Unknown is
+# not dead (codex_signin_dead returns 1 on anything it cannot read).
+_task_refuse_dead_seat() { # <agent> <what: assignee|verifier>
+  local _n="${1:-}" _what="${2:-assignee}" _d
+  [[ -n "$_n" ]] || return 0
+  declare -F codex_signin_dead >/dev/null 2>&1 || return 0
+  _d=$(codex_signin_dead "$_n") || return 0
+  fail "$E_VALIDATION" "'$_n' can't be this row's ${_what}: $(codex_signin_dead_text "${_d%%$'\t'*}" "${_d#*$'\t'}"). Pick another agent (roster: 5dive agent list), or sign it in again first."
+}
+
 _task_verify_unwakeable() {
   local _n="$1" _rc
   [[ -n "$_n" ]] || return 1
