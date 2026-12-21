@@ -10,7 +10,11 @@
 #   B. a re-import keeps a file the new bundle lacks, and replaces what it carries;
 #   C. the nightly pack-sync BACKFILLS an agent imported on the old code: missing
 #      files copied in, nothing it has overwritten (an owner edit included), no
-#      restart marker, and the next night is unchanged.
+#      restart marker, and the next night is unchanged;
+#   D. DIVE-11179: GitHub's hourly API limit used up. The listing falls back to git
+#      (the real clone code, on a local repo); with git down too an update changes
+#      nothing and says incomplete, a hire's pack names its gaps, and an agent
+#      already left half-updated is repaired by the next good pass.
 # Drives the real fetch / install / sync code with the network and the agent user
 # stubbed at their seams.
 # TIER: core
@@ -42,12 +46,28 @@ has()  { [[ -f "$2" ]] && ok_ "$1" || bad_ "$1 (missing $2)"; }
 hasnt(){ [[ ! -e "$2" && ! -L "$2" ]] && ok_ "$1" || bad_ "$1 (present: $2)"; }
 
 # ---- the registry: a directory, served through the fetch seams ---------------
-REG="$TMP/reg"; TREE_OK=1
+REG="$TMP/reg"; TREE_OK=1; FAIL_FILE=""; CALLS="$TMP/calls"; : >"$CALLS"
+# github.com is a local repo here, or (git_down) nothing at all: never the network.
+export GIT_CONFIG_GLOBAL="$TMP/gitconfig" GIT_CONFIG_NOSYSTEM=1
+_git_at() { printf '[url "file://%s/"]\n\tinsteadOf = https://github.com/\n' "$1" >"$GIT_CONFIG_GLOBAL"; }
+git_down() { _git_at "$TMP/nowhere"; }
+git_up() { # publish $REG as it is now
+  local r="$TMP/git/$(_marketplace_slug).git"
+  rm -rf "$r" "$TMP/pub"; mkdir -p "$r"; cp -r "$REG" "$TMP/pub"
+  git -C "$TMP/pub" init -q -b main; git -C "$TMP/pub" add -A
+  git -C "$TMP/pub" -c user.name=t -c user.email=t@example.com commit -qm x
+  git clone -q --bare "$TMP/pub" "$r"; git -C "$r" config uploadpack.allowFilter true
+  _git_at "$TMP/git"
+}
+git_down
 TREE_URL=$(_marketplace_tree_url)   # once, here: the stub must not compute it
 _marketplace_base() { printf 'https://reg.example'; }
 _marketplace_index() { printf '{"packs":[{"slug":"maya","path":"packs/maya"}]}'; }
 _serve() { local f="$REG/${1#https://reg.example/}"; [[ -f "$f" ]] && cp "$f" "$2"; }
-_marketplace_get_required() { _serve "$1" "$2" || return 1; }
+_marketplace_get_required() {
+  [[ -n "$FAIL_FILE" && "$1" == *"$FAIL_FILE" ]] && return 3   # a timeout, not a 404
+  _serve "$1" "$2" || return 1
+}
 # The git tree: every regular file in $REG with its mode, plus whatever hostile
 # entries the arm adds to $TMP/extra-tree.
 _tree_json() {
@@ -64,9 +84,11 @@ curl() {
     prev="$arg"
   done
   if [[ "$url" == "$TREE_URL" ]]; then
+    echo api >>"$CALLS"
     (( TREE_OK )) || return 22
     _tree_json; return 0
   fi
+  [[ -n "$FAIL_FILE" && "$url" == *"$FAIL_FILE" ]] && return 28
   _serve "$url" "$out" || return 22
 }
 
@@ -128,6 +150,7 @@ TREE_OK=0
 L=$(fetch)
 has "A14 an unreadable tree still fetches SKILL.md (old behaviour, never a failed import)" "$TMP/x/skills/mail/SKILL.md"
 hasnt "A15 ...and only SKILL.md" "$TMP/x/skills/mail/mail.py"
+is "A16 ...and the pack names what it lacks" "$(_pack_gaps_json "$TMP/x")|$(_pack_gaps_why "$TMP/x")" '["emails","mail"]|could not list the pack'"'"'s files'
 TREE_OK=1
 
 echo "== B. import installs it whole; a re-import keeps what the bundle lacks =="
@@ -198,6 +221,72 @@ _pack_as_agent() { return 1; }
 out=$(_pack_sync_one maya "" 0 1)
 hasnt "C18 nothing is written when the agent-side write is refused" "$SK/mail/mail.py"
 is "C19 ...and the skill is reported failed, not backfilled (emails, absent, is a plain install)" "$(jq -c '[.failed, .backfilled, .added]' <<<"$out")" '[["mail"],[],["emails"]]'
+
+echo "== D. the listing call is refused (DIVE-11179) =="
+_pack_as_agent() { shift; "$@"; }
+fail() { printf 'FAIL-CALLED %s\n' "$*"; exit 1; }   # the real one exits too
+H="$AGENT_HOME_ROOT/agent-maya"
+state() { (cd "$AGENT_HOME_ROOT" && find . -type f -print0 | sort -z | xargs -0 sha256sum; cat "$REGISTRY") | sha256sum; }
+# The registry moves on: new instructions, a new SKILL.md, a changed script, a new one.
+hire() { # maya, whole, on the version $REG holds now
+  rm -rf "$H"; mkdir -p "$SK"; TREE_OK=1; fetch >/dev/null
+  cp -r "$TMP/x/skills/." "$SK/"; cp "$TMP/x/CLAUDE.md" "$H/.claude/CLAUDE.md"
+  jq -n '{agents:{maya:{type:"claude", pack:{source:"marketplace", slug:"maya"}}}}' >"$REGISTRY"
+  _pack_sync_one maya "" 0 0 >/dev/null
+}
+hire
+printf 'You are Maya. Run mail/posture.sh every day.\n' >"$REG/packs/maya/CLAUDE.md"
+printf '# mail v3\nRun posture.sh\n' >"$REG/packs/maya/skills/mail/SKILL.md"
+printf '#!/bin/sh\necho posture\n' >"$REG/packs/maya/skills/mail/posture.sh"; chmod 755 "$REG/packs/maya/skills/mail/posture.sh"
+printf '#!/usr/bin/env python3\nprint("mail v3")\n' >"$REG/packs/maya/skills/mail/mail.py"
+
+TREE_OK=0; git_down; before=$(state)
+out=$(_pack_sync_one maya "" 0 1); rc=$?
+is "D1 both sources down: the update is incomplete, rc 1" "$(jq -r .status <<<"$out") $rc" "incomplete 1"
+is "D2 ...it says why and names the skills" "$(jq -r .reason <<<"$out")" "could not list the pack's files (emails, mail); nothing was changed, the next update tries again"
+is "D3 ...and no file and no record moved" "$(state)" "$before"
+is "D4 --dry-run says incomplete too, never unchanged" "$(_pack_sync_one maya "" 1 1 | jq -r .status)" incomplete
+out=$(cmd_agent_update maya --from-pack); rc=$?
+[[ "$rc" == 1 && "$out" == *"incomplete: could not list the pack's files"* ]] && ok_ "D5 agent update fails with that reason" || bad_ "D5 rc=$rc $out"
+is "D6 ...and changed nothing" "$(state)" "$before"
+
+TREE_OK=1; FAIL_FILE=mail/posture.sh
+out=$(_pack_sync_one maya "" 0 1)
+is "D7 one listed file does not download: incomplete, by name" "$(jq -c '[.status, .missing]' <<<"$out")" '["incomplete",["mail"]]'
+FAIL_FILE=skills/mail/SKILL.md
+is "D8 ...the same for a SKILL.md that times out" "$(_pack_sync_one maya "" 0 1 | jq -c '[.status, .missing]')" '["incomplete",["mail"]]'
+is "D9 ...nothing changed either time" "$(state)" "$before"
+FAIL_FILE=""
+
+TREE_OK=0; git_up
+L=$(fetch)
+has "D10 API down, git up: every file is fetched" "$TMP/x/skills/mail/posture.sh"
+has "D11 ...nested ones too" "$TMP/x/skills/emails/references/copy-guidelines.md"
+[[ -x "$TMP/x/skills/mail/posture.sh" && ! -x "$TMP/x/skills/emails/evals/evals.json" ]] && ok_ "D12 ...with the modes git holds" || bad_ "D12 modes lost"
+hasnt "D13 ...and no gap is recorded" "$TMP/x/$PACK_GAPS_FILE"
+is "D14 git and the API list the same files" "$(_marketplace_tree_git | sort)" "$(TREE_OK=1; _marketplace_tree_api | sort)"
+out=$(_pack_sync_one maya "" 0 1)
+is "D15 the update goes through on git alone" "$(jq -r .status <<<"$out")" changed
+is "D16 instructions and script arrive together" "$(grep -c posture.sh "$H/.claude/CLAUDE.md") $(cat "$SK/mail/posture.sh" | tail -1)" "1 echo posture"
+is "D17 the changed script is the new one" "$(cat "$SK/mail/mail.py")" "$(cat "$REG/packs/maya/skills/mail/mail.py")"
+
+# What the old code left on a live agent: new texts, an old script, a missing one,
+# and a record that calls it current.
+rm -f "$SK/mail/posture.sh"; printf 'print("mail")\n' >"$SK/mail/mail.py"
+jq --arg m "$(_pack_tree_sha "$SK/mail")" '.agents.maya.pack.skills.mail = $m' "$REGISTRY" >"$TMP/r" && mv "$TMP/r" "$REGISTRY"
+out=$(_pack_sync_one maya "" 0 1)
+is "D18 a half-updated agent is repaired by the next good pass" "$(jq -r .status <<<"$out")" changed
+is "D19 ...its files now equal the pack's" "$(_pack_tree_sha "$SK/mail")" "$(_pack_tree_sha "$REG/packs/maya/skills/mail")"
+is "D20 ...and the pass after is unchanged" "$(_pack_sync_one maya "" 0 1 | jq -r .status)" unchanged
+
+# One listing serves the whole run, a failed one included.
+mkdir -p "$AGENT_HOME_ROOT/agent-nora"; cp -r "$H/.claude" "$AGENT_HOME_ROOT/agent-nora/"
+jq '.agents.nora = .agents.maya' "$REGISTRY" >"$TMP/r" && mv "$TMP/r" "$REGISTRY"
+cmd_pack_sync --all >/dev/null   # nora takes her own name in the instructions once
+: >"$CALLS"; out=$(cmd_pack_sync --all)
+is "D21 --all, two agents: one listing call, both synced" "$(wc -l <"$CALLS") $(jq -c '[.data.agents[].status]' <<<"$out")" '1 ["unchanged","unchanged"]'
+git_down; : >"$CALLS"; out=$(cmd_pack_sync --all)
+is "D22 ...and with both sources down: one call, both incomplete" "$(wc -l <"$CALLS") $(jq -c '[.data.agents[].status]' <<<"$out")" '1 ["incomplete","incomplete"]'
 
 echo "RESULT: $PASS passed, $FAIL failed"
 (( FAIL == 0 ))

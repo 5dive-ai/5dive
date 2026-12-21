@@ -151,7 +151,10 @@ _marketplace_fetch_pack() {
   fi
   # Bundled skill bodies (manifest.skills[] names → skills/<id>/SKILL.md), so a
   # pack imports self-contained even if a skill isn't in a published repo.
-  local id tree=""
+  # DIVE-11179: what the registry has and this fetch could not bring is written to
+  # $PACK_GAPS_FILE in the pack, never swallowed: an update then changes nothing,
+  # and a hire names it.
+  local id tree="" prc
   while IFS= read -r id; do
     [[ -z "$id" ]] && continue
     id="${id##*#}"; id="${id##*/}"
@@ -163,12 +166,20 @@ _marketplace_fetch_pack() {
     # here breaks the chain at its first link.
     valid_skill_id "$id" || continue
     skill_target_within "$dl/skills" "$id" || continue
-    if curl -fsSL --max-time 20 "$base/$path/skills/$id/SKILL.md" -o "$dl/.probe" 2>/dev/null; then
+    prc=0; _marketplace_get_required "$base/$path/skills/$id/SKILL.md" "$dl/.probe" || prc=$?
+    if (( prc == 0 )); then
       mkdir -p "$dl/skills/$id"; mv "$dl/.probe" "$dl/skills/$id/SKILL.md"
       # DIVE-6796: the rest of the skill — scripts, references/, evals/. Only
       # SKILL.md used to travel, so mail/mail.py never reached an agent.
       [[ -n "$tree" ]] || tree=$(_marketplace_tree) || tree="-"
-      [[ "$tree" == "-" ]] || _marketplace_fetch_skill_files "$base" "$path" "$id" "$dl/skills/$id" <<<"$tree"
+      if [[ "$tree" == "-" ]]; then
+        printf 'list %s\n' "$id" >>"$dl/$PACK_GAPS_FILE"
+      else
+        _marketplace_fetch_skill_files "$base" "$path" "$id" "$dl/skills/$id" <<<"$tree" \
+          || printf 'fetch %s\n' "$id" >>"$dl/$PACK_GAPS_FILE"
+      fi
+    elif (( prc != 1 )); then   # 1 = HTTP 404: a skill the pack names but does not bundle
+      printf 'fetch %s\n' "$id" >>"$dl/$PACK_GAPS_FILE"
     fi
   done < <(jq -r '.skills[]? // empty' "$dl/manifest.json" 2>/dev/null)
   rm -f "$dl/.probe"
@@ -180,9 +191,12 @@ _marketplace_fetch_pack() {
     [[ -n "$app_dir" ]] || continue
     _pack_app_relpath_ok "$app_dir" || continue
     [[ -n "$tree" ]] || tree=$(_marketplace_tree) || tree="-"
-    [[ "$tree" == "-" ]] && break
+    if [[ "$tree" == "-" ]]; then
+      printf 'list %s\n' "$app_dir" >>"$dl/$PACK_GAPS_FILE"; continue
+    fi
     mkdir -p "$dl/$app_dir"
-    _marketplace_fetch_dir_files "$base" "$path/$app_dir/" "$dl/$app_dir" "" <<<"$tree"
+    _marketplace_fetch_dir_files "$base" "$path/$app_dir/" "$dl/$app_dir" "" <<<"$tree" \
+      || printf 'fetch %s\n' "$app_dir" >>"$dl/$PACK_GAPS_FILE"
   done <<<"$app_dirs"
   # DIVE-472 distilled memory: curl can't list a dir, so the manifest names its
   # memory files (memoryFiles[]). Fetch them + the MEMORY.md index when the pack
@@ -205,17 +219,59 @@ _marketplace_fetch_pack() {
 # DIVE-6796: a pack skill is a DIRECTORY (SKILL.md + scripts + references/),
 # and raw.githubusercontent cannot list one. The registry's git tree can: one
 # call lists every file with its mode, so nothing has to be named twice in the
-# manifest. Prints "<mode> <path>" per blob; fails (and the fetch falls back to
-# SKILL.md alone, as before) when the tree cannot be read — a rate-limited
-# listing must never fail an import.
+# manifest. Prints "<mode> <path>" per blob; fails when no source can list it.
+#
+# DIVE-11179: api.github.com allows 60 unauthenticated calls an hour per address.
+# Past that the listing failed, silently, and an update wrote new SKILL.md files
+# without the scripts they name. So a failed call falls back to git, which that
+# limit does not cover: a depth-1 clone with no file contents (~200 KB, where the
+# repo tarball is over 100 MB). With _MARKETPLACE_TREE_CACHE set to a file, one
+# answer (a failure too) serves every agent of the run.
 _marketplace_tree_url() {
   printf 'https://api.github.com/repos/%s/%s/git/trees/main?recursive=1' "$(gh_org)" "$FIVE_MARKETPLACE_REPO"
 }
-_marketplace_tree() {
+_marketplace_tree_api() {
   local raw
   raw=$(curl -fsSL --max-time 20 -H 'Accept: application/vnd.github+json' "$(_marketplace_tree_url)" 2>/dev/null) || return 1
-  jq -er '.tree | type == "array"' >/dev/null 2>&1 <<<"$raw" || return 1
+  jq -e '(.tree | type == "array") and (.truncated != true)' >/dev/null 2>&1 <<<"$raw" || return 1
   jq -r '.tree[] | select(.type == "blob") | "\(.mode) \(.path)"' <<<"$raw"
+}
+_marketplace_tree_git() {
+  local d out rc=0
+  command -v git >/dev/null 2>&1 || return 1
+  d=$(mktemp -d) || return 1
+  out=$(GIT_TERMINAL_PROMPT=0 timeout 60 git clone -q --bare --depth 1 --single-branch --branch main --filter=blob:none \
+          "https://github.com/$(_marketplace_slug).git" "$d/r" >/dev/null 2>&1 </dev/null \
+        && git -C "$d/r" -c core.quotePath=false ls-tree -r main 2>/dev/null) || rc=1
+  rm -rf "$d"
+  (( rc == 0 )) && [[ -n "$out" ]] || return 1
+  # "<mode> blob <sha>\t<path>" -> "<mode> <path>"
+  sed -n $'s/^\\([0-9]*\\) blob [0-9a-f]*\t/\\1 /p' <<<"$out"
+}
+_marketplace_tree() {
+  local cache="${_MARKETPLACE_TREE_CACHE:-}" out
+  if [[ -n "$cache" && -s "$cache" ]]; then
+    out=$(cat "$cache")
+  else
+    out=$(_marketplace_tree_api) || out=$(_marketplace_tree_git) || out="-"
+    [[ -z "$cache" ]] || printf '%s\n' "$out" >"$cache"
+  fi
+  [[ "$out" != "-" ]] || return 1
+  printf '%s\n' "$out"
+}
+
+# The member a registry fetch lists its gaps in: "list <what>" (no source could
+# list the pack's files) or "fetch <what>" (a listed file did not download).
+# <what> is a skill id or an app folder. Read only from a pack this CLI fetched
+# from the registry itself, never from a pack file or a link.
+PACK_GAPS_FILE=".5dive-fetch-gaps"
+_pack_gaps_why() { # <stage>
+  if grep -q '^list ' "$1/$PACK_GAPS_FILE" 2>/dev/null; then printf "could not list the pack's files"
+  else printf "could not download all of the pack's files"; fi
+}
+_pack_gaps_json() { # <stage> -> ["<skill id or app folder>", ...]
+  [[ -s "$1/$PACK_GAPS_FILE" ]] || { printf '[]'; return 0; }
+  cut -d' ' -f2- "$1/$PACK_GAPS_FILE" | jq -R . | jq -cs 'unique'
 }
 
 # Caps on what one skill may bring: the listing is third-party input.
@@ -303,7 +359,8 @@ _pack_skill_relpath_ok() {
 
 # _marketplace_fetch_skill_files <base> <pack-path> <id> <dest-dir>  (tree on stdin)
 # Fetch every file of skills/<id>/ but SKILL.md into <dest-dir>, mode 755 for an
-# executable blob. A file that fails a guard or a fetch is skipped, never fatal.
+# executable blob. A file that fails a guard is skipped; rc 1 = a file that passed
+# them did not download.
 _marketplace_fetch_skill_files() {
   _marketplace_fetch_dir_files "$1" "$2/skills/$3/" "$4" SKILL.md
 }
@@ -311,7 +368,7 @@ _marketplace_fetch_skill_files() {
 # _marketplace_fetch_dir_files <base> <prefix/> <dest-dir> <skip-name|"">  (tree
 # on stdin) — the same guards for any pack folder (DIVE-9644: an app's files).
 _marketplace_fetch_dir_files() {
-  local base="$1" pre="$2" dest="$3" skip="$4" mode p rel n=0
+  local base="$1" pre="$2" dest="$3" skip="$4" mode p rel n=0 crc rc=0
   while read -r mode p; do
     [[ "$p" == "$pre"* ]] || continue
     rel="${p#"$pre"}"
@@ -321,13 +378,15 @@ _marketplace_fetch_dir_files() {
     (( ++n > PACK_SKILL_MAX_FILES )) && break
     skill_target_within "$dest" "$rel" || continue
     mkdir -p "$(dirname "$dest/$rel")" || continue
-    if curl -fsSL --max-time 20 --max-filesize "$PACK_SKILL_MAX_BYTES" "$base/$p" -o "$dest/$rel" 2>/dev/null; then
+    crc=0; curl -fsSL --max-time 20 --max-filesize "$PACK_SKILL_MAX_BYTES" "$base/$p" -o "$dest/$rel" 2>/dev/null || crc=$?
+    if (( crc == 0 )); then
       [[ "$mode" == 100755 ]] && chmod 755 "$dest/$rel" || chmod 644 "$dest/$rel"
     else
       rm -f "$dest/$rel"
+      (( crc == 63 )) || rc=1   # 63 = over the size cap: refused, not missing
     fi
   done
-  return 0
+  return "$rc"
 }
 
 # DIVE-5114: `agent import --from-url` — download one pack tarball. The link is
@@ -3978,6 +4037,12 @@ cmd_import() {
   _pack_safe_extract "$pack" "$stage" || { local rc=$?; rm -rf "$stage" "$resolved_tmp" "$persona_tmp" "$md_tmp" "$url_tmp"
     (( rc == 2 )) && fail "$E_VALIDATION" "pack rejected: contains unsafe members (path traversal, absolute paths, or sym/hardlinks), refusing to extract"
     fail "$E_GENERIC" "could not read pack (expected a .tar.gz from 'agent export')"; }
+  # DIVE-11179: a hire goes on without files the registry could not hand over, and says so.
+  local gaps_j='[]' gaps_why=""
+  if [[ -n "$resolved_tmp" && -s "$stage/$PACK_GAPS_FILE" ]]; then
+    gaps_j=$(_pack_gaps_json "$stage"); gaps_why=$(_pack_gaps_why "$stage")
+  fi
+  rm -f "$stage/$PACK_GAPS_FILE"
   [[ -n "$resolved_tmp" ]] && rm -f "$resolved_tmp"
   [[ -n "$persona_tmp" ]] && rm -f "$persona_tmp"
   [[ -n "$md_tmp" ]] && rm -f "$md_tmp"
@@ -4714,6 +4779,12 @@ cmd_import() {
     done
   fi
 
+  local gaps_note=""
+  if [[ "$gaps_j" != '[]' ]]; then
+    gaps_note=" Came without some of their files: $(jq -r 'join(", ")' <<<"$gaps_j")."
+    warn "$gaps_why, so these came without some of their files: $(jq -r 'join(", ")' <<<"$gaps_j"). The nightly update adds them; to do it now: sudo 5dive agent update $as --from-pack"
+  fi
+
   # DIVE-11019: the pack's standing loops (manifest .loops[]), after its skills,
   # so a hired agent starts its own recurring work with no owner step.
   _pack_apply_loops "$stage/manifest.json" "$as" || true
@@ -4807,9 +4878,9 @@ cmd_import() {
   # agent that answers is not a green import, and the summary line says so.
   local think_note=""
   [[ "$can_think" == "no" ]] && think_note=" INERT: no credential and no model on this '$type' seat — see the warning above."
-  ok "imported '$as' from pack onto a '$type' seat ($mem_note). Skills added: ${#added[@]}, skipped: ${#skipped[@]}; template: $templated; avatar: $avatar_note; hooks: $hooks_note.$(jq -r 'map(select(.routed)) | if length > 0 then " In My apps: " + (map(.name) | join(", ")) + "." else "" end' <<<"$apps_j")$(jq -r 'map(select(.routed | not)) | if length > 0 then " Not in My apps: " + (map(.name + " (" + (.why // "did not start") + ")") | join(", ")) + "." else "" end' <<<"$apps_j" 2>/dev/null)${call_seeded:+ In groups it also answers to $call_seeded.}${think_note}" \
-     '{name:$n, type:$t, callNameSeeded:$cs, persona:$pa, landsOn:$lands, notApplied:$nap, canThink:$ct, thinkFix:$tf, memory:$mem, memorySeeded:$ms, memoryInEffect:$me, skillsAdded:$a, skillsSkipped:$s, template:$tpl, avatar:$av, reported:$ri, hooks:$hk, apps:$apps, disclosure:$disc}' \
-     --arg ct "$can_think" --arg tf "$think_fix" --arg cs "$call_seeded" \
+  ok "imported '$as' from pack onto a '$type' seat ($mem_note). Skills added: ${#added[@]}, skipped: ${#skipped[@]}; template: $templated; avatar: $avatar_note; hooks: $hooks_note.$gaps_note$(jq -r 'map(select(.routed)) | if length > 0 then " In My apps: " + (map(.name) | join(", ")) + "." else "" end' <<<"$apps_j")$(jq -r 'map(select(.routed | not)) | if length > 0 then " Not in My apps: " + (map(.name + " (" + (.why // "did not start") + ")") | join(", ")) + "." else "" end' <<<"$apps_j" 2>/dev/null)${call_seeded:+ In groups it also answers to $call_seeded.}${think_note}" \
+     '{name:$n, type:$t, callNameSeeded:$cs, persona:$pa, landsOn:$lands, notApplied:$nap, canThink:$ct, thinkFix:$tf, memory:$mem, memorySeeded:$ms, memoryInEffect:$me, skillsAdded:$a, skillsSkipped:$s, filesMissing:$gaps, template:$tpl, avatar:$av, reported:$ri, hooks:$hk, apps:$apps, disclosure:$disc}' \
+     --argjson gaps "$gaps_j" --arg ct "$can_think" --arg tf "$think_fix" --arg cs "$call_seeded" \
      --arg n "$as" --arg t "$type" --arg pa "$persona_at" --argjson lands "$lands_j" --argjson nap "$cross_dropped" \
      --arg mem "$mem_inc" --arg ms "$mem_seeded" --arg me "$mem_effect" --argjson a "$added_j" --argjson s "$skipped_j" --arg tpl "$templated" --arg av "$avatar_note" --arg ri "$reported" --arg hk "$hooks_note" --argjson apps "$apps_j" --argjson disc "$disclosure"
 }
@@ -5167,7 +5238,7 @@ _pack_sync_one() {
   local name="$1" url="$2" dry="$3" restart="$4" mslug="${5:-}" reclaim="${6:-0}" pfile="${7:-}"
   local res; res=$(jq -nc --arg n "$name" '{name:$n, status:"error"}')
   _ps_out() { jq -c "$@" <<<"$res"; }
-  local reg rec src slug tgz="" rc
+  local reg rec src slug tgz="" rc fetched=0
   reg=$(registry_read)
   if ! jq -e --arg n "$name" '.agents[$n]' <<<"$reg" >/dev/null 2>&1; then
     _ps_out '.reason = "no such agent"'; return 1
@@ -5214,7 +5285,7 @@ _pack_sync_one() {
     tgz=$(_pack_fetch_url "$url") \
       || { _ps_out --arg h "$(_pack_url_host "$url")" '.reason = "could not fetch the pack from \($h) (expired or unreachable link)"'; return 1; }
   elif [[ "$src" == "marketplace" && -n "$slug" ]]; then
-    if tgz=$(_marketplace_fetch_pack "$slug"); then :; else
+    if tgz=$(_marketplace_fetch_pack "$slug"); then fetched=1; else
       rc=$?
       _ps_out --arg s "$slug" --argjson r "$rc" '.reason = "could not fetch marketplace pack \($s) (fetch rc \($r))"'; return 1
     fi
@@ -5229,6 +5300,14 @@ _pack_sync_one() {
     rm -rf "$stage" "$tgz"; _ps_out '.reason = "the fetched pack is unreadable or unsafe"'; return 1
   fi
   rm -f "$tgz"
+  # DIVE-11179: never half a pack. New instructions without the scripts they name
+  # are worse than the old version whole, so nothing is touched, the record
+  # included, and the next pass tries again.
+  if (( fetched )) && [[ -s "$stage/$PACK_GAPS_FILE" ]]; then
+    res=$(jq -c --arg w "$(_pack_gaps_why "$stage")" --argjson m "$(_pack_gaps_json "$stage")" \
+      '.status = "incomplete" | .missing = $m | .reason = $w + " (" + ($m | join(", ")) + "); nothing was changed, the next update tries again"' <<<"$res")
+    rm -rf "$stage"; printf '%s\n' "$res"; return 1
+  fi
   local pf; pf=$(jq -r '.packFormat // empty' "$stage/manifest.json" 2>/dev/null)
   if [[ ! "$pf" =~ ^[0-9]+$ ]] || (( pf > PACK_FORMAT_VERSION )); then
     rm -rf "$stage"; _ps_out '.reason = "pack format missing or newer than this CLI"'; return 1
@@ -5411,6 +5490,7 @@ cmd_pack_sync() {
     names=("$name")
   fi
   local n line results='[]' bad=0
+  local _MARKETPLACE_TREE_CACHE; _MARKETPLACE_TREE_CACHE=$(mktemp) || _MARKETPLACE_TREE_CACHE=""   # one listing for the whole run
   for n in "${names[@]+"${names[@]}"}"; do
     [[ -n "$n" ]] || continue
     line=$(_pack_sync_one "$n" "$url" "$dry" "$restart" "$mslug") || bad=$((bad + 1))
@@ -5427,8 +5507,9 @@ cmd_pack_sync() {
       + (if (.failed|length? // 0) > 0 then "; FAILED \(.failed|join(","))" else "" end)
       + (if (.restart // "none") != "none" then "; restart \(.restart)" else "" end)' <<<"${line:-null}")"
   done
+  [[ -z "$_MARKETPLACE_TREE_CACHE" ]] || rm -f "$_MARKETPLACE_TREE_CACHE"
   if (( all == 0 && bad > 0 )); then
-    fail "$E_GENERIC" "pack-sync '$name': $(jq -r '.[0].reason // ("failed: " + ((.[0].failed // []) | join(",")))' <<<"$results")"
+    fail "$E_GENERIC" "pack-sync '$name': $(jq -r '(.[0] | if .status == "incomplete" then "incomplete: " + .reason else .reason end) // ("failed: " + ((.[0].failed // []) | join(",")))' <<<"$results")"
   fi
   ok "pack-sync: ${#names[@]} agent(s), $bad not fully synced" '{agents:$r}' --argjson r "$results"
 }
@@ -5492,7 +5573,7 @@ cmd_agent_update() {
       + (if (.restart // "none") != "none" then "; restart \(.restart)" else "" end)' <<<"${line:-null}")"
     (( dry )) && jq -r '.claudeMd.diff // empty' <<<"${line:-null}"
   fi
-  (( rc == 0 )) || fail "$E_GENERIC" "agent update '$name': $(jq -r '.reason // ("failed: " + ((.failed // []) | join(",")))' <<<"${line:-null}")"
+  (( rc == 0 )) || fail "$E_GENERIC" "agent update '$name': $(jq -r '(if .status == "incomplete" then "incomplete: " + .reason else .reason end) // ("failed: " + ((.failed // []) | join(",")))' <<<"${line:-null}")"
   ok "agent update '$name': $(jq -r .status <<<"$line")" '{agent:$r}' --argjson r "$line"
 }
 
