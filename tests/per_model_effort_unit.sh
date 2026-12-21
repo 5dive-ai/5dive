@@ -65,6 +65,32 @@ is "non-object modelSettings -> untouched" "$(j 'heal_effort($ids)' <<<'{"effort
 once=$(j 'heal_effort($ids)' <<<'{"model":"opus","effortLevel":"low"}')
 is "idempotent"                "$(j 'heal_effort($ids)' <<<"$once")" "$once"
 
+echo "== 3b. heal_effort carries the level the seat ran at (DIVE-11177) =="
+# Fixed ids, not the table: these arms hold whichever release the table is on.
+h() { jq -cS --argjson ids "$1" "$MODEL_EFFORT_JQ"'heal_effort($ids)'; }
+lv() { jq -r --arg k "$2" '.modelSettings[$k].effortLevel // "none"' <<<"$1"; }
+T55='["claude-opus-5-5","opus"]'; T56='["claude-opus-5-6","opus"]'
+stale='{"model":"opus","effortLevel":"medium","modelSettings":{"claude-opus-5-5":{"effortLevel":"xhigh"},"opus":{"effortLevel":"medium","maxEffortLevel":"max"}}}'
+out=$(h "$T55" <<<"$stale")
+is "(a) stale alias key takes the exact id's level" "$(lv "$out" opus)" "xhigh"
+is "(a) ...the exact key, top-level and siblings kept" "$(jq -c '[.modelSettings["claude-opus-5-5"].effortLevel, .effortLevel, .modelSettings.opus.maxEffortLevel]' <<<"$out")" '["xhigh","medium","max"]'
+is "(a) ...idempotent" "$(h "$T55" <<<"$out")" "$out"
+out=$(h "$T56" <<<"$stale")
+is "(b) table on the new id: its key is the level it ran at, not top-level" "$(lv "$out" claude-opus-5-6)" "xhigh"
+is "(b) ...and so is the alias key" "$(lv "$out" opus)" "xhigh"
+agree='{"effortLevel":"high","model":"opus","modelSettings":{"claude-opus-5-5":{"effortLevel":"high"},"opus":{"effortLevel":"high"}}}'
+is "(c) agreeing keys -> untouched" "$(h "$T55" <<<"$agree")" "$agree"
+chosen='{"model":"opus","effortLevel":"medium","modelSettings":{"claude-opus-5-5":{"effortLevel":"xhigh"},"claude-opus-5-6":{"effortLevel":"low"},"opus":{"effortLevel":"medium"}}}'
+out=$(h "$T56" <<<"$chosen")
+is "(d) an existing new-id key is kept" "$(lv "$out" claude-opus-5-6)" "low"
+is "(d) ...and wins over the older id for the alias key" "$(lv "$out" opus)" "low"
+is "(d) ...also while the table is still on the old id" "$(lv "$(h "$T55" <<<"$chosen")" opus)" "low"
+is "no exact key: the alias key beats top-level" "$(lv "$(h "$T56" <<<'{"model":"opus","effortLevel":"medium","modelSettings":{"opus":{"effortLevel":"high"}}}')" claude-opus-5-6)" "high"
+is "no top-level: an /effort choice is still carried" "$(lv "$(h "$T56" <<<'{"model":"opus","modelSettings":{"claude-opus-5-5":{"effortLevel":"xhigh"}}}')" claude-opus-5-6)" "xhigh"
+is "a pinned older id is not given a newer id's level" "$(lv "$(h '["claude-opus-5-5","claude-opus-5"]' <<<'{"model":"claude-opus-5","effortLevel":"low","modelSettings":{"claude-opus-5-5":{"effortLevel":"xhigh"}}}')" claude-opus-5)" "low"
+is "5-10 is newer than 5-9, and a dated id is not newer than either" "$(lv "$(h '["opus"]' <<<'{"modelSettings":{"claude-opus-5-9":{"effortLevel":"low"},"claude-opus-5-10":{"effortLevel":"xhigh"},"claude-opus-5-20260101":{"effortLevel":"medium"}}}')" opus)" "xhigh"
+is "another family's level is not borrowed" "$(lv "$(h '["claude-sonnet-5-5"]' <<<"$stale")" claude-sonnet-5-5)" "medium"
+
 echo "== 4. effective_effort (jq readers) =="
 is "per-model wins"            "$(jq -r --argjson a "$A" "$MODEL_EFFORT_JQ"'effective_effort($a)' <<<'{"model":"opus[1m]","effortLevel":"high","modelSettings":{"'"$OPUS"'":{"effortLevel":"xhigh"}}}')" "xhigh"
 is "falls back to top-level"   "$(jq -r --argjson a "$A" "$MODEL_EFFORT_JQ"'effective_effort($a)' <<<'{"model":"opus","effortLevel":"low"}')" "low"

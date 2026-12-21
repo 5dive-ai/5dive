@@ -2301,10 +2301,11 @@ settings_effective_effort() {
   jq -r --argjson a "$(models_json)" "$MODEL_EFFORT_JQ"'effective_effort($a)' 2>/dev/null || true
 }
 
-# DIVE-4863: hidden installer migration. For every registered claude seat whose
-# settings.json has a top-level `effortLevel` but no per-model one, add
-# `modelSettings.<model>.effortLevel` for every current model — never
-# overwriting a per-model value (that is what `/effort` chose last). Claude Code
+# DIVE-4863: hidden installer migration. For every registered claude seat, add
+# the missing `modelSettings.<model>.effortLevel` for every current model, and
+# bring a stale alias key up to the level the seat really runs at (DIVE-11177,
+# heal_effort in models.sh) — never overwriting an exact id key (that is what
+# `/effort` chose last). Claude Code
 # reads effort at session start, so the change lands on the seat's next
 # restart; self-update's payload fingerprint covers settings.json, so the pass
 # that runs this bounces idle seats and defers busy ones. Idempotent.
