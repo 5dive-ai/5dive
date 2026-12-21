@@ -133,10 +133,14 @@ grep -q '\*) fail "\$E_GENERIC" "update not started: \$_SU_SIGNED_WHY' <<<"$body
 fetch_next="$(grep -A1 '_su_signed_fetch "\$signed_tag"' <<<"$body")" || fetch_next=""
 grep -q 'could not be downloaded' <<<"$body" && grep -q 'fail "\$E_GENERIC"' <<<"$fetch_next" \
   && ok_t "static: a failed download stops the update (no unsigned fallback)" || bad_t "static: download failure does not stop"
+# DIVE-11166: the box plugins move under a signed update too (root must not fall
+# behind the seats); the verb itself keeps 5dive-plugins main off the box, which
+# tests/plugin_host_auto_upgrade_unit.sh T8 grades behaviourally.
 grep -q '^signed_update() { \[\[ "\${FIVEDIVE_SIGNED_UPDATE:-0}" == 1 \]\]; }' install.sh \
-  && grep -q 'if ! offline_update && ! signed_update && \[\[ "\$_hp_help" == \*"plugin auto-upgrade"\* \]\]; then' install.sh \
-  && ok_t "static: install.sh skips the plugins-from-main auto-upgrade under a signed update" \
-  || bad_t "static: install.sh does not gate plugin auto-upgrade on signed_update"
+  && grep -q 'if ! offline_update && \[\[ "\$_hp_help" == \*"plugin auto-upgrade"\* \]\]; then' install.sh \
+  && grep -q '\[\[ "\${FIVEDIVE_SIGNED_UPDATE:-0}" == 1 \]\] && signed_skip=5dive-plugins' src/cmd_plugin.sh \
+  && ok_t "static: install.sh runs the box plugin auto-upgrade under a signed update, and the verb skips 5dive-plugins there" \
+  || bad_t "static: signed update does not run auto-upgrade, or the verb does not skip 5dive-plugins under it"
 
 echo "$PASS passed, $FAIL failed"
 (( FAIL == 0 ))
