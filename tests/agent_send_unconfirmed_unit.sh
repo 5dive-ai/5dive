@@ -119,17 +119,32 @@ is 'T5 scoped delivery rc=1 carries the same reason' \
   "$(jq -r '.data.reason' <<<"$out")"
 
 out=$(run_send_text 1) || true
-if [[ "$out" == *"OK — send to agent 'ada' is unconfirmed"* ]]; then
-  ok_t 'T6 send rc=1 final prose carries the doubt'
+# DIVE-11121: the headline is error:, not "OK —" — exit 12 and `| tail -1`.
+if [[ "$out" == *"error: send to agent 'ada' is unconfirmed"* && "$out" != *"OK —"* ]]; then
+  ok_t 'T6 send rc=1 final prose carries the doubt, headed error: not OK'
 else
   bad_t 'T6 send rc=1 final prose still looks successful' "$out"
 fi
 out=$(run_deliver_text 1) || true
-if [[ "$out" == *"OK — delivery to agent 'ada' is unconfirmed"* ]]; then
-  ok_t 'T7 scoped delivery rc=1 final prose carries the doubt'
+if [[ "$out" == *"error: delivery to agent 'ada' is unconfirmed"* && "$out" != *"OK —"* ]]; then
+  ok_t 'T7 scoped delivery rc=1 final prose carries the doubt, headed error: not OK'
 else
   bad_t 'T7 scoped delivery rc=1 final prose still looks successful' "$out"
 fi
+
+# DIVE-11121 controls: a delivered and a QUEUED send still headline "OK —"
+# (both are kept promises, exit 0); the not-delivered one is the only change.
+for site in send deliver; do
+  out=$(run_${site}_text 0) || true
+  [[ "$out" == "OK — "* ]] && ok_t "T6c $site rc=0 (delivered) still prints OK —" \
+    || bad_t "T6c $site rc=0 (delivered) lost its OK headline" "$out"
+  out=$(run_${site}_text 4) || true
+  [[ "$out" == "OK — queued for agent 'ada'"* ]] && ok_t "T6d $site rc=4 (queued) still prints OK —" \
+    || bad_t "T6d $site rc=4 (queued) lost its OK headline" "$out"
+done
+# The JSON receipt of the not-delivered send is unchanged by the headline fix.
+out=$(run_send_json 1) || true
+is 'T6e send rc=1 JSON envelope stays ok:true sent:false' 'true|false' "$(jq -r '[.ok,.data.sent]|map(tostring)|join("|")' <<<"$out")"
 
 # DIVE-8957: an unconfirmed submit EXITS 12 (E_UNCONFIRMED) on both doors, so a
 # caller that reads only the exit code (ship-watch.sh) retries instead of
@@ -184,14 +199,14 @@ else
   bad_t 'T17 exact scoped-delivery argv is denied by the live sudoers policy' 'sudo -n -l returned nonzero'
 fi
 out=$(run_ask_text 1 0)
-if [[ "$out" == *"OK — question to agent 'ada' is unconfirmed"* ]]; then
-  ok_t 'T18 direct ask rc=1 final prose carries the doubt'
+if [[ "$out" == *"warn: question to agent 'ada' is unconfirmed"* && "$out" != *"OK —"* ]]; then
+  ok_t 'T18 direct ask rc=1 final prose carries the doubt, headed warn: not OK'
 else
   bad_t 'T18 direct ask rc=1 final prose still looks successful' "$out"
 fi
 out=$(run_ask_text 1 1)
-if [[ "$out" == *"OK — question to agent 'ada' is unconfirmed"* ]]; then
-  ok_t 'T19 scoped ask rc=1 final prose carries the doubt'
+if [[ "$out" == *"warn: question to agent 'ada' is unconfirmed"* && "$out" != *"OK —"* ]]; then
+  ok_t 'T19 scoped ask rc=1 final prose carries the doubt, headed warn: not OK'
 else
   bad_t 'T19 scoped ask rc=1 final prose still looks successful' "$out"
 fi
