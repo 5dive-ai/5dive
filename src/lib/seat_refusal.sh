@@ -208,6 +208,77 @@ hermes_missing_sdk() {
   printf 'anthropic\n'
 }
 
+# DIVE-11154 (report 4213, exact-swallow, 2026-12-21) — the fourth way a seat
+# cannot answer, and the one that leaves NO turn behind. Two Codex seats on one
+# ChatGPT sign-in sat for weeks with zero closes: every wake was "delivered" (the
+# dispatcher drained it), no rollout turn followed, and `agent info` called an
+# access token 11 days past expiry a "refreshable credential". A running Codex
+# renews that token on first use, so a token still expired AFTER the seat was
+# woken (or wrote a rollout) means the renewal failed: the sign-in is dead and
+# nothing but signing in again brings it back. Only the seat's own auth.json is
+# read (5dive-agent-start seeds it, the seat rotates it), only for a ChatGPT
+# sign-in (a seat on your own AI or the included AI signs in with a key, not
+# this file), and only the ACCESS token's expiry: the id_token lives an hour.
+# An idle seat whose token merely aged is not dead: nothing tried to use it.
+SEAT_CODEX_DEAD_GRACE="${SEAT_CODEX_DEAD_GRACE:-21600}"   # 6 h past expiry, and a use after that
+SEAT_CODEX_DEAD_TAG="Codex sign-in expired"
+
+# _seat_read_as <name> <file> — the file's contents, read as root or as the seat.
+_seat_read_as() {
+  cat "$2" 2>/dev/null || sudo -n cat "$2" 2>/dev/null || sudo -n -u "agent-${1}" cat "$2" 2>/dev/null
+}
+
+# codex_signin_dead <name> — "<expiry epoch>\t<last use epoch>", rc 0, when the
+# seat is a Codex seat on a ChatGPT sign-in whose access token expired more than
+# SEAT_CODEX_DEAD_GRACE ago and the seat was woken or wrote a rollout after that
+# without renewing it. rc 1 for anything else, and for anything unreadable.
+codex_signin_dead() {
+  local name="$1" home="${AGENT_HOME_ROOT:-/home}/agent-${1}" blob route exp now used=0 wake=0 roll=0
+  # The registry's type, read here (agent_type lives in a module this file may run
+  # without): a seat switched off Codex keeps its old auth.json, and that is not its sign-in.
+  [[ -n "${REGISTRY:-}" && -r "${REGISTRY:-}" ]] || return 1
+  [[ "$(jq -r --arg n "$name" '.agents[$n].type // ""' "$REGISTRY" 2>/dev/null)" == codex ]] || return 1
+  route=$(_seat_read_as "$name" "$home/.codex/config.toml" \
+          | awk '/^[ \t]*\[/ { exit }
+                 /^[ \t]*model_provider[ \t]*=/ { v = $0; sub(/^[^=]*=[ \t]*"?/, "", v); sub(/"?[ \t]*(#.*)?$/, "", v); print v; exit }' 2>/dev/null) || route=""
+  case "$route" in fivedive-custom|fivedive-included) return 1 ;; esac
+  blob=$(_seat_read_as "$name" "$home/.codex/auth.json") || return 1
+  [[ -n "$blob" ]] || return 1
+  # The access token's own exp claim, and a refresh token beside it (no refresh
+  # token is `expired` already, graded by the credential check).
+  exp=$(jq -r 'if type != "object" or ((.tokens.refresh_token? // "") | length) == 0 then empty
+               else (.tokens.access_token? // "") end' <<<"$blob" 2>/dev/null \
+        | awk -F. 'NF >= 3 { print $2 }' | tr '_-' '/+' \
+        | { read -r p || true; [[ -n "$p" ]] || exit 0; while (( ${#p} % 4 )); do p+="="; done; printf '%s' "$p" | base64 -d 2>/dev/null; } \
+        | jq -r '.exp // empty' 2>/dev/null) || exp=""
+  [[ "$exp" =~ ^[0-9]+$ ]] || return 1
+  now="${SEAT_NOW:-$(date +%s)}"
+  (( now - exp > SEAT_CODEX_DEAD_GRACE )) || return 1
+  # A use after the grace: the heartbeat's last delivered wake, or the newest rollout.
+  wake=$(jq -r --arg n "$name" '.agents[$n].heartbeat.lastRunAt // 0 | floor' "$REGISTRY" 2>/dev/null) || wake=0
+  [[ "$wake" =~ ^[0-9]+$ ]] || wake=0
+  local croot="${SEAT_CODEX_SESSIONS_ROOT:-$home/.codex/sessions}" script
+  # shellcheck disable=SC2016
+  script='f=$(ls -1t "$1"/*/*/*/rollout-*.jsonl 2>/dev/null | head -n 1); [ -n "$f" ] && stat -c %Y "$f"'
+  if [[ -n "${SEAT_CODEX_SESSIONS_ROOT:-}" || "$(id -u)" == 0 ]]; then
+    roll=$(sh -c "$script" _ "$croot" 2>/dev/null) || roll=0
+  else
+    roll=$(sudo -n -u "agent-${name}" sh -c "$script" _ "$croot" 2>/dev/null) || roll=0
+  fi
+  [[ "$roll" =~ ^[0-9]+$ ]] || roll=0
+  used=$(( wake > roll ? wake : roll ))
+  (( used > exp + SEAT_CODEX_DEAD_GRACE )) || return 1
+  printf '%s\t%s\n' "$exp" "$used"
+}
+
+# codex_signin_dead_text <expiry epoch> <last use epoch> — the plain reason.
+codex_signin_dead_text() {
+  local e u
+  e=$(date -u -d "@$1" '+%Y-%m-%d' 2>/dev/null || printf '%s' "$1")
+  u=$(date -u -d "@$2" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || printf '%s' "$2")
+  printf '%s on %s and did not renew when it was woken (last %s): it cannot pick up tasks or messages. Sign in again in Settings → AI subscriptions\n' "$SEAT_CODEX_DEAD_TAG" "$e" "$u"
+}
+
 # seat_turn_trouble <name> [since-epoch] — "<refused|failing|content-refused|
 # cannot-send>\t<what happened>", rc 0, when the seat cannot answer; rc 1 for anything else,
 # including an unreadable transcript: no reading is not trouble, and this must
@@ -219,6 +290,12 @@ seat_turn_trouble() {
   [[ "$since" =~ ^[0-9]+$ ]] || since=0
   if pkg=$(hermes_missing_sdk "$name"); then
     printf "cannot-send\tHermes cannot send a message: the '%s' package its AI provider needs is not installed. Install it: %s\n" "$pkg" "$HERMES_SDK_FIX"
+    return 0
+  fi
+  # DIVE-11154: a dead Codex sign-in leaves no turn to read; it is a fact about the
+  # seat's credential and its wakes, so it counts whenever it is read (like cannot-send).
+  if pkg=$(codex_signin_dead "$name"); then
+    printf 'refused\t%s\n' "$(codex_signin_dead_text "${pkg%%$'\t'*}" "${pkg#*$'\t'}")"
     return 0
   fi
   # DIVE-7615: an Antigravity seat has no transcript here; its screen is the reading.

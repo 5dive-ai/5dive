@@ -1383,6 +1383,18 @@ cmd_heartbeat_wake_task() {
       return 0
     fi
   fi
+  # DIVE-11154 (report 4213): a forced wake onto a seat whose Codex sign-in is
+  # dead was logged "forced wake" and nothing ran, for weeks. Say what is wrong
+  # instead; signing in again is the only thing that wakes it.
+  local _fw_dead=""
+  if [[ "$force_busy" != "true" ]] && declare -F codex_signin_dead >/dev/null 2>&1 \
+     && _fw_dead=$(codex_signin_dead "$name"); then
+    local _fw_dnote
+    _fw_dnote="[$name] forced wake NOT sent onto ${task_ident}: $(codex_signin_dead_text "${_fw_dead%%$'\t'*}" "${_fw_dead#*$'\t'}") (DIVE-11154). '--force' sends it anyway."
+    _hb_log "$_fw_dnote"
+    warn "$_fw_dnote"
+    return 1
+  fi
   _hb_log "[$name] forced wake onto ${task_ident} (fresh=${fresh}${fresh_override:+, caller override}$([[ "$force_busy" == "true" ]] && printf ', busy-guard forced')"
   _hb_wake_task_record_defect "$name" "$task_id" "$task_ident"
   # DIVE-4310: a forced wake fails with the same named cause as a tick wake.
@@ -11970,6 +11982,16 @@ _hb_stuck_login_text() { # <login, "" = the box's shared login> <seats, comma-jo
 To fix it, sign in to it again in Settings → AI subscriptions. Or ask your lead agent to move them to another login."
 }
 
+# DIVE-11154 (report 4213): a Codex sign-in that expired and did not renew when
+# its seats were woken. Nobody was told and rows kept landing on them for weeks.
+_hb_dead_signin_text() { # <login, "" = the box's shared login> <seats, comma-joined>
+  local who="the Codex sign-in \"$1\""
+  [[ -n "$1" ]] || who="your box's Codex sign-in"
+  printf '%s' "⚠️ ${who^} has expired. $2 can't pick up tasks or messages until you sign in again.
+
+To fix it, sign in again in Settings → AI subscriptions. Or ask your lead agent to move them to another AI."
+}
+
 # DIVE-7527 (teal-fox, 2026-10-31): a run of turns the AI safety filter refused
 # ("safeguards flagged this message") reads `content-refused`, not `failing`.
 # The login works, so "sign in again" sent the owner to a fix that does
@@ -12015,16 +12037,43 @@ _hb_stuck_login_sweep() { # <now> <registry json>
   [[ "$last" =~ ^[0-9]+$ ]] || last=0
   (( now - last >= ${HB_STUCK_LOGIN_EVERY_SEC:-600} )) || return 0
   printf '%s\n' "$now" >"$dir/.last" 2>/dev/null || true
-  local -A stuck=() refused=()
+  local -A stuck=() refused=() dead=()
   local name login t key f
   while IFS=$'\t' read -r name login; do
     [[ -n "$name" ]] || continue
     t=$(seat_turn_trouble "$name" "$(seat_started_epoch "$name")") || continue
     [[ "${t%%$'\t'*}" == content-refused ]] && { refused[$name]=1; continue; }
+    # DIVE-11154: a dead Codex sign-in reads `refused` (it holds dispatch) and
+    # needs the same person as a stuck login: one message per login.
+    if [[ "${t%%$'\t'*}" == refused && "$t" == *"${SEAT_CODEX_DEAD_TAG:-Codex sign-in expired}"* ]]; then
+      key="${login:-default}"
+      dead[$key]+="${dead[$key]:+, }${name}"
+      continue
+    fi
     [[ "${t%%$'\t'*}" == failing ]] || continue
     key="${login:-default}"
     stuck[$key]+="${stuck[$key]:+, }${name}"
   done < <(jq -r '.agents // {} | to_entries[] | [.key, (.value.authProfile // "" | if . == "default" then "" else . end)] | @tsv' <<<"$reg" 2>/dev/null)
+  # DIVE-11154: a dead Codex sign-in, once per login per episode (stamp dead-<login>,
+  # gone when no seat on it reads dead, so a later episode tells them again).
+  for key in "${!dead[@]}"; do
+    f="$dir/dead-${key//[^A-Za-z0-9._-]/_}"
+    [[ -e "$f" ]] && continue
+    login="$key"; [[ "$key" == default ]] && login=""
+    if _hb_stuck_login_deliver "$(_hb_dead_signin_text "$login" "${dead[$key]}")" "${dead[$key]}"; then
+      printf '%s\n' "${dead[$key]}" >"$f" 2>/dev/null || true
+      _hb_log "[dead-signin] told the owner: the Codex sign-in '${key}' is dead on ${dead[$key]} (DIVE-11154)"
+    else
+      _hb_log "[dead-signin] the Codex sign-in '${key}' is dead on ${dead[$key]}; the owner could not be reached, retrying next pass (DIVE-11154)"
+    fi
+  done
+  for f in "$dir"/dead-*; do
+    [[ -e "$f" ]] || continue
+    key="${f##*/dead-}"
+    [[ -n "${dead[$key]+x}" ]] && continue
+    rm -f "$f"
+    _hb_log "[dead-signin] the Codex sign-in '${key}' works again (DIVE-11154)"
+  done
   for key in "${!stuck[@]}"; do
     f="$dir/sent-${key//[^A-Za-z0-9._-]/_}"
     if [[ -e "$f" ]]; then continue; fi

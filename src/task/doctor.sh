@@ -98,7 +98,14 @@ _task_doctor_lane_wakeable() {
   # which is correctly not wakeable and needs no separate existence probe.
   v=$(jq -r --arg n "$name" '(.agents[$n].heartbeat.enabled // false)|tostring' "$reg" 2>/dev/null) || return 2
   [[ -n "$v" ]] || return 2
-  [[ "$v" == "true" ]]
+  [[ "$v" == "true" ]] || return 1
+  # DIVE-11154: enrolled, but its Codex sign-in is dead: the wake lands and no
+  # turn runs, so nothing this lane holds ever moves. Only a codex seat pays the read.
+  if [[ "$(jq -r --arg n "$name" '.agents[$n].type // ""' "$reg" 2>/dev/null)" == codex ]] \
+     && declare -F codex_signin_dead >/dev/null 2>&1 && REGISTRY="$reg" codex_signin_dead "$name" >/dev/null; then
+    return 1
+  fi
+  return 0
 }
 
 # _task_doctor_fleet_note — the FLEET-level reading behind a pile of dead lanes
