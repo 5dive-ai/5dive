@@ -409,6 +409,18 @@ _route_reload() {
   systemctl reload caddy >/dev/null 2>&1
 }
 
+# _route_cand_like_live <candidate> <live> — the candidate gets the live file's
+# owner, group and mode. No live file (or no reading it): 0644, as before.
+_route_cand_like_live() {
+  local cand="$1" cf="$2"
+  if [[ -e "$cf" ]]; then
+    chown --reference="$cf" "$cand" 2>/dev/null || true
+    chmod --reference="$cf" "$cand" 2>/dev/null || chmod 644 "$cand" 2>/dev/null || true
+  else
+    chmod 644 "$cand" 2>/dev/null || true
+  fi
+}
+
 # _route_try_apply <candidate> — validate, swap in, reload; on any failure the
 # live file is left (or put back) exactly as it was. Returns 0 applied, 1 did
 # not validate (the reason in _ROUTE_APPLY_WHY), 2 no backup, 3 reload failed.
@@ -418,8 +430,11 @@ _route_try_apply() {
   _ROUTE_APPLY_WHY=""
   # DIVE-9847: validated as the user caddy.service runs as (a root validate
   # creates Caddy's log files as root and every reload after it fails,
-  # DIVE-9016), so that user must be able to read the candidate.
-  chmod 644 "$cand" 2>/dev/null || true
+  # DIVE-9016), so that user must be able to read the candidate. It takes the
+  # live file's owner, group and mode, which that user already reads: a
+  # Caddyfile kept 0640 root:caddy (inline basic_auth hashes) stays 0640, never
+  # widened to 0644 for every seat (DIVE-11120).
+  _route_cand_like_live "$cand" "$cf"
   if ! out=$(caddy_validate_as_unit "$cand" "$ROUTE_CADDY_BIN" 2>&1); then
     rm -f "$cand"
     _ROUTE_APPLY_WHY=$(caddy_validate_why "$out")
@@ -427,7 +442,7 @@ _route_try_apply() {
   fi
   bak=$(mktemp "${cf}.route.XXXXXX") || { rm -f "$cand"; return 2; }
   cp -p "$cf" "$bak"
-  chmod 644 "$cand"; chown --reference="$cf" "$cand" 2>/dev/null || true
+  _route_cand_like_live "$cand" "$cf"
   mv -f "$cand" "$cf"
   if ! _route_reload; then
     mv -f "$bak" "$cf"; _route_reload || true

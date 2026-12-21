@@ -686,6 +686,15 @@ jobs:
           n=$(grep -c '^ok   - R' root-arms-7724.txt) || n=0
           echo "R ok lines: $n"
           test "$n" -ge 12
+      - name: route_caddyfile_mode_unit as root, R arm required (DIVE-11120)
+        run: |
+          # The R arm validates as a real non-root unit user through runuser.
+          set -o pipefail
+          sudo -E env CM_REQUIRE_ROOT_ARM=1 bash tests/route_caddyfile_mode_unit.sh | tee root-arms-cm.txt
+          if grep -q '^skip - R' root-arms-cm.txt; then echo "R was skipped under root"; exit 1; fi
+          n=$(grep -c '^ok   R:' root-arms-cm.txt) || n=0
+          echo "R ok lines: $n"
+          test "$n" -ge 3
       - name: self_update_offline_unit as root, the no-network arm required (DIVE-7577)
         run: |
           set -o pipefail
