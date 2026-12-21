@@ -1,26 +1,20 @@
 {
-  "date": "2026-12-20",
-  "generatedAtUtc": "2026-12-20T02:01:26Z",
+  "date": "2026-12-21",
+  "generatedAtUtc": "2026-12-21T02:01:35Z",
   "window": {
     "days": 30,
-    "from": "2026-11-20",
-    "to": "2026-12-19",
+    "from": "2026-11-21",
+    "to": "2026-12-20",
     "basis": "each task counts once, on the UTC day of its last task.done; the window is the whole days before the publish date"
   },
   "totals": {
-    "shipped": 2114,
-    "reviewed": 991,
-    "firstTry": 508,
-    "sentBack": 483,
-    "sendBacks": 827
+    "shipped": 2116,
+    "reviewed": 992,
+    "firstTry": 506,
+    "sentBack": 486,
+    "sendBacks": 843
   },
   "days": [
-    {
-      "date": "2026-11-20",
-      "reviewed": 32,
-      "firstTry": 19,
-      "sentBack": 13
-    },
     {
       "date": "2026-11-21",
       "reviewed": 62,
@@ -194,11 +188,17 @@
       "reviewed": 43,
       "firstTry": 16,
       "sentBack": 27
+    },
+    {
+      "date": "2026-12-20",
+      "reviewed": 33,
+      "firstTry": 17,
+      "sentBack": 16
     }
   ],
   "reasons": {
     "basis": "one fixed category per send-back, by rule from the reviewer's finding; no match or no preserved finding = other. Sums to totals.sendBacks.",
-    "total": 827,
+    "total": 843,
     "categories": [
       {
         "key": "conflict",
@@ -208,7 +208,7 @@
       {
         "key": "safety",
         "label": "Safety or privacy",
-        "count": 45
+        "count": 50
       },
       {
         "key": "writing",
@@ -218,22 +218,22 @@
       {
         "key": "tests",
         "label": "Failing tests",
-        "count": 406
+        "count": 408
       },
       {
         "key": "proof",
         "label": "No proof it works",
-        "count": 47
+        "count": 49
       },
       {
         "key": "ask",
         "label": "Not what was asked",
-        "count": 24
+        "count": 25
       },
       {
         "key": "other",
         "label": "Other",
-        "count": 114
+        "count": 120
       }
     ]
   },
