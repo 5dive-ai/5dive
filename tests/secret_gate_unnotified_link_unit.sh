@@ -130,6 +130,9 @@ rm -f "$FIVEDIVE_CONNECTORD_ENV"
   _task_gate_preview_channel() { return 1; }
   _task_chain_channel() { return 1; }
   _task_chain_paired() { :; }
+  # DIVE-11117: and no bot token of the filer's own, present but unreadable (the
+  # host's real connectors dir is not isolated here; root would carry that one).
+  _tg_token_unreadable() { return 1; }
   _task_deployment_has_channels() { return 1; }
   _task_need_notify_deliver_now DIVE-1 decision "a q" "a|b" "" "" "" "" ""
 ) >/dev/null 2>"$TMP/dn.err"; drc=$?

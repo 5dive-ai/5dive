@@ -153,7 +153,9 @@ doctor_check_gate_owner_delivery() {
   _ug_rows=$(db "SELECT ident||x'1f'||COALESCE(NULLIF(human_owner,''),'-')||x'1f'||COALESCE(gate_renag_failed_via,'')
                  FROM tasks
                 WHERE need_type IS NOT NULL AND need_answered_at IS NULL
-                  AND status NOT IN ('done','cancelled') AND COALESCE(tier,2)=2
+                  AND status NOT IN ('done','cancelled')
+                  AND ${_GATE_HUMAN_TIER_SQL:-COALESCE(tier,2)=2}
+                  AND NOT ${_GATE_OFFBOX_HELD_SQL:-0}
                   AND COALESCE(need_asked_at,updated_at,created_at) <= datetime('now','-1 hour')
                   AND ( COALESCE(routed_reviewer,'')='' OR COALESCE(gate_urgent,0)=1
                         OR COALESCE(need_asked_at,updated_at,created_at)
