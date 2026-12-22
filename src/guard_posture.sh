@@ -29,6 +29,7 @@ GP_ROOT_GROUP=root           # the one group allowed to write what root runs (a 
 
 _gp_roots() { printf '%s\n' /etc /srv /opt /var/www /var/backups /home /root /tmp /usr/local/etc; }
 _gp_as_nobody() { runuser -u nobody -- "$@" 2>/dev/null; }      # test -r / test -w as an account with no rights
+_gp_as_account() { runuser -u "$1" -- "${@:2}" 2>/dev/null; }   # the same, as one named account with its own groups
 _gp_sshd_T() { sshd -T 2>/dev/null; }
 _gp_sshd_files() { printf '%s\n' /etc/ssh/sshd_config; ls -1 /etc/ssh/sshd_config.d/*.conf 2>/dev/null; return 0; }
 _gp_listen_addrs() {  # "<proto>\t<addr>\t<port>\t<pid>"
@@ -67,8 +68,17 @@ _gp_root_cron() {  # "<file>:<line>\t<command>" for system cron lines run as roo
   return 0
 }
 _gp_etc_world_writable() { find /etc -xdev -type f -perm -0002 2>/dev/null | head -n 50; return 0; }
-_gp_access_logs() { ls -1 /var/log/caddy/*.log /var/log/caddy/*.json /var/log/nginx/access.log 2>/dev/null; return 0; }
+_gp_access_logs() {  # the live logs and the rotated ones: at midnight logrotate leaves the live file empty
+  local c=/var/log/caddy n=/var/log/nginx/access.log
+  ls -1 "$c"/*.log "$c"/*.json "$c"/*.{log,json}.gz "$c"/*.{log,json}[.-][0-9]* "$n" "$n"[.-][0-9]* 2>/dev/null || true   # a pattern with no match is not an error (set -e)
+  return 0
+}
 _gp_access_journal() { command -v journalctl >/dev/null 2>&1 && journalctl -q --no-pager -o cat -u caddy --since "@$1" 2>/dev/null | grep -F '"request"' | tail -n "$GP_LOG_LINES"; return 0; }
+_gp_journal_start() {  # unix time of the oldest line the system journal still holds
+  local t=""
+  IFS=' ' read -r t _ < <(journalctl -q --no-pager -o short-unix 2>/dev/null) || true
+  printf '%s' "${t%%.*}"
+}
 _gp_cli_has_route_mode_fix() { grep -q 'chmod --reference="$cf"' /usr/local/bin/5dive 2>/dev/null; }
 
 # ---------------------------------------------------------------------------
@@ -93,6 +103,25 @@ _gp_group_members() {  # <group> — the accounts in it (supplementary and prima
   { _guard_group_lines | awk -F: -v g="$g" '$1 == g { n=split($4, m, ","); for (i=1;i<=n;i++) if (m[i] != "") print m[i] }'
     [[ -n "$gid" ]] && _guard_passwd_lines | awk -F: -v gid="$gid" '$4 == gid {print $1}'
   } | sort -u | paste -sd, -
+}
+
+# Which accounts in a file's group really read it, besides its owner and root:
+# the read is tried as each of them, so a closed parent folder counts. Sets
+# _GP_READERS (comma separated). An account that cannot even read /etc/passwd
+# was not probed at all: it lands in _GP_UNPROBED, never in "cannot read".
+declare -gA _GP_PROBE=()   # -g: the CLI sources this module inside a function
+_gp_group_readers() {  # <file> <owner> <group>
+  local a; local -a all=()
+  _GP_READERS=""
+  IFS=, read -ra all <<<"$(_gp_group_members "$3")"
+  for a in "${all[@]}"; do
+    [[ -n "$a" && "$a" != "$2" && "$a" != root ]] || continue
+    if [[ -z "${_GP_PROBE[$a]:-}" ]]; then
+      if _gp_as_account "$a" test -r /etc/passwd; then _GP_PROBE[$a]=ok; else _GP_PROBE[$a]=failed; _GP_UNPROBED+="${_GP_UNPROBED:+,}$a"; fi
+    fi
+    [[ "${_GP_PROBE[$a]}" == ok ]] || continue
+    if _gp_as_account "$a" test -r "$1"; then _GP_READERS+="${_GP_READERS:+,}$a"; fi
+  done
 }
 
 # A tool known to rewrite a path, or a job that names it: what undoes a fix.
@@ -143,7 +172,8 @@ _gp_is_dump() {  # <file> — a database dump, not a migration or a query file
 }
 
 _gp_posture_secrets() {
-  local f n=0 hit=0 own5=0 lines kind mode own grp who sev fix accounts members
+  local f n=0 hit=0 own5=0 lines kind mode own grp who sev fix accounts
+  _GP_PROBE=(); _GP_UNPROBED=""
   accounts=$(_gp_accounts)
   local -a roots=(); mapfile -t roots < <(_gp_roots)
   local -a ex=()
@@ -175,9 +205,9 @@ _gp_posture_secrets() {
     elif [[ "$f" == */etc/5dive/* ]]; then
       own5=$((own5 + 1)); continue   # 5dive shares its own key files with its agents' group by design
     elif (( (8#$mode & 8#040) )) && [[ "$grp" != "$own" && "$grp" != root ]]; then
-      members=$(_gp_group_members "$grp")
-      [[ -n "$members" && "$members" != "$own" ]] || continue
-      who="group ${grp}: ${members}"; sev=medium
+      _gp_group_readers "$f" "$own" "$grp"
+      [[ -n "$_GP_READERS" ]] || continue
+      who="group ${grp}: ${_GP_READERS}"; sev=medium
     else
       continue
     fi
@@ -201,6 +231,7 @@ _gp_posture_secrets() {
                -o -path '/etc/nginx/*.conf' \) -print 2>/dev/null | head -n "$GP_FIND_CAP")
   local by5=""; (( own5 )) && by5="; ${own5} of 5dive's own key files are shared with its agents' group by design, not findings"
   _gp_checked "secret files: ${n} candidates in $(printf '%s ' "${ex[@]}")(name and mode, contents never printed), ${hit} reachable${by5}"
+  [[ -z "$_GP_UNPROBED" ]] || _gp_not "secret files shared through a group: the read could not be tried as ${_GP_UNPROBED}"
 }
 
 _gp_posture_ssh() {
@@ -444,16 +475,46 @@ for line in sys.stdin:
   return 0
 }
 
-_gp_web_events() {  # <since> -> TSV events from every access log found
-  local since="$1" f
+_gp_log_series() {  # <file> -> the live log a rotated file came from (itself for a live one)
+  local f="${1%.gz}"
+  if [[ "$f" =~ ^(.*\.(log|json))[.-][0-9]+$ ]]; then f="${BASH_REMATCH[1]}"          # logrotate: access.log.1, access.log-20261222
+  elif [[ "$f" =~ ^(.*)-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9.-]+(-[a-z]+)?(\.(log|json))$ ]]; then f="${BASH_REMATCH[1]}${BASH_REMATCH[3]}"; fi   # Caddy's own roll
+  printf '%s' "$f"
+}
+
+# Every event since <since>, as TSV, plus one "#start <ts> <log>" line per file
+# read: where that file begins (0: an older rotated file exists, so the log
+# reaches back past the window; "-": no request line in it).
+_gp_web_events() {  # <since>
+  local since="$1" f live conv jr
+  # shellcheck disable=SC2016
+  local cut='$1 ~ /^[0-9]+$/ { if (min == "" || $1 + 0 < min) min = $1 + 0; if ($1 + 0 >= s) print } END { printf "#start\t%s\t%s\n", (min == "" ? "-" : min), log_ }'
   while IFS= read -r f; do
     [[ -r "$f" ]] || continue
-    case "$f" in
-      */nginx/*) tail -n "$GP_LOG_LINES" -- "$f" | _gp_nginx_tsv "$since" ;;
-      *)         tail -n "$GP_LOG_LINES" -- "$f" | _gp_caddy_tsv "$since" ;;
-    esac
+    live=$(_gp_log_series "$f")
+    if [[ "$f" != "$live" ]] && (( $(stat -c %Y -- "$f" 2>/dev/null || echo 0) < since )); then
+      printf '#start\t0\t%s\n' "$live"; continue   # last written before the window: nothing in it to read
+    fi
+    case "$f" in */nginx/*) conv=_gp_nginx_tsv ;; *) conv=_gp_caddy_tsv ;; esac
+    { case "$f" in *.gz) zcat -- "$f" 2>/dev/null ;; *) cat -- "$f" ;; esac || true; } \
+      | tail -n "$GP_LOG_LINES" | "$conv" 0 | awk -F'\t' -v s="$since" -v log_="$live" "$cut"
   done < <(_gp_access_logs)
-  _gp_access_journal "$since" | _gp_caddy_tsv "$since"
+  jr=$(_gp_access_journal "$since" | _gp_caddy_tsv "$since") || jr=""
+  if [[ -n "$jr" ]]; then
+    printf '%s\n' "$jr"
+    f=$(_gp_journal_start); printf '#start\t%s\tthe system journal (Caddy)\n' "${f:--}"
+  fi
+  return 0
+}
+
+_gp_web_gaps() {  # <since>, the #start lines on stdin -> one line per log that begins inside the window
+  local since="$1" t log
+  awk -F'\t' '{ if (!($3 in m)) { m[$3] = $2; o[++n] = $3 } else if ($2 != "-" && (m[$3] == "-" || $2 + 0 < m[$3] + 0)) m[$3] = $2 }
+      END { for (i = 1; i <= n; i++) printf "%s\t%s\n", m[o[i]], o[i] }' \
+    | while IFS=$'\t' read -r t log; do
+        if [[ "$t" == - ]]; then printf 'web traffic in %s: no request line could be read from it\n' "$log"
+        elif (( t > since )); then printf 'web traffic before %s in %s: the log starts there, later than the window asked for (%s)\n' "$(_guard_when "$t")" "$log" "$(_guard_when "$since")"; fi
+      done
   return 0
 }
 
@@ -462,6 +523,7 @@ _guard_look_web() {
   now=$(_guard_now); [[ -n "$since" ]] || since=$((now - 86400))
   nfiles=$(_gp_access_logs | grep -c .) || nfiles=0
   ev=$(_gp_web_events "$since")
+  local starts; starts=$(awk '/^#start/' <<<"$ev"); ev=$(awk '!/^#start/' <<<"$ev")
   local nev; nev=$(printf '%s' "$ev" | grep -c .) || nev=0
   # a query value can carry a token: keep the names, mask the values, except the ones a leak is made of
   local own; own=$(_guard_own_addrs | paste -sd' ' -)   # the box's own probes (the leak probe) are not an outside source
@@ -498,6 +560,8 @@ print(json.dumps([dict(v, sources=len(v["sources"])) for v in sorted(out.values(
   local notc='[]'
   if (( nfiles == 0 && nev == 0 )); then
     notc=$(jq -cn '["web traffic: no access log on this server. Caddy writes none until a site block has a log line: add  log { output file /var/log/caddy/access.log }  to each site, then systemctl reload caddy"]')
+  elif [[ -n "$starts" ]]; then
+    notc=$(_gp_web_gaps "$since" <<<"$starts" | jq -Rcs 'split("\n") | map(select(length>0))')
   fi
   if (( JSON_MODE )); then
     printf '%s' "$leaks" | jq -c --argjson s "$since" --argjson src "$sources" --argjson n "$nev" --argjson nc "$notc" --argjson min "$GP_REFUSED_MIN" --argjson h "$hosts" \
