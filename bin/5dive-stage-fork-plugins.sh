@@ -19,6 +19,10 @@
 
 set -uo pipefail
 
+# DIVE-11245: root installs what the agents run out of the mirror below, so nobody
+# else may write to it. Cron can start this under umask 002.
+umask 022
+
 # WHY THIS EXISTS. 5dive-refresh-plugins.sh serves the CLAUDE lineage, which loads a
 # VERSIONED marketplace cache. The five FORK plugins (codex/grok/agy/pi/opencode) do not.
 # They load `/usr/local/lib/5dive/telegram-<rt>/server.ts` directly — agent-codex's
@@ -74,6 +78,12 @@ fork_mirror_sync() {
     mkdir -p "$(dirname "$FORK_MIRROR")" || return 1
     git clone --quiet --bare "$FORK_REPO_URL" "$FORK_MIRROR" >/dev/null 2>&1 || return 1
   fi
+  # DIVE-11245: a host whose /etc/gitconfig sets core.sharedRepository=group makes
+  # git add the group-write bit on every fetch, whatever the umask. Pin the mirror's
+  # own setting, and close what an earlier fetch left open. Both before the fetch.
+  # A --status run by a non-root user cannot do either, and does not need to.
+  chmod -R go-w "$FORK_MIRROR" 2>/dev/null
+  git -C "$FORK_MIRROR" config core.sharedRepository umask 2>/dev/null
   # +refs/heads/<ref>: force-update the local ref so a rewritten upstream cannot
   # wedge the mirror at an old sha forever (it would stage stale code and report
   # success, which is this row's defect with a different cause).
