@@ -153,7 +153,7 @@ eq_t "K1 a pack's effort lands on codex as-is" "high" "$(_pack_codex_effort high
 eq_t "K2 max -> xhigh, nonsense -> nothing" "xhigh|" "$(_pack_codex_effort max)|$(_pack_codex_effort turbo)"
 eq_t "K3 a non-Claude model id is pinned" "gpt-5.5" "$(_pack_codex_model gpt-5.5)"
 eq_t "K4 a Claude alias, claude-* id or vendor/ slug is not" "||" \
-  "$(_pack_codex_model opus)|$(_pack_codex_model claude-opus-5-5)|$(_pack_codex_model anthropic/claude-x)"
+  "$(_pack_codex_model opus)|$(_pack_codex_model claude-opus-5-6)|$(_pack_codex_model anthropic/claude-x)"
 pack_src=$(cat src/cmd_pack.sh)
 [[ "$pack_src" == *'cargs+=("--effort=$_cx_effort")'* && "$pack_src" == *'_pack_unapplied_on "$type" "$_um" "$_ue"'* ]] \
   && ok_t "K5 import hands both to create, and stops reporting them as NOT applied" || bad_t "K5"

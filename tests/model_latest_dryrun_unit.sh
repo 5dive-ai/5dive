@@ -18,6 +18,7 @@ set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib/grading_tree.sh" \
   || printf 'grading tree: UNRESOLVED (tests/lib/grading_tree.sh not reachable; no tree named)\n' >&2
 cd "$(dirname "$0")/.." || exit 1
+. tests/lib/model_pins_fixture.sh   # model-latest: frozen — the ids below are fixtures, not today's pins
 SRC="$PWD"
 PASS=0; FAIL=0
 ok_t()  { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
@@ -83,6 +84,7 @@ seed() { # <dir> [extra-test-body]
   local d="$1"
   rm -rf "$d" "$TMP/origin.git"; mkdir -p "$d/src/lib" "$d/scripts" "$d/tests" "$d/changelog.d"
   cp "$SRC/src/lib/models.sh" "$d/src/lib/"; cp "$SRC/src/header.sh" "$d/src/"
+  freeze_pins "$d"
   cp "$SRC/scripts/model-latest.sh" "$SRC/scripts/model-latest-pr.sh" "$d/scripts/"
   cat >"$d/tests/pin_unit.sh" <<'T'
 #!/usr/bin/env bash

@@ -224,9 +224,9 @@ jq --arg m "$FLASH" '.agents.speedy.model = $m' "$TMP/reg" >"$TMP/reg.n" && mv "
 eq_t 'speed verb: settings.json reads sonnet' sonnet "$(live speedy)"
 eq_t 'speed verb: the registry model matches (RED before 7786)' sonnet "$(jq -r '.agents.speedy.model // ""' "$TMP/reg")"
 # Deliberate Claude pins stay.
-seat opuspin claude-opus-5-5 openrouter
+seat opuspin claude-opus-5-6 openrouter
 set_acct opuspin client-claude >/dev/null
-eq_t 'a seat pinned to claude-opus-5-5 stays on it' claude-opus-5-5 "$(live opuspin)"
+eq_t 'a seat pinned to claude-opus-5-6 stays on it' claude-opus-5-6 "$(live opuspin)"
 seat oldpin claude-opus-4-1-20250805 client-deepseek
 set_acct oldpin client-claude >/dev/null
 eq_t 'an older claude id somebody chose stays on a Claude login' claude-opus-4-1-20250805 "$(live oldpin)"
