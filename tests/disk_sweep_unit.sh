@@ -79,6 +79,11 @@ echo "npm $*" >>"$HOME/npm-calls"
 exit 0
 NPM
   chmod +x "$TMP/home/.nvm/versions/node/v20.0.0/bin/npm"
+  # DIVE-11188: `nvm cache clear` removes .cache and makes it again, as here.
+  mkdir -p "$TMP/home/.nvm/.cache/bin"; head -c 65536 /dev/zero >"$TMP/home/.nvm/.cache/bin/blob"
+  cat >"$TMP/home/.nvm/nvm.sh" <<'NVM'
+nvm() { [[ "$*" == "cache clear" ]] && rm -rf "$NVM_DIR/.cache" && mkdir -p "$NVM_DIR/.cache"; }
+NVM
   # DIVE-6329 codex-releases: the layout ops cleared by hand on chill-gorge.
   # 0.160.0 is CURRENT but not newest, so the two keeps are graded apart; the
   # HELD release runs a real process from its own binary (exe + map), the way
@@ -169,6 +174,9 @@ check "a scoped_dir SYMLINK is not followed (target kept)" '[[ -e $TMP/home/vict
 check "a planted file under the user's home survives"     '[[ -e $TMP/home/project/important.txt ]]'
 check "npm cache is cleaned through npm itself"           'grep -qx "npm cache clean --force" "$TMP/home/npm-calls" 2>/dev/null && [[ ! -e $TMP/home/.npm/_cacache ]]'
 check "npm's _npx dir (not the download cache) survives"  '[[ -e $TMP/home/.npm/_npx/keep ]]'
+( umask 002; run_sweep "$SRC/cmd_disk.sh" )
+check "nvm: the cache is emptied through nvm itself"      '[[ -d $TMP/home/.nvm/.cache && ! -e $TMP/home/.nvm/.cache/bin ]]'
+check "nvm: under umask 002 the new cache folder is still not group-writable" '[[ $(stat -c %a "$TMP/home/.nvm/.cache") == 755 ]]' "$(stat -c %a "$TMP/home/.nvm/.cache")"
 check "codex: an old, unheld, non-current release is removed"   '[[ ! -e $CR/0.157.1$TT ]]'
 check "codex: the CURRENT release is kept (negative control)"     '[[ -e $CR/0.160.0$TT/codex ]]'
 check "codex: the NEWEST release is kept"                         '[[ -e $CR/0.162.1$TT/codex ]]'
@@ -239,6 +247,10 @@ plant; : >"$FIVEDIVE_DISK_SWEEP_LOG"
 run_sweep "$SRC/cmd_disk.sh"
 check "a user with a pip running is skipped, cache untouched"  '[[ ! -e $TMP/home/pip-calls && -e $CC/pip/http-v2/blob ]] && grep -qE "class=pip freed_kb=0 users_cleaned=0 users_busy=1" "$FIVEDIVE_DISK_SWEEP_LOG"' "$(grep class=pip "$FIVEDIVE_DISK_SWEEP_LOG")"
 
+if mutant "s/'umask 022; /'/"; then
+  plant; ( umask 002; run_sweep "$TMP/mut.sh" )
+  check "MUTANT no-umask leaves the nvm cache folder group-writable (umask is load-bearing)" '[[ $(stat -c %a "$TMP/home/.nvm/.cache") == 775 ]]'
+fi
 echo "== DIVE-6329 mutation arms"
 if mutant '/if \[\[ "\$e" == "\$cur" \]\]; then current=/d'; then
   plant; run_sweep "$TMP/mut.sh"
