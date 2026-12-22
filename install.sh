@@ -2335,8 +2335,12 @@ if [[ "${1:-}" == "--upgrade" ]]; then
   # Read whole, never piped into `grep -q`: under pipefail an early-exiting grep
   # can SIGPIPE the CLI and read as "not supported". An older pinned CLI lacks
   # the verb, and then this step is skipped rather than failed.
+  # DIVE-11166: a signed update runs it too. DIVE-10953 skipped it there to keep
+  # 5dive-plugins main off the box, which also froze every OTHER box plugin while
+  # the seats' refresh still moved theirs: root ran browser 1.118.2 under seats on
+  # 1.118.3. The verb itself leaves 5dive-plugins alone under FIVEDIVE_SIGNED_UPDATE.
   _hp_help="$("$BIN_DIR/5dive" plugin --help 2>/dev/null || true)"
-  if ! offline_update && ! signed_update && [[ "$_hp_help" == *"plugin auto-upgrade"* ]]; then
+  if ! offline_update && [[ "$_hp_help" == *"plugin auto-upgrade"* ]]; then
     say "Upgrading box plugins"
     "$BIN_DIR/5dive" plugin auto-upgrade 2>&1 | sed 's/^/  /' \
       || echo "warn: box plugins: some did not upgrade (the reason is on the lines above); the CLI upgrade went ahead" >&2

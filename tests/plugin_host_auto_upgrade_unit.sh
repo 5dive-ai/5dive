@@ -22,6 +22,8 @@
 #       on the box -> the new version's files-only `wrapper` step runs; a box
 #       already at the newest version with an old engine is backfilled; no
 #       engine on the box -> still owed, nothing started
+#   T8  DIVE-11166: under FIVEDIVE_SIGNED_UPDATE=1 every box plugin moves except
+#       5dive-plugins' (its clone is not fetched); install.sh runs the verb then
 #
 # LABELS. [D] = red on the pre-fix tree (origin/main 95e38edb; accept 2, the
 # negative control). [C] = a control, green on both trees. [F] = a fence that
@@ -290,6 +292,40 @@ t  "T7f [C] no engine on the box: still upgraded" "1.14.0" "$(ver voice@5dive-vo
 tc "T7g [C] ...and the setup is still named as owed" "setup owed: touch $SETUP_MARK" "$ERR"
 t  "T7h [C] ...and no engine was written, no setup started" "absent|absent" \
   "$([[ -e "$FIVEDIVE_VOICE_ENGINE_BIN" ]] && echo written || echo absent)|$([[ -e "$SETUP_MARK" ]] && echo ran || echo absent)"
+
+# =============================================================================
+# T8 — DIVE-11166: a signed update moves every box plugin except 5dive-plugins'.
+# The seats' refresh still fetches every other marketplace from GitHub, so a
+# root copy frozen there ran browser 1.118.2 under seats on 1.118.3.
+# =============================================================================
+mkrepo 5dive-ai/5dive-browserfx browserfx 1.0.0 official
+run cmd_plugin_add 5dive-ai/5dive-browserfx --yes
+run cmd_plugin_add regplug@5dive-plugins --yes
+t  "T8a [C] fixtures: browserfx and the registry's own plugin installed" "1.0.0|1.0.0" \
+  "$(ver browserfx@5dive-browserfx)|$(ver regplug@5dive-plugins)"
+bump 5dive-ai/5dive-browserfx browserfx 1.1.0 engine
+bump 5dive-ai/5dive-plugins regplug 1.1.0 engine
+FIVEDIVE_SIGNED_UPDATE=1 run cmd_plugin_auto_upgrade
+t  "T8b [C] signed: another marketplace's plugin still moves" "1.1.0" "$(ver browserfx@5dive-browserfx)"
+t  "T8c [D] signed: the 5dive-plugins plugin stays at the signed file's version" "1.0.0" "$(ver regplug@5dive-plugins)"
+tc "T8d [D] ...and says why" "left regplug@5dive-plugins at 1.0.0 (signed update" "$ERR"
+t  "T8e [D] ...and the 5dive-plugins clone was not fetched from main" "1.0.0" \
+  "$(jq -r .version "$STATE_DIR/plugins/marketplaces/5dive-plugins/regplug/.claude-plugin/plugin.json")"
+run cmd_plugin_auto_upgrade
+t  "T8f [C] a plain (unsigned) pass moves it as before" "1.1.0" "$(ver regplug@5dive-plugins)"
+# The installer block under a signed update: it runs, from the fresh CLI.
+stub "$TMP/b-signed" 1 0
+( offline_update() { [[ "${FIVEDIVE_OFFLINE_UPDATE:-0}" == 1 ]]; }
+  signed_update() { [[ "${FIVEDIVE_SIGNED_UPDATE:-0}" == 1 ]]; }
+  export FIVEDIVE_SIGNED_UPDATE=1; runblock "$TMP/b-signed" >/dev/null )
+t  "T8g [D] install.sh --upgrade runs 'plugin auto-upgrade' under a signed update" "yes" \
+  "$(grep -qx 'plugin auto-upgrade' "$TMP/b-signed/calls" 2>/dev/null && echo yes || echo no)"
+stub "$TMP/b-offline" 1 0
+( offline_update() { [[ "${FIVEDIVE_OFFLINE_UPDATE:-0}" == 1 ]]; }
+  signed_update() { [[ "${FIVEDIVE_SIGNED_UPDATE:-0}" == 1 ]]; }
+  export FIVEDIVE_OFFLINE_UPDATE=1; runblock "$TMP/b-offline" >/dev/null )
+t  "T8h [C] ...and still not from a file (offline)" "no" \
+  "$(grep -qx 'plugin auto-upgrade' "$TMP/b-offline/calls" 2>/dev/null && echo yes || echo no)"
 
 echo
 echo "$PASS passed, $FAIL failed"

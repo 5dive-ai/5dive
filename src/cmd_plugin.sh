@@ -2663,11 +2663,21 @@ cmd_plugin_auto_upgrade() {
     return 0
   fi
 
+  # DIVE-11166: under a signed update (FIVEDIVE_SIGNED_UPDATE=1, set by
+  # self-update) the 5dive-plugins marketplace came from the signed file, so it
+  # is neither fetched from main nor moved here. Every OTHER marketplace still
+  # moves, and before the seats: the seat refresh fetches those from GitHub
+  # (5dive-refresh-plugins.sh skips only 5dive-plugins), and a root copy left
+  # behind them is what the privileged half of a seat's verb runs.
+  local signed_skip=""
+  [[ "${FIVEDIVE_SIGNED_UPDATE:-0}" == 1 ]] && signed_skip=5dive-plugins
+
   # Each source once, before any plugin is compared against it.
   local m mj mkts; mj=$(cat "$(_plugin_mkt_json)")
   mkts=$(jq -r '[.[] | select(.enabled != false) | .marketplace // empty] | unique[]' "$reg" 2>/dev/null) || mkts=""
   while IFS= read -r m; do
     [[ -n "$m" ]] || continue
+    [[ "$m" == "$signed_skip" ]] && continue
     jq -e --arg n "$m" 'has($n)' <<<"$mj" >/dev/null 2>&1 || continue
     _plugin_mkt_refresh_one "$m" "$mj" >&2 \
       || warn "comparing the plugins from '$m' against the copy already on this box"
@@ -2680,6 +2690,10 @@ cmd_plugin_auto_upgrade() {
   errf=$(mktemp)
   while IFS=$'\t' read -r key plugin mkt had enabled; do
     [[ -n "$key" && -n "$mkt" ]] || continue
+    if [[ "$mkt" == "$signed_skip" ]]; then
+      step "left $key at $had (signed update: its plugins came from the update file)"
+      continue
+    fi
     _plugin_host_offer "$mkt" "$plugin" || continue
     version_lt "$had" "$_PH_OFFERED" || continue
     if [[ "$enabled" == false ]]; then
