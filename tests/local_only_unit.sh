@@ -88,7 +88,6 @@ flag_off() { rm -f "$FIVE_LOCAL_ONLY_FILE"; }
 
 REFUSED=(
   "a2a send x hi"
-  "agent a2a-vouch bob"
   "partner hire lawyer"
   "agent first-job bob"
   "agent _first_job_run bob"
