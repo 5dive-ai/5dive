@@ -224,10 +224,12 @@ _disk_sweep_node_caches() {
       fi
     fi
     if [[ -s "$home/.nvm/nvm.sh" && -d "$home/.nvm/.cache" ]]; then
+      # `nvm cache clear` recreates .cache: under root cron's umask it came back
+      # group-writable every hour (DIVE-11188).
       before=$(_disk_kb "$home/.nvm/.cache")
       if [[ "$dry" == 1 ]]; then nvm_freed=$((nvm_freed + before)); nvm_cleaned=$((nvm_cleaned + 1))
       elif _disk_as "$u" env HOME="$home" NVM_DIR="$home/.nvm" timeout 300 bash -c \
-             '. "$NVM_DIR/nvm.sh" --no-use >/dev/null 2>&1 && nvm cache clear' >/dev/null 2>&1; then
+             'umask 022; . "$NVM_DIR/nvm.sh" --no-use >/dev/null 2>&1 && nvm cache clear' >/dev/null 2>&1; then
         after=$(_disk_kb "$home/.nvm/.cache"); nvm_freed=$((nvm_freed + (before > after ? before - after : 0))); nvm_cleaned=$((nvm_cleaned + 1))
       fi
     fi
