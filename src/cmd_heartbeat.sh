@@ -8096,22 +8096,26 @@ _hb_gate_renag_daily_mark() { # <slot datetime>
 # The second sweep skips: the first has already selected every row that was due,
 # and a row that came due after its select is picked up by the next tick (minutes).
 #
-# A mkdir lock carrying the holder's pid, NOT flock on a held fd: the sweep spawns
+# A lock directory carrying the holder's pid, NOT flock on a held fd: the sweep spawns
 # children (curl, `5dive secret`, cmd_send) and a bash fd is inherited by each, so
 # one that outlived the sweep would hold an flock forever and silence every
 # reminder after it. A dead holder's lock is taken over at once; a live but wedged
 # one after FIVEDIVE_GATE_RENAG_LOCK_STALE_S (default 900s), loud in the log.
-_hb_gate_renag_lock_take() { # <lockdir> -> 0 held by us, 1 another live sweep holds it, 2 cannot lock (run unlocked)
-  local d="$1" pid="" age stale="${FIVEDIVE_GATE_RENAG_LOCK_STALE_S:-900}" try
+# DIVE-11285: the limit alerts take the same lock (src/lib/limit_alerts.sh), with
+# their own <tag> in the log lines. CREATING THE PID FILE IS THE CLAIM (bash's
+# noclobber is O_EXCL: one winner), never mkdir's exit code: on Ubuntu 26.04 mkdir
+# is uutils 0.8.0, which can tell two racing callers yes, and both then sent.
+_hb_gate_renag_lock_take() { # <lockdir> [<tag>] -> 0 held by us, 1 another live sweep holds it, 2 cannot lock (run unlocked)
+  local d="$1" tag="${2:-gate-renag}" me="$BASHPID" pid="" age stale="${FIVEDIVE_GATE_RENAG_LOCK_STALE_S:-900}" try
   [[ "$stale" =~ ^[0-9]+$ ]] || stale=900
   for try in 1 2; do
-    if mkdir "$d" 2>/dev/null; then
-      printf '%s\n' "$BASHPID" >"$d/pid" 2>/dev/null || true
-      return 0
-    fi
-    # No lock to contend for (parent missing, read-only): run unlocked. A lock we
-    # cannot create must never be read as one somebody else holds.
-    [[ -d "$d" ]] || { _hb_log "[gate-renag] cannot create sweep lock ${d}; running unlocked (DIVE-10193)"; return 2; }
+    mkdir "$d" 2>/dev/null || true
+    ( set -C; { printf '%s\n' "$me" || true; } >"$d/pid" ) 2>/dev/null && return 0
+    # Not ours, and no pid file there. Either the holder released it just now (try
+    # once more), or there is no lock to contend for (parent missing, read-only,
+    # full disk): run unlocked. A lock we cannot create must never be read as one
+    # somebody else holds.
+    [[ -e "$d/pid" ]] || { (( try == 1 )) && continue; _hb_log "[${tag}] cannot create sweep lock ${d}; running unlocked (DIVE-10193)"; return 2; }
     pid=$(cat "$d/pid" 2>/dev/null || true)
     age=$(( $(date +%s) - $(stat -c %Y "$d" 2>/dev/null || date +%s) ))
     if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null && (( age < stale )); then
@@ -8119,7 +8123,7 @@ _hb_gate_renag_lock_take() { # <lockdir> -> 0 held by us, 1 another live sweep h
     fi
     # A holder that never wrote its pid is mid-take for a moment at most.
     [[ -z "$pid" ]] && (( age < 5 )) && return 1
-    _hb_log "[gate-renag] taking over a stale sweep lock (holder pid=${pid:-none}, age ${age}s) (DIVE-10193)"
+    _hb_log "[${tag}] taking over a stale sweep lock (holder pid=${pid:-none}, age ${age}s) (DIVE-10193)"
     rm -rf "$d" 2>/dev/null || return 1
   done
   return 1
@@ -9983,6 +9987,8 @@ _hb_limit_alerts_sweep() {
   declare -F limit_alerts_check >/dev/null 2>&1 || return 0
   local out
   out=$(limit_alerts_check 0 2>/dev/null) || return 1
+  jq -e '.skipped == true' <<<"$out" >/dev/null 2>&1 \
+    && _hb_log "[limit-alerts] another tick's pass is still running; skipping this one so no alert is sent twice (DIVE-11285)"
   [[ "$(jq -r '.fired|length' <<<"$out" 2>/dev/null)" =~ ^[1-9] ]] \
     && _hb_log "[limit-alerts] $(jq -r '.fired|map("\(.account) \(.event)")|join(", ")' <<<"$out")"
   return 0

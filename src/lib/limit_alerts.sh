@@ -18,6 +18,9 @@
 #   * one Telegram MESSAGE per pause ("episode"). waiting → ran out → back EDIT
 #     that message; a new message is sent only when no earlier one can be edited.
 #   * one push TAG per account (limit-<account>), so a new state replaces the old.
+#   * one PASS at a time (DIVE-11285): two heartbeat ticks in step both read the
+#     store before either saved, and the owner got every alert twice.
+#   * it names who is paused. "Your team" only when every agent is on the account.
 #   * plain words, no percentages.
 #   * order: app push, then Telegram, and email only when neither reached anyone
 #     (the API decides email: it alone knows whether a device took the push).
@@ -38,6 +41,7 @@ _LA_CHANNEL_CMD="${_LA_CHANNEL_CMD:-usage_resolve_owner_channel}"
 _LA_SEND_CMD="${_LA_SEND_CMD:-_la_send_new}"
 _LA_EDIT_CMD="${_LA_EDIT_CMD:-_la_edit}"
 _LA_PUSH_CMD="${_LA_PUSH_CMD:-_la_push}"
+_LA_LOCK_CMD="${_LA_LOCK_CMD:-_hb_gate_renag_lock_take}"
 _LA_TOKEN_FILE="${_LA_TOKEN_FILE:-/etc/5dive/connectord.env}"
 _LA_DEFAULTS='{"waiting":false,"out":true,"back":false}'
 
@@ -57,15 +61,37 @@ _la_save() {
   fi
 }
 
-# `_la_accounts` — [{account, type, agents:[...]}] for every account at least one
-# seat is bound to. One row per SUBSCRIPTION: 28 seats on one account are one row.
+# `_la_unlock <lockdir>` — release only a lock that is still ours: a takeover of a
+# stale one may have handed it on.
+_la_unlock() { [[ "$(cat "$1/pid" 2>/dev/null)" == "$BASHPID" ]] && rm -rf "$1" 2>/dev/null; return 0; }
+
+# `_la_update <jq args…>` — read, change and write the store as ONE step, under a
+# short lock of its own. A check pass runs for seconds and `usage alerts set`
+# writes the same file, so each changes only its own half of what is on disk NOW,
+# never a copy it read earlier. Prints the new store.
+_la_update() {
+  local lk="${LIMIT_ALERTS_FILE}.write.lock" lr=1 i new
+  for (( i=0; i<100; i++ )); do
+    lr=0; "$_LA_LOCK_CMD" "$lk" limit-alerts >/dev/null 2>&1 || lr=$?
+    (( lr == 1 )) || break
+    sleep 0.1
+  done
+  if new=$(_la_load | jq -c "$@") && [[ -n "$new" ]]; then _la_save "$new"; else new=""; fi
+  (( lr == 0 )) && _la_unlock "$lk"
+  [[ -n "$new" ]] || return 1
+  printf '%s' "$new"
+}
+
+# `_la_accounts` — [{account, type, agents:[...], total}] for every account at least
+# one seat is bound to; `total` is every agent on the box, on any account or none. One row per SUBSCRIPTION: 28 seats on one account are one row.
 _la_accounts() {
   registry_read 2>/dev/null | jq -c '
-    [ (.agents // {}) | to_entries[]
+    ((.agents // {}) | length) as $total
+    | [ (.agents // {}) | to_entries[]
       | select((.value.authProfile // "") != "")
       | {account:.value.authProfile, type:(.value.type // "claude"), agent:.key} ]
     | group_by(.account)
-    | map({account:.[0].account, type:.[0].type, agents:map(.agent)})' 2>/dev/null || echo '[]'
+    | map({account:.[0].account, type:.[0].type, agents:map(.agent), total:$total})' 2>/dev/null || echo '[]'
 }
 
 # `_la_waiting_count <agents-json>` — open rows assigned to those seats: the
@@ -78,16 +104,32 @@ _la_waiting_count() {
   db "SELECT COUNT(*) FROM tasks WHERE status IN ('todo','in_progress') AND assignee IN (${list});" 2>/dev/null | head -1
 }
 
-# `_la_label <type> <account>` — the name an owner knows the subscription by.
-_la_label() {
-  local brand
+_la_brand() {
   case "$1" in
-    codex) brand="ChatGPT" ;;
-    grok) brand="Grok" ;;
-    antigravity) brand="Gemini" ;;
-    *) brand="Claude" ;;
+    codex) printf 'ChatGPT' ;;
+    grok) printf 'Grok' ;;
+    antigravity) printf 'Gemini' ;;
+    *) printf 'Claude' ;;
   esac
-  printf '%s (%s)' "$brand" "$2"
+}
+
+# `_la_label <type> <account>` — the name an owner knows the subscription by.
+_la_label() { printf '%s (%s)' "$(_la_brand "$1")" "$2"; }
+
+# `_la_who <agents-json> <total>` — who the alert is about, ready to open a
+# sentence, verb included: "Leo is", "Leo and Mia are", "9 of your 16 agents are",
+# and "Your team is" only when every agent on the box is on the account. An
+# unknown total never claims the team. One agent is always named.
+_la_who() {
+  jq -rn --argjson a "${1:-[]}" --arg t "${2:-}" '
+    def cap: (.[0:1] | ascii_upcase) + .[1:];
+    ($a | sort | map(cap)) as $n | ($n | length) as $c | ($t | tonumber? // 0) as $t
+    | if   $c == 1 then "\($n[0]) is"
+      elif $c > 1 and $c == $t then "Your team is"
+      elif $c == 2 or $c == 3 then "\($n[:-1] | join(", ")) and \($n[-1]) are"
+      elif $c > 3 and $t > $c then "\($c) of your \($t) agents are"
+      elif $c > 3 then "\($c) of your agents are"
+      else "Some of your agents are" end'
 }
 
 # `_la_when <epoch> <window>` — the reset time in plain words. Absolute, never
@@ -99,16 +141,16 @@ _la_when() {
   else TZ=UTC date -d "@$e" '+%H:%M UTC'; fi
 }
 
-# `_la_text <event> <label> <resetAt> <window> <waiting>` — the owner's words.
+# `_la_text <event> <who> <brand> <resetAt> <window> <waiting>` — the owner's words.
 _la_text() {
-  local ev="$1" label="$2" when tasks=""
-  when=$(_la_when "$3" "$4")
-  [[ "${5:-}" =~ ^[0-9]+$ ]] && (( $5 > 0 )) && {
-    if (( $5 == 1 )); then tasks=" 1 task is waiting."; else tasks=" $5 tasks are waiting."; fi; }
+  local ev="$1" who="$2" brand="$3" when tasks=""
+  when=$(_la_when "$4" "$5")
+  [[ "${6:-}" =~ ^[0-9]+$ ]] && (( $6 > 0 )) && {
+    if (( $6 == 1 )); then tasks=" 1 task is waiting."; else tasks=" $6 tasks are waiting."; fi; }
   case "$ev" in
-    waiting) printf '%s: your team is close to its limit, so new work waits until %s.%s' "$label" "$when" "$tasks" ;;
-    out)     printf '%s: your team is paused until %s.%s' "$label" "$when" "$tasks" ;;
-    back)    printf '%s: your team is back at work.' "$label" ;;
+    waiting) printf '%s close to the %s limit, so new work waits until %s.%s' "$who" "$brand" "$when" "$tasks" ;;
+    out)     printf '%s paused until %s (%s limit).%s' "$who" "$when" "$brand" "$tasks" ;;
+    back)    printf '%s back at work.' "$who" ;;
   esac
 }
 
@@ -180,7 +222,7 @@ _la_edit() {
   [[ "$out" == *"message is not modified"* ]]
 }
 
-# `_la_push <account> <event> <title> <body> <has-chat> [<reset-at>]` — POST to the
+# `_la_push <account> <event> <title> <body> <has-chat> [<reset-at>] [<agents-json>] [<total>]` — POST to the
 # control plane, which pushes to the owner's devices under ONE tag per account and
 # emails only when no device took it AND the box had no Telegram chat (has-chat=0).
 # Prints the control plane's answer (or nothing). A box with no connectord token
@@ -188,6 +230,8 @@ _la_edit() {
 # DIVE-9894: <reset-at> (epoch seconds) rides as resetAt, and canSkipChat says this
 # box obeys {skipChat:true}: on a partner's box the partner's cabinet tells the
 # client in their own language, so the box's English line must stay home.
+# DIVE-11285: agents (at most 3 names), agentCount and agentTotal let the control
+# plane's own email say who is paused; it writes its words itself.
 _la_push() {
   local tf="$_LA_TOKEN_FILE" token body reset="${6:-}"
   [[ -r "$tf" ]] || return 0
@@ -195,8 +239,11 @@ _la_push() {
   [[ -n "$token" ]] || return 0
   [[ "$reset" =~ ^[0-9]+$ ]] || reset=""
   body=$(jq -nc --arg a "$1" --arg e "$2" --arg t "$3" --arg b "$4" --argjson c "${5:-0}" --arg r "$reset" \
+    --argjson ag "${7:-[]}" --arg tot "${8:-}" \
     '{account:$a, event:$e, title:$t, body:$b, tag:("limit-" + $a), hasChat:($c == 1), canSkipChat:true}
-     + (if $r == "" then {} else {resetAt:($r|tonumber)} end)') || return 0
+     + (if $r == "" then {} else {resetAt:($r|tonumber)} end)
+     + (if ($ag|length) == 0 then {} else {agents:($ag|sort|.[:3]), agentCount:($ag|length)} end)
+     + (($tot|tonumber? // null) as $t | if $t == null then {} else {agentTotal:$t} end)') || return 0
   # DIVE-10951: the bearer rides curl's stdin (-H @-), never argv.
   printf 'Authorization: Bearer %s\n' "$token" \
     | curl -fsS --max-time 5 -X POST "${FIVE_API_BASE:-https://api.5dive.com}/server/push/limit" \
@@ -204,7 +251,7 @@ _la_push() {
         --data "$body" 2>/dev/null || true
 }
 
-# `_la_deliver <account> <event> <text> <episode-json>` → prints the episode with
+# `_la_deliver <account> <event> <text> <episode-json> <label> <agents-json> <total>` → prints the episode with
 # the Telegram message it now lives in. Push first, then Telegram (edit the
 # episode's message, else send a new one) — unless the control plane's answer says
 # skipChat (a partner's box, DIVE-9894): then no Telegram at all, and the episode
@@ -214,7 +261,7 @@ _la_deliver() {
   chat=$(jq -r '.chat // empty' <<<"$ep"); mid=$(jq -r '.mid // empty' <<<"$ep")
   reset=$(jq -r '.resetAt // empty' <<<"$ep" 2>/dev/null)
   "$_LA_CHANNEL_CMD" >/dev/null 2>&1 && has_chat=1
-  ans=$("$_LA_PUSH_CMD" "$acct" "$ev" "${text%%:*}" "${text#*: }" "$has_chat" "$reset" 2>/dev/null) || true
+  ans=$("$_LA_PUSH_CMD" "$acct" "$ev" "${5:-}" "$text" "$has_chat" "$reset" "${6:-[]}" "${7:-}" 2>/dev/null) || true
   if jq -e '.skipChat == true' <<<"$ans" >/dev/null 2>&1; then
     jq -c '. + {chat:null, mid:null}' <<<"$ep"; return 0
   fi
@@ -227,8 +274,20 @@ _la_deliver() {
 }
 
 # `limit_alerts_check [--dry-run]` — the engine. Idempotent; the heartbeat runs it
-# every tick. Prints a JSON summary {checked, fired:[{account,event}]}.
+# every tick. Prints a JSON summary {checked, fired:[{account,event}]}, plus
+# skipped:true when another pass is running: that one tells the owner, this one
+# must not. --dry-run sends and saves nothing, so it takes no lock.
 limit_alerts_check() {
+  (( ${1:-0} )) && { _la_check_pass 1; return; }
+  local lk="${LIMIT_ALERTS_FILE}.lock" lr=0 rc=0
+  "$_LA_LOCK_CMD" "$lk" limit-alerts >&2 || lr=$?
+  (( lr == 1 )) && { printf '{"checked":0,"fired":[],"skipped":true}\n'; return 0; }
+  _la_check_pass 0 || rc=$?
+  (( lr == 0 )) && _la_unlock "$lk"
+  return "$rc"
+}
+
+_la_check_pass() {
   local dry="${1:-0}" store accts now f5="" f7="" n i
   store=$(_la_load); accts=$("$_LA_ACCOUNTS_CMD"); now=$(date +%s)
   if declare -F _pace_floors_load >/dev/null 2>&1; then
@@ -239,9 +298,10 @@ limit_alerts_check() {
   local fired='[]'
   n=$(jq -r 'length' <<<"$accts" 2>/dev/null || echo 0)
   for (( i=0; i<n; i++ )); do
-    local row acct type agents reading dec opts st step ev ep text label waiting
+    local row acct type agents reading dec opts st step ev ep text label waiting total
     row=$(jq -c ".[$i]" <<<"$accts")
     acct=$(jq -r '.account' <<<"$row"); type=$(jq -r '.type' <<<"$row"); agents=$(jq -c '.agents' <<<"$row")
+    total=$(jq -r '.total // empty' <<<"$row")
     reading=$("$_LA_READING_CMD" "$acct" 2>/dev/null || true)
     dec=$(_la_decide "$reading" "$now" "$f5" "$f7")
     [[ "$(jq -r '.level' <<<"$dec")" == "unknown" ]] && continue
@@ -255,16 +315,16 @@ limit_alerts_check() {
       waiting=""; [[ "$ev" != back ]] && waiting=$("$_LA_WAITING_CMD" "$agents" 2>/dev/null || true)
       if [[ "$ev" == back ]]; then ep=$(jq -c '.closed' <<<"$step")
       else ep=$(jq -c '.episode' <<<"$st"); fi
-      text=$(_la_text "$ev" "$label" "$(jq -r '.resetAt // empty' <<<"$ep")" "$(jq -r '.window // "5h"' <<<"$ep")" "$waiting")
+      text=$(_la_text "$ev" "$(_la_who "$agents" "$total")" "$(_la_brand "$type")" "$(jq -r '.resetAt // empty' <<<"$ep")" "$(jq -r '.window // "5h"' <<<"$ep")" "$waiting")
       fired=$(jq -c --arg a "$acct" --arg e "$ev" --arg t "$text" '. + [{account:$a, event:$e, text:$t}]' <<<"$fired")
       if (( ! dry )); then
-        ep=$(_la_deliver "$acct" "$ev" "$text" "$ep")
+        ep=$(_la_deliver "$acct" "$ev" "$text" "$ep" "$label" "$agents" "$total")
         [[ "$ev" != back ]] && st=$(jq -c --argjson e "$ep" '.episode = $e' <<<"$st")
       fi
     fi
     store=$(jq -c --arg a "$acct" --argjson s "$st" '.state[$a] = $s' <<<"$store")
   done
-  (( dry )) || _la_save "$store"
+  (( dry )) || _la_update --argjson s "$(jq -c '.state' <<<"$store")" '.state = $s' >/dev/null
   jq -cn --argjson c "$n" --argjson f "$fired" '{checked:$c, fired:$f}'
 }
 
@@ -294,13 +354,12 @@ limit_alerts_list() {
 # `limit_alerts_set <account> <event> <on|off>`... — writes the owner's choice.
 limit_alerts_set() {
   local acct="$1"; shift
-  local store; store=$(_la_load)
-  local a k v
+  local store patch='{}' a k v
   for a in "$@"; do
     k="${a%%=*}"; v="${a#*=}"
-    store=$(jq -c --arg ac "$acct" --arg k "$k" --argjson v "$v" --argjson d "$_LA_DEFAULTS" \
-      '.settings[$ac] = ($d + (.settings[$ac] // {}) + {($k): $v})' <<<"$store")
+    patch=$(jq -c --arg k "$k" --argjson v "$v" '. + {($k): $v}' <<<"$patch")
   done
-  _la_save "$store"
+  store=$(_la_update --arg ac "$acct" --argjson p "$patch" --argjson d "$_LA_DEFAULTS" \
+    '.settings[$ac] = ($d + (.settings[$ac] // {}) + $p)') || return 1
   jq -c --arg ac "$acct" --argjson d "$_LA_DEFAULTS" '{account:$ac, alerts:($d + (.settings[$ac] // {}))}' <<<"$store"
 }
