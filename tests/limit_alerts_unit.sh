@@ -24,6 +24,9 @@
 # DIVE-11285 (once, and named):
 #   C1  two passes started together, on a sender that takes a while: one message,
 #       one push; the pass that lost the race says skipped:true.
+#   C5  the same race where mkdir says yes to a directory that is already there, as
+#       uutils' mkdir (Ubuntu 26.04) does to the loser: still one message.
+#   C6  a lock that cannot be written (full disk) runs unlocked, never as "held".
 #   N3  NEGATIVE CONTROL: the same two passes with the lock off send twice.
 #   C2  a choice the owner makes while a pass is sending survives that pass, and
 #       so does the pass's own record of what it sent.
@@ -180,7 +183,7 @@ else
     || bad_ N2 "mutant stayed quiet: $(cat "$LOG")"
 fi
 
-# ── C1–C4, N3: DIVE-11285 one pass at a time ─────────────────────────────────
+# ── C1–C6, N3: DIVE-11285 one pass at a time ─────────────────────────────────
 load src/lib/limit_alerts.sh
 fx_send_slow() { fx_send "$@"; sleep 1; }
 race() {  # two passes started together; their answers land in $TMP/p1 and $TMP/p2
@@ -192,6 +195,14 @@ race
 skips=$(cat "$TMP/p1" "$TMP/p2" | jq -s '[.[]|select(.skipped == true)]|length')
 [[ "$(cnt SEND)" == 1 && "$(cnt PUSH)" == 1 && "$skips" == 1 ]] \
   && ok_ "C1 two passes at once: 1 message, 1 push, the other pass skipped" || bad_ C1 "skips=$skips $(cat "$LOG")"
+mkdir() { command mkdir -p "$@"; }; race; unset -f mkdir
+skips=$(cat "$TMP/p1" "$TMP/p2" | jq -s '[.[]|select(.skipped == true)]|length')
+[[ "$(cnt SEND)" == 1 && "$(cnt PUSH)" == 1 && "$skips" == 1 ]] \
+  && ok_ "C5 a mkdir that tells both passes yes: still 1 message, 1 push, 1 skip" || bad_ C5 "skips=$skips $(cat "$LOG")"
+# A dangling link stands in for the full disk (it stops root too): no pid file, and none can be made.
+mkdir "$TMP/full.lock"; ln -s "$TMP/nowhere/pid" "$TMP/full.lock/pid"
+_hb_gate_renag_lock_take "$TMP/full.lock" t >/dev/null 2>&1; lr=$?; rm -rf "$TMP/full.lock"
+[[ "$lr" == 2 ]] && ok_ "C6 a lock that cannot be written runs unlocked, never reads as held" || bad_ C6 "rc=$lr"
 fx_nolock() { return 2; }
 _LA_LOCK_CMD=fx_nolock; race; _LA_LOCK_CMD=_hb_gate_renag_lock_take
 [[ "$(cnt SEND)" == 2 ]] && ok_ "N3 with the lock off the same two passes send twice (C1 is real)" || bad_ N3 "$(cat "$LOG")"

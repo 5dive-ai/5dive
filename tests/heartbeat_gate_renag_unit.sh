@@ -420,6 +420,11 @@ renag_race "$TMP/renag.lock"
 [[ "$(nsends)" == "1" && ! -e "$TMP/renag.lock" ]] \
   && ok_t "DIVE-10193: two concurrent sweeps on one due gate send exactly one reminder, lock released" \
   || bad_t "DIVE-10193: concurrent sweeps double-sent" "sends=$(nsends) lock_left=$([[ -e $TMP/renag.lock ]] && echo yes || echo no)"
+# DIVE-11285: uutils' mkdir (Ubuntu 26.04) can say yes to the loser too.
+mkdir() { command mkdir -p "$@"; }; renag_race "$TMP/renag.lock"; unset -f mkdir
+[[ "$(nsends)" == "1" && ! -e "$TMP/renag.lock" ]] \
+  && ok_t "DIVE-11285: a mkdir that tells both sweeps yes still sends one reminder" \
+  || bad_t "DIVE-11285: double-sent when mkdir says yes twice" "sends=$(nsends)"
 # Control: with no lock possible (parent missing) the sweep runs unlocked — and
 # the same race double-sends, so the arm above can go red.
 renag_race "$TMP/no-such-dir/renag.lock"
