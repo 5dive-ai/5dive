@@ -21,6 +21,19 @@
 #   S3  every push carries the window's reset (epoch s); `back` carries the closed one's.
 #   S4  the push body: canSkipChat:true, resetAt a number only when given and numeric.
 #   N2  NEGATIVE CONTROL: with the skipChat check removed, S1's box sends its line.
+# DIVE-11285 (once, and named):
+#   C1  two passes started together, on a sender that takes a while: one message,
+#       one push; the pass that lost the race says skipped:true.
+#   N3  NEGATIVE CONTROL: the same two passes with the lock off send twice.
+#   C2  a choice the owner makes while a pass is sending survives that pass, and
+#       so does the pass's own record of what it sent.
+#   C3  a lock left by a dead pass does not silence the next one.
+#   C4  --dry-run still reports while a pass is running; no lock is left behind.
+#   W1  one agent of 16: its name, never "your team", in all three events.
+#   W2  every agent on the account: "Your team". W3 two/three: names. W4 more: a count.
+#   W5  an unknown total never claims the team; a one-agent box names its agent.
+#   W6  _la_accounts counts every agent on the box, with or without an account.
+#   W7  the push body carries at most 3 names, the count and the total.
 # Run: bash tests/limit_alerts_unit.sh (no root, no network).
 set -uo pipefail
 # DIVE-2211: name the tree this harness grades (tests/lib/grading_tree.sh).
@@ -34,7 +47,7 @@ ok_(){ PASS=$((PASS+1)); printf 'ok   %s\n' "$1"; }
 bad_(){ FAIL=$((FAIL+1)); printf 'FAIL %s — %s\n' "$1" "${2:-}"; }
 
 LOG="$TMP/log"
-fx_accounts() { jq -cn '[{account:"max1", type:"claude", agents:[range(0;28)|"seat\(.)"]}]'; }
+fx_accounts() { jq -cn '[{account:"max1", type:"claude", agents:[range(0;28)|"seat\(.)"], total:28}]'; }
 fx_reading()  { cat "$TMP/reading"; }
 fx_chan()     { return 0; }
 fx_send()     { local n; n=$(( $(grep -c '^SEND' "$LOG" 2>/dev/null) + 100 )); printf 'SEND %s\n' "$1" >>"$LOG"; printf 'chat1 %s' "$n"; }
@@ -58,6 +71,10 @@ meter() { jq -cn --argjson p "$1" --argjson r "$2" --argjson a "$NOW" \
 fresh() { rm -f "$TMP/store.json" "$LOG" "$TMP/answer"; : >"$LOG"; }
 cnt() { grep -c "^$1" "$LOG" 2>/dev/null || true; }
 
+# The real lock, from the file it lives in (DIVE-10193).
+_hb_log() { :; }
+eval "$(sed -n '/^_hb_gate_renag_lock_take() {/,/^}/p' src/cmd_heartbeat.sh)"
+declare -F _hb_gate_renag_lock_take >/dev/null || bad_ LOCK "_hb_gate_renag_lock_take not found in src/cmd_heartbeat.sh"
 source src/lib/box_token.sh   # DIVE-11001: _la_push reads the key through _box_api_key_for
 load src/lib/limit_alerts.sh
 
@@ -77,7 +94,7 @@ meter 100 "$(( NOW - 60 ))"; limit_alerts_check 0 >/dev/null; limit_alerts_check
 [[ "$(cnt SEND)" == 1 && "$(cnt EDIT)" == 2 && "$(grep -c '^EDIT chat1 100 .*back at work' "$LOG")" == 1 && "$(cnt PUSH)" == 3 ]] \
   && ok_ "L4 back: edits the same message; 1 message for the whole pause" || bad_ L4 "$(cat "$LOG")"
 want_t=$(TZ=UTC date -d "@$R1" '+%H:%M UTC')
-if ! grep -q '%' "$LOG" && grep -q "until ${want_t}\. 6 tasks are waiting\." "$LOG" && grep -q '^SEND Claude (max1): ' "$LOG"; then
+if ! grep -q '%' "$LOG" && grep -q "until ${want_t}\. 6 tasks are waiting\." "$LOG" && grep -q '^SEND Your team is close to the Claude limit' "$LOG"; then
   ok_ "L5 plain words: no percentage, reset time and 6 waiting tasks named"
 else bad_ L5 "$(cat "$LOG")"; fi
 
@@ -93,7 +110,7 @@ meter 100 "$R2"; limit_alerts_check 0 >/dev/null
 # ── L8: the push body ─────────────────────────────────────────────────────────
 printf 'CONNECTORD_TOKEN=tok-9778\n' >"$TMP/cd.env"
 curl() { printf '%s\n' "$@" >"$TMP/curl"; cat >"$TMP/curl.stdin"; }
-_LA_TOKEN_FILE="$TMP/cd.env" _la_push max1 out "Claude (max1)" "your team is paused until 14:00 UTC." 0
+_LA_TOKEN_FILE="$TMP/cd.env" _la_push max1 out "Claude (max1)" "Your team is paused until 14:00 UTC (Claude limit)." 0
 body=$(grep '^{' "$TMP/curl")
 if grep -q '/server/push/limit$' "$TMP/curl" && [[ "$(cat "$TMP/curl.stdin")" == "Authorization: Bearer tok-9778" ]] \
    && [[ "$(jq -r '[.tag,.event,.hasChat,.title]|map(tostring)|join("|")' <<<"$body")" == "limit-max1|out|false|Claude (max1)" ]]; then
@@ -162,6 +179,76 @@ else
   (( $(cnt SEND) >= 1 )) && ok_ "N2 without the skipChat check the partner box sends its English line (S1 is real)" \
     || bad_ N2 "mutant stayed quiet: $(cat "$LOG")"
 fi
+
+# ── C1–C4, N3: DIVE-11285 one pass at a time ─────────────────────────────────
+load src/lib/limit_alerts.sh
+fx_send_slow() { fx_send "$@"; sleep 1; }
+race() {  # two passes started together; their answers land in $TMP/p1 and $TMP/p2
+  fresh; meter 100 "$R1"; _LA_SEND_CMD=fx_send_slow
+  ( limit_alerts_check 0 >"$TMP/p1" 2>/dev/null ) & ( limit_alerts_check 0 >"$TMP/p2" 2>/dev/null ) & wait
+  _LA_SEND_CMD=fx_send
+}
+race
+skips=$(cat "$TMP/p1" "$TMP/p2" | jq -s '[.[]|select(.skipped == true)]|length')
+[[ "$(cnt SEND)" == 1 && "$(cnt PUSH)" == 1 && "$skips" == 1 ]] \
+  && ok_ "C1 two passes at once: 1 message, 1 push, the other pass skipped" || bad_ C1 "skips=$skips $(cat "$LOG")"
+fx_nolock() { return 2; }
+_LA_LOCK_CMD=fx_nolock; race; _LA_LOCK_CMD=_hb_gate_renag_lock_take
+[[ "$(cnt SEND)" == 2 ]] && ok_ "N3 with the lock off the same two passes send twice (C1 is real)" || bad_ N3 "$(cat "$LOG")"
+
+fresh; meter 100 "$R1"; _LA_SEND_CMD=fx_send_slow
+( limit_alerts_check 0 >/dev/null 2>&1 ) &
+for _ in $(seq 50); do [[ "$(cnt SEND)" == 1 ]] && break; sleep 0.05; done
+dry=$(limit_alerts_check 1)
+limit_alerts_set max1 back=true out=false >/dev/null
+wait; _LA_SEND_CMD=fx_send
+[[ "$(jq -c '[.settings.max1.back, .settings.max1.out, (.state.max1.sent.out != null), .state.max1.episode.mid]' "$TMP/store.json")" == '[true,false,true,"100"]' ]] \
+  && ok_ "C2 a choice made while a pass is sending is kept, and so is what the pass sent" || bad_ C2 "$(cat "$TMP/store.json")"
+left=$(find "$TMP" -maxdepth 1 -name 'store.json*lock' | wc -l)
+[[ "$(jq -r '.fired[0].event' <<<"$dry")" == out && "$left" == 0 ]] \
+  && ok_ "C4 --dry-run reports during a pass; no lock is left behind" || bad_ C4 "dry=$dry left=$left"
+
+fresh; meter 100 "$R1"; ( : ) & dead=$!; wait "$dead"
+mkdir "$TMP/store.json.lock" "$TMP/store.json.write.lock"
+printf '%s\n' "$dead" | tee "$TMP/store.json.lock/pid" >"$TMP/store.json.write.lock/pid"
+limit_alerts_check 0 >/dev/null 2>&1
+[[ "$(cnt SEND)" == 1 && "$(jq -r '.state.max1.sent.out != null' "$TMP/store.json")" == true && ! -e "$TMP/store.json.lock" ]] \
+  && ok_ "C3 a dead pass's lock is taken over: the alert goes out and is recorded" || bad_ C3 "$(cat "$LOG")"
+
+# ── W1–W7: DIVE-11285 who is paused ──────────────────────────────────────────
+said() {  # <agents-json> <total|null> → what the owner read for waiting, out, back
+  fx_accounts() { jq -cn --argjson a "$SAID_A" --argjson t "$SAID_T" '[{account:"codex", type:"codex", agents:$a, total:$t}]'; }
+  SAID_A="$1" SAID_T="$2"; fresh
+  limit_alerts_set codex waiting=true out=true back=true >/dev/null
+  meter 96 "$R1"; limit_alerts_check 0 >/dev/null; meter 100 "$R1"; limit_alerts_check 0 >/dev/null
+  meter 100 "$(( NOW - 60 ))"; limit_alerts_check 0 >/dev/null
+  grep -E '^(SEND|EDIT)' "$LOG" | sed -E 's/^SEND //; s/^EDIT chat1 [0-9]+ //'
+}
+w=$(said '["leo"]' 16)
+want="Leo is close to the ChatGPT limit, so new work waits until ${want_t}. 6 tasks are waiting.
+Leo is paused until ${want_t} (ChatGPT limit). 6 tasks are waiting.
+Leo is back at work."
+[[ "$w" == "$want" ]] && ! grep -qi 'your team' "$LOG" \
+  && ok_ "W1 one agent of 16: Leo, never «your team», for waiting, out and back" || bad_ W1 "$w"
+w=$(said '["leo","mia"]' 2)
+[[ "$(grep -c '^Your team is ' <<<"$w")" == 3 ]] && ok_ "W2 every agent on the account: «Your team»" || bad_ W2 "$w"
+w2=$(said '["mia","leo"]' 16); w3=$(said '["mia","leo","zoe"]' 16)
+[[ "$w2" == *"Leo and Mia are back at work." && "$w3" == *"Leo, Mia and Zoe are paused until"* ]] \
+  && ok_ "W3 two or three agents: their names" || bad_ W3 "$w2 / $w3"
+w=$(said '["a","b","c","d","e","f","g","h","i"]' 16)
+[[ "$(grep -c '^9 of your 16 agents are ' <<<"$w")" == 3 ]] && ok_ "W4 many: 9 of your 16 agents" || bad_ W4 "$w"
+w=$(said '["a","b","c","d"]' null); w1=$(said '["leo"]' 1)
+[[ "$w" == "4 of your agents are"* && "$w1" == "Leo is"* && "$w$w1" != *"our team"* ]] \
+  && ok_ "W5 unknown total never claims the team; a one-agent box names it" || bad_ W5 "$w / $w1"
+registry_read() { printf '{"agents":{"leo":{"type":"codex","authProfile":"codex"},"dev":{"type":"claude","authProfile":"mp"},"bare":{"type":"claude"}}}'; }
+[[ "$(_la_accounts | jq -c 'map([.account,.agents,.total])')" == '[["codex",["leo"],3],["mp",["dev"],3]]' ]] \
+  && ok_ "W6 the total counts every agent on the box" || bad_ W6 "$(_la_accounts)"
+unset -f registry_read
+curl() { printf '%s\n' "$@" >"$TMP/curl"; cat >/dev/null; }
+_LA_TOKEN_FILE="$TMP/cd.env" _la_push mp out "Claude (mp)" "x" 1 "$R1" '["d","c","b","a"]' 16 >/dev/null; b=$(grep '^{' "$TMP/curl")
+unset -f curl
+[[ "$(jq -c '[.agents,.agentCount,.agentTotal]' <<<"$b")" == '[["a","b","c"],4,16]' ]] \
+  && ok_ "W7 push body: 3 names at most, the count and the total" || bad_ W7 "$b"
 
 printf '\n%d pass, %d fail\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

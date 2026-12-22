@@ -268,6 +268,9 @@ _LA_SEND_CMD=_la_test_send
 _LA_EDIT_CMD=_la_test_edit
 _LA_PUSH_CMD=_la_test_push
 _LA_WAITING_CMD=_la_test_waiting
+# The pass lock lives in cmd_heartbeat.sh (DIVE-11285); take the real one.
+_hb_log() { :; }
+eval "$(sed -n '/^_hb_gate_renag_lock_take() {/,/^}/p' src/cmd_heartbeat.sh)"
 # Keep _LA_ACCOUNTS_CMD=_la_accounts and _LA_READING_CMD=_grader_account_reading_json
 # (the real production chain: registry -> account_best_ratelimits -> usage_read_ratelimits -> antigravity_quota_read_seat!)
 
@@ -283,7 +286,7 @@ rm -rf "$ANTIGRAVITY_QUOTA_CACHE_DIR" "$QUOTA_SNAPSHOT_FILE"
 echo wall >"$FETCH_MODE_FILE"
 chk_out=$(limit_alerts_check 0)
 if [[ "$(jq -r '.fired | map("\(.account):\(.event)") | join(",")' <<<"$chk_out")" == "agy-test:out" ]] \
-   && grep -q '^SEND Gemini (agy-test): your team is paused until .* 2 tasks are waiting\.$' "$LOG"; then
+   && grep -q '^SEND .* paused until .* (Gemini limit)\. 2 tasks are waiting\.$' "$LOG"; then
   ok_ "Q7b limit_alerts_check: fires Gemini (agy-test) 'out' alert when 5h remaining_fraction hits 0"
 else
   bad_ Q7b "chk_out=$chk_out log=$(cat "$LOG")"
@@ -293,7 +296,7 @@ rm -rf "$ANTIGRAVITY_QUOTA_CACHE_DIR" "$QUOTA_SNAPSHOT_FILE"
 echo healthy >"$FETCH_MODE_FILE"
 chk_back=$(limit_alerts_check 0)
 if [[ "$(jq -r '.fired | map("\(.account):\(.event)") | join(",")' <<<"$chk_back")" == "agy-test:back" ]] \
-   && grep -q '^EDIT chat1 42 Gemini (agy-test): your team is back at work\.$' "$LOG"; then
+   && grep -q '^EDIT chat1 42 .* back at work\.$' "$LOG"; then
   ok_ "Q7c limit_alerts_check: edits same message to 'back' when Antigravity quota recovers"
 else
   bad_ Q7c "chk_back=$chk_back log=$(cat "$LOG")"

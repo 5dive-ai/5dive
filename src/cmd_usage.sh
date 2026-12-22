@@ -2061,6 +2061,7 @@ cmd_usage_alerts() {
       for a in "$@"; do case "$a" in --dry-run|--dry) dry=1 ;; *) fail "$E_USAGE" "unknown arg: $a" ;; esac; done
       local res; res=$(limit_alerts_check "$dry")
       if (( JSON_MODE )); then jq -c '{ok:true,data:.}' <<<"$res"
+      elif jq -e '.skipped == true' <<<"$res" >/dev/null 2>&1; then echo "limit alerts: another check is running, so this one did nothing"
       else jq -r '"limit alerts: \(.checked) subscription(s), \(.fired|length) alert(s)" + (if (.fired|length)>0 then " — " + (.fired|map("\(.account) \(.event)")|join(", ")) else "" end)' <<<"$res"; fi
       ;;
     *) fail "$E_USAGE" "unknown alerts command: $sub (ls|set|check)" ;;
