@@ -40,7 +40,8 @@ SEEDED=$'model:\n  default: x\nplugins:\n  # Deadline for each Git clone\n  clon
 
 # run <channels> <linked 0|1> <config text> -> prints the fake's argv log
 run() {
-  local h="$TMP/h$RANDOM"; mkdir -p "$h/.hermes/plugins"
+  # mktemp, not $RANDOM: two cases can draw the same number and share a folder (DIVE-11222).
+  local h; h=$(mktemp -d "$TMP/h.XXXXXX"); mkdir -p "$h/.hermes/plugins"
   (( $2 )) && mkdir "$h/.hermes/plugins/fivedive"
   printf '%s' "$3" > "$h/.hermes/config.yaml"
   : > "$h/rec"
