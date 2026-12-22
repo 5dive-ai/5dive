@@ -23,7 +23,7 @@ TMP="$(mktemp -d /tmp/own-rights.XXXXXX)" || exit 1
 
 for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh \
          lib/agent_setup.sh lib/state.sh lib/broker.sh lib/audit.sh lib/registry.sh \
-         lib/disk.sh lib/verify_policy.sh lib/tasks_db.sh lib/actor.sh lib/reflex.sh lib/limit_alerts.sh \
+         lib/disk.sh lib/verify_policy.sh lib/tasks_db.sh lib/actor.sh lib/reflex.sh lib/limit_alerts.sh lib/box_token.sh \
          cmd_task.sh cmd_org.sh cmd_project.sh cmd_objective.sh cmd_reflex.sh cmd_reflex_login_marker.sh cmd_usage.sh; do
   # shellcheck source=/dev/null
   source "src/$f"

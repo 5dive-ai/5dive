@@ -73,8 +73,8 @@ l=$(loose "$R"/lib/* "$R/home/.local" "$R/home/.npm-global")
 run 1 nosweep
 [[ -n "$(loose "$R"/lib/*)" ]] && ok_t "CONTROL: without the final sweep that case goes red" || bad_t "CONTROL: the check cannot fail"
 
-awk '/^refresh_managed_files\(\) \{/{p=1} /^# --- Subcommand dispatch/{p=0} p' install.sh \
-  | grep -q '^  seal_shared_programs "\$LIB_DIR" /home/claude$' \
+refresh=$(awk '/^refresh_managed_files\(\) \{/{p=1} /^# --- Subcommand dispatch/{p=0} p' install.sh)
+grep -q '^  seal_shared_programs "\$LIB_DIR" /home/claude$' <<<"$refresh" \
   && ok_t "the sweep runs in refresh_managed_files (install and --upgrade)" || bad_t "the sweep is not called"
 grep -q 'local prelude="umask 022; "' src/cmd_auth.sh && grep -q '"umask 022; \$recipe"' src/cmd_doctor.sh \
   && ok_t "agent CLIs install under umask 022" || bad_t "agent CLI installs keep the login umask"

@@ -3790,11 +3790,8 @@ _task_stored_check_at_close() {  # <id> <ident> <actor>
   # command (--check-cmd=) make it the closer's command.
   local -a runner=(_own_rights_run)
   if [[ "${_TASK_CHECK_CMD_GIVEN:-}" != "$cmd" ]]; then
-    _task_stored_check_runner "$id"
-    [[ -n "$_TASK_CHECK_REFUSE" ]] \
-      && policy_refuse "$E_CONFLICT" stored-check-author DIVE-11187 "$ident" \
-           "$ident stores a check that must pass before it closes, and ${_TASK_CHECK_REFUSE}, so it was NOT run and the row stays open. Read it, and if it is safe to run as you, close again with it: 5dive task done $ident --check-cmd=\"<that command>\". If it is not, send the row back: 5dive task reject $ident --feedback=\"FINDING/FIX/VERIFY\". The command: ${cmd}"
-    runner=("${_TASK_CHECK_RUNNER[@]}")
+    _task_stored_check_or_refuse runner "$id" "$ident" "$cmd" \
+      "The row stays open until it passes. Read it, and if it is safe to run as you, close again with it: 5dive task done $ident --check-cmd=\"<that command>\". If it is not, send the row back: 5dive task reject $ident --feedback=\"FINDING/FIX/VERIFY\"."
   fi
   if out=$("${runner[@]}" timeout "$t" bash -c "$cmd" 2>&1); then rc=0; else rc=$?; fi
   if (( rc == 0 )); then
@@ -3833,6 +3830,21 @@ _task_stored_check_runner() {  # <id>
   fi
   if [[ "$author" == "?" ]]; then _TASK_CHECK_REFUSE="who wrote it is not on record"
   else _TASK_CHECK_REFUSE="'${author}' wrote it, not you"; fi
+}
+
+# _task_stored_check_or_refuse <array name> <id> <ident> <cmd> <way on>: put the
+# runner for the row's stored check in the caller's array, or refuse. The one
+# place that refuses. Callers in other modules use this and never read the two
+# globals above: a global read across modules makes build.sh load this whole
+# file for every verb that loads the reader (`heartbeat ls`).
+_task_stored_check_or_refuse() {
+  local -n _scr_out="$1"
+  _task_stored_check_runner "$2"
+  [[ -z "$_TASK_CHECK_REFUSE" ]] \
+    || policy_refuse "$E_CONFLICT" stored-check-author DIVE-11187 "$3" \
+         "$3 stores a check, and ${_TASK_CHECK_REFUSE}, so it was NOT run. $5 The command: $4"
+  # shellcheck disable=SC2034  # a nameref: this fills the caller's array
+  _scr_out=("${_TASK_CHECK_RUNNER[@]}")
 }
 
 # _task_run_as_seat <unix user> <argv...>: as root, run argv as that user in the

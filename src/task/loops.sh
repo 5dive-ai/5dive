@@ -1632,11 +1632,8 @@ cmd_task_verify() {
       ran_cmd=0
     else
       # DIVE-11187: a stored command is its author's, not this caller's.
-      _task_stored_check_runner "$id"
-      [[ -n "$_TASK_CHECK_REFUSE" ]] \
-        && policy_refuse "$E_CONFLICT" stored-check-author DIVE-11187 "$ident" \
-             "$ident stores a check, and ${_TASK_CHECK_REFUSE}, so it was NOT run. Read it, and if it is safe to run as you, pass it yourself: 5dive task verify $ident --cmd=\"<that command>\". The command: ${cmd}"
-      as_author=("${_TASK_CHECK_RUNNER[@]}")
+      _task_stored_check_or_refuse as_author "$id" "$ident" "$cmd" \
+        "Read it, and if it is safe to run as you, pass it yourself: 5dive task verify $ident --cmd=\"<that command>\"."
     fi
   fi
 
