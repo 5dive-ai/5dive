@@ -934,13 +934,13 @@ REFUSED TITLE (recorded in policy_refusals, not lost): ${title}"
   local id
   id=$(db "BEGIN IMMEDIATE;
            INSERT INTO tasks (title, body, priority, assignee, created_by, derived_actor, parent_id, project_key, kind, schedule, schedule_tz, fresh,
-                              acceptance_criteria, verify_command, max_iterations, verifier, task_budget, verify_unavailable,
+                              acceptance_criteria, verify_command, verify_command_by, max_iterations, verifier, task_budget, verify_unavailable,
                               verify_optout, verify_forced, review_mode, mutant_command, on_overlap, overlap_bound, tell_me_by,
                               model_pick, model_why, asked_by)
            VALUES ($(sqlq "$title"), $(sqlq_or_null "$body"), $(sqlq "$priority"),
                    $(sqlq_or_null "$assignee"), $(sqlq "$creator"), $(sqlq_or_null "$derived_actor"), ${parent_sql}, $(sqlq "$project"),
                    $(sqlq "$kind"), ${schedule_sql}, ${sched_tz_sql}, ${fresh_sql},
-                   $(sqlq_or_null "$accept"), $(sqlq_or_null "$verify_cmd"), ${max_iters:-NULL}, $(sqlq_or_null "$verifier"), $(sqlq_or_null "$task_budget"), $([[ $verify_unavailable == 1 ]] && echo 1 || echo NULL),
+                   $(sqlq_or_null "$accept"), $(sqlq_or_null "$verify_cmd"), $([[ -n "$verify_cmd" ]] && sqlq "${derived_actor:-?}" || echo NULL), ${max_iters:-NULL}, $(sqlq_or_null "$verifier"), $(sqlq_or_null "$task_budget"), $([[ $verify_unavailable == 1 ]] && echo 1 || echo NULL),
                    $([[ -n "$no_verify" ]] && echo 1 || echo NULL), $([[ -n "$force_verify" ]] && echo 1 || echo NULL), $(sqlq_or_null "$review_mode"), $(sqlq_or_null "$mutant_stored"), ${on_overlap_sql}, ${overlap_bound_sql}, $(sqlq_or_null "$tell_me_by"),
                    $(sqlq_or_null "$model_pin"), $([[ -n "$model_pin" ]] && sqlq "you pinned it" || echo NULL), $(sqlq_or_null "$asked_by"));
            SELECT last_insert_rowid();

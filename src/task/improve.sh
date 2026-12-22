@@ -279,7 +279,7 @@ _loop_improve_ai() {
   if [[ -z "$cmd" ]]; then
     local _cl; _cl=$(command -v claude 2>/dev/null) || return 3
     cmd="$_cl --print --output-format json --strict-mcp-config --max-turns 1 --model ${FIVEDIVE_LOOP_IMPROVE_MODEL:-haiku}"
-    local _help; _help="$("$_cl" --help </dev/null 2>/dev/null)" || true
+    local _help; _help="$(_own_rights_run "$_cl" --help </dev/null 2>/dev/null)" || true
     grep -qF -- '--no-session-persistence' <<<"$_help" && cmd+=" --no-session-persistence"
   fi
   # A seat's tool shell does not carry the sign-in its unit started with (systemd
@@ -302,7 +302,7 @@ _loop_improve_ai() {
         done <"$f"
       done
     fi
-    timeout "${FIVEDIVE_LOOP_IMPROVE_TIMEOUT:-180}" bash -c "$cmd" 2>/dev/null
+    _own_rights_run timeout "${FIVEDIVE_LOOP_IMPROVE_TIMEOUT:-180}" bash -c "$cmd" 2>/dev/null
   )
 }
 

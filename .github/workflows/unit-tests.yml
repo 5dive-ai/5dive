@@ -58,8 +58,9 @@ env:
   # DIVE-9281: the plugins commit that carries 5dive-plugins#375, #376 and #377
   # (devteam 0.4.5: the heartbeat sweeps moved out of this tree). DIVE-9307: the
   # plugins commit that also carries core/lib/mod_seat.sh and its harness, which
-  # left this tree (dive-9307-mod-seat-pii-out, #377 merged in).
-  DEVTEAM_PLUGINS_REF: cd659acef8f361b358f5e05460c30f43798436db
+  # left this tree (dive-9307-mod-seat-pii-out, #377 merged in). DIVE-11187: the
+  # head of 5dive-plugins#483 (devteam 0.4.12, delivery grading).
+  DEVTEAM_PLUGINS_REF: 532c4ea4f8bccfc6a36b9750f1bf4210d49145ae
 
 jobs:
   # DIVE-3315: INDEPENDENTLY-CAPPED SHARDS, not a bigger number. lodar's 300s
@@ -711,7 +712,7 @@ jobs:
           if grep -q '^skip - R' root-arms-bd.txt; then echo "R was skipped under root"; exit 1; fi
           n=$(grep -c '^ok   - R' root-arms-bd.txt) || n=0
           echo "R ok lines: $n"
-          test "$n" -ge 9
+          test "$n" -ge 20
 
   rails-pristine:
     runs-on: ubuntu-latest

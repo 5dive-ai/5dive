@@ -102,7 +102,10 @@ has()  { case "$2" in *"$1"*) return 0;; *) return 1;; esac; }
       has "$v" "$ek" && { echo "$variant: env_keep carries $v"; f=1; }
     done
     # Only ever a group runas: never a user runas, never ALL commands.
-    grep -E '^[^#].*NOPASSWD' <<<"$s" | grep -vq '(:5dive-board)' && { echo "$variant: a non-group runas"; f=1; }
+    grep -E '^[^#].*NOPASSWD' <<<"$s" | grep -vqE '\(:(5dive-board|claude)\)' && { echo "$variant: a non-group runas"; f=1; }
+    # DIVE-11187: the way back out, through its own link, never `bash` itself.
+    has 'Cmnd_Alias FIVEDIVE_OWN_RIGHTS = /usr/local/lib/5dive/5dive-own-rights -c *'$'\n' "$s" \
+      && has '%claude ALL=(:claude) NOPASSWD: FIVEDIVE_OWN_RIGHTS' "$s" || { echo "$variant: no own-rights rule"; f=1; }
     printf '%s\n' "$s" >"$TMP/sudoers-$variant"
   done
   has 'pam_session' "$(<"$TMP/sudoers-portable")" && { echo "portable carries a sudo-only setting"; f=1; }
@@ -221,6 +224,39 @@ else
   [[ "$pw" == 0 ]] && ok "R8 a seat's ~/.sqliterc does not run inside the hop" \
     || bad "R8 ~/.sqliterc ran inside the hop: $pw rows retitled"
   as "rm -f ~/.sqliterc"
+  # 5a. DIVE-11187: a command the seat supplied, started by a board verb, does not
+  # hold the board group. Each site's command records its groups in $G.
+  G=/tmp/bd-groups; GC="id -nG >$G"
+  own() {  # <label>: the file was written, by a seat in claude, without the board group
+    local g; g=$(cat "$G" 2>/dev/null); rm -f /tmp/bd-groups
+    [[ " $g " == *" claude "* && " $g " != *" 5dive-board "* ]] && ok "R10 DIVE-11187 $1: ran with [$g]" \
+      || bad "R10 DIVE-11187 $1: groups [$g]"
+  }
+  # The instrument: a process with the hop's own credentials DOES show the group.
+  hop() { setpriv --reuid "$U" --regid 5dive-board --groups "$(id -G "$U" | tr ' ' ','),$(getent group 5dive-board | cut -d: -f3)" \
+            env HOME="/home/$U" USER="$U" LOGNAME="$U" bash -c "cd /tmp && $1"; }
+  has 5dive-board "$(hop 'id -nG')" && ok "R10 instrument: the hop's credentials show the board group" || bad "R10 instrument is blind"
+  idv=$(as "5dive task add 'bd own rights' --assignee=bdt1 --verify='$GC' --json" 2>/dev/null | jq -r '.data.ident // empty')
+  as "5dive task verify $idv --no-done --cmd='$GC'" >/dev/null 2>&1;              own "task verify"
+  as "5dive task verify $idv --no-done --timeout=30 --cmd='$GC'" >/dev/null 2>&1; own "task verify --timeout"
+  as "5dive task verify $idv --no-done" >/dev/null 2>&1;                          own "task verify, the stored command"
+  as "5dive task need $idv --type=access --ask='May I read the shared folder?' --probe='$GC; false'" >/dev/null 2>&1; own "an access gate's --probe"
+  # git, through the repo's own config, at `task start`.
+  idg=$(as "5dive task add 'bd own rights git' --assignee=bdt1 --json" 2>/dev/null | jq -r '.data.ident // empty')
+  as "git init -q ~/bdrepo && cd ~/bdrepo && printf '#!/bin/sh\n$GC\n' >fsm && chmod +x fsm && git config core.fsmonitor ~/bdrepo/fsm && 5dive task start $idg" >/dev/null 2>&1
+  own "git at task start"
+  # The rest need a loop, an objective or a delivered row around them; the
+  # function itself runs here with the hop's credentials.
+  LD='for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh lib/agent_setup.sh lib/state.sh lib/broker.sh lib/audit.sh lib/registry.sh lib/disk.sh lib/verify_policy.sh lib/tasks_db.sh lib/actor.sh cmd_task.sh cmd_objective.sh; do . "$SRC/$f"; done; set +e'
+  cp -r "$REPO/src" "$TMP/src"; chmod 755 "$TMP"; chmod -R a+rX "$TMP/src"
+  hop "SRC=$TMP/src; $LD; FIVEDIVE_LOOP_IMPROVE_AI='$GC'; _loop_improve_ai </dev/null" >/dev/null 2>&1; own "loop improve"
+  hop "SRC=$TMP/src; $LD; _objective_metric_exec '$GC' bdt1" >/dev/null 2>&1;                           own "an objective's metric"
+  hop "SRC=$TMP/src; $LD; db() { case \"\$1\" in *delivery_ref*) ;; *verify_command_by*) echo bdt1 ;; *) echo '$GC' ;; esac; }; _task_stored_check_at_close 1 X-1 bdt1" >/dev/null 2>&1; own "the stored check at close"
+  # A box whose rule is gone runs nothing, rather than running it with the group.
+  mv /usr/local/lib/5dive/5dive-own-rights /usr/local/lib/5dive/own-rights.off
+  as "5dive task verify $idv --no-done --cmd='$GC'" >/dev/null 2>&1
+  [[ ! -e "$G" ]] && ok "R10 with the rule missing the command does not run" || bad "R10 ran without the rule: [$(cat "$G")]"
+  mv /usr/local/lib/5dive/own-rights.off /usr/local/lib/5dive/5dive-own-rights
   # 5b. DIVE-10088: a job started with FIVEDIVE_KEEP_ALIVE=1 survives `task done`
   # through the REAL hop, twice; its unopted twin is reaped (the positive control
   # that proves the reaper fired inside the hop at all). Inside the hop the

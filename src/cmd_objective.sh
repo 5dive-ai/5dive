@@ -103,14 +103,14 @@ _objective_runas() {
 }
 
 # Execute a metric command for <owner> (a board name): as root, only as that
-# seat; below root, as the caller (already not root — nothing to drop).
+# seat; below root, as the caller, in the caller's own groups (DIVE-11187).
 _objective_metric_exec() {
   local cmd="$1" owner="${2:-}" user
   if _gate_is_root; then
     user=$(_objective_seat_user "$owner") || return "$OBJ_METRIC_RC_NO_SEAT"
     _objective_runas "$user" "$cmd"
   else
-    bash -c "$cmd"
+    _own_rights_run bash -c "$cmd"
   fi
 }
 

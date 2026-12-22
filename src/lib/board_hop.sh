@@ -31,13 +31,11 @@
 # /dev/null`: it reads ~/.sqliterc from the passwd home (not $HOME), so without
 # that one agent-written file would run arbitrary SQL on the next `task ls`.
 #
-# WHAT IT DOES NOT CLOSE, stated plainly. A process in the board group can open
-# the board, and some board verbs start tools that read the seat's own dotfiles
-# (git config, gh config). A seat that sets out to plant code in those can still
-# reach the file. This change removes the direct path: a seat cannot open the
-# board with its own sqlite3, python or node, and a CLI verb that is not a board
-# verb cannot be run in the board group at all. Seats with full root sudo (admin
-# tier) are root, so this does not constrain them.
+# WHAT IT COVERS. A seat cannot open the board with its own sqlite3, python or
+# node, a CLI verb that is not a board verb cannot run in the board group at all,
+# and a command the seat supplies leaves the group first (DIVE-11187, below).
+# Seats with full root sudo (admin tier) are root, so this does not constrain
+# them.
 #
 # ONLY THE PRODUCTION STORE HOPS. A harness or a dev build pointing
 # STATE_DIR/TASKS_DIR/TASKS_DB anywhere else never hops: sudo would drop those
@@ -53,6 +51,9 @@ FIVEDIVE_BOARD_BIN="/usr/local/bin/5dive"
 # the symlink keeps those settings on the hop alone.
 FIVEDIVE_BOARD_HOP_PATH="/usr/local/lib/5dive/5dive-board"
 FIVEDIVE_BOARD_SUDOERS="/etc/sudoers.d/5dive-board"
+# DIVE-11187: the way back out of the hop, a root-owned symlink to bash. Its own
+# basename for the reason above: the Defaults on it must not reach `sudo bash`.
+FIVEDIVE_OWN_RIGHTS_PATH="/usr/local/lib/5dive/5dive-own-rights"
 # Seams for tests/board_cli_only_writer_unit.sh. Moving them can only make this
 # process decide NOT to hop, or hop to the one binary sudoers allows: the
 # privilege boundary is the sudoers rule, not these names.
@@ -72,6 +73,10 @@ FIVEDIVE_BOARD_AGENT_SUBVERBS="proactive"
 # lib/tasks_db.sh, lib/runs.sh, cmd_loop.sh, cmd_wall.sh). Never PATH, never a
 # *_BIN, never BASH_ENV or LD_*.
 FIVEDIVE_BOARD_ENV_KEEP="AGENT_NAME CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN TELEGRAM_BOT_TOKEN FIVEDIVE_RUNTIME FIVEDIVE_WAKE_REASON FIVEDIVE_KEEP_ALIVE FIVE_TASK_ID TMUX TMUX_PANE COLUMNS NO_COLOR"
+
+# What a command run with the seat's own rights keeps on top of that list. It is
+# the seat's own process again, so these widen nothing; a gh call needs them.
+FIVEDIVE_OWN_RIGHTS_ENV_KEEP="$FIVEDIVE_BOARD_ENV_KEEP ANTHROPIC_BASE_URL GH_TOKEN GH_CONFIG_DIR GH_PROMPT_DISABLED GIT_TERMINAL_PROMPT"
 
 FIVE_BOARD_HOPPED=0
 
@@ -218,9 +223,55 @@ _board_reap_arg() {
 #   process on a box that has a board, not only in the hopped one. Outside the
 #   board group it changes nothing.
 #   python3 would import usercustomize and .pth files from the seat's site dir.
+#   git and gh read the seat's own config and the repo's, so in the board group
+#   they run with the seat's own rights (DIVE-11187).
 _board_neutralise_seat_config() {
   sqlite3() { command sqlite3 -init /dev/null "$@"; }
   export PYTHONNOUSERSITE=1
+  if _board_in_group; then
+    git() { _own_rights_run git "$@"; }
+    # Only where gh exists: callers ask `command -v gh`, which finds a function.
+    if type -P gh >/dev/null 2>&1; then gh() { _own_rights_run gh "$@"; }; fi
+  fi
+}
+
+# -------- DIVE-11187: a command the caller supplied runs with the caller's rights --------
+#
+# The board group is for the CLI's own code. A stored check, a --probe, a metric
+# or a model command belongs to the seat, so it runs in the seat's own groups.
+# A process cannot leave a group by itself, and newgrp/sg only change the
+# primary one, so this goes through sudo, which rebuilds the whole group list
+# from the user database: same uid, group `claude`, no board group.
+#
+# EVERY caller-supplied command goes through _own_rights_run;
+# tests/own_rights_unit.sh fails on a new `bash -c "$var"` that does not.
+
+# 0 = this process holds the board group only because of the hop. Pure bash:
+# GROUPS is the kernel's list. Root and a real member of the group (the box's
+# admin user) have nothing to drop. _BOARD_GROUP_FILE is a harness seam.
+_board_in_group() {
+  local line gid="" members=""
+  (( ${_BOARD_EUID:-$EUID} != 0 )) || return 1
+  while IFS= read -r line; do
+    [[ "$line" == "${FIVEDIVE_BOARD_GROUP}:"* ]] || continue
+    line="${line#*:*:}"; gid="${line%%:*}"; members="${line#*:}"; break
+  done <"${_BOARD_GROUP_FILE:-/etc/group}" 2>/dev/null
+  [[ -n "$gid" && " ${GROUPS[*]} " == *" $gid "* ]] || return 1
+  [[ ",$members," != *",$(id -un 2>/dev/null),"* ]]
+}
+
+# _own_rights_run <argv...>: run it with the caller's own groups; stdin, stdout,
+# cwd and exit status are the command's. Outside the board group it just runs.
+# A box that cannot drop the group does NOT run the command (126, said on
+# stderr): put `timeout` in the argv, not around this, since a seat cannot
+# signal sudo.
+_own_rights_run() {
+  _board_in_group || { command "$@"; return; }
+  if ! sudo -n -g claude -- "$FIVEDIVE_OWN_RIGHTS_PATH" -c : own-rights >/dev/null 2>&1 </dev/null; then
+    printf 'not run: this box cannot start a command with your own rights yet (DIVE-11187). Once, as root: sudo 5dive task init\n' >&2
+    return 126
+  fi
+  sudo -n -g claude -- "$FIVEDIVE_OWN_RIGHTS_PATH" -c 'exec "$@"' own-rights "$@"
 }
 
 # Inside the hop: refuse anything that is not a board verb, so `sudo -g
@@ -262,9 +313,15 @@ board_sudoers_render() {
 # Do not edit by hand; regenerated by install and self-update.
 Cmnd_Alias FIVEDIVE_BOARD_CLI = ${FIVEDIVE_BOARD_HOP_PATH} --board-hopped *
 Defaults!FIVEDIVE_BOARD_CLI env_keep += "${FIVEDIVE_BOARD_ENV_KEEP}"
+# The way back: a command the seat supplied runs as the seat, in its own groups.
+# It gives a seat nothing it does not already have.
+Cmnd_Alias FIVEDIVE_OWN_RIGHTS = ${FIVEDIVE_OWN_RIGHTS_PATH} -c *
+Defaults!FIVEDIVE_OWN_RIGHTS env_keep += "${FIVEDIVE_OWN_RIGHTS_ENV_KEEP}"
 SUDOERS
-  [[ "${1:-full}" == portable ]] || printf '%s\n' 'Defaults!FIVEDIVE_BOARD_CLI !pam_session, !log_allowed'
+  [[ "${1:-full}" == portable ]] || printf '%s\n' 'Defaults!FIVEDIVE_BOARD_CLI !pam_session, !log_allowed' \
+    'Defaults!FIVEDIVE_OWN_RIGHTS !pam_session, !log_allowed'
   printf '%%claude ALL=(:%s) NOPASSWD: FIVEDIVE_BOARD_CLI\n' "$FIVEDIVE_BOARD_GROUP"
+  printf '%%claude ALL=(:claude) NOPASSWD: FIVEDIVE_OWN_RIGHTS\n'
 }
 
 # -------- root side: putting the board behind the group --------
@@ -306,6 +363,10 @@ board_lockdown() {
       mkdir -p "${FIVEDIVE_BOARD_HOP_PATH%/*}" \
         && ln -sfn "$FIVEDIVE_BOARD_BIN" "$FIVEDIVE_BOARD_HOP_PATH" \
         || { warn "DIVE-9001: could not link $FIVEDIVE_BOARD_HOP_PATH; the task board stays open to group claude"; grp="claude"; }
+    fi
+    if [[ "$grp" != claude ]] && ! [[ -L "$FIVEDIVE_OWN_RIGHTS_PATH" && "$FIVEDIVE_OWN_RIGHTS_PATH" -ef /bin/bash ]]; then
+      ln -sfn /bin/bash "$FIVEDIVE_OWN_RIGHTS_PATH" \
+        || warn "DIVE-11187: could not link $FIVEDIVE_OWN_RIGHTS_PATH; stored checks will not run for seats until it is there"
     fi
     if [[ "$grp" != claude ]] && ! _board_sudoers_current; then
       tmp="$(mktemp "${TMPDIR:-/tmp}/5dive-board-sudoers.XXXXXX")"

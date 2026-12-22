@@ -89,6 +89,8 @@ as maker cmd_task_done "$T" --result="Brief written."
 set_policy delivered-only
 
 # ── 3. the reviewer's close runs the stored check ───────────────────────────────
+# DIVE-11187: a check runs by itself at the close when an admin seat wrote it.
+agent_tier() { [[ "$1" == lead ]] && echo admin || echo standard; }
 GREEN="$TMP/green"
 T=$(add lead "research the vendor list" --assignee=maker --priority=high --review=reviewer --verify="test -f '$GREEN' || { echo 'qa: 2 claims have no source'; exit 3; }")
 as maker cmd_task_done "$T" --result="Vendor list done."

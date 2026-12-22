@@ -1109,7 +1109,7 @@ _loop_outcome_exec() {
   if [[ "$EUID" == "0" && "$u" != "root" ]]; then
     runuser -u "$u" -- timeout "$_LOOP_OUTCOME_TIMEOUT" bash -c 'cd ~ 2>/dev/null; eval "$1"' _ "$2" </dev/null 2>/dev/null
   elif [[ "$(id -un)" == "$u" ]]; then
-    ( cd ~ 2>/dev/null; timeout "$_LOOP_OUTCOME_TIMEOUT" bash -c "$2" </dev/null 2>/dev/null )
+    ( cd ~ 2>/dev/null; _own_rights_run timeout "$_LOOP_OUTCOME_TIMEOUT" bash -c "$2" </dev/null 2>/dev/null )
   else
     return 125
   fi
@@ -1623,13 +1623,17 @@ cmd_task_verify() {
   # reason the "record without flipping" flag could not reach them: it demanded a
   # runnable acceptance test, so the only way in was to contrive one — manufacturing
   # a green to satisfy a gate, which is the anti-pattern the row exists to name.
-  local ran_cmd=1
+  local ran_cmd=1; local -a as_author=(_own_rights_run)
   if [[ -z "$cmd" ]]; then
     cmd=$(db "SELECT COALESCE(verify_command,'') FROM tasks WHERE id=${id};")
     if [[ -z "$cmd" ]]; then
       (( have_prose )) \
         || fail "$E_USAGE" "no --cmd given and task has no stored verify_command (set one: 5dive task add … --verify=\"<cmd>\"). If you graded by READING rather than by running something, record it as prose instead: 5dive task verify $task --no-done --result=\"<your verdict>\" (DIVE-2832)."
       ran_cmd=0
+    else
+      # DIVE-11187: a stored command is its author's, not this caller's.
+      _task_stored_check_or_refuse as_author "$id" "$ident" "$cmd" \
+        "Read it, and if it is safe to run as you, pass it yourself: 5dive task verify $ident --cmd=\"<that command>\"."
     fi
   fi
 
@@ -1648,10 +1652,10 @@ cmd_task_verify() {
   if (( ! ran_cmd )); then
     out=""; rc=0
   elif [[ -n "$timeout_s" ]]; then
-    if out=$(timeout "${timeout_s}" bash -c "$cmd" 2>&1); then rc=0; else rc=$?; fi
+    if out=$("${as_author[@]}" timeout "${timeout_s}" bash -c "$cmd" 2>&1); then rc=0; else rc=$?; fi
     (( rc == 124 )) && out="${out}"$'\n'"[timed out after ${timeout_s}s]"
   else
-    if out=$(bash -c "$cmd" 2>&1); then rc=0; else rc=$?; fi
+    if out=$("${as_author[@]}" bash -c "$cmd" 2>&1); then rc=0; else rc=$?; fi
   fi
   # Tail the output so a chatty command can't bloat the result row.
   local tail_out; tail_out=$(printf '%s\n' "$out" | tail -n 25)

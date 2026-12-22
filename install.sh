@@ -97,6 +97,32 @@ plugin_subtrees() {
   curl -fsSL "$tb" | tar -xz -C "$dest" --strip-components=1 "${members[@]}" 2>/dev/null
 }
 
+# >>> DIVE-11187 seal_shared (sourced by tests/shared_programs_sealed_unit.sh)
+# Every seat runs code from the staged bridges and from claude's own program
+# folders, so only their owner may write there. Archives and package managers
+# bring their own loose modes (0666 files, 0775 dirs), hence a pass after them.
+# Symlinks are never followed. Run as the folder's owner when that is claude, so
+# root never chmods through a path another user can rename.
+seal_shared() {  # <dir>...
+  local d; local -a as
+  for d in "$@"; do
+    [[ -d "$d" && ! -L "$d" ]] || continue
+    as=()
+    [[ $EUID -eq 0 && "$(stat -c %U "$d")" == claude ]] && as=(runuser -u claude --)
+    ${as[@]+"${as[@]}"} find "$d" \( -type f -o -type d \) -perm /022 -exec chmod go-w {} + 2>/dev/null || true
+  done
+}
+# The whole set, one place. <lib dir> <claude's home>
+seal_shared_programs() {
+  local p; local -a set=("$1/dashboard")
+  for p in "$1"/telegram-*; do set+=("$p"); done
+  seal_shared "${set[@]}" "$2/.local/bin" "$2/.local/lib" "$2/.local/share" "$2/.npm-global"
+  # The folders themselves decide who may swap what is in them.
+  [[ -d "$2/.local" && ! -L "$2/.local" ]] && chmod go-w "$2/.local"
+  return 0
+}
+# <<< DIVE-11187 seal_shared
+
 # >>> DIVE-1977 pin-resolution block (extracted verbatim by tests/install_pin_sha_unit.sh)
 # DIVE-1977: every path under raw.githubusercontent.com/<org>/5dive/main is an
 # INDEPENDENT CDN object with its own cache generation, so for a window after
@@ -1473,9 +1499,10 @@ TOOLENV
     # server.ts + the hooks.
     if id -u claude >/dev/null 2>&1; then
       chown -R claude:claude "$LIB_DIR/telegram-codex" "$LIB_DIR/dashboard"
+      seal_shared "$LIB_DIR/telegram-codex" "$LIB_DIR/dashboard"
       if offline_update || sudo -u claude -H bash -lc \
-          "cd $(printf %q "$LIB_DIR/telegram-codex") && bun install --production --ignore-scripts --no-progress --no-summary && cd $(printf %q "$LIB_DIR/dashboard") && bun install --production --ignore-scripts --no-progress --no-summary" >/dev/null 2>&1; then
-        chmod -R a+rX "$LIB_DIR/telegram-codex" "$LIB_DIR/dashboard"
+          "umask 022; cd $(printf %q "$LIB_DIR/telegram-codex") && bun install --production --ignore-scripts --no-progress --no-summary && cd $(printf %q "$LIB_DIR/dashboard") && bun install --production --ignore-scripts --no-progress --no-summary" >/dev/null 2>&1; then
+        chmod -R a+rX,go-w "$LIB_DIR/telegram-codex" "$LIB_DIR/dashboard"
         ok "Codex channel dispatcher and dashboard adapter"
       else
         echo "warn: bun install for Codex channel dispatcher failed — codex channel agents won't have the bridge until the next successful refresh" >&2
@@ -1505,8 +1532,9 @@ TOOLENV
     cp -a "$_grk_tmp/plugins/telegram-grok/." "$LIB_DIR/telegram-grok/"
     if id -u claude >/dev/null 2>&1; then
       chown -R claude:claude "$LIB_DIR/telegram-grok"
-      if offline_update || sudo -u claude -H bash -lc "cd $(printf %q "$LIB_DIR/telegram-grok") && bun install --production --ignore-scripts --no-progress --no-summary" >/dev/null 2>&1; then
-        chmod -R a+rX "$LIB_DIR/telegram-grok"
+      seal_shared "$LIB_DIR/telegram-grok"
+      if offline_update || sudo -u claude -H bash -lc "umask 022; cd $(printf %q "$LIB_DIR/telegram-grok") && bun install --production --ignore-scripts --no-progress --no-summary" >/dev/null 2>&1; then
+        chmod -R a+rX,go-w "$LIB_DIR/telegram-grok"
         ok "telegram-grok plugin"
       else
         echo "warn: bun install for telegram-grok failed — grok+telegram agents won't have the bridge until the next successful refresh" >&2
@@ -1536,8 +1564,9 @@ TOOLENV
     cp -a "$_agy_tmp/plugins/telegram-agy/." "$LIB_DIR/telegram-agy/"
     if id -u claude >/dev/null 2>&1; then
       chown -R claude:claude "$LIB_DIR/telegram-agy"
-      if offline_update || sudo -u claude -H bash -lc "cd $(printf %q "$LIB_DIR/telegram-agy") && bun install --production --ignore-scripts --no-progress --no-summary" >/dev/null 2>&1; then
-        chmod -R a+rX "$LIB_DIR/telegram-agy"
+      seal_shared "$LIB_DIR/telegram-agy"
+      if offline_update || sudo -u claude -H bash -lc "umask 022; cd $(printf %q "$LIB_DIR/telegram-agy") && bun install --production --ignore-scripts --no-progress --no-summary" >/dev/null 2>&1; then
+        chmod -R a+rX,go-w "$LIB_DIR/telegram-agy"
         ok "telegram-agy plugin"
       else
         echo "warn: bun install for telegram-agy failed — antigravity+telegram agents won't have the bridge until the next successful refresh" >&2
@@ -1571,8 +1600,9 @@ TOOLENV
     cp -a "$_ocode_tmp/plugins/telegram-opencode/." "$LIB_DIR/telegram-opencode/"
     if id -u claude >/dev/null 2>&1; then
       chown -R claude:claude "$LIB_DIR/telegram-opencode"
-      if offline_update || sudo -u claude -H bash -lc "cd $(printf %q "$LIB_DIR/telegram-opencode") && bun install --production --ignore-scripts --no-progress --no-summary" >/dev/null 2>&1; then
-        chmod -R a+rX "$LIB_DIR/telegram-opencode"
+      seal_shared "$LIB_DIR/telegram-opencode"
+      if offline_update || sudo -u claude -H bash -lc "umask 022; cd $(printf %q "$LIB_DIR/telegram-opencode") && bun install --production --ignore-scripts --no-progress --no-summary" >/dev/null 2>&1; then
+        chmod -R a+rX,go-w "$LIB_DIR/telegram-opencode"
         ok "telegram-opencode plugin"
       else
         echo "warn: bun install for telegram-opencode failed — opencode+telegram agents won't have the bridge until the next successful refresh" >&2
@@ -1605,8 +1635,9 @@ TOOLENV
     cp -a "$_pi_tmp/plugins/telegram-pi/." "$LIB_DIR/telegram-pi/"
     if id -u claude >/dev/null 2>&1; then
       chown -R claude:claude "$LIB_DIR/telegram-pi"
-      if offline_update || sudo -u claude -H bash -lc "cd $(printf %q "$LIB_DIR/telegram-pi") && bun install --production --ignore-scripts --no-progress --no-summary" >/dev/null 2>&1; then
-        chmod -R a+rX "$LIB_DIR/telegram-pi"
+      seal_shared "$LIB_DIR/telegram-pi"
+      if offline_update || sudo -u claude -H bash -lc "umask 022; cd $(printf %q "$LIB_DIR/telegram-pi") && bun install --production --ignore-scripts --no-progress --no-summary" >/dev/null 2>&1; then
+        chmod -R a+rX,go-w "$LIB_DIR/telegram-pi"
         ok "telegram-pi plugin"
       else
         echo "warn: bun install for telegram-pi failed — pi+telegram agents won't have the bridge until the next successful refresh" >&2
@@ -1992,6 +2023,9 @@ projects_claudemd_is_stock() { # <file>
     ln -sfn CLAUDE.md /home/claude/projects/AGENTS.md
     chown -h claude:claude /home/claude/projects/AGENTS.md
   fi
+  # DIVE-11187: last, over everything a seat runs from, so a bun install that
+  # failed half way and what older installs left are closed too.
+  seal_shared_programs "$LIB_DIR" /home/claude
 }
 
 # --- Subcommand dispatch ---------------------------------------------------

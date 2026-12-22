@@ -459,7 +459,7 @@ _reflex_run_backend() { # <backend> <requests file> <timeout s> -> responses on 
   local backend="$1" req="$2" to="$3"
   case "$backend" in
     fake:*) _reflex_fake --strategy="${backend#fake:}" <"$req" ;;
-    *)      timeout "$to" bash -c "$backend" <"$req" 2>/dev/null || true ;;
+    *)      _own_rights_run timeout "$to" bash -c "$backend" <"$req" 2>/dev/null || true ;;
   esac
 }
 

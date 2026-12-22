@@ -953,9 +953,10 @@ cmd_install() {
   # existing binary (e.g. codex's `-x` check) reinstall @latest in place instead
   # of no-oping. The provisioning path (cmd_agent_create) calls us WITHOUT the
   # flag, so FORCE_INSTALL stays unset there and install-if-missing is unchanged.
-  local prelude=""
+  # DIVE-11187: claude's login umask is 0002, and every seat runs these binaries.
+  local prelude="umask 022; "
   if [[ $upgrade -eq 1 ]]; then
-    prelude="export FORCE_INSTALL=1; "
+    prelude+="export FORCE_INSTALL=1; "
     step "Upgrading $type (as user 'claude')"
   else
     step "Installing $type (as user 'claude')"

@@ -14,6 +14,10 @@
 
 # DIVE-1475: honor direct env overrides too (a test may set TASKS_DB straight),
 # same isolation rationale as STATE_DIR in header.sh. Unset -> the live defaults.
+# DIVE-11187: the split tree's harnesses source this file without board_hop.sh;
+# in the bundle it is already loaded.
+declare -F _own_rights_run >/dev/null 2>&1 || . "$(dirname "${BASH_SOURCE[0]}")/board_hop.sh"
+
 TASKS_DIR="${TASKS_DIR:-${STATE_DIR}/tasks}"
 TASKS_DB="${TASKS_DB:-${TASKS_DIR}/tasks.db}"
 
@@ -201,7 +205,7 @@ require_sqlite() {
 # block, and a store stamped '3932-1' has never seen the triggers block, so
 # either literal skips one population's migration entirely. A THIRD value that
 # no store carries is the only resolution that re-migrates both.
-_TASKS_SCHEMA_EPOCH='11019-1'  # DIVE-11019: +guard_requests.target (on top of 10801-1: DIVE-10801: +knocks.kind (on top of 10767-1: DIVE-10767: +guard_steps/requests/blocks/log/seen (on top of 9510-1: DIVE-9510: +loop_runs.params_json (on top of 8035-1: DIVE-8035: +humans.role/teams_id/email, +human_access, +knocks (on top of 5769-1: +team_members, 4911-1: +tasks.gate_renag_failed_at/_via))))
+_TASKS_SCHEMA_EPOCH='11187-1'  # DIVE-11187: +tasks.verify_command_by and its trigger (on top of 11019-1: DIVE-11019: +guard_requests.target (on top of 10801-1: DIVE-10801: +knocks.kind (on top of 10767-1: DIVE-10767: +guard_steps/requests/blocks/log/seen (on top of 9510-1: DIVE-9510: +loop_runs.params_json (on top of 8035-1: DIVE-8035: +humans.role/teams_id/email, +human_access, +knocks (on top of 5769-1: +team_members, 4911-1: +tasks.gate_renag_failed_at/_via))))
 
 # DIVE-3931: Event -> Task ingress lives in the task store because ingress ends
 # at the queue. One SQL emitter serves fresh stores and migrations so the two
@@ -738,6 +742,11 @@ CREATE TABLE IF NOT EXISTS tasks (
   -- maker (writer != grader, DIVE-477). All NULL for ordinary tasks.
   acceptance_criteria TEXT,
   verify_command      TEXT,
+  -- DIVE-11187: the measured seat that wrote verify_command, so the check never
+  -- runs with rights its author lacks. NULL = filed with the row before this
+  -- column (derived_actor answers); '?' = changed later by a writer that did not
+  -- say who (tasks_check_author_au below).
+  verify_command_by   TEXT,
   max_iterations      INTEGER,
   verifier            TEXT,
   -- DIVE-824: per-run spend cap carried on the task so the on-host loop handoff
@@ -1307,6 +1316,15 @@ CREATE TRIGGER IF NOT EXISTS tasks_touch_au AFTER UPDATE ON tasks
 WHEN OLD.updated_at = NEW.updated_at
 BEGIN
   UPDATE tasks SET updated_at=datetime('now') WHERE id=NEW.id;
+END;
+
+-- DIVE-11187: a stored check changed after filing has no known author until the
+-- writer names one in the same UPDATE.
+CREATE TRIGGER IF NOT EXISTS tasks_check_author_au AFTER UPDATE OF verify_command ON tasks
+WHEN NEW.verify_command IS NOT NULL AND NEW.verify_command IS NOT OLD.verify_command
+     AND NEW.verify_command_by IS OLD.verify_command_by
+BEGIN
+  UPDATE tasks SET verify_command_by='?' WHERE id=NEW.id;
 END;
 
 -- The "organized view" behind `task ls`: open work, priority then age.
@@ -2217,7 +2235,7 @@ _TASKS_ADDITIVE_COLUMNS=(
   'need_answered_uid INTEGER' 'need_answer_sig TEXT'
   'escalated_at TEXT' 'escalated_by TEXT'
   "project_key TEXT NOT NULL DEFAULT 'dive'" 'issue_number INTEGER'
-  'acceptance_criteria TEXT' 'verify_command TEXT' 'max_iterations INTEGER' 'verifier TEXT'
+  'acceptance_criteria TEXT' 'verify_command TEXT' 'verify_command_by TEXT' 'max_iterations INTEGER' 'verifier TEXT'
   'iteration INTEGER' 'maker_agent TEXT' 'handoff_ack_at TEXT' 'task_budget TEXT'
   'handoff_delivered_at TEXT' 'handoff_stale_pinged_at TEXT' 'handoff_rejected_at TEXT'
   'recurring_stall_pinged_at TEXT' 'recurring_stall_escalated_at TEXT'
@@ -3688,6 +3706,16 @@ MIG
   # emitted for a fresh store above; IF NOT EXISTS makes the common path inert.
   _tasks_trigger_schema_sql | sqlite3 -cmd ".timeout 5000" "$TASKS_DB" >/dev/null \
     || fail "$E_GENERIC" "failed to migrate trigger tables in $TASKS_DB"
+  # DIVE-11187: the stored-check author trigger, for stores that predate it (the
+  # column itself is in _TASKS_ADDITIVE_COLUMNS). Same text as _tasks_schema.
+  sqlite3 -cmd ".timeout 5000" "$TASKS_DB" <<'MIG' >/dev/null 2>&1 || fail "$E_GENERIC" "failed to add the stored-check author trigger in $TASKS_DB"
+CREATE TRIGGER IF NOT EXISTS tasks_check_author_au AFTER UPDATE OF verify_command ON tasks
+WHEN NEW.verify_command IS NOT NULL AND NEW.verify_command IS NOT OLD.verify_command
+     AND NEW.verify_command_by IS OLD.verify_command_by
+BEGIN
+  UPDATE tasks SET verify_command_by='?' WHERE id=NEW.id;
+END;
+MIG
   _tasks_db_stamp_schema_epoch
 }
 

@@ -178,7 +178,7 @@ _reflex_lm_decide() {
     builtin)
       resp=$(_reflex_openrouter_decide "$model" "$to" <<<"$req" 2>/dev/null); rc=$? ;;
     *)
-      resp=$(timeout "$to" bash -c "$backend" <<<"$req" 2>/dev/null); rc=$? ;;
+      resp=$(_own_rights_run timeout "$to" bash -c "$backend" <<<"$req" 2>/dev/null); rc=$? ;;
   esac
   resp=$(head -n1 <<<"$resp")
   jq -nc --argjson req "$req" --arg resp "$resp" --argjson rc "$rc" '
