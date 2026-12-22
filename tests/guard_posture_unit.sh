@@ -31,6 +31,14 @@
 #   W3  web: no access log at all is a NOT CHECKED line with the fix, never clean.
 #   W5  under set -euo pipefail, no log / no events / no sshd file match still
 #       prints and exits 0 (a no-match grep -c must not kill the command).
+#   G1  a group-readable secret in a 700 folder is not a finding, the same file in a
+#       755 folder is, and only the accounts that really read it are named.
+#   G2  a member the probe cannot run as is a NOT CHECKED line, never "cannot read".
+#   G3  the real probe (runuser, no stub) tells the two folders apart; needs root.
+#   W6  web: a request only in the rotated log inside the window is counted (nginx
+#       .1, a dated .gz, Caddy's own roll), and a covered window has no gap line.
+#   W7  web: a log that starts inside the window is NOT CHECKED with its start time;
+#       so are an empty log and a journal that starts late.
 #   T1  text mode prints severity, who, fix and re-breaks lines.
 #
 # Isolation: sources src/ directly; every reach of the box is a stubbed _gp_*
@@ -84,6 +92,14 @@ _gp_as_nobody() {  # test -r|-w <path>: /etc/passwd yes, /etc/shadow per SHADOW_
   m=$(stat -L -c %a -- "$p" 2>/dev/null) || return 1
   case "$op" in -r) (( (8#$m & 8#004) )) ;; -w) (( (8#$m & 8#002) )) ;; *) return 1 ;; esac
 }
+_gp_as_account() {  # <account> test -r <path>: the group bits of the file, and every folder up to $R open to others
+  local a="$1" p="$4" m d
+  [[ " ${BROKEN_ACCOUNTS:-} " == *" $a "* ]] && return 1
+  [[ "$p" == /etc/passwd ]] && return 0
+  m=$(stat -L -c %a -- "$p") || return 1; (( 8#$m & 8#040 )) || return 1
+  d=$(dirname -- "$p")
+  while [[ "$d" == "$R"/* ]]; do m=$(stat -c %a -- "$d"); (( 8#$m & 8#001 )) || return 1; d=$(dirname -- "$d"); done
+}
 _gp_sshd_files() { printf '%s\n' "$R/etc/ssh/sshd_config"; }
 _guard_sshd_ports() { printf '22\n'; }
 _guard_pid_owner() { case "$1" in 50) printf 'root' ;; *) printf 'agent-a' ;; esac; }
@@ -98,7 +114,8 @@ _gp_ufw() { printf '%s' "$UFW"; }; _gp_nft() { printf '%s' "$NFT"; }; _gp_ipt() 
 SSHD_T=""; _gp_sshd_T() { printf '%s' "$SSHD_T"; }
 LISTEN=""; _gp_listen_addrs() { printf '%s' "$LISTEN"; }
 LOGS=""; _gp_access_logs() { [[ -n "$LOGS" ]] && printf '%s\n' "$LOGS"; return 0; }
-_gp_access_journal() { :; }
+JOURNAL=""; _gp_access_journal() { [[ -n "$JOURNAL" ]] && printf '%s\n' "$JOURNAL"; return 0; }
+JSTART=""; _gp_journal_start() { printf '%s' "$JSTART"; }
 _gp_sudoers_files() { :; }
 
 clean_box() {
@@ -257,6 +274,84 @@ for box in clean planted; do
     '[[ -n "$LAX" && "$OUT" == "$LAX"$'"'"'\nRC=0'"'"' ]]' "$OUT"
 done
 LOGS=""
+
+# ================================================================ G — the group branch tries the read
+clean_box
+mkdir -p "$R/srv/closed" "$R/srv/open"
+for d in closed open; do printf 'API_KEY=sk_live_GROUPGROUPGROUP12345\n' >"$R/srv/$d/.env"; chmod 640 "$R/srv/$d/.env"; done
+chmod 700 "$R/srv/closed"; chmod 755 "$R/srv/open"
+# the group is whatever this seat's files carry; the finding needs owner != group, so name the group here
+# `function stat`, not `stat()`: the epipe census reads every `name()` as a shell function and would count src/lib/devteam.sh's real stat
+function stat { if [[ "$*" == "-c %G -- $R/srv/"* ]]; then printf 'team\n'; else command stat "$@"; fi; }
+eval "$(declare -f _guard_group_lines | sed '1s/_guard_group_lines/_real_group_lines/')"
+_guard_group_lines() { _real_group_lines; printf 'team:x:991:agent-a,agent-b,root,%s\n' "$(id -un)"; }
+OUT=$(_guard_look_posture 2>/dev/null)
+check "G1 group-readable: the file in the 700 folder is not listed, the same file in the 755 folder is, to the members besides owner and root" \
+  '[[ $(item secret-file | jq -r "map(.where | split(\" \")[0]) | join(\" \")") == "$R/srv/open/.env" \
+     && $(item secret-file | jq -r ".[0].who") == "group team: agent-a,agent-b" && $(item secret-file | jq -r ".[0].sev") == medium \
+     && $(jq -r ".data.not_checked | join(\" \")" <<<"$OUT") != *"could not be tried"* ]]' "$(item secret-file)"
+BROKEN_ACCOUNTS="agent-b"; OUT=$(_guard_look_posture 2>/dev/null); BROKEN_ACCOUNTS=""
+check "G2 a member the probe cannot run as: named in NOT CHECKED, not in who" \
+  '[[ $(item secret-file | jq -r ".[0].who") == "group team: agent-a" \
+     && $(jq -r ".data.not_checked | join(\" \")" <<<"$OUT") == *"could not be tried as agent-b"* ]]' "$OUT"
+unset -f stat _guard_group_lines
+eval "$(declare -f _real_group_lines | sed '1s/_real_group_lines/_guard_group_lines/')"
+rm -rf "$R/srv/closed" "$R/srv/open"
+
+AS_ROOT=(); (( EUID == 0 )) || AS_ROOT=(sudo -n)
+if "${AS_ROOT[@]}" true 2>/dev/null; then
+  G3=$("${AS_ROOT[@]}" bash -c '
+    source "$1/guard_posture.sh"
+    d=$(mktemp -d /tmp/guard-posture-real.XXXXXX); trap "rm -rf \"$d\"" EXIT; chmod 755 "$d"; mkdir -m 755 "$d/open"; mkdir -m 700 "$d/closed"
+    g=$(id -gn nobody)
+    for x in open closed; do echo x >"$d/$x/f"; chgrp "$g" "$d/$x/f"; chmod 640 "$d/$x/f"; _gp_as_account nobody test -r "$d/$x/f" && echo "$x"; done
+    _gp_as_account nobody test -r /etc/shadow && echo shadow; true' _ "$PWD/$SRC" 2>/dev/null)
+  check "G3 the real probe reads the file in the 755 folder and not in the 700 one" '[[ "$G3" == open ]]' "$G3"
+else
+  echo "skip - G3 needs root (no passwordless sudo on this seat)"
+fi
+
+# ================================================================ W6/W7 — rotated logs
+mkdir -p "$TMP/nginx" "$TMP/caddy"
+ng() { printf '%s - - [%s] "GET %s HTTP/1.1" %s 12 "-" "x"\n' "$2" "$(date -u -d "@$1" '+%d/%b/%Y:%H:%M:%S +0000')" "$3" "$4"; }
+cj() { printf '{"ts":%s.1,"request":{"client_ip":"%s","host":"blog.example.com","uri":"%s"},"status":%s}\n' "$1" "$2" "$3" "$4"; }
+NL="$TMP/nginx/access.log"
+ng "$((NOW - 60))" 198.51.100.1 /now 200 >"$NL"
+{ ng "$((NOW - 90000))" 198.51.100.2 /.git/old 200; ng "$((NOW - 7200))" 198.51.100.2 /.env 200; } >"$NL.1"; touch -d "@$((NOW - 7000))" "$NL.1"
+LOGS="$NL"$'\n'"$NL.1"
+OUT=$(_guard_look_web "" 2>/dev/null)
+check "W6a nginx: the request only in access.log.1 inside the window is counted, the older line is not, no gap line" \
+  '[[ $(jq .data.requests <<<"$OUT") == 2 && $(jq -c "[.data.leaks[].path]" <<<"$OUT") == "[\"/.env\"]" && $(jq -c .data.not_checked <<<"$OUT") == "[]" ]]' "$OUT"
+: >"$NL"; gzip -c "$NL.1" >"$NL-20270115.gz"; touch -d "@$((NOW - 7000))" "$NL-20270115.gz"
+LOGS="$NL"$'\n'"$NL-20270115.gz"; OUT=$(_guard_look_web "" 2>/dev/null)
+check "W6b a dated, compressed rotation is read, and an empty live log it covers is no gap" \
+  '[[ $(jq .data.requests <<<"$OUT") == 1 && $(jq -c .data.not_checked <<<"$OUT") == "[]" ]]' "$OUT"
+CL="$TMP/caddy/shop.log"; CR="$TMP/caddy/shop-2027-01-15T06-00-00.000-size.log.gz"
+cj "$((NOW - 60))" 198.51.100.1 / 200 >"$CL"; { cj "$((NOW - 90000))" 198.51.100.2 / 200; cj "$((NOW - 7200))" 198.51.100.2 /.env 200; } | gzip >"$CR"; touch -d "@$((NOW - 7000))" "$CR"
+LOGS="$CL"$'\n'"$CR"; OUT=$(_guard_look_web "" 2>/dev/null)
+check "W6c Caddy's own rolled .log.gz is read as the same log" \
+  '[[ $(jq .data.requests <<<"$OUT") == 2 && $(jq -c "[.data.leaks[].path]" <<<"$OUT") == "[\"/.env\"]" && $(jq -c .data.not_checked <<<"$OUT") == "[]" ]]' "$OUT"
+touch -d "@$((NOW - 88000))" "$CR"; OUT=$(_guard_look_web "" 2>/dev/null)
+check "W6d a rotated file last written before the window is skipped, and shows the log reaches back" \
+  '[[ $(jq .data.requests <<<"$OUT") == 1 && $(jq -c .data.not_checked <<<"$OUT") == "[]" ]]' "$OUT"
+LOGS="$CL"; OUT=$(_guard_look_web "" 2>/dev/null)
+check "W7a a log that starts inside the window: NOT CHECKED names it and the time it starts" \
+  '[[ $(jq ".data.not_checked | length" <<<"$OUT") == 1 && $(jq -r ".data.not_checked[0]" <<<"$OUT") == "web traffic before $(_guard_when "$((NOW - 60))") in $CL: "* ]]' "$OUT"
+: >"$NL"; LOGS="$NL"$'\n'"$CL"; OUT=$(strict _guard_look_web "")
+check "W7b strict mode: an empty log and a short one are each NOT CHECKED, rc 0" \
+  '[[ "$OUT" == *"RC=0" && $(sed "\$d" <<<"$OUT" | jq ".data.not_checked | length") == 2 && $(sed "\$d" <<<"$OUT" | jq -r ".data.not_checked[0]") == "web traffic in $NL: no request line"* ]]' "$OUT"
+LOGS=""; JOURNAL=$(cj "$((NOW - 60))" 198.51.100.1 / 200); JSTART=$((NOW - 3600)); OUT=$(_guard_look_web "" 2>/dev/null)
+check "W7c a journal that starts inside the window is NOT CHECKED before that; its request still counts" \
+  '[[ $(jq .data.requests <<<"$OUT") == 1 && $(jq -r ".data.not_checked[0]" <<<"$OUT") == "web traffic before $(_guard_when "$((NOW - 3600))") in the system journal"* ]]' "$OUT"
+JSTART=$((NOW - 999999)); OUT=$(_guard_look_web "" 2>/dev/null)
+check "W7d a journal that reaches back past the window: no gap line" '[[ $(jq -c .data.not_checked <<<"$OUT") == "[]" ]]' "$OUT"
+JOURNAL=""; JSTART=""
+check "W8 a rotated name maps to its live log; a live name with a number in it stays itself" \
+  '[[ $(_gp_log_series /var/log/nginx/access.log.2.gz) == /var/log/nginx/access.log && $(_gp_log_series /var/log/nginx/access.log) == /var/log/nginx/access.log \
+     && $(_gp_log_series /var/log/caddy/a-2026-12-22T00-00-00.000.log) == /var/log/caddy/a.log && $(_gp_log_series /var/log/caddy/shop-2.log) == /var/log/caddy/shop-2.log ]]'
+
+W8B=$(bash -c 'set -euo pipefail; source "$1/guard_posture.sh"; _gp_access_logs >/dev/null; echo alive' _ "$PWD/$SRC" 2>/dev/null)
+check "W8b strict mode: the real log list survives patterns that match nothing" '[[ "$W8B" == alive ]]' "$W8B"
 
 # ================================================================ T — text mode
 clean_box; plant
