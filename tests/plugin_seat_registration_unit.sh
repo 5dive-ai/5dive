@@ -179,8 +179,32 @@ tnc "T4e it does NOT npm-install or patch a start script (that is the CHANNEL in
 # T5 — a marketplace a seat cannot clone is refused, loudly, not silently skipped
 # ---------------------------------------------------------------------------
 err=$(plugin_seat_register_claude devops browser localmkt 2>&1 >/dev/null); rc=$?
-t  "T5a a LOCAL marketplace cannot be registered with a seat" "2" "$rc"
+t  "T5a a LOCAL marketplace with no index cannot be registered with a seat" "2" "$rc"
 tc "T5b ...and it says so rather than reporting success" "NOT registered" "$err"
+
+# DIVE-11242: with an index, the seat reads the box's copy in place. The REAL seat
+# script runs here (its own HOME, a fake claude that only logs its arguments).
+mkdir -p "$(_plugin_mkt_dir)/localmkt/.claude-plugin" "$TMP/fake5"
+echo '{"name":"localmkt","plugins":[]}' > "$(_plugin_mkt_dir)/localmkt/.claude-plugin/marketplace.json"
+cat > "$TMP/fake5/claude" <<'FAKE5'
+#!/usr/bin/env bash
+echo "$*" >> "$HOME/argv5.log"
+case "$*" in
+  "plugin marketplace update "*) exit 1 ;;
+  "plugin install "*) mkdir -p "$HOME/.claude/plugins"; jq -n --arg k "$3" '{plugins:{($k):[{version:"0.1.0"}]}}' > "$HOME/.claude/plugins/installed_plugins.json" ;;
+esac
+FAKE5
+chmod +x "$TMP/fake5/claude"
+run5() {
+  ( plugin_seat_run_as() { local u="$1"; shift; env -u BASH_ENV HOME="$PERSONA_HOME_ROOT/$u" CLAUDE_BIN="$TMP/fake5/claude" "$@" bash -s; }
+    plugin_seat_register_claude devops wa localmkt 0.1.0 2>&1; echo "RC=$?" )
+}
+out5=$(run5); argv5=$(cat "$PERSONA_HOME_ROOT/agent-devops/argv5.log")
+tc "T5c a LOCAL marketplace with an index registers with a seat" "RC=0" "$out5"
+tc "T5d ...from the box's own folder" "plugin marketplace add $(_plugin_mkt_dir)/localmkt" "$argv5"
+t  "T5e ...with no clone and no invented github source" "no" \
+   "$([[ -e "$PERSONA_HOME_ROOT/agent-devops/.claude/plugins/marketplaces" || -e "$PERSONA_HOME_ROOT/agent-devops/.claude/plugins/known_marketplaces.json" ]] && echo yes || echo no)"
+rm -rf "$PERSONA_HOME_ROOT/agent-devops"; mkdir -p "$PERSONA_HOME_ROOT/agent-devops"
 
 # ---------------------------------------------------------------------------
 # T6 — a non-claude seat gets the AGENTS.md section, at ITS harness's path

@@ -118,6 +118,16 @@ _plugin_seat_mkt_repo() {
   esac
 }
 
+# The box's own copy of a `local` marketplace, for a seat to read in place: the
+# plugin store is 0755, so a folder source needs no URL (DIVE-11242). Only one
+# with an index: Claude Code refuses a marketplace folder without it.
+_plugin_seat_mkt_local() {
+  local mkt="${1:-}" d; d="$(_plugin_mkt_dir)/${1:-}"
+  [[ "$(jq -r --arg n "$mkt" '.[$n].kind // ""' "$(_plugin_mkt_json)" 2>/dev/null)" == local ]] || return 1
+  [[ -f "$d/.claude-plugin/marketplace.json" ]] || return 1
+  printf '%s\n' "$d"
+}
+
 # The one place that drops privilege to a seat. A function rather than an inline
 # `sudo` so the unit suite can replace it: everything above it is then graded for
 # real, and only the privilege drop is stubbed.
@@ -132,7 +142,7 @@ plugin_seat_run_as() { # plugin_seat_run_as <user> [VAR=VAL ...]  (script on std
 # Register one plugin with one CLAUDE seat, AT the box's version. Idempotent.
 #   0 = registered, pinned at >= <want> (or no <want> given)
 #   3 = registered, but still pinned BELOW <want> — the seat did not move
-#   1 = not registered;  2 = no marketplace URL a seat can clone
+#   1 = not registered;  2 = no marketplace URL a seat can clone, nor a folder it can read
 # PLUGIN_SEAT_FROM / PLUGIN_SEAT_AT carry the pin before and after, read back
 # from the seat's own installed_plugins.json, so the caller reports what the
 # seat ACTUALLY has rather than what it asked for.
@@ -144,17 +154,17 @@ plugin_seat_run_as() { # plugin_seat_run_as <user> [VAR=VAL ...]  (script on std
 # running the old SKILL.md). A seat that is behind gets `claude plugin update`.
 PLUGIN_SEAT_FROM=""; PLUGIN_SEAT_AT=""
 plugin_seat_register_claude() { # <name> <plugin> <marketplace> [want-version]
-  local name="${1:-}" plugin="${2:-}" mkt="${3:-}" want="${4:-}" user="agent-${1:-}" repo
+  local name="${1:-}" plugin="${2:-}" mkt="${3:-}" want="${4:-}" user="agent-${1:-}" repo="" from_dir=""
   local update=0
   PLUGIN_SEAT_FROM=$(plugin_seat_version "$name" "$plugin" "$mkt"); PLUGIN_SEAT_AT=""
-  if ! repo=$(_plugin_seat_mkt_repo "$mkt"); then
-    warn "[$name] marketplace '$mkt' has no URL a seat can clone (local source?) — $plugin NOT registered for this seat"
+  if ! repo=$(_plugin_seat_mkt_repo "$mkt") && ! from_dir=$(_plugin_seat_mkt_local "$mkt"); then
+    warn "[$name] marketplace '$mkt' has no URL a seat can clone, and no local folder with a .claude-plugin/marketplace.json — $plugin NOT registered for this seat"
     return 2
   fi
   if [[ -n "$PLUGIN_SEAT_FROM" && -n "$want" ]] && ! _plugin_seat_version_ge "$PLUGIN_SEAT_FROM" "$want"; then
     update=1
   fi
-  plugin_seat_run_as "$user" PLUGIN="$plugin" MARKETPLACE="$mkt" MKT_REPO="$repo" UPDATE="$update" \
+  plugin_seat_run_as "$user" PLUGIN="$plugin" MARKETPLACE="$mkt" MKT_REPO="$repo" MKT_LOCAL="$from_dir" UPDATE="$update" \
     >&2 <<'SEAT_PLUGIN_REGISTER' || true
 set -uo pipefail
 # NOT a login shell, and this unset is the whole reason (see the header).
@@ -166,6 +176,12 @@ export PATH="/home/claude/.local/bin:$PATH"
 CLAUDE="${CLAUDE_BIN:-/home/claude/.local/bin/claude}"
 [ -x "$CLAUDE" ] || CLAUDE="$(command -v claude 2>/dev/null || echo "$CLAUDE")"
 
+if [ -n "${MKT_LOCAL:-}" ]; then
+  # A folder source: nothing to clone, and `marketplace add` reads it in place.
+  [ -r "$MKT_LOCAL/.claude-plugin/marketplace.json" ] || echo "  $(id -un) cannot read $MKT_LOCAL: open it to agents (chmod -R a+rX), then add the plugin again" >&2
+  "$CLAUDE" plugin marketplace update "$MARKETPLACE" >/dev/null 2>&1 \
+    || "$CLAUDE" plugin marketplace add "$MKT_LOCAL" >/dev/null 2>&1 || true
+else
 # Same pre-registration as install_channel_plugin_for_agent, same cause:
 # `claude plugin marketplace add` crashes headless for a user that has never run
 # a session (DIVE-248), while `marketplace update` works headless once the
@@ -197,6 +213,7 @@ PREREG
 
 "$CLAUDE" plugin marketplace update "$MARKETPLACE" >/dev/null 2>&1 \
   || "$CLAUDE" plugin marketplace add "$MKT_REPO" >/dev/null 2>&1 || true
+fi
 # DIVE-6304: install is a no-op over ANY installed version, so a seat that is
 # behind the box is moved with `update` (after the marketplace refresh above,
 # which is what gives update a newer version to find).
