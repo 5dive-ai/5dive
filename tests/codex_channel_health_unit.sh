@@ -280,6 +280,13 @@ t "5.2 no record, a bridge WAS expected -> absent" "absent" \
 FAKE_RECORD=$(rec)
 t "5.3 a record is believed whatever the registry calls the seat" "bound" \
   "$(st "$(agent_channel_handshake a telegram,dashboard claude yes)")"
+# DIVE-11297: a seat moved off Codex keeps the last record its old bridge wrote.
+FAKE_RECORD=$(rec | jq -c '.updatedAt = "2026-01-01T00:00:00.000Z"')
+t "5.3b an aged-out record on a Claude seat is no reading (RED before: stale, 'wedged or gone')" "" \
+  "$(agent_channel_handshake a telegram,dashboard claude yes)"
+t "5.3c ...and on a Codex seat it is still stale" "stale" \
+  "$(st "$(agent_channel_handshake a telegram,dashboard codex yes)")"
+FAKE_RECORD=$(rec)
 t "5.4 nothing declared is never probed at all" "" \
   "$(agent_channel_handshake a none codex yes)"
 

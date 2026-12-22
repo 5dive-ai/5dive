@@ -2404,14 +2404,18 @@ cmd_agent_float_models() {
     # each one is named on stderr ("repaired: …") so the update log says whom it
     # touched. Booted or not: a dead id is never a choice worth keeping.
     model=$(jq -r 'if type == "object" and (.model | type) == "string" then .model else "" end' "$file" 2>/dev/null) || model=""
-    if [[ -n "$model" ]] && ! claude_model_ok_on_anthropic "$model" && profile_is_anthropic_login "$profile"; then
-      want=$(resolve_model_for_profile sonnet "$profile")
+    # DIVE-11297: an unbound seat on the box's own Claude login counts too, and a
+    # seat a harness switch left stuck gets what the switch now writes: opus.
+    if [[ -n "$model" ]] && ! claude_model_ok_on_anthropic "$model" && claude_seat_on_anthropic_login "$profile" "$file"; then
+      fam=sonnet
+      if jq -e --arg n "$name" '.agents[$n].harnessSwitch.to == "claude"' <<<"$reg" >/dev/null 2>&1; then fam=opus; fi
+      want=$(resolve_model_for_profile "$fam" "$profile")
       if ( write_runtime_model claude "$name" "$want" ) >/dev/null 2>&1; then
-        registry_read | jq --arg n "$name" --arg m "$want" '.agents[$n].modelFamily = "sonnet"
+        registry_read | jq --arg n "$name" --arg m "$want" --arg f "$fam" '.agents[$n].modelFamily = $f
           | if (.agents[$n] | has("model")) then .agents[$n].model = $m else . end' | registry_write
         repaired+=("$name")
-        printf 'repaired: %s %s -> %s (account %s cannot run it)\n' "$name" "$model" "$want" "$profile" >&2
-        rec=sonnet
+        printf 'repaired: %s %s -> %s (account %s cannot run it)\n' "$name" "$model" "$want" "${profile:-default}" >&2
+        rec=$fam
       else
         failed=$((failed + 1)); continue
       fi
@@ -2438,6 +2442,37 @@ cmd_agent_float_models() {
   local rep_list="${repaired[*]-}"
   ok "moved $moved agent(s) onto their model family alias${rep_list:+; repaired ${#repaired[@]} on a model their Claude login cannot run: $rep_list}" \
     '{moved:($m|tonumber), repaired:($r | if . == "" then [] else split(" ") end)}' --arg m "$moved" --arg r "$rep_list"
+}
+
+# DIVE-11297: hidden installer migration. A Claude seat whose channels name one an
+# enabled plugin provides (email) but whose own Claude Code never got that plugin
+# (it was moved from Codex by a CLI that did not carry it) starts with the channel
+# ignored. Install it. A seat that has it is not touched; one line per seat fixed.
+# The install changes the seat's settings.json, so self-update restarts it idle.
+cmd_agent_ensure_plugin_channels() {
+  [[ $# -eq 0 ]] || fail "$E_USAGE" "usage: 5dive agent _ensure_plugin_channels   # installer migration, root only"
+  require_root
+  local rows name channels chs ch entry rc added=() failed=0
+  rows=$(registry_read | jq -r '.agents // {} | to_entries[] | select((.value.type // "claude") == "claude")
+                | [.key, (.value.channels // "none")] | join("|")')
+  while IFS='|' read -r name channels; do
+    [[ -n "$name" ]] && plugin_seat_home_exists "$name" || continue
+    chs=$(plugin_channels_in "$channels")
+    while IFS= read -r ch; do
+      [[ -n "$ch" ]] && plugin_channel_runs_on "$ch" claude || continue
+      entry=$(plugin_channel "$ch") || continue
+      plugin_seat_registered "$name" "$(jq -r .plugin <<<"$entry")" "$(jq -r .marketplace <<<"$entry")" && continue
+      rc=0; _switch_install_plugin_channel claude "$ch" "$name" </dev/null || rc=$?
+      if (( rc == 0 )); then
+        added+=("$name:$ch"); printf 'channel added: %s %s\n' "$name" "$ch" >&2
+      else
+        failed=$((failed + 1))
+      fi
+    done <<<"$chs"
+  done <<<"$rows"
+  (( failed == 0 )) || { warn "a plugin channel could not be installed on $failed agent(s)"; return 1; }
+  ok "installed a missing plugin channel on ${#added[@]} agent(s)${added[*]:+: ${added[*]}}" \
+    '{added:($a | if . == "" then [] else split(" ") end)}' --arg a "${added[*]-}"
 }
 
 # DIVE-10882: hidden installer migration, run by every self-update. When a
@@ -2801,7 +2836,15 @@ agent_channel_handshake() {
     printf 'unknown|the Codex bridge handshake is not readable from this seat; run this as root on the box|none|\n'
     return 0
   fi
-  _channel_health_classify "$raw" "$declared" "$active" "$attempts" "$max"
+  local verdict
+  verdict=$(_channel_health_classify "$raw" "$declared" "$active" "$attempts" "$max")
+  # DIVE-11297: on a seat that is not Codex, only a LIVE record is evidence. A
+  # seat moved off Codex keeps the last one its old bridge wrote; read as "wedged
+  # or gone", it marked a healthy Claude seat deaf and offered it a restart.
+  if [[ -n "$type" && "$type" != codex ]]; then
+    case "${verdict%%|*}" in stale|absent|unknown) return 0 ;; esac
+  fi
+  printf '%s' "$verdict"
 }
 
 agent_channels_binding() { # agent_channels_binding <name> <declared> [type] [active]

@@ -2446,6 +2446,15 @@ if [[ "${1:-}" == "--upgrade" ]]; then
   # <<< DIVE-5247 partner plugin migration
   _hosted_plugin_ensure   # DIVE-9324
   _agent_mail_ensure      # DIVE-9924
+  # DIVE-11297: a Claude seat whose channels name a plugin's channel (email) but
+  # whose own Claude Code has no such plugin (moved from Codex by an older CLI)
+  # gets it. Each "channel added:" line is kept in the update log.
+  if grep -q 'cmd_agent_ensure_plugin_channels' "$BIN_DIR/5dive" 2>/dev/null; then
+    _pch_out=$("$BIN_DIR/5dive" agent _ensure_plugin_channels 2>&1 >/dev/null) && _pch_rc=0 || _pch_rc=$?
+    grep '^channel added: ' <<<"$_pch_out" >&2 || true
+    (( _pch_rc == 0 )) \
+      || echo "warn: some agents are still missing a channel plugin; the next update retries, or now 'sudo 5dive agent _ensure_plugin_channels'" >&2
+  fi
   # DIVE-9481: boxes installed before the wiki existed get it here, on the
   # nightly upgrade. Best-effort: a box without the `claude` group warns and
   # the upgrade goes on.
