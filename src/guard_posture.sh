@@ -109,7 +109,7 @@ _gp_group_members() {  # <group> — the accounts in it (supplementary and prima
 # the read is tried as each of them, so a closed parent folder counts. Sets
 # _GP_READERS (comma separated). An account that cannot even read /etc/passwd
 # was not probed at all: it lands in _GP_UNPROBED, never in "cannot read".
-declare -A _GP_PROBE=()
+declare -gA _GP_PROBE=()   # -g: the CLI sources this module inside a function
 _gp_group_readers() {  # <file> <owner> <group>
   local a; local -a all=()
   _GP_READERS=""

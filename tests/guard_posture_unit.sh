@@ -35,6 +35,8 @@
 #       755 folder is, and only the accounts that really read it are named.
 #   G2  a member the probe cannot run as is a NOT CHECKED line, never "cannot read".
 #   G3  the real probe (runuser, no stub) tells the two folders apart; needs root.
+#   G4  the module sourced inside a function, as the shipped CLI loads it, under
+#       set -euo pipefail: the group branch still handles an account name with a hyphen.
 #   W6  web: a request only in the rotated log inside the window is counted (nginx
 #       .1, a dated .gz, Caddy's own roll), and a covered window has no gap line.
 #   W7  web: a log that starts inside the window is NOT CHECKED with its start time;
@@ -294,7 +296,14 @@ BROKEN_ACCOUNTS="agent-b"; OUT=$(_guard_look_posture 2>/dev/null); BROKEN_ACCOUN
 check "G2 a member the probe cannot run as: named in NOT CHECKED, not in who" \
   '[[ $(item secret-file | jq -r ".[0].who") == "group team: agent-a" \
      && $(jq -r ".data.not_checked | join(\" \")" <<<"$OUT") == *"could not be tried as agent-b"* ]]' "$OUT"
-unset -f stat _guard_group_lines
+STUBS=$(declare -f)   # sourcing again puts the real seams back; this restores the stubs after it
+lazy_source() { source "$SRC/guard_posture.sh"; }
+OUT=$(set -euo pipefail; unset _GP_PROBE; lazy_source; eval "$STUBS"; BROKEN_ACCOUNTS="agent-b"; _guard_look_posture 2>"$TMP/g4.err"; echo "RC=$?")
+G4RC=${OUT##*$'\n'}; OUT=${OUT%$'\n'*}
+check "G4 sourced inside a function (the lazy loader), strict mode: hyphenated members are probed one by one, rc 0" \
+  '[[ "$G4RC" == RC=0 && $(item secret-file | jq -r ".[0].who") == "group team: agent-a" \
+     && $(jq -r ".data.not_checked | join(\" \")" <<<"$OUT") == *"could not be tried as agent-b"* ]]' "$G4RC $(cat "$TMP/g4.err")"
+unset -f stat _guard_group_lines lazy_source
 eval "$(declare -f _real_group_lines | sed '1s/_real_group_lines/_guard_group_lines/')"
 rm -rf "$R/srv/closed" "$R/srv/open"
 
