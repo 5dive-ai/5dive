@@ -319,6 +319,8 @@ cmd_rm() {
   # Its Proactive level and log go with it, so a new seat of the same name
   # starts at the box default instead of a stranger's.
   db "DELETE FROM task_prefs WHERE key IN ($(sqlq "proactive.agent.${name}"), $(sqlq "proactive.log.${name}"));" 2>/dev/null || true
+  # DIVE-11276: and what the owner allowed it, for the same reason.
+  [[ -n "$name" && "$name" != */* && "$name" != .* ]] && rm -rf "${STATE_DIR:-/var/lib/5dive}/owner/${name}" 2>/dev/null
   # DIVE-10262: on an office, its chat is archived too: a new agent of the same
   # name showed the old one's messages in the office app.
   if declare -F _lc_chat_archive >/dev/null 2>&1; then

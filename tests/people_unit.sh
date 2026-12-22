@@ -457,6 +457,35 @@ PCRE=$( cmd_people_knock_file --agent=otto --channel=chatx --kind=receive --send
    && "$(db "SELECT COUNT(*) FROM humans;")" == "$NH0" ]] \
   && ok_t "PC3 No: denied, dropped as no; the address stays refused for either kind; still no person" \
   || bad_t "PC3 plugin no" "no=$PCNO re=$PCRE"
+# OS — DIVE-11276: the owner's answers have a place of their own, beside the old one.
+OSD="$STATE_DIR/owner/otto/answers/chatx"
+[[ "$(stat -c %a "$STATE_DIR/owner" "$STATE_DIR/owner/otto" "$OSD" | paste -sd' ')" == "711 750 755" && "$(stat -c %a "$OSD/$PCID.json")" == 644 \
+   && "$(jq -c '[.id,.agent,.channel,.sender,.answer,.kind,.past]' "$OSD/$PCID.json")" == "[$PCID,\"otto\",\"chatx\",\"user5@example.com\",\"allow\",\"receive\",null]" \
+   && "$(jq -c '[.answer,.kind]' "$OSD/$PCN.json")" == '["no","send"]' ]] \
+  && ok_t "OS1 an answer lands in owner/<agent>/answers/<channel> with its kind; the agent's folder is closed to the others" \
+  || bad_t "OS1 owner store" "$(ls -laR "$STATE_DIR/owner" 2>&1 | head -30)"
+# An agent whose answers predate the store: the one its plugin has not read yet is
+# still to do, the one it has is marked past, a waiting one is not there.
+mkdir -p "$AGENT_HOME_ROOT/agent-vesper/.claude/channels/chatx/knocks"
+db "INSERT INTO knocks (agent,channel,sender_id,kind,status,answered_at) VALUES
+      ('vesper','chatx','old@example.com','send','allowed','2026-12-01 10:00:00'),
+      ('vesper','chatx','new@example.com','receive','denied','2026-12-02 10:00:00'),
+      ('vesper','chatx','wait@example.com','send','pending',NULL);"
+OSO=$(db "SELECT id FROM knocks WHERE agent='vesper' AND sender_id='old@example.com';")
+OSN=$(db "SELECT id FROM knocks WHERE agent='vesper' AND sender_id='new@example.com';")
+echo '{"answer":"allow"}' >"$AGENT_HOME_ROOT/agent-vesper/.claude/channels/chatx/knocks/$OSN.json"
+( cmd_people_knock_store vesper --channel=chatx ) >/dev/null 2>&1; OSRC=$?
+OSV="$STATE_DIR/owner/vesper/answers/chatx"
+[[ $OSRC == 0 && "$(find "$OSV" -type f | wc -l)" == 2 && "$(jq -c '[.sender,.answer,.past]' "$OSV/$OSO.json")" == '["old@example.com","allow",true]' \
+   && "$(jq -c '[.sender,.answer,.past]' "$OSV/$OSN.json")" == '["new@example.com","no",null]' ]] \
+  && ok_t "OS2 the store starts from the board: a read answer is past, an unread one still counts, with the board's word and not the file's" \
+  || bad_t "OS2 import" "rc=$OSRC $(head -50 "$OSV"/*.json 2>&1)"
+echo keep >"$OSV/marker"; ( cmd_people_knock_store vesper --channel=chatx ) >/dev/null 2>&1
+( cmd_people_knock_store vesper --channel=teams ) >/dev/null 2>&1; OST=$?
+( cmd_people_knock_store ../x --channel=chatx ) >/dev/null 2>&1; OSX=$?
+[[ -e "$OSV/marker" && $OST != 0 && $OSX != 0 && ! -e "$STATE_DIR/x" ]] \
+  && ok_t "OS3 asking again changes nothing; Teams and a name with a path in it are refused" || bad_t "OS3 again" "teams=$OST path=$OSX"
+rm -f "$OSV/marker"
 # PC6 — DIVE-10801: the knock remembers which way it points, and people ls
 # returns it, so an app can draw "otto wants to write to X" instead of "X wants
 # to talk to otto". Teams/telegram store NULL even when --kind is passed.

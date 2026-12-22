@@ -567,7 +567,8 @@ cmd_people_knock() {
   case "$sub" in
     file)   cmd_people_knock_file "$@" ;;
     answer) cmd_people_knock_answer "$@" ;;
-    *) fail "$E_USAGE" "unknown knock command: $sub (file|answer)" ;;
+    store)  cmd_people_knock_store "$@" ;;
+    *) fail "$E_USAGE" "unknown knock command: $sub (file|answer|store)" ;;
   esac
 }
 
@@ -653,6 +654,8 @@ cmd_people_knock_file() {
   # DIVE-10801: the kind is stored only for a plugin channel, where the manifest
   # has already vetted it above; on teams/telegram --kind names no card and is NULL.
   local kind_sql=NULL; [[ -n "$pce" ]] && kind_sql=$(sqlq "$kind")
+  # DIVE-11276: before the first card is out, so its answer has one place to come from.
+  [[ -z "$pce" ]] || _people_owner_store "$agent" "$channel" || warn "could not make the owner's record for $agent on $channel"
   kid=$(db "INSERT INTO knocks (agent, channel, sender_id, name, email, kind, nonce_hash)
             VALUES ($(sqlq "$agent"), $(sqlq "$channel"), $(sqlq "$sender"), $(sqlq_or_null "$name"),
                     $(sqlq_or_null "$email"), ${kind_sql}, $(sqlq "$hashes"));
@@ -769,11 +772,11 @@ cmd_people_knock_answer() {
   [[ "$kid" =~ ^[0-9]+$ ]] || fail "$E_USAGE" "usage: 5dive people knock answer <knock id> allow|admin|no [--by=] [--proof=]"
   case "$choice" in allow|admin|no) ;; *) fail "$E_USAGE" "answer is allow, admin or no" ;; esac
   local row
-  row=$(db "SELECT agent||x'1f'||channel||x'1f'||sender_id||x'1f'||COALESCE(name,'')||x'1f'||COALESCE(email,'')||x'1f'||status||x'1f'||COALESCE(nonce_hash,'')
+  row=$(db "SELECT agent||x'1f'||channel||x'1f'||sender_id||x'1f'||COALESCE(name,'')||x'1f'||COALESCE(email,'')||x'1f'||status||x'1f'||COALESCE(kind,'')||x'1f'||COALESCE(nonce_hash,'')
             FROM knocks WHERE id=${kid};")
   [[ -n "$row" ]] || fail "$E_NOT_FOUND" "no knock #$kid"
-  local agent channel sender name email status nhash
-  IFS=$'\x1f' read -r agent channel sender name email status nhash <<<"$row"
+  local agent channel sender name email status kkind nhash
+  IFS=$'\x1f' read -r agent channel sender name email status kkind nhash <<<"$row"
   # A seat answers only with the owner's tap proof FOR THE CHOICE GIVEN: each
   # button carries its own nonce, so the No (or Allow) button's nonce never
   # proves Admin. A stored hash that is not the per-choice object matches
@@ -799,6 +802,9 @@ cmd_people_knock_answer() {
                WHERE id=${kid} AND status='pending'; SELECT changes();")
     [[ "$pwon" == 1 ]] || fail "$E_CONFLICT" "knock #$kid was answered meanwhile"
     audit_log "people knock answer" ok 0 -- "knock=$kid" "agent=$agent" "answer=$choice" "channel=$channel" "by_claimed=$by"
+    _people_owner_answer "$kid" "$agent" "$channel" "$sender" "$name" "$choice" "$kkind" \
+      || warn "knock #$kid is answered, but the answer could not be written to $(_people_owner_dir)/$agent"
+    # And the old place, for a plugin that predates the store.
     _people_knock_drop "$kid" "$agent" "$channel" "$sender" "$name" "$choice" ""
     if (( JSON_MODE )); then
       jq -cn --arg k "$kid" --arg s "$pst" --arg a "$agent" --arg c "$choice" '{ok:true, data:{id:($k|tonumber), status:$s, answer:$c, agent:$a, person:null}}'
@@ -858,6 +864,77 @@ cmd_people_knock_answer() {
   else
     ok "knock #$kid: $choice${hid:+ ($hid may talk to $agent)}"
   fi
+}
+
+# DIVE-11276: the owner's answers to a plugin channel's knocks, in a place the
+# agent reads and cannot write: <state dir>/owner/<agent>/answers/<channel>/<id>.json.
+# owner/ is 0711 and <agent>/ is root's 0750 with read for that one agent, so no
+# agent reads whom another one writes to. The email plugin keeps the owner's
+# settings beside it (owner/<agent>/email.json). Its presence is the signal: a
+# plugin that finds the store takes answers from nowhere else.
+_people_owner_dir() { printf '%s/owner' "${STATE_DIR:-/var/lib/5dive}"; }
+_people_answer_json() {  # <kid> <agent> <channel> <sender> <name> <choice> <person> [<kind>] [<past 0|1>] [<answered at>]
+  jq -n --arg k "$1" --arg a "$2" --arg ch "$3" --arg s "$4" --arg n "$5" --arg c "$6" --arg p "$7" \
+    --arg kind "${8:-}" --arg past "${9:-0}" --arg at "${10:-}" \
+    '{id:($k|tonumber), agent:$a, channel:$ch, sender:$s, name:(($n|select(length>0)) // null),
+      answer:$c, person:(($p|select(length>0)) // null), answered_at:(($at|select(length>0)) // (now|todate))}
+     + (if $kind == "" then {} else {kind:$kind} end) + (if $past == "1" then {past:true} else {} end)'
+}
+# Made once per agent and channel, with every answer the board already holds:
+# `past` marks one the plugin has taken already (its old knocks/ file is gone),
+# so it is known but not acted on twice. Built aside and moved in whole.
+_people_owner_store() {  # <agent> <channel>
+  local agent="$1" channel="$2" root ad d t user grp home row kid sender name st kind at past
+  [[ "$channel" != teams && "$channel" != telegram && "$channel" =~ ^[a-z][a-z0-9-]{1,23}$ ]] || return 1
+  valid_sender_label "$agent" || return 1
+  root=$(_people_owner_dir); ad="$root/$agent"; d="$ad/answers/$channel"
+  [[ -d "$d" ]] && return 0
+  user="agent-$agent"; [[ "$agent" == claude ]] && user=claude
+  (umask 077; mkdir -p "$ad/answers") || return 1
+  chown root:root "$root" "$ad" "$ad/answers" 2>/dev/null
+  chmod 0711 "$root" && chmod 0755 "$ad/answers" && chmod 0750 "$ad" || return 1
+  if id "$user" >/dev/null 2>&1 && ! setfacl -m "u:${user}:r-x" "$ad" 2>/dev/null; then
+    grp=$(id -gn "$user" 2>/dev/null) && chgrp "$grp" "$ad" 2>/dev/null
+  fi
+  t=$(mktemp -d "$ad/answers/.new.XXXXXX") || return 1
+  home=$(_people_home_of "$agent")
+  while IFS=$'\x1f' read -r kid sender name st kind at; do
+    [[ "$kid" =~ ^[0-9]+$ ]] || continue
+    past=1; [[ -e "$home/.claude/channels/$channel/knocks/$kid.json" ]] && past=0
+    row=allow; [[ "$st" == denied ]] && row=no
+    _people_answer_json "$kid" "$agent" "$channel" "$sender" "$name" "$row" "" "$kind" "$past" "$at" >"$t/$kid.json" \
+      && chmod 0644 "$t/$kid.json" || { rm -rf "$t"; return 1; }
+  done < <(db "SELECT id||x'1f'||sender_id||x'1f'||replace(COALESCE(name,''),x'0a',' ')||x'1f'||status||x'1f'||COALESCE(kind,'')||x'1f'||COALESCE(answered_at,'')
+               FROM knocks WHERE agent=$(sqlq "$agent") AND channel=$(sqlq "$channel") AND status IN ('allowed','denied') ORDER BY id;")
+  chown -R root:root "$t" 2>/dev/null; chmod 0755 "$t"
+  mv -T "$t" "$d" 2>/dev/null || { rm -rf "$t"; [[ -d "$d" ]]; }
+}
+_people_owner_answer() {  # <kid> <agent> <channel> <sender> <name> <choice> <kind>
+  local d tmp; d="$(_people_owner_dir)/$2/answers/$3"
+  _people_owner_store "$2" "$3" || return 1
+  tmp=$(mktemp "$d/.k.XXXXXX") || return 1
+  _people_answer_json "$1" "$2" "$3" "$4" "$5" "$6" "" "$7" >"$tmp" && chmod 0644 "$tmp" && mv -f "$tmp" "$d/$1.json" \
+    || { rm -f "$tmp"; return 1; }
+}
+# `5dive people knock store <agent>... --channel=<c>`: the plugin's root side asks
+# for the store before it moves the owner's settings there. A CLI that predates
+# the store refuses the word, and the plugin then leaves everything where it was.
+cmd_people_knock_store() {
+  _gate_is_root || fail "$E_PERMISSION" "knock store runs as root"
+  tasks_db_init
+  local channel="" a list=()
+  for a in "$@"; do
+    case "$a" in
+      --channel=*) channel="${a#*=}" ;;
+      -*) fail "$E_USAGE" "unknown flag: $a" ;;
+      *) list+=("$a") ;;
+    esac
+  done
+  [[ -n "$channel" && ${#list[@]} -gt 0 ]] || fail "$E_USAGE" "usage: 5dive people knock store <agent>... --channel=<plugin channel>"
+  for a in "${list[@]}"; do
+    _people_owner_store "$a" "$channel" || fail "$E_GENERIC" "could not make the owner's record for $a on $channel"
+  done
+  if (( JSON_MODE )); then jq -cn --arg d "$(_people_owner_dir)" '{ok:true, data:{dir:$d}}'; else _people_owner_dir; echo; fi
 }
 
 # Hand the answer to the agent's Teams server: knocks/<kid>.json in its state
