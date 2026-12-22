@@ -114,6 +114,12 @@ grep -q 'Write to your owner in ru' "$TMP/persona.log" \
   && grep -q "start none of it" "$TMP/persona.log" \
   && ok_t "L3 the lead's First start block names ru and arrives WHOLE (not cut at the apostrophe)" \
   || bad_t 'L3 persona block' "$(cat "$TMP/persona.log")"
+# DIVE-11308: an owner who never wrote still hears from the lead first.
+b=$(kick_body)
+grep -qF '`5dive agent send owner "<your message>"`' <<<"$b" && grep -q 'You write first' <<<"$b" && grep -q 'day-one checklist' <<<"$b" \
+  && ! grep -q 'No chat with your owner yet' <<<"$b" \
+  && ok_t 'L3b the lead is told to write first, how, and to put its day-one checklist in that message' \
+  || bad_t 'L3b the kickoff does not tell the lead to write first' "$b"
 k1="${rows%%|*}"
 run_up --lang=en >/dev/null; run_up >/dev/null
 rows=$(kick_rows)
