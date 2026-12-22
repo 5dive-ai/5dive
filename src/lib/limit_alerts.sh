@@ -78,7 +78,8 @@ _la_update() {
   done
   if new=$(_la_load | jq -c "$@") && [[ -n "$new" ]]; then _la_save "$new"; else new=""; fi
   (( lr == 0 )) && _la_unlock "$lk"
-  [[ -n "$new" ]] && printf '%s' "$new"
+  [[ -n "$new" ]] || return 1
+  printf '%s' "$new"
 }
 
 # `_la_accounts` — [{account, type, agents:[...], total}] for every account at least
