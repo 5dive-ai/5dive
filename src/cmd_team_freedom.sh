@@ -392,6 +392,10 @@ _freedom_set() {  # <level> [<agent>]
   local level="$1" only="$2" res="" n t by
   local who="${only:+ --agent=$only}"
   _freedom_is_root || fail "$E_PERMISSION" "only the owner sets team freedom: sudo 5dive team freedom $level$who"
+  # DIVE-11276: owner-only, checked before anything is stored or switched, so a
+  # refusal never leaves a level half applied.
+  local seat; seat=$(_people_caller_seat)
+  [[ -z "$seat" ]] || fail "$E_PERMISSION" "only the owner sets team freedom, not an agent$([[ "$seat" == - ]] || printf ' (%s)' "$seat"). Nothing changed. Your owner picks it in the 5dive app: ${only:-the agent} > Team freedom."
   by="${SUDO_USER:-$(id -un)}"
   if [[ -n "$only" ]]; then
     t=$(_freedom_type_of "$only")
