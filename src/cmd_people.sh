@@ -896,6 +896,10 @@ _people_owner_store() {  # <agent> <channel>
   if id "$user" >/dev/null 2>&1 && ! setfacl -m "u:${user}:r-x" "$ad" 2>/dev/null; then
     grp=$(id -gn "$user" 2>/dev/null) && chgrp "$grp" "$ad" 2>/dev/null
   fi
+  # A sandboxed agent is outside group claude and could not get this far in.
+  if id "$user" >/dev/null 2>&1 && [[ " $(id -nG "$user") " != *" claude "* ]]; then
+    setfacl -m "u:${user}:--x" "${root%/*}" 2>/dev/null || warn "could not let $user reach $root"
+  fi
   t=$(mktemp -d "$ad/answers/.new.XXXXXX") || return 1
   home=$(_people_home_of "$agent")
   while IFS=$'\x1f' read -r kid sender name st kind at; do

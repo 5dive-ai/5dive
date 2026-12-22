@@ -478,7 +478,7 @@ echo '{"answer":"allow"}' >"$AGENT_HOME_ROOT/agent-vesper/.claude/channels/chatx
 OSV="$STATE_DIR/owner/vesper/answers/chatx"
 [[ $OSRC == 0 && "$(find "$OSV" -type f | wc -l)" == 2 && "$(jq -c '[.sender,.answer,.past]' "$OSV/$OSO.json")" == '["old@example.com","allow",true]' \
    && "$(jq -c '[.sender,.answer,.past]' "$OSV/$OSN.json")" == '["new@example.com","no",null]' ]] \
-  && ok_t "OS2 the store starts from the board: a read answer is past, an unread one still counts, with the board's word and not the file's" \
+  && ok_t "OS2 the store starts from the board: a read answer is past, an unread one still counts, with the board's answer" \
   || bad_t "OS2 import" "rc=$OSRC $(head -50 "$OSV"/*.json 2>&1)"
 echo keep >"$OSV/marker"; ( cmd_people_knock_store vesper --channel=chatx ) >/dev/null 2>&1
 ( cmd_people_knock_store vesper --channel=teams ) >/dev/null 2>&1; OST=$?
