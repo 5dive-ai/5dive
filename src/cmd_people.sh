@@ -884,7 +884,7 @@ _people_answer_json() {  # <kid> <agent> <channel> <sender> <name> <choice> <per
 # `past` marks one the plugin has taken already (its old knocks/ file is gone),
 # so it is known but not acted on twice. Built aside and moved in whole.
 _people_owner_store() {  # <agent> <channel>
-  local agent="$1" channel="$2" root ad d t user grp home row kid sender name st kind at past
+  local agent="$1" channel="$2" root ad d t user grp home row kid sender name st kind at past rows
   [[ "$channel" != teams && "$channel" != telegram && "$channel" =~ ^[a-z][a-z0-9-]{1,23}$ ]] || return 1
   valid_sender_label "$agent" || return 1
   root=$(_people_owner_dir); ad="$root/$agent"; d="$ad/answers/$channel"
@@ -900,6 +900,9 @@ _people_owner_store() {  # <agent> <channel>
   if id "$user" >/dev/null 2>&1 && [[ " $(id -nG "$user") " != *" claude "* ]]; then
     setfacl -m "u:${user}:--x" "${root%/*}" 2>/dev/null || warn "could not let $user reach $root"
   fi
+  # Read first: a board that cannot be read makes no store, never one without its answers.
+  rows=$(db "SELECT id||x'1f'||sender_id||x'1f'||replace(COALESCE(name,''),x'0a',' ')||x'1f'||status||x'1f'||COALESCE(kind,'')||x'1f'||COALESCE(answered_at,'')
+               FROM knocks WHERE agent=$(sqlq "$agent") AND channel=$(sqlq "$channel") AND status IN ('allowed','denied') ORDER BY id;") || return 1
   t=$(mktemp -d "$ad/answers/.new.XXXXXX") || return 1
   home=$(_people_home_of "$agent")
   while IFS=$'\x1f' read -r kid sender name st kind at; do
@@ -908,8 +911,7 @@ _people_owner_store() {  # <agent> <channel>
     row=allow; [[ "$st" == denied ]] && row=no
     _people_answer_json "$kid" "$agent" "$channel" "$sender" "$name" "$row" "" "$kind" "$past" "$at" >"$t/$kid.json" \
       && chmod 0644 "$t/$kid.json" || { rm -rf "$t"; return 1; }
-  done < <(db "SELECT id||x'1f'||sender_id||x'1f'||replace(COALESCE(name,''),x'0a',' ')||x'1f'||status||x'1f'||COALESCE(kind,'')||x'1f'||COALESCE(answered_at,'')
-               FROM knocks WHERE agent=$(sqlq "$agent") AND channel=$(sqlq "$channel") AND status IN ('allowed','denied') ORDER BY id;")
+  done <<<"$rows"
   chown -R root:root "$t" 2>/dev/null; chmod 0755 "$t"
   mv -T "$t" "$d" 2>/dev/null || { rm -rf "$t"; [[ -d "$d" ]]; }
 }
