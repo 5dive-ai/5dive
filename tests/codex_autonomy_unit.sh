@@ -42,9 +42,9 @@ check "claude full uses the shared directive" \
 eval "$FN"
 check "yolo keeps the hard gates" "$(autonomy_directive yolo | grep -c 'HARD GATE')" "1"
 check "son-of-anton is yolo" "$(autonomy_directive son-of-anton)" "$(autonomy_directive yolo)"
-# DIVE-11268: repairing what the agent itself broke is not a gate; new or wider access still is.
-check "yolo: credentials gate is new or wider access" "$(autonomy_directive yolo | grep -c 'secrets/credentials (new or wider access)')" "1"
-check "yolo: repair is not a gate, same scope and holder" "$(autonomy_directive yolo | grep -c 'Repair is not a gate: .*you broke yourself.*same scope for the same holder')" "1"
+# DIVE-11268: keys and logins inside the team are not a gate; access for an outsider still is.
+check "yolo: access for an outsider is a gate" "$(autonomy_directive yolo | grep -c 'HARD GATE: .* giving anyone outside the team a login, key or access · ')" "1"
+check "yolo: keys inside the team are not a gate" "$(autonomy_directive yolo | grep -c 'Keys and logins inside the team are not a gate: .*Ask only for one you cannot get yourself')" "1"
 check "full is YOLO team freedom" "$(autonomy_directive FULL | grep -c '^AUTONOMY MODE: full')" "1"
 check "standard is empty" "$(autonomy_directive standard)" ""
 check "unknown is empty" "$(autonomy_directive bogus)" ""
