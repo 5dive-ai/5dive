@@ -195,9 +195,11 @@ for e in "${edits[@]}"; do
   pin_write "$root/$file" "$loc" "$old" "$new" || { echo "could not edit $label in $file" >&2; exit 2; }
   case "$label" in claude-*) [[ "$loc" == case:model_latest:* ]] && previous_add "$root/$file" "${loc##*:}" "$old" ;; esac
   # The tests that pin the default by name follow it: only the exact old id,
-  # never a longer one (gpt-6.2-sol-pro, claude-opus-5-5-fast).
+  # never a longer one (gpt-6.2-sol-pro, claude-opus-5-5-fast), and never a file
+  # marked `model-latest: frozen` (this loop's own fixtures, DIVE-11301).
   while IFS= read -r t; do
     [[ -n "$t" ]] || continue
+    grep -qF 'model-latest: frozen' "$t" && continue
     OLD="$old" NEW="$new" perl -pi -e 's{(?<![-./\w])\Q$ENV{OLD}\E(?![-.\w])}{$ENV{NEW}}g' "$t"
   done < <(grep -rlF -- "$old" "$root/tests" 2>/dev/null)
 done

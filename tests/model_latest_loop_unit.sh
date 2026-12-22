@@ -8,6 +8,7 @@ set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib/grading_tree.sh" \
   || printf 'grading tree: UNRESOLVED (tests/lib/grading_tree.sh not reachable; no tree named)\n' >&2
 cd "$(dirname "$0")/.." || exit 1
+. tests/lib/model_pins_fixture.sh   # model-latest: frozen — the ids below are fixtures, not today's pins
 PASS=0; FAIL=0
 ok_t()  { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
 bad_t() { FAIL=$((FAIL+1)); printf '  FAIL %s\n' "$1"; }
@@ -16,9 +17,10 @@ hasnt() { grep -qF -- "$2" <<<"$3" && bad_t "$1 — unexpected '$2' in: $(tr '\n
 eq_t()  { [[ "$2" == "$3" ]] && ok_t "$1" || bad_t "$1 — want '$2', got '$3'"; }
 
 TMP="$(mktemp -d)"; trap 'rc=$?; rm -rf "$TMP"; echo "HARNESS-RC=$rc"' EXIT
-fresh() { # a copy of the pins and a test that names them
+fresh() { # a copy of the pins, frozen, and a test that names them
   rm -rf "$TMP/r"; mkdir -p "$TMP/r/src/lib" "$TMP/r/tests"
   cp src/lib/models.sh "$TMP/r/src/lib/"; cp src/header.sh "$TMP/r/src/"
+  freeze_pins "$TMP/r"
   # shellcheck disable=SC2016
   printf '%s\n' 'want="gpt-6.2-sol"' 'pro="gpt-6.2-sol-pro"' 'incl="openai/gpt-6-luna"' 'light="gpt-6-luna"' >"$TMP/r/tests/pin_names_unit.sh"
 }
@@ -31,7 +33,7 @@ cat_of() {
 }
 run() { bash scripts/model-latest.sh --root="$TMP/r" "$@" 2>&1; echo "rc=$?"; }
 
-# Today's pins, each listed at price 1/2.
+# The frozen pins (tests/lib/model_pins_fixture.sh), each listed at price 1/2.
 BASE=(openai/gpt-6.2-sol openai/gpt-6-luna anthropic/claude-opus-5.5 anthropic/claude-sonnet-5.5
       anthropic/claude-fable-5.2 anthropic/claude-haiku-5.5 google/gemini-3.5-flash moonshotai/kimi-k3
       moonshotai/kimi-k3.1-pro)
@@ -58,12 +60,12 @@ has "held alone is rc 0" "rc=0" "$out"
 echo "== 4. claude: dotted catalog slug -> dashed id; the old id goes to model_previous =="
 fresh
 out="$(run --apply --catalog="$(cat_of claude "${BASE[@]}" anthropic/claude-opus-5.7 anthropic/claude-opus-5.7:batch anthropic/claude-mythos-9)")"
-has   "opus bump named" "bump claude-opus claude-opus-5-6 -> claude-opus-5-7" "$out"
+has   "opus bump named" "bump claude-opus claude-opus-5-5 -> claude-opus-5-7" "$out"
 hasnt "mythos (fable's gated twin) is not a new family" "new-claude-family" "$out"
 ( set +u; source "$TMP/r/src/lib/models.sh" 2>/dev/null
   eq_t "apply: model_latest opus is the new id" "claude-opus-5-7" "$(model_latest opus)"
-  eq_t "apply: the old id heads model_previous opus" "claude-opus-5-6" "$(model_previous opus | head -1)"
-  eq_t "apply: sonnet untouched" "claude-sonnet-5-6" "$(model_latest sonnet)"
+  eq_t "apply: the old id heads model_previous opus" "claude-opus-5-5" "$(model_previous opus | head -1)"
+  eq_t "apply: sonnet untouched" "claude-sonnet-5-5" "$(model_latest sonnet)"
 ) | tee "$TMP/sub"; n_ok=$(grep -c '^  ok' "$TMP/sub"); n_bad=$(grep -c '^  FAIL' "$TMP/sub"); PASS=$((PASS+n_ok)); FAIL=$((FAIL+n_bad))
 out="$(run --catalog="$(cat_of fam "${BASE[@]}" anthropic/claude-tempo-1)")"
 has "a Claude family we do not map is reported" "report new-claude-family anthropic/claude-tempo" "$out"
@@ -97,10 +99,12 @@ cmp -s "$TMP/before" "$TMP/r/src/lib/models.sh" && ok_t "rc 2 edits nothing" || 
 
 echo "== 7. --apply: tests follow the exact old id only; a second run is a no-op =="
 fresh
+printf '%s\n' '# model-latest: frozen' 'want="gpt-6.2-sol"' >"$TMP/r/tests/fixture_unit.sh"
 C="$(cat_of apply "${BASE[@]}" openai/gpt-6.4-sol openai/gpt-6.1-luna)"
 run --apply --catalog="$C" >/dev/null
 t="$(cat "$TMP/r/tests/pin_names_unit.sh")"
 has "the exact pin in a test follows it" 'want="gpt-6.4-sol"' "$t"
+has "a file marked frozen keeps its fixture ids (DIVE-11301)" 'want="gpt-6.2-sol"' "$(cat "$TMP/r/tests/fixture_unit.sh")"
 has "a longer id (-pro) is left alone" 'pro="gpt-6.2-sol-pro"' "$t"
 has "the included model (openai/…, a billing gate) is left alone" 'incl="openai/gpt-6-luna"' "$t"
 has "the light pin's own test line follows it" 'light="gpt-6.1-luna"' "$t"
