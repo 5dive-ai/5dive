@@ -149,7 +149,11 @@ switch_account_types() { # <profile>
 
 # Does <profile> hold a sign-in for <type>?
 switch_account_serves() { # <profile> <type>
-  switch_account_types "$1" | grep -qx -- "$2"
+  # Not a pipe: grep -q leaves at the first match, and on a box with several
+  # sign-ins the writer then died of SIGPIPE, which pipefail made a refusal
+  # ("account has no sign-in") about 1 time in 40 under load (DIVE-11297).
+  local h; h=$(switch_account_types "$1")
+  grep -qx -- "$2" <<<"$h"
 }
 
 # The Claude/Codex half of switch_account_types, as compose reads it: claude,
@@ -1069,6 +1073,80 @@ switch_set_claude_model() { # <home> <user> <model>
   rm -f "$tmp"; return "$rc"
 }
 
+# DIVE-11297: the model a seat that ran Claude Code BEFORE wakes up on. Its
+# settings.json still names whatever its last Claude Code account served, and the
+# account it lands on now may not serve that: four client seats came back from
+# Codex on openai/gpt-6.2-astra under a Claude login and answered nothing.
+#   Claude login   a model Anthropic cannot serve becomes the new-hire model; any
+#                  Claude model or alias is the owner's choice and stays.
+#   vendor account a claude-* default id becomes the account's own id for that
+#                  family (the DIVE-5163 rule; a pin of an older id stays).
+# Prints "<old>|<new>|<family>" when the model must change, nothing otherwise.
+switch_claude_model_fix() { # <home> <account> <recorded-family>
+  local f="$1/.claude/settings.json" account="${2:-}" fam="${3:-}" cur want=""
+  cur=$(_switch_read_seat_file "$1" "$f" | jq -r '.model | strings' 2>/dev/null) || cur=""
+  [[ -n "$cur" ]] || return 0
+  if claude_seat_on_anthropic_login "$account" "$f"; then
+    claude_model_servable_on_anthropic "$cur" && return 0
+    want=$(claude_create_start_model "" "" "" "$account")
+    fam=opus
+    want=$(resolve_model_for_profile "${want:-opus}" "$account")
+  elif [[ "$cur" == claude-* ]]; then
+    local own; own=$(model_default_family "${cur%%\[*}")
+    [[ -n "$own" ]] || return 0
+    [[ -n "$fam" ]] || fam="$own"
+    want=$(profile_alias_model "$account" "$fam")
+  fi
+  [[ -n "$want" && "$want" != "$cur" ]] || return 0
+  printf '%s|%s|%s\n' "$cur" "$want" "$fam"
+}
+
+# DIVE-11297: a channel an enabled plugin declares (email) follows the seat. The
+# registry kept naming it while the target side had no plugin, so the seat came
+# up with the channel ignored. The unit is already stopped here, so a failed
+# install is reported and the switch goes on: a seat without email beats a seat
+# that is down. Not run as a condition: that would switch set -e off inside.
+_switch_install_plugin_channel() { # <type> <channel> <name>
+  local rc=0 had_errexit=0
+  [[ $- == *e* ]] && had_errexit=1
+  set +e
+  ( set -e; JSON_MODE=0; install_channel_for_agent "$1" "$2" "$3" "" ) >&2
+  rc=$?
+  (( had_errexit )) && set -e
+  return "$rc"
+}
+
+# DIVE-11297: hidden installer migration. A Claude seat whose channels name one an
+# enabled plugin provides (email) but whose own Claude Code never got that plugin
+# (it was moved from Codex by a CLI that did not carry it) starts with the channel
+# ignored. Install it. A seat that has it is not touched; one line per seat fixed.
+# The install changes the seat's settings.json, so self-update restarts it idle.
+cmd_agent_ensure_plugin_channels() {
+  [[ $# -eq 0 ]] || fail "$E_USAGE" "usage: 5dive agent _ensure_plugin_channels   # installer migration, root only"
+  require_root
+  local rows name channels chs ch entry rc added=() failed=0
+  rows=$(registry_read | jq -r '.agents // {} | to_entries[] | select((.value.type // "claude") == "claude")
+                | [.key, (.value.channels // "none")] | join("|")')
+  while IFS='|' read -r name channels; do
+    [[ -n "$name" ]] && plugin_seat_home_exists "$name" || continue
+    chs=$(plugin_channels_in "$channels")
+    while IFS= read -r ch; do
+      [[ -n "$ch" ]] && plugin_channel_runs_on "$ch" claude || continue
+      entry=$(plugin_channel "$ch") || continue
+      plugin_seat_registered "$name" "$(jq -r .plugin <<<"$entry")" "$(jq -r .marketplace <<<"$entry")" && continue
+      rc=0; _switch_install_plugin_channel claude "$ch" "$name" </dev/null || rc=$?
+      if (( rc == 0 )); then
+        added+=("$name:$ch"); printf 'channel added: %s %s\n' "$name" "$ch" >&2
+      else
+        failed=$((failed + 1))
+      fi
+    done <<<"$chs"
+  done <<<"$rows"
+  (( failed == 0 )) || { warn "a plugin channel could not be installed on $failed agent(s)"; return 1; }
+  ok "installed a missing plugin channel on ${#added[@]} agent(s)${added[*]:+: ${added[*]}}" \
+    '{added:($a | if . == "" then [] else split(" ") end)}' --arg a "${added[*]-}"
+}
+
 cmd_agent_switch() {
   require_root "agent switch"
   local name="" to="" account="" account_set=0 handoff_wait=90 handoff=1 keep_model=0
@@ -1351,6 +1429,7 @@ _agent_switch_apply() {
   # are, DIVE-5127), and OpenRouter would serve it as real Claude.
   local keep_start=""
   (( keep_model )) && keep_start="${keep_model_id:-${CLAUDE_PROVIDER_OPUS_MODEL[$keep_provider]:-}}"
+  local model_from="" model_to="" model_fam=""
   if [[ "$to" == claude ]]; then
     if [[ ! -f "$home/.claude/settings.json" ]]; then
       local _m
@@ -1361,6 +1440,18 @@ _agent_switch_apply() {
     elif [[ -n "$keep_start" ]]; then
       switch_set_claude_model "$home" "$user" "$keep_start" \
         || warn "could not pin model $keep_start in $home/.claude/settings.json"
+    else
+      local _fix
+      _fix=$(switch_claude_model_fix "$home" "$account" \
+        "$(registry_read | jq -r --arg n "$name" '.agents[$n].modelFamily // ""')")
+      if [[ -n "$_fix" ]]; then
+        IFS='|' read -r model_from model_to model_fam <<<"$_fix"
+        step "Account '${account:-default}' cannot run $name's last Claude Code model ($model_from): model -> $model_to"
+        if ! switch_set_claude_model "$home" "$user" "$model_to"; then
+          warn "could not set model $model_to in $home/.claude/settings.json: $name will not answer until you run: sudo 5dive agent config $name set model=$model_fam"
+          model_from="" model_to="" model_fam=""
+        fi
+      fi
     fi
   fi
 
@@ -1402,6 +1493,15 @@ _agent_switch_apply() {
       install_channel_for_agent "$to" dashboard "$name" ""
     fi
   fi
+  local _pch _pch_list="" pch_failed=""
+  ! declare -F plugin_channels_in >/dev/null || _pch_list=$(plugin_channels_in "$channels")
+  while IFS= read -r _pch; do
+    [[ -n "$_pch" ]] || continue
+    step "Installing the $_pch channel for $user on $(_switch_label "$to")"
+    _switch_install_plugin_channel "$to" "$_pch" "$name" && continue
+    warn "the $_pch channel was NOT installed for $name on $(_switch_label "$to"); the nightly update tries again, or now: sudo 5dive agent _ensure_plugin_channels"
+    pch_failed+="${pch_failed:+, }$_pch"
+  done <<<"$_pch_list"
   if [[ "$to" == codex ]]; then
     preseed_codex_return_channel "$name" >/dev/null \
       || warn "could not reconcile the Codex operating baseline for $user"
@@ -1472,8 +1572,11 @@ _agent_switch_apply() {
 
   # ---- 5. registry, env, account ----
   reg=$(registry_read)
-  reg=$(jq --arg n "$name" --arg t "$to" --arg f "$from" --arg p "$account" --arg ts "$(date -Iseconds)" '
+  reg=$(jq --arg n "$name" --arg t "$to" --arg f "$from" --arg p "$account" --arg ts "$(date -Iseconds)" \
+      --arg mt "$model_to" --arg mf "$model_fam" '
       .agents[$n].type = $t
+    | (if $mt == "" then . else .agents[$n].modelFamily = $mf
+         | (if (.agents[$n] | has("model")) then .agents[$n].model = $mt else . end) end)
     | (if $p == "" then del(.agents[$n].authProfile) else .agents[$n].authProfile = $p end)
     | .agents[$n].harnessSwitch = {from: $f, to: $t, at: $ts}' <<<"$reg")
   echo "$reg" | registry_write
@@ -1486,6 +1589,11 @@ _agent_switch_apply() {
   # to the new one. The new harness's start writes its own if it fails; left
   # here, a claude "credential absent" note kept a healthy codex seat degraded.
   rm -f "$home/.5dive-cred-seed-failed" 2>/dev/null || true
+  # DIVE-11297: nor does the Codex bridge's last handshake. Its bridge is stopped,
+  # so the record only ages, and `agent info` called a healthy seat wedged.
+  if [[ "$from" == codex ]] && _switch_no_symlink "$home/$CODEX_HEALTH_REL" "$home"; then
+    rm -f "$home/$CODEX_HEALTH_REL" 2>/dev/null || true
+  fi
 
   # ---- 7. start and check ----
   # An operator park (desiredState=stopped, written only by `5dive agent stop`)
@@ -1521,12 +1629,18 @@ _agent_switch_apply() {
   dropped_json=$( { sed -n 's/^dropped //p' <<<"$skill_lines"
                     if [[ -n "$builtin_n" ]]; then printf '%s built-in %s skills (Claude Code has its own)\n' "$builtin_n" "$(_switch_label "$from")"; fi
                     if [[ -n "$tg_note" ]]; then printf '%s\n' "$tg_note"; fi
+                    if [[ -n "$pch_failed" ]]; then printf '%s channel (install failed)\n' "$pch_failed"; fi
                     if [[ -n "$jobs_note" ]]; then printf '%s\n' "$jobs_note"; fi; } \
     | jq -R . | jq -cs 'map(select(length > 0))')
   local skills_note=""
   [[ "$copied_json" == "[]" ]] || skills_note="; skills copied: $(jq -r 'join(", ")' <<<"$copied_json")"
   [[ "$dropped_json" == "[]" ]] || skills_note+="; not carried: $(jq -r 'join(", ")' <<<"$dropped_json")"
   [[ -z "$jobs_note" ]] || skills_note+=" — those jobs no longer run; set them up again on Claude Code"
+  local model_json=null
+  if [[ -n "$model_to" ]]; then
+    skills_note+="; model changed from $model_from to $model_to (account ${account:-default} cannot run the old one)"
+    model_json=$(jq -cn --arg f "$model_from" --arg t "$model_to" '{from:$f, to:$t}')
+  fi
   local keep_json=null keep_note=""
   if (( keep_model )); then
     keep_json=$(jq -cn --arg p "$keep_provider" --arg m "$keep_start" --arg u "$keep_url" \
@@ -1534,8 +1648,8 @@ _agent_switch_apply() {
     keep_note=" on its own ${BYO_PROVIDER_LABEL[$keep_provider]:-$keep_provider} model ${keep_start}"
   fi
   ok "agent '$name' switched from $(_switch_label "$from") to $(_switch_label "$to")${keep_note} (account ${account:-default}); $state_note$skills_note" \
-     '{name:$n, from:$f, to:$t, account:$a, warning:$w, handoff:$h, memory:$m, telegram:{tokenKept:($tk == 1), allowFrom:$al}, copied:$c, dropped:$d, scheduledJobs:$jobs, running:$up, parked:$pk, keptModel:$keep}' \
-     --argjson keep "$keep_json" \
+     '{name:$n, from:$f, to:$t, account:$a, warning:$w, handoff:$h, memory:$m, telegram:{tokenKept:($tk == 1), allowFrom:$al}, copied:$c, dropped:$d, scheduledJobs:$jobs, running:$up, parked:$pk, keptModel:$keep, modelChanged:$mc}' \
+     --argjson keep "$keep_json" --argjson mc "$model_json" \
      --arg n "$name" --arg f "$from" --arg t "$to" --arg a "${account:-default}" --arg w "$warning" \
      --arg h "$handoff_state" --argjson m "$mem_json" --argjson tk "$([[ -n "$token" ]] && echo 1 || echo 0)" \
      --argjson al "${allow_n:-0}" --argjson c "$copied_json" --argjson d "$dropped_json" --argjson up "$up" --argjson pk "$parked" \

@@ -836,6 +836,9 @@ _agent_verb_dispatch() {
         _heal_effort)
           AUDIT_CMD="agent _heal_effort"; AUDIT_ARGS=()
           cmd_agent_heal_effort "$@" ;;
+        _ensure_plugin_channels)
+          AUDIT_CMD="agent _ensure_plugin_channels"; AUDIT_ARGS=()
+          cmd_agent_ensure_plugin_channels "$@" ;;
         _float_models)
           AUDIT_CMD="agent _float_models"; AUDIT_ARGS=()
           cmd_agent_float_models "$@" ;;
