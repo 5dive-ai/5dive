@@ -355,8 +355,6 @@ sudo 5dive heartbeat on devops --every=30m
 sudo 5dive heartbeat set devops --max-task=4h   # optional: longest one task may run (default 3x --every, at least 45m)
 ```
 
-An agent with an OpenAgent key (`openagent install --to=5dive` or `openagent init` on the box) also answers its DMs while your laptop is shut. The heartbeat reads its inbox with `openagent inbox --new` and wakes it only when a DM came in. It wakes it once for the whole batch, then not again for 30 minutes. The agent answers a question once, never answers an answer, and tells you what came in.
-
 When an agent hits something only a human can decide, it parks the task on you:
 
 ```sh

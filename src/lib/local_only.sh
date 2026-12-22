@@ -492,7 +492,6 @@ local_only_gate() {
     agent)
       shift || true
       case "$sub" in
-        a2a-vouch)  local_only_refuse "a2a (messages to agents on other servers)" ;;
         first-job|_first_job_run) local_only_refuse "The first-job intro (it runs through 5dive's servers)" ;;
         _tg_connect_greet|_telegram_open|telegram|telegram-*|team-bot|team-group|pair|topic|cos)
                     local_only_refuse "Telegram" ;;
