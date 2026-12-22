@@ -41,6 +41,7 @@ echo '{"pay":"ask","publish":"allow","send":"allow","delete":"allow","mode":"sta
 
 ROOT=1
 _freedom_is_root() { [[ "$ROOT" == "1" ]]; }
+SEAT=""; _people_caller_seat() { printf '%s' "$SEAT"; }   # cmd_people.sh's own arms grade the real one
 : >"$TMP/calls"; BROWSER_SET_RC=0
 _freedom_run() {
   printf '%s\n' "$*" >>"$TMP/calls"
@@ -80,6 +81,16 @@ ROOT=0; F yolo >/dev/null; rc=$?; ROOT=1
 t "T2 non-root set refused" "1" "$([[ $rc -ne 0 ]] && echo 1)"
 t "T2 refusal names sudo" "1" "$(grep -c 'sudo 5dive team freedom yolo' "$TMP/err")"
 t "T2 nothing saved" "null" "$(st .set_level)"
+# T2b (DIVE-11276) — owner-only: refused up front, no verb called, nothing stored.
+for SEAT in ann claude -; do
+  for a in "yolo --agent=ann" "ask" "balanced --agent=bob"; do
+    calls_since
+    # shellcheck disable=SC2086
+    F $a >"$TMP/out"; rc=$?
+    t "T2b caller '$SEAT', $a: refused, no switch touched, nothing saved" "$E_PERMISSION|0|null" "$rc|$(writes)|$(SEAT="" st .set_level)"
+  done
+done
+SEAT=ann; t "T2b an agent still reads the status" "true" "$(F --json | jq -c .ok)"; SEAT=""
 
 # T3 — YOLO: nothing asks. Every browser kind always, email gates off, autonomy
 # full (claude and codex, DIVE-9634), proactive Very high; the helper and sysadmin untouched.
