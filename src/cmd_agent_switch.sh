@@ -1116,6 +1116,37 @@ _switch_install_plugin_channel() { # <type> <channel> <name>
   return "$rc"
 }
 
+# DIVE-11297: hidden installer migration. A Claude seat whose channels name one an
+# enabled plugin provides (email) but whose own Claude Code never got that plugin
+# (it was moved from Codex by a CLI that did not carry it) starts with the channel
+# ignored. Install it. A seat that has it is not touched; one line per seat fixed.
+# The install changes the seat's settings.json, so self-update restarts it idle.
+cmd_agent_ensure_plugin_channels() {
+  [[ $# -eq 0 ]] || fail "$E_USAGE" "usage: 5dive agent _ensure_plugin_channels   # installer migration, root only"
+  require_root
+  local rows name channels chs ch entry rc added=() failed=0
+  rows=$(registry_read | jq -r '.agents // {} | to_entries[] | select((.value.type // "claude") == "claude")
+                | [.key, (.value.channels // "none")] | join("|")')
+  while IFS='|' read -r name channels; do
+    [[ -n "$name" ]] && plugin_seat_home_exists "$name" || continue
+    chs=$(plugin_channels_in "$channels")
+    while IFS= read -r ch; do
+      [[ -n "$ch" ]] && plugin_channel_runs_on "$ch" claude || continue
+      entry=$(plugin_channel "$ch") || continue
+      plugin_seat_registered "$name" "$(jq -r .plugin <<<"$entry")" "$(jq -r .marketplace <<<"$entry")" && continue
+      rc=0; _switch_install_plugin_channel claude "$ch" "$name" </dev/null || rc=$?
+      if (( rc == 0 )); then
+        added+=("$name:$ch"); printf 'channel added: %s %s\n' "$name" "$ch" >&2
+      else
+        failed=$((failed + 1))
+      fi
+    done <<<"$chs"
+  done <<<"$rows"
+  (( failed == 0 )) || { warn "a plugin channel could not be installed on $failed agent(s)"; return 1; }
+  ok "installed a missing plugin channel on ${#added[@]} agent(s)${added[*]:+: ${added[*]}}" \
+    '{added:($a | if . == "" then [] else split(" ") end)}' --arg a "${added[*]-}"
+}
+
 cmd_agent_switch() {
   require_root "agent switch"
   local name="" to="" account="" account_set=0 handoff_wait=90 handoff=1 keep_model=0

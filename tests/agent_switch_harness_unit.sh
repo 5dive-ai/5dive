@@ -1157,7 +1157,7 @@ PCH_RC=1; rc=$(zswitch '{"model":"opus"}' claudeacct)
 PCH_RC=0
 
 # The nightly pass: a seat an older CLI moved without its email plugin gets it.
-eval "$(sed -n '/^cmd_agent_ensure_plugin_channels()/,/^}/p' "$SRC/cmd_agent.sh")"
+eval "$(sed -n '/^cmd_agent_ensure_plugin_channels()/,/^}/p' "$SRC/cmd_agent_switch.sh")"
 plugin_seat_home_exists() { [[ "$1" != gone ]]; }
 plugin_channel_runs_on() { [[ "$1:$2" == email:claude ]]; }
 plugin_channel() { echo '{"name":"email","plugin":"email","marketplace":"5dive-email"}'; }
