@@ -268,12 +268,21 @@ jobs:
   # the org runs on GitHub Free (20 concurrent jobs, shared with unit-tests.yml's
   # 24 shards), and the corpus grows ~7%/month by count. When budget-report's
   # `shards NEEDED` column reaches 4, the next shard is the question on the table.
+  #
+  # DIVE-11302: N went 4 -> 5, because that column reached 4. Main (330e4747, run
+  # 51083217828) went red with zero failing harnesses: pristine (2) 1362s against an
+  # effective 1346s, installed-host (1) 1331s against 1320s. The weights table was one
+  # day old and balanced (1130s per pristine shard), so re-measuring it again was not
+  # the fix: the plan alone was 86% of the cap, and a shard runs up to ~20% over plan
+  # on an ordinary slow runner. Over the 14 sweeps to 2026-12-22 the un-sharded totals
+  # were 4326-5024s pristine and 3892-4722s installed-host. The cost is two more jobs
+  # in the first wave against the same 20-job ceiling.
   full-pristine:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix: { shard: [1, 2, 3, 4] }
+      matrix: { shard: [1, 2, 3, 4, 5] }
     steps:
       # DIVE-3963: the OTHER HALF of the Codex channel seam. tests/codex_channel_e2e_unit.sh
       # moves a payload the real CLI produced into the real dispatcher that lives in
@@ -361,7 +370,7 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix: { shard: [1, 2, 3, 4] }
+      matrix: { shard: [1, 2, 3, 4, 5] }
     steps:
       # DIVE-3963: the OTHER HALF of the Codex channel seam. tests/codex_channel_e2e_unit.sh
       # moves a payload the real CLI produced into the real dispatcher that lives in
