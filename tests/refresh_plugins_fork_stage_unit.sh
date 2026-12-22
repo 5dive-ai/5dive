@@ -228,6 +228,38 @@ grep -q 'UPSTREAM UNKNOWN' <<<"$st" \
   && ok_t "R4 an unreachable upstream reports UNKNOWN rather than a comparison it cannot make" \
   || bad_t "R4 unknown upstream" "st: $(tr '\n' '|' <<<"$st")"
 
+# P1-P5 (DIVE-11245) nothing in the mirror is writable by group or others, on a host
+# with umask 002 and core.sharedRepository=group in the system git config. Root
+# installs the plugins the agents run from this mirror. P1 a fresh clone, P2 a fetch
+# into a mirror the old script left open, P3 the new commit still arrives, P4 the
+# control: a plain fetch under the same settings does leave writable files.
+printf '[core]\n\tsharedRepository = group\n' > "$TMP/gitconfig-shared"
+loose() { find "$1" ! -type l -perm /022 | wc -l; }
+shared_env() { ( umask 002; export GIT_CONFIG_SYSTEM="$TMP/gitconfig-shared"; unset GIT_CONFIG_NOSYSTEM; "$@" ) >/dev/null 2>&1; }
+up_commit() { echo "export const V = \"$1\"" > "$UP/plugins/telegram-fake1/server.ts"; git -C "$UP" commit -qam "$1"; }
+git -C "$UP" checkout -qf main 2>/dev/null
+
+shared_env env FORK_MIRROR="$TMP/p1.git" FORK_STAGE_ROOT="$TMP/p1-stage" "$STAGE_SH"
+n="$(loose "$TMP/p1.git")"
+[[ -d "$TMP/p1.git" && "$n" == 0 ]] && ok_t "P1 a fresh mirror has nothing group-writable" || bad_t "P1 fresh mirror" "$n writable entries"
+
+shared_env git clone -q --bare "file://$UP" "$TMP/p2.git"
+up_commit p-control
+shared_env git -C "$TMP/p2.git" fetch -q origin "+refs/heads/main:refs/heads/main"
+n="$(loose "$TMP/p2.git")"
+(( n > 0 )) && ok_t "P4 control: a plain fetch under these settings leaves writable files ($n)" || bad_t "P4 control" "the fixture does not reproduce the defect"
+up_commit p-new
+shared_env env FORK_MIRROR="$TMP/p2.git" FORK_STAGE_ROOT="$TMP/p2-stage" "$STAGE_SH"
+n="$(loose "$TMP/p2.git")"
+[[ "$n" == 0 ]] && ok_t "P2 a fetch into an open mirror leaves nothing group-writable" || bad_t "P2 fetched mirror" "$n writable entries"
+[[ "$(git -C "$TMP/p2.git" rev-parse main)" == "$(git -C "$UP" rev-parse main)" ]] && grep -q p-new "$TMP/p2-stage/telegram-fake1/server.ts" \
+  && ok_t "P3 …and the new commit still arrives and is staged" || bad_t "P3 new commit" "mirror or staged copy is behind upstream"
+# P5 the fetch itself, with no earlier leftovers for the chmod to hide behind.
+up_commit p-again
+shared_env env FORK_MIRROR="$TMP/p2.git" FORK_STAGE_ROOT="$TMP/p2-stage" "$STAGE_SH"
+n="$(loose "$TMP/p2.git")"
+[[ "$n" == 0 ]] && ok_t "P5 a later fetch into a closed mirror leaves it closed" || bad_t "P5 later fetch" "$n writable entries"
+
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 SUMMARY_PRINTED=1
 [[ "$FAIL" == 0 ]]
