@@ -86,7 +86,7 @@ set_model() { ( JSON_MODE=1; cmd_config "$1" set "model=$2" ) >"$TMP/out" 2>"$TM
 snap() { sha256sum "$TMP/home/agent-$1/.claude/settings.json" "$TMP/reg" | cut -d' ' -f1 | paste -sd: -; }
 
 echo '== A. a Claude login refuses a model Anthropic cannot serve =='
-seat cl claude-opus-5-5 client-claude
+seat cl claude-opus-5-6 client-claude
 before=$(snap cl)
 rc=$(set_model cl deepseek-xyz-invalid)
 [[ "$rc" != 0 ]] && ok_t 'A1 Claude-login seat, model=deepseek-xyz-invalid: refused (RED before 7895: rc 0)' \
@@ -98,7 +98,7 @@ rc=$(set_model cl not-a-real-model)
 eq_t 'A2 the report'"'"'s own repro id is refused too (non-zero)' 1 "$(( rc != 0 ))"
 rc=$(set_model cl "$FLASH")
 eq_t 'A3 a vendor slug on a Claude login is refused' 1 "$(( rc != 0 ))"
-eq_t 'A3 ...and the seat keeps its model' claude-opus-5-5 "$(live cl)"
+eq_t 'A3 ...and the seat keeps its model' claude-opus-5-6 "$(live cl)"
 rc=$(set_model cl foo)
 eq_t 'A4 a bare word that is no alias is refused' 1 "$(( rc != 0 ))"
 
@@ -110,17 +110,17 @@ eq_t 'A5 unbound seat on the box login: refused' 1 "$(( rc != 0 ))"
 eq_t 'A5 ...nothing written' "$before" "$(snap tf)"
 
 echo '== B. what a Claude login accepts =='
-for m in sonnet claude-opus-5-5 opusplan default haiku claude-opus-4-8; do
-  seat okb claude-sonnet-5-5 client-claude
+for m in sonnet claude-opus-5-6 opusplan default haiku claude-opus-4-8; do
+  seat okb claude-sonnet-5-6 client-claude
   rc=$(set_model okb "$m")
   [[ "$rc" == 0 && "$(live okb)" == "$m" && ! -s "$TMP/err" ]] \
     && ok_t "B model=$m accepted with no warning" || bad_t "B model=$m" "rc=$rc live=$(live okb) err=$(cat "$TMP/err")"
 done
-seat nb claude-sonnet-5-5 client-claude
+seat nb claude-sonnet-5-6 client-claude
 rc=$(set_model nb claude-opus-9-9)
 eq_t 'B an unknown claude-* id (a future release) is accepted' 0 "$rc"
 eq_t 'B ...and written' claude-opus-9-9 "$(live nb)"
-grep -q 'does not know yet' "$TMP/err" && grep -q 'Undo: 5dive agent config nb set model=claude-sonnet-5-5' "$TMP/err" \
+grep -q 'does not know yet' "$TMP/err" && grep -q 'Undo: 5dive agent config nb set model=claude-sonnet-5-6' "$TMP/err" \
   && ok_t 'B ...with a warning naming the undo' || bad_t 'B warning' "$(cat "$TMP/err")"
 
 echo '== C. any other account: accepted, warned, undo recorded =='
@@ -146,18 +146,18 @@ seat uc opus ""
 rc=$(set_model uc z-ai/glm-4.6)
 eq_t 'C5 an unbound seat on a box whose connector points elsewhere: accepted' 0 "$rc"
 rm -f "$CONNECTORS_DIR/anthropic.env"
-seat mv claude-opus-5-5 client-claude
+seat mv claude-opus-5-6 client-claude
 ( JSON_MODE=1; cmd_config mv set auth-profile=openrouter model=z-ai/glm-4.6 ) >"$TMP/out" 2>"$TMP/err"
 eq_t 'C6 auth-profile= in the same call is the account checked' z-ai/glm-4.6 "$(live mv)"
 
 echo '== D. mutation: without the account check, A1 is accepted again =='
 eval "_orig_login() $(declare -f claude_seat_on_anthropic_login | tail -n +2)"
 claude_seat_on_anthropic_login() { return 1; }
-seat mu claude-opus-5-5 client-claude
+seat mu claude-opus-5-6 client-claude
 rc=$(set_model mu deepseek-xyz-invalid)
 eq_t 'D the check removed: the bad id lands (so arm A bites)' "0 deepseek-xyz-invalid" "$rc $(live mu)"
 eval "claude_seat_on_anthropic_login() $(declare -f _orig_login | tail -n +2)"
-seat mu claude-opus-5-5 client-claude
+seat mu claude-opus-5-6 client-claude
 rc=$(set_model mu deepseek-xyz-invalid)
 eq_t 'D restored: refused again' 1 "$(( rc != 0 ))"
 

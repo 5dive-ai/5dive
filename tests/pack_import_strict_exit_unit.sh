@@ -131,7 +131,7 @@ grep -q 'without reporting a reason' "$TMP/err" \
   || ok_t 'the silent-exit backstop did not fire'
 
 eq_t 'the effort step ran: per-model effort on the mapped id is written' high \
-  "$(jq -r '.modelSettings["claude-opus-5-5"].effortLevel // ""' "$AGENT_HOME_ROOT/agent-olivia/.claude/settings.json" 2>/dev/null)"
+  "$(jq -r '.modelSettings["claude-opus-5-6"].effortLevel // ""' "$AGENT_HOME_ROOT/agent-olivia/.claude/settings.json" 2>/dev/null)"
 eq_t 'settings.json carries the account-mapped model' "$FLASH" \
   "$(jq -r '.model // ""' "$AGENT_HOME_ROOT/agent-olivia/.claude/settings.json" 2>/dev/null)"
 [[ -n "$(ls "$AGENT_HOME_ROOT"/agent-olivia/.claude/projects/*/memory/ 2>/dev/null)" ]] \

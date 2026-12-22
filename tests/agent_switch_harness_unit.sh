@@ -39,6 +39,7 @@ for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh lib/models
          cmd_pack.sh cmd_agent_switch.sh; do
   source "$SRC/$f"
 done
+CODEX_HEALTH_REL=$(sed -n 's/^CODEX_HEALTH_REL="\(.*\)"$/\1/p' "$SRC/cmd_agent.sh")   # that file is not sourced here
 set +e
 
 PASS=0; FAIL=0
@@ -819,7 +820,7 @@ mk_oc_seat ocds deepseek/deepseek-v4-pro; oc_db_key ocds deepseek sk-ds-oc-keep-
 mk_oc_seat ocor openrouter/deepseek/deepseek-v4.1-flash
 printf 'OPENROUTER_API_KEY=sk-or-v1-keep-5678\n' >"$SWITCH_HOME_ROOT/agent-ocor/.openclaw/.env"
 mkdir -p "$SWITCH_HOME_ROOT/agent-ocor/.claude"
-printf '{"model":"claude-opus-5-5","theme":"dark"}\n' >"$SWITCH_HOME_ROOT/agent-ocor/.claude/settings.json"
+printf '{"model":"claude-opus-5-6","theme":"dark"}\n' >"$SWITCH_HOME_ROOT/agent-ocor/.claude/settings.json"
 mk_oc_seat ocoai openai/gpt-5.5; oc_db_key ocoai openai sk-openai-keep-9999
 mk_oc_seat ocnokey deepseek/deepseek-v4-pro
 KH="$SWITCH_HOME_ROOT/agent-hkimi"; mkdir -p "$KH/.hermes"
@@ -882,7 +883,7 @@ rc=$(run cmd_agent_switch ocor --to=claude --keep-model)
      && "$(penv ocor-openrouter ANTHROPIC_DEFAULT_OPUS_MODEL)" == deepseek/deepseek-v4.1-flash \
      && "$(penv ocor-openrouter CLAUDE_CODE_MAX_OUTPUT_TOKENS)" == 16000 ]] \
   && jq -e '.model == "deepseek/deepseek-v4.1-flash" and .theme == "dark"' "$SWITCH_HOME_ROOT/agent-ocor/.claude/settings.json" >/dev/null \
-  && ok_t "K7 OpenRouter: openclaw's 'openrouter/<slug>' becomes the slug; a settings.json left at claude-opus-5-5 is re-pinned (OpenRouter would serve real Opus), the rest kept" \
+  && ok_t "K7 OpenRouter: openclaw's 'openrouter/<slug>' becomes the slug; a settings.json left at claude-opus-5-6 is re-pinned (OpenRouter would serve real Opus), the rest kept" \
   || bad_t "K7 openrouter" "rc=$rc err=$(tail -3 "$TMP/err") env=$(cat "$AUTH_PROFILES_DIR/ocor-openrouter/combined.env" 2>&1) set=$(cat "$SWITCH_HOME_ROOT/agent-ocor/.claude/settings.json")"
 
 # ---- hermes on Kimi (hermes renames kimi to kimi-coding; key in ~/.hermes/.env).
@@ -1095,6 +1096,84 @@ rc=$( SWITCH_TYPES=(claude codex grok); run agent_account_move_switch config ada
 [[ "$rc" == 0 && "$(jq -r .agents.ada.type "$TMP/reg")" == antigravity && "$(jq -r .agents.ada.authProfile "$TMP/reg")" == claudeacct ]] \
   && ok_t "Y18 control: on an old CLI the BARE flag binds the Antigravity agent to the Claude account unswitched (why the app must not send it for agy)" \
   || bad_t "Y18 control" "rc=$rc reg=$(jq -c .agents.ada "$TMP/reg") err=$(tail -3 "$TMP/err")"
+
+# =========================================================== Z: DIVE-11297
+# Codex -> Claude on a seat that ran Claude Code before, on another account: its
+# settings.json still names that account's model, which the new login cannot run.
+ZH="$SWITCH_HOME_ROOT/agent-zed"; ZS="$ZH/.claude/settings.json"
+OPUS=$(model_latest opus);
+mkdir -p "$ZH/.claude/plugins/cache/5dive-plugins/telegram" "$ZH/.claude/channels/telegram" "$ZH/.codex/channels/telegram" \
+         "$ZH/$(dirname "$CODEX_HEALTH_REL")" "$AUTH_PROFILES_DIR/oracct"
+printf 'TELEGRAM_BOT_TOKEN=%s\n' "$TOKEN_B" | tee "$ZH/.claude/channels/telegram/.env" >"$ZH/.codex/channels/telegram/.env"
+printf 'Zed.\n' >"$ZH/.codex/AGENTS.md"
+printf 'CLAUDE_CODE_OAUTH_TOKEN=\nANTHROPIC_BASE_URL=https://openrouter.ai/api\nANTHROPIC_AUTH_TOKEN=sk-or-x\nANTHROPIC_DEFAULT_OPUS_MODEL=openai/gpt-6.2-astra\nANTHROPIC_DEFAULT_SONNET_MODEL=deepseek/deepseek-v4.1-flash\n' \
+  >"$AUTH_PROFILES_DIR/oracct/combined.env"
+PCH_RC=0
+priv_read() { shift; "$@"; }
+plugin_channels_in() { [[ ",$1," != *,email,* ]] || echo email; }
+eval "_zinstall() $(declare -f install_channel_for_agent | tail -n +2)"
+install_channel_for_agent() { [[ "$2" == email ]] && { printf 'channel %s\n' "$*" >>"$TMP/calls"; return "$PCH_RC"; }; _zinstall "$@"; }
+zswitch() { # <stored settings json> <account> [registry extra]
+  printf '%s\n' "$1" >"$ZS"; echo '{"schema":1,"bound":true}' >"$ZH/$CODEX_HEALTH_REL"
+  jq -n --argjson x "${3:-{\}}" '{agents:{zed:({type:"codex",channels:"telegram,email",authProfile:"chatgpt",isolation:"standard"} + $x)}}' >"$TMP/reg"
+  : >"$TMP/active"; : >"$TMP/calls"
+  run cmd_agent_switch zed --to=claude --account="$2"
+}
+zm() { jq -r .model "$ZS"; }
+rc=$(zswitch '{"model":"openai/gpt-6.2-astra","effortLevel":"high"}' claudeacct)
+[[ "$rc" == 0 && "$(zm)" == "$OPUS" && "$(jq -r .effortLevel "$ZS")" == high && "$(jq -r .agents.zed.modelFamily "$TMP/reg")" == opus ]] \
+  && jq -e --arg o "$OPUS" '.data.modelChanged == {from:"openai/gpt-6.2-astra", to:$o}' "$TMP/out" >/dev/null \
+  && ok_t "Z1 codex -> claude with a kept openai/ model ends on the new-hire model, and the result names the change (RED on main: kept, the seat answers nothing)" \
+  || bad_t "Z1 dead model kept" "rc=$rc model=$(zm) out=$(<"$TMP/out") err=$(tail -3 "$TMP/err")"
+grep -q '^channel claude email zed' "$TMP/calls" \
+  && ok_t "Z2 the email channel is installed on the Claude side (RED on main: only telegram and dashboard)" \
+  || bad_t "Z2 email not carried" "$(cat "$TMP/calls")"
+[[ ! -e "$ZH/$CODEX_HEALTH_REL" ]] \
+  && ok_t "Z3 the Codex bridge's last handshake does not follow the seat" || bad_t "Z3 handshake kept" ""
+zbad=""
+for m in opus sonnet 'opus[1m]' claude-sonnet-4-5 claude-opus-9; do
+  rc=$(zswitch "{\"model\":\"$m\"}" claudeacct)
+  [[ "$rc" == 0 && "$(zm)" == "$m" ]] && jq -e '.data.modelChanged == null' "$TMP/out" >/dev/null || zbad+=" $m->$(zm)(rc=$rc)"
+done
+[[ -z "$zbad" ]] && ok_t "Z4 a Claude model or alias the owner chose stays (opus, sonnet, opus[1m], an old id, a newer id)" || bad_t "Z4 choice lost" "$zbad"
+echo '{"model":"openai/gpt-6.2-astra"}' >"$ZS"; z1=$(switch_claude_model_fix "$ZH" "" "")
+echo '{"model":"openai/gpt-6.2-astra","env":{"ANTHROPIC_BASE_URL":"https://openrouter.ai/api"}}' >"$ZS"; z2=$(switch_claude_model_fix "$ZH" "" "")
+[[ "$z1" == "openai/gpt-6.2-astra|$OPUS|opus" && -z "$z2" ]] \
+  && ok_t "Z5 the box's own Claude login (no named account) is repaired the same way; one its settings route elsewhere is not" || bad_t "Z5 default account" "z1=$z1 z2=$z2"
+rc=$(zswitch "{\"model\":\"$OPUS\"}" oracct)
+[[ "$rc" == 0 && "$(zm)" == openai/gpt-6.2-astra ]] \
+  && ok_t "Z6 the reverse: a claude-* default onto an OpenRouter account becomes that account's opus-tier id" || bad_t "Z6 reverse" "rc=$rc $(zm) $(tail -3 "$TMP/err")"
+rc=$(zswitch "{\"model\":\"$OPUS\"}" oracct '{"modelFamily":"sonnet"}')
+[[ "$rc" == 0 && "$(zm)" == deepseek/deepseek-v4.1-flash ]] \
+  && ok_t "Z7 ...and a recorded family picks the tier" || bad_t "Z7 recorded family" "rc=$rc $(zm)"
+rc=$(zswitch '{"model":"deepseek/deepseek-v4.1-flash"}' oracct)
+[[ "$rc" == 0 && "$(zm)" == deepseek/deepseek-v4.1-flash ]] \
+  && ok_t "Z8 a vendor id on a vendor account is left alone" || bad_t "Z8" "rc=$rc $(zm)"
+PCH_RC=1; rc=$(zswitch '{"model":"opus"}' claudeacct)
+[[ "$rc" == 0 && -f "$TMP/active" && "$(jq -r .agents.zed.type "$TMP/reg")" == claude ]] \
+  && jq -e '.data.dropped | index("email channel (install failed)")' "$TMP/out" >/dev/null \
+  && ok_t "Z9 a failed email install does not leave the seat down: it switches, starts, and the result says email did not come" \
+  || bad_t "Z9 failed channel" "rc=$rc out=$(<"$TMP/out") err=$(tail -3 "$TMP/err")"
+PCH_RC=0
+
+# The nightly pass: a seat an older CLI moved without its email plugin gets it.
+eval "$(sed -n '/^cmd_agent_ensure_plugin_channels()/,/^}/p' "$SRC/cmd_agent_switch.sh")"
+plugin_seat_home_exists() { [[ "$1" != gone ]]; }
+plugin_channel_runs_on() { [[ "$1:$2" == email:claude ]]; }
+plugin_channel() { echo '{"name":"email","plugin":"email","marketplace":"5dive-email"}'; }
+plugin_seat_registered() { [[ "$1 $2 $3" == "has email 5dive-email" ]]; }
+jq -n '{agents:{lost:{type:"claude",channels:"telegram,email"}, has:{type:"claude",channels:"email"}, plain:{type:"claude",channels:"telegram"},
+  cdx:{type:"codex",channels:"email"}, gone:{type:"claude",channels:"email"}}}' >"$TMP/reg"
+: >"$TMP/calls"; rc=$(run cmd_agent_ensure_plugin_channels)
+[[ "$rc" == 0 && "$(cat "$TMP/calls")" == "channel claude email lost " ]] && grep -q '^channel added: lost email$' "$TMP/err" \
+  && jq -e '.data.added == ["lost:email"]' "$TMP/out" >/dev/null \
+  && ok_t "Z10 nightly: only the Claude seat that lost its email plugin gets it, with one log line" \
+  || bad_t "Z10 nightly channel" "rc=$rc calls=$(cat "$TMP/calls") out=$(<"$TMP/out") err=$(<"$TMP/err")"
+PCH_RC=1; rc=$(run cmd_agent_ensure_plugin_channels)
+[[ "$rc" != 0 ]] && ! grep -q '^channel added' "$TMP/err" \
+  && ok_t "Z11 nightly: a failed install is a failure, not a claim" || bad_t "Z11" "rc=$rc"
+grep -q '"\$BIN_DIR/5dive" agent _ensure_plugin_channels' install.sh && grep -q '_ensure_plugin_channels)' "$SRC/main.sh" \
+  && ok_t "Z12 the updater runs it and the CLI routes it" || bad_t "Z12 wiring" ""
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

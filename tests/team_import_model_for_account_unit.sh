@@ -3,7 +3,7 @@
 # ACCOUNT the seat is bound to, the way pack import does since DIVE-5163.
 #
 # THE BUG: every curated team template pins opus/sonnet per role, and
-# _compose_wire_role resolved them with resolve_model_alias -> claude-opus-5-5 /
+# _compose_wire_role resolved them with resolve_model_alias -> claude-opus-5-6 /
 # claude-sonnet-5 whatever the account. Claude Code applies an account's
 # ANTHROPIC_DEFAULT_* map to ALIASES only, so on the seeded OpenRouter account (or
 # a my.5dive box's demo-ai key) a full claude-* id went out as-is and OpenRouter

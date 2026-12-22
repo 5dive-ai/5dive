@@ -5,7 +5,7 @@
 # (as the seat user, as a person would) and restarted it. On that restart
 # 5dive-agent-start copied the ACCOUNT's model (anthropic/claude-sonnet-5-5,
 # OPENCLAW_PROVIDER_MODEL) over the seat's, because the two differed. The first
-# reply then went out as claude-sonnet-5-5 (init-smoke run 42426025339).
+# reply then went out as claude-sonnet-5-6 (init-smoke run 42426025339).
 #
 # The boot now copies the account's model only over a model the account put
 # there (a stamp file records the last one it left), so a seat's own pin

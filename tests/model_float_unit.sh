@@ -38,7 +38,7 @@ source "$ROOT/src/lib/agent_setup.sh"
 SONNET=$(model_latest sonnet); HAIKU=$(model_latest haiku)
 
 echo "== 1. create: 'sonnet' lands on the current id with the asked effort =="
-is "catalogue sonnet is 5.5"  "$SONNET" "claude-sonnet-5-5"
+is "catalogue sonnet is 5.5"  "$SONNET" "claude-sonnet-5-6"
 is "catalogue haiku is 5.5"   "$HAIKU"  "claude-haiku-5-5"
 want=$(resolve_model_for_profile sonnet "")
 is "Anthropic account resolves sonnet to the current id" "$want" "$SONNET"
@@ -63,7 +63,9 @@ is "function extracted" "$(grep -c '^cmd_agent_float_models()' "$TMP/fn.sh")" "1
 source "$TMP/fn.sh"
 require_root() { :; }; warn() { :; }
 msg=""; ok() { msg="$1"; }
-export AGENT_HOME_ROOT="$TMP/home" AUTH_PROFILES_DIR="$TMP/profiles"
+export AGENT_HOME_ROOT="$TMP/home" AUTH_PROFILES_DIR="$TMP/profiles" CONNECTORS_DIR="$TMP/connectors"
+mkdir -p "$CONNECTORS_DIR"
+priv_read() { shift; "$@"; }
 mkdir -p "$AUTH_PROFILES_DIR/or-acct" "$AUTH_PROFILES_DIR/claude-acct"
 printf 'ANTHROPIC_BASE_URL=https://openrouter.ai/api\nANTHROPIC_DEFAULT_SONNET_MODEL=deepseek/deepseek-v4.1-flash\n' >"$AUTH_PROFILES_DIR/or-acct/combined.env"
 printf 'CLAUDE_CODE_OAUTH_TOKEN=x\n' >"$AUTH_PROFILES_DIR/claude-acct/combined.env"
@@ -91,6 +93,10 @@ seat stuck    1 '{"model":"deepseek/deepseek-v4.1-flash-1017","effortLevel":"hig
 seat stucknew 0 '{"model":"z-ai/glm-4.6"}'
 seat orslug   1 '{"model":"deepseek/deepseek-v4.1-flash-1017"}'
 seat noacct   1 '{"model":"deepseek/deepseek-v4.1-flash-1017"}'
+# DIVE-11297: the unbound seat routed elsewhere by its own settings, and a seat a
+# Codex -> Claude switch left on its OpenRouter-era model.
+seat noacctbyo 1 '{"model":"deepseek/deepseek-v4.1-flash-1017","env":{"ANTHROPIC_BASE_URL":"https://openrouter.ai/api"}}'
+seat switched 1 '{"model":"openai/gpt-6.2-astra"}'
 seat opuspin  1 '{"model":"claude-opus-4-1-20250805"}'
 jq -n '{agents:{
   pinned:{type:"claude"}, acct:{type:"claude",authProfile:"claude-acct",modelFamily:"sonnet"},
@@ -99,7 +105,8 @@ jq -n '{agents:{
   famdiff:{type:"claude",modelFamily:"opus"}, floats:{type:"claude"}, codex:{type:"codex"},
   stuck:{type:"claude",authProfile:"claude-acct",model:"deepseek/deepseek-v4.1-flash-1017"},
   stucknew:{type:"claude",authProfile:"claude-acct"}, orslug:{type:"claude",authProfile:"or-acct"},
-  noacct:{type:"claude"}, opuspin:{type:"claude",authProfile:"claude-acct"}}}' >"$TMP/reg.json"
+  noacct:{type:"claude"}, noacctbyo:{type:"claude"},
+  switched:{type:"claude",authProfile:"claude-acct",harnessSwitch:{from:"codex",to:"claude"}}, opuspin:{type:"claude",authProfile:"claude-acct"}}}' >"$TMP/reg.json"
 registry_read() { cat "$TMP/reg.json"; }
 registry_write() { cat >"$TMP/reg.json.n" && mv "$TMP/reg.json.n" "$TMP/reg.json"; }
 R() { jq -r --arg n "$1" ".agents[\$n].$2 // \"\"" "$TMP/reg.json"; }
@@ -107,7 +114,7 @@ cmd_agent_float_models 2>"$TMP/float.err"; rc=$?
 first=$msg
 ok()  { printf '  ok   %s\n' "$1"; pass=$((pass+1)); }
 is "exits 0"                         "$rc" "0"
-is "count reported, naming every seat it repaired" "$first" "moved 5 agent(s) onto their model family alias; repaired 2 on a model their Claude login cannot run: stuck stucknew"
+is "count reported, naming every seat it repaired" "$first" "moved 7 agent(s) onto their model family alias; repaired 4 on a model their Claude login cannot run: stuck stucknew noacct switched"
 echo "-- DIVE-7786 repair --"
 is "stuck slug on a Claude login: repaired, then floats" "$(S stuck | jq -r .model)" "sonnet"
 is "...its effort kept"                "$(S stuck | jq -r .effortLevel)" "high"
@@ -115,11 +122,13 @@ is "...registry family recorded"       "$(R stuck modelFamily)" "sonnet"
 is "...registry model follows settings" "$(R stuck model)" "$SONNET"
 is "never-booted stuck seat: repaired to the full id" "$(S stucknew | jq -r .model)" "$SONNET"
 is "...and no registry model is invented" "$(jq -r '.agents.stucknew | has("model")' "$TMP/reg.json")" "false"
-is "the update log names each repaired seat" "$(grep -c '^repaired: ' "$TMP/float.err")" "2"
+is "the update log names each repaired seat" "$(grep -c '^repaired: ' "$TMP/float.err")" "4"
 grep -q '^repaired: stuck deepseek/deepseek-v4.1-flash-1017 -> '"$SONNET"' (account claude-acct' "$TMP/float.err" \
   && ok "...with what it was and what it is now" || no "repair line wrong: $(cat "$TMP/float.err")"
 is "a slug on the OpenRouter account it belongs to: untouched" "$(same orslug)" "same"
-is "a seat with no named account: untouched" "$(same noacct)" "same"
+is "an unbound seat on the box's own Claude login: repaired too (DIVE-11297)" "$(S noacct | jq -r .model)" "sonnet"
+is "...but not one its own settings route to another vendor" "$(same noacctbyo)" "same"
+is "a seat a harness switch left stuck: gets the switch's opus (DIVE-11297)" "$(S switched | jq -r .model)/$(R switched modelFamily)" "opus/opus"
 is "an old claude id somebody chose: untouched" "$(same opuspin)" "same"
 is "sonnet-5 seat floats"            "$(S pinned | jq -r .model)" "sonnet"
 is "...at the level it ran at (id key)"    "$(S pinned | jq -r --arg s "$SONNET" '.modelSettings[$s].effortLevel')" "high"

@@ -2404,14 +2404,18 @@ cmd_agent_float_models() {
     # each one is named on stderr ("repaired: …") so the update log says whom it
     # touched. Booted or not: a dead id is never a choice worth keeping.
     model=$(jq -r 'if type == "object" and (.model | type) == "string" then .model else "" end' "$file" 2>/dev/null) || model=""
-    if [[ -n "$model" ]] && ! claude_model_ok_on_anthropic "$model" && profile_is_anthropic_login "$profile"; then
-      want=$(resolve_model_for_profile sonnet "$profile")
+    # DIVE-11297: an unbound seat on the box's own Claude login counts too, and a
+    # seat a harness switch left stuck gets what the switch now writes: opus.
+    if [[ -n "$model" ]] && ! claude_model_ok_on_anthropic "$model" && claude_seat_on_anthropic_login "$profile" "$file"; then
+      fam=sonnet
+      if jq -e --arg n "$name" '.agents[$n].harnessSwitch.to == "claude"' <<<"$reg" >/dev/null 2>&1; then fam=opus; fi
+      want=$(resolve_model_for_profile "$fam" "$profile")
       if ( write_runtime_model claude "$name" "$want" ) >/dev/null 2>&1; then
-        registry_read | jq --arg n "$name" --arg m "$want" '.agents[$n].modelFamily = "sonnet"
+        registry_read | jq --arg n "$name" --arg m "$want" --arg f "$fam" '.agents[$n].modelFamily = $f
           | if (.agents[$n] | has("model")) then .agents[$n].model = $m else . end' | registry_write
         repaired+=("$name")
-        printf 'repaired: %s %s -> %s (account %s cannot run it)\n' "$name" "$model" "$want" "$profile" >&2
-        rec=sonnet
+        printf 'repaired: %s %s -> %s (account %s cannot run it)\n' "$name" "$model" "$want" "${profile:-default}" >&2
+        rec=$fam
       else
         failed=$((failed + 1)); continue
       fi
@@ -2801,7 +2805,15 @@ agent_channel_handshake() {
     printf 'unknown|the Codex bridge handshake is not readable from this seat; run this as root on the box|none|\n'
     return 0
   fi
-  _channel_health_classify "$raw" "$declared" "$active" "$attempts" "$max"
+  local verdict
+  verdict=$(_channel_health_classify "$raw" "$declared" "$active" "$attempts" "$max")
+  # DIVE-11297: on a seat that is not Codex, only a LIVE record is evidence. A
+  # seat moved off Codex keeps the last one its old bridge wrote; read as "wedged
+  # or gone", it marked a healthy Claude seat deaf and offered it a restart.
+  if [[ -n "$type" && "$type" != codex ]]; then
+    case "${verdict%%|*}" in stale|absent|unknown) return 0 ;; esac
+  fi
+  printf '%s' "$verdict"
 }
 
 agent_channels_binding() { # agent_channels_binding <name> <declared> [type] [active]

@@ -59,8 +59,9 @@ env:
   # (devteam 0.4.5: the heartbeat sweeps moved out of this tree). DIVE-9307: the
   # plugins commit that also carries core/lib/mod_seat.sh and its harness, which
   # left this tree (dive-9307-mod-seat-pii-out, #377 merged in). DIVE-11187: the
-  # head of 5dive-plugins#483 (devteam 0.4.12, delivery grading).
-  DEVTEAM_PLUGINS_REF: 532c4ea4f8bccfc6a36b9750f1bf4210d49145ae
+  # head of 5dive-plugins#483 (devteam 0.4.12, delivery grading). DIVE-11308: the
+  # seat-name harness lets the reserved recipient `agent send owner` through.
+  DEVTEAM_PLUGINS_REF: cb73b8708008742675108ce636ab14c1b30e85b5
 
 jobs:
   # DIVE-3315: INDEPENDENTLY-CAPPED SHARDS, not a bigger number. lodar's 300s

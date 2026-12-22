@@ -65,7 +65,7 @@ registry_read()   { printf '%s' "$REG"; }
 require_root()    { :; }
 ensure_state()    { :; }
 ensure_state_ro() { :; }
-resolve_agent_model()  { [[ "$1" == claude ]] && printf 'claude-opus-5-5' || :; }
+resolve_agent_model()  { [[ "$1" == claude ]] && printf 'claude-opus-5-6' || :; }
 resolve_agent_effort() { :; }
 PERSONA="$TMP/persona"; mkdir -p "$PERSONA"
 persona_target() { printf '%s/%s.md' "$PERSONA" "$1"; }

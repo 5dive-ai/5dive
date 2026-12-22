@@ -105,8 +105,8 @@ has   'cmd_ask passes the seat name' "$(grep -F '_ask_timeout_diag "$msg_id"' "$
 
 echo "== E: a model pin for openclaw and hermes =="
 is 'openclaw model is read from openclaw.json'           "$(resolve_agent_model openclaw oc)" 'anthropic/claude-sonnet-5-5'
-printf 'model:\n  default: claude-sonnet-5-5\n  provider: anthropic\nagent:\n  default: other\n' > "$AGENT_HOME_ROOT/agent-he/.hermes/config.yaml"
-is 'hermes model is model.default in config.yaml'        "$(resolve_agent_model hermes he)" 'claude-sonnet-5-5'
+printf 'model:\n  default: claude-sonnet-5-6\n  provider: anthropic\nagent:\n  default: other\n' > "$AGENT_HOME_ROOT/agent-he/.hermes/config.yaml"
+is 'hermes model is model.default in config.yaml'        "$(resolve_agent_model hermes he)" 'claude-sonnet-5-6'
 export ENV_DIR="$TMP/agents.d"; mkdir -p "$ENV_DIR"
 _MODEL_OVERRIDE=anthropic/claude-haiku-5-5 write_agent_env oc openclaw telegram "" "" standard 2>/dev/null
 has 'config set model= stamps AGENT_MODEL'              "$(cat "$ENV_DIR/oc.env")" 'AGENT_MODEL=anthropic/claude-haiku-5-5'
