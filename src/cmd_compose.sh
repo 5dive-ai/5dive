@@ -1026,12 +1026,12 @@ _compose_kickoff_body() {
 Your team was just hired and none of its work has started. Every goal and recurring job it came with is HELD behind this row until your owner says yes. Your first job is to ask.
 
 1. Run \`5dive team plan\`. It lists what is held (each goal and recurring job, who owns it, how often a job runs) and the exact commands for the steps below.
-2. Send your owner ONE message, where you normally talk to them. At most 60 words, plain words, no task numbers. Say what you understand they want from this team, which goals you mean to work and which recurring jobs you mean to switch on, then ask: yes, or what should I skip or change? Write to your owner in ${lname}, the language they use.
+2. Send your owner ONE message now. You write first: do not wait for them to say hello. If you have talked before, send it there; if not, \`5dive agent send owner "<your message>"\` reaches them in the app. At most 60 words, plain words, no task numbers. Say what you understand they want from this team, which goals you mean to work and which recurring jobs you mean to switch on, then ask: yes, or what should I skip or change? If your instructions give you a day-one checklist or a question for your owner, that belongs in this same message, one short line each, on top of the 60 words. Write to your owner in ${lname}, the language they use.
 3. Park this row while you wait (the park command \`team plan\` prints). Start nothing in the meantime.
 4. When they answer: a yes is \`5dive team start\`. To leave some out, \`5dive team start --skip=<the held rows they dropped>\`: a skipped goal is cancelled and a skipped job never switches on. If they want something else instead, skip what it replaces and file what they asked for as a task for the right teammate. A no to all of it is \`5dive team decline\`. Then tell them in one line what started.
 5. If this row wakes and they have not answered, send the plan once more at most, then park again for a week.
 
-No chat with your owner yet? Park this row for a day and send the plan the first time they write to you.
+Only if that command says this server has no chat for your owner: park this row for a day and send the plan the first time they write to you.
 
 This covers the team's FIRST start only. Once released, recurring jobs run on their schedule without asking again.
 EOF
