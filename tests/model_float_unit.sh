@@ -38,7 +38,7 @@ source "$ROOT/src/lib/agent_setup.sh"
 SONNET=$(model_latest sonnet); HAIKU=$(model_latest haiku)
 
 echo "== 1. create: 'sonnet' lands on the current id with the asked effort =="
-is "catalogue sonnet is 5.5"  "$SONNET" "claude-sonnet-5-5"
+is "catalogue sonnet is 5.5"  "$SONNET" "claude-sonnet-5-6"
 is "catalogue haiku is 5.5"   "$HAIKU"  "claude-haiku-5-5"
 want=$(resolve_model_for_profile sonnet "")
 is "Anthropic account resolves sonnet to the current id" "$want" "$SONNET"

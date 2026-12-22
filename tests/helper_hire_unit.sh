@@ -212,8 +212,8 @@ check 'C4 no answer from 5dive: the hire goes ahead (fails open, as the API does
 
 # ── D: helper model ────────────────────────────────────────────────────────────
 arm_D1() { seed; as_seat 2001 hire ada >/dev/null; as_seat 2001 model ada sonnet
-  [[ $RC == 0 && "$(cat "$TMP/config")" == 'ada set model=claude-sonnet-5-5' ]] \
-  && grep -q '^helpers model ok 0 -- by=felix target=ada model=claude-sonnet-5-5$' "$TMP/audit"; }
+  [[ $RC == 0 && "$(cat "$TMP/config")" == 'ada set model=claude-sonnet-5-6' ]] \
+  && grep -q '^helpers model ok 0 -- by=felix target=ada model=claude-sonnet-5-6$' "$TMP/audit"; }
 check 'D1 felix switches his helper ada to sonnet (alias resolved to the full id), audited' arm_D1
 arm_D2() { seed; as_seat 2001 model carol haiku; [[ $RC == "$E_PERMISSION" && ! -s "$TMP/config" ]]; }
 check 'D2 helper model on a seat that is not my helper: refused' arm_D2

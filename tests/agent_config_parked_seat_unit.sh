@@ -98,7 +98,7 @@ systemd-run() { sdrun_fire "$@"; }
 
 seat() { # <name> running|stopped [profile]
   mkdir -p "$TMP/home/agent-$1/.claude"
-  jq -n '{model:"claude-sonnet-5-5", permissions:{defaultMode:"bypassPermissions"}}' \
+  jq -n '{model:"claude-sonnet-5-6", permissions:{defaultMode:"bypassPermissions"}}' \
     >"$TMP/home/agent-$1/.claude/settings.json"
   jq --arg n "$1" --arg d "$2" --arg p "${3:-acct-a}" \
     '.agents[$n] = {type:"claude", channels:"none", authProfile:$p, desiredState:$d}' \

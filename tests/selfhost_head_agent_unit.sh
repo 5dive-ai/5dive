@@ -110,7 +110,7 @@ T="$TMP/home/agent-olivia/.claude/projects/-home-claude-projects"
 mkdir -p "$T"
 user_rec()  { printf '{"type":"user","timestamp":"%s","message":{"role":"user","content":"hi"}}\n' "$1"; }
 err_rec()   { printf '{"type":"assistant","isApiErrorMessage":true,"timestamp":"%s","error":"%s","message":{"model":"<synthetic>","content":[{"type":"text","text":"%s"}]}}\n' "$1" "$2" "$3"; }
-ok_rec()    { printf '{"type":"assistant","timestamp":"%s","message":{"model":"claude-opus-5-5","content":[{"type":"text","text":"ok"}]}}\n' "$1"; }
+ok_rec()    { printf '{"type":"assistant","timestamp":"%s","message":{"model":"claude-opus-5-6","content":[{"type":"text","text":"ok"}]}}\n' "$1"; }
 export SEAT_TRANSCRIPT_ROOT="$TMP/home/agent-olivia/.claude/projects"
 refusal() { seat_account_refusal olivia "${1:-0}" 2>/dev/null || echo none; }
 T0=$(date -u -d '2026-10-27T10:18:33Z' +%s)

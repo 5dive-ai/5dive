@@ -819,7 +819,7 @@ mk_oc_seat ocds deepseek/deepseek-v4-pro; oc_db_key ocds deepseek sk-ds-oc-keep-
 mk_oc_seat ocor openrouter/deepseek/deepseek-v4.1-flash
 printf 'OPENROUTER_API_KEY=sk-or-v1-keep-5678\n' >"$SWITCH_HOME_ROOT/agent-ocor/.openclaw/.env"
 mkdir -p "$SWITCH_HOME_ROOT/agent-ocor/.claude"
-printf '{"model":"claude-opus-5-5","theme":"dark"}\n' >"$SWITCH_HOME_ROOT/agent-ocor/.claude/settings.json"
+printf '{"model":"claude-opus-5-6","theme":"dark"}\n' >"$SWITCH_HOME_ROOT/agent-ocor/.claude/settings.json"
 mk_oc_seat ocoai openai/gpt-5.5; oc_db_key ocoai openai sk-openai-keep-9999
 mk_oc_seat ocnokey deepseek/deepseek-v4-pro
 KH="$SWITCH_HOME_ROOT/agent-hkimi"; mkdir -p "$KH/.hermes"
@@ -882,7 +882,7 @@ rc=$(run cmd_agent_switch ocor --to=claude --keep-model)
      && "$(penv ocor-openrouter ANTHROPIC_DEFAULT_OPUS_MODEL)" == deepseek/deepseek-v4.1-flash \
      && "$(penv ocor-openrouter CLAUDE_CODE_MAX_OUTPUT_TOKENS)" == 16000 ]] \
   && jq -e '.model == "deepseek/deepseek-v4.1-flash" and .theme == "dark"' "$SWITCH_HOME_ROOT/agent-ocor/.claude/settings.json" >/dev/null \
-  && ok_t "K7 OpenRouter: openclaw's 'openrouter/<slug>' becomes the slug; a settings.json left at claude-opus-5-5 is re-pinned (OpenRouter would serve real Opus), the rest kept" \
+  && ok_t "K7 OpenRouter: openclaw's 'openrouter/<slug>' becomes the slug; a settings.json left at claude-opus-5-6 is re-pinned (OpenRouter would serve real Opus), the rest kept" \
   || bad_t "K7 openrouter" "rc=$rc err=$(tail -3 "$TMP/err") env=$(cat "$AUTH_PROFILES_DIR/ocor-openrouter/combined.env" 2>&1) set=$(cat "$SWITCH_HOME_ROOT/agent-ocor/.claude/settings.json")"
 
 # ---- hermes on Kimi (hermes renames kimi to kimi-coding; key in ~/.hermes/.env).

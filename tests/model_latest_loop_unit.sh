@@ -58,12 +58,12 @@ has "held alone is rc 0" "rc=0" "$out"
 echo "== 4. claude: dotted catalog slug -> dashed id; the old id goes to model_previous =="
 fresh
 out="$(run --apply --catalog="$(cat_of claude "${BASE[@]}" anthropic/claude-opus-5.7 anthropic/claude-opus-5.7:batch anthropic/claude-mythos-9)")"
-has   "opus bump named" "bump claude-opus claude-opus-5-5 -> claude-opus-5-7" "$out"
+has   "opus bump named" "bump claude-opus claude-opus-5-6 -> claude-opus-5-7" "$out"
 hasnt "mythos (fable's gated twin) is not a new family" "new-claude-family" "$out"
 ( set +u; source "$TMP/r/src/lib/models.sh" 2>/dev/null
   eq_t "apply: model_latest opus is the new id" "claude-opus-5-7" "$(model_latest opus)"
-  eq_t "apply: the old id heads model_previous opus" "claude-opus-5-5" "$(model_previous opus | head -1)"
-  eq_t "apply: sonnet untouched" "claude-sonnet-5-5" "$(model_latest sonnet)"
+  eq_t "apply: the old id heads model_previous opus" "claude-opus-5-6" "$(model_previous opus | head -1)"
+  eq_t "apply: sonnet untouched" "claude-sonnet-5-6" "$(model_latest sonnet)"
 ) | tee "$TMP/sub"; n_ok=$(grep -c '^  ok' "$TMP/sub"); n_bad=$(grep -c '^  FAIL' "$TMP/sub"); PASS=$((PASS+n_ok)); FAIL=$((FAIL+n_bad))
 out="$(run --catalog="$(cat_of fam "${BASE[@]}" anthropic/claude-tempo-1)")"
 has "a Claude family we do not map is reported" "report new-claude-family anthropic/claude-tempo" "$out"

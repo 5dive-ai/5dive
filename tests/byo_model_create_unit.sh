@@ -96,7 +96,7 @@ jq -e '.hasSeenAutoDefaultNudge == true and .hasCompletedOnboarding == true' "$c
 jq -e '.permissions.defaultMode == "bypassPermissions"' "$captured_settings" >/dev/null
 jq -e '.effortLevel == "low"' "$captured_settings" >/dev/null
 # DIVE-4863: Claude Code >= 2.1.280 ignores the top-level key for
-# claude-opus-5-5 and newer — the create path must also write the per-model one,
+# claude-opus-5-6 and newer — the create path must also write the per-model one,
 # for every current model, so a later /model switch keeps the level.
 jq -e --arg o "$(resolve_model_alias opus)" '.modelSettings[$o].effortLevel == "low"' "$captured_settings" >/dev/null
 jq -e --arg s "$(resolve_model_alias sonnet)" '.modelSettings[$s].effortLevel == "low"' "$captured_settings" >/dev/null
@@ -132,7 +132,7 @@ for tier in OPUS SONNET HAIKU; do
 done
 
 # The STARTUP model. Before DIVE-5127, no --model meant the preseed pinned
-# claude-opus-5-5, which OpenRouter serves as anthropic/claude-opus-5.5: the tier
+# claude-opus-5-6, which OpenRouter serves as anthropic/claude-opus-5.5: the tier
 # table above was never consulted.
 [[ "$(claude_create_start_model "" openrouter "")" == "$or_default" ]]
 # An explicit --model still wins (pinned agents keep their pin).
@@ -148,7 +148,7 @@ done
 # DIVE-5359: the same default through an EXISTING account. A my.5dive hire is
 # `agent import <pack> --auth-profile=demo-ai` with no --provider; a custom
 # agent's pack carries no model, so before this the preseed pinned
-# claude-opus-5-5 and the $1 demo key paid for real Opus (09-30: 16 requests,
+# claude-opus-5-6 and the $1 demo key paid for real Opus (09-30: 16 requests,
 # $1.05). An alias-mapping profile now starts the agent on its opus-tier id.
 prof_root=$(mktemp -d)
 AUTH_PROFILES_DIR="$prof_root"

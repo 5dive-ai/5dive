@@ -99,7 +99,7 @@ else
 fi
 
 # ── Q2: model routing to 3p (Claude/GPT) group + untouched 5h bucket ─────────
-got3p=$(antigravity_quota_parse "$NOW" "claude-opus-5-5" <<<"$PAYLOAD_HEALTHY")
+got3p=$(antigravity_quota_parse "$NOW" "claude-opus-5-6" <<<"$PAYLOAD_HEALTHY")
 want3p="{\"asOf\":${NOW},\"source\":\"antigravity-usage\",\"fiveHourPct\":0,\"fiveResetsAt\":null,\"sevenDayPct\":20,\"sevenResetsAt\":${R3P7_EP}}"
 if [[ "$got3p" == "$want3p" ]]; then
   ok_ "Q2 parse: 3p model picks Claude/GPT group, remaining_fraction=1 -> 0% used + null reset"
