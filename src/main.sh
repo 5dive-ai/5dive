@@ -1983,6 +1983,11 @@ main() {
     team)
       # Provision a whole company-structure template (wraps `up`); the per-agent
       # create calls take the lock + audit themselves.
+      # DIVE-11402: an import runs in its own unit, which audits itself.
+      if [[ "${1:-}" == import ]]; then
+        lazy_need _team_import_wants_job
+        if _team_import_wants_job "$@"; then _team_import_job "${@:2}"; exit $?; fi
+      fi
       AUDIT_CMD="team"; AUDIT_ARGS=("$@")
       cmd_team "$@" ;;
     uninstall)

@@ -79,8 +79,16 @@ cmd_project_ls() {
                         ORDER BY m.team, (m.agent = COALESCE(p.lead_agent,'')) DESC, m.rowid;" 2>/dev/null)
     [[ -n "$rows" ]] || rows="[]"
     [[ -n "$mem" ]] || mem="[]"
-    printf '%s' "$rows" | jq -c --argjson mem "$mem" '
-      map(.key as $k | .members = [$mem[] | select(.team == $k) | .agent]) | {ok:true, data:{projects:.}}'
+    # DIVE-11402: how each team's last import stands, so the app waits on the
+    # server's word. Left out where there is no record (the app then reads the list).
+    local imp="[]"
+    if compgen -G "$STATE_DIR/teams/*.import.json" >/dev/null; then
+      declare -F lazy_need >/dev/null && lazy_need _team_imports_json
+      imp=$(_team_imports_json 2>/dev/null) || imp="[]"
+    fi
+    printf '%s' "$rows" | jq -c --argjson mem "$mem" --argjson imp "${imp:-[]}" '
+      map(.key as $k | .members = [$mem[] | select(.team == $k) | .agent])
+      | {ok:true, data:({projects:.} + (if ($imp | length) > 0 then {imports:$imp} else {} end))}'
     return
   fi
   dbfmt -box "SELECT key, prefix||'-' AS prefix, counter AS tasks,

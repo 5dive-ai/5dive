@@ -898,8 +898,13 @@ _compose_wire_role() {
     bash "$self" "${oargs[@]}" >/dev/null 2>&1 || warn "[$name] org set failed"
   fi
 
-  # Role instructions + reporting block → agent CLAUDE.md.
-  _compose_write_role_md "$spec" "$name" "$spec_dir"
+  # Role instructions + reporting block → agent CLAUDE.md. DIVE-11402: an agent a
+  # cut import may have written it for already gets it swapped in, never twice.
+  if [[ "${_COMPOSE_ROLE_SWAP:-0}" == 1 ]]; then
+    if _compose_replace_role_md "$spec" "$name" "$spec_dir"; then _COMPOSE_ROLE_CHANGED=1; fi
+  else
+    _compose_write_role_md "$spec" "$name" "$spec_dir"
+  fi
 
   # Seed goals into the shared task queue, assigned to the role, from its manager.
   # DIVE-5729: inside `up` they are NOT filed here but queued, and filed once the
@@ -2292,6 +2297,7 @@ HELP
       if [[ "$(jq --arg n "$_hold_lead" '.agents[$n] != null' <<<"$reg")" != "true" ]] \
          || { [[ -n "${COMPOSE_ADOPT_REWIRE:-}" ]] && grep -qxF -- "$_hold_lead" <<<"$COMPOSE_ADOPT_REWIRE"; } \
          || { [[ -n "${COMPOSE_ADOPT_SHARE:-}" ]] && grep -qxF -- "$_hold_lead" <<<"$COMPOSE_ADOPT_SHARE"; } \
+         || { grep -qxF -- "$_hold_lead" <<<"${COMPOSE_REPAIR:-}" && ! _compose_kickoff_ever "$_hold_lead"; } \
          || [[ -n "$(_compose_kickoff_open "$_hold_lead")" ]]; then
         _COMPOSE_HOLD=1
       fi
@@ -2332,6 +2338,14 @@ HELP
       continue
     fi
     if [[ "$exists" == "true" ]]; then
+      # DIVE-11402: an earlier import of this team was cut; finish what it began.
+      if grep -qxF -- "$name" <<<"${COMPOSE_REPAIR:-}"; then
+        step "[$name] was left half set up by an import that did not finish — finishing it"
+        _compose_finish_seat "$spec" "$name" "$spec_dir" "$self" || ((errors++)) || true
+        grep -qxF -- "$name" <<<"${COMPOSE_REPAIR_JOINED:-}" && _adopted_names+=("$name") || _brought_up_names+=("$name")
+        if bash "$self" agent start "$name" >/dev/null 2>&1; then ((started++)) || true; else ((skipped++)) || true; fi
+        continue
+      fi
       step "[$name] already exists — ensuring started"
       # DIVE-5498: the SAME persona, solo on this box, JOINS this team — role,
       # manager edge, reporting block and goals are applied as on create, and
@@ -2355,6 +2369,8 @@ HELP
       if [[ -n "${COMPOSE_ADOPT_SHARE:-}" ]] && grep -qxF -- "$name" <<<"$COMPOSE_ADOPT_SHARE"; then
         local _also; _also=$(_team_member_teams "$name" | paste -sd', ' -)
         step "[$name] is already on this box${_also:+ in ${_also}} — the same $name joins this team too (one agent, one memory, in every team); his reporting line stays, and this team's role is added to his instructions"
+        # DIVE-11402: a cut import may have added this block already.
+        [[ "${COMPOSE_RESUME:-0}" == 1 ]] && _team_strip_share_block "${COMPOSE_TEAM_KEY:-this team}" "$name"
         _compose_share_role "$spec" "$name" "$spec_dir" "${COMPOSE_TEAM_KEY:-this team}" || true
         _adopted_names+=("$name"); _shared_names+=("$name")
         if bash "$self" agent start "$name" >/dev/null 2>&1; then
@@ -2479,6 +2495,7 @@ HELP
   if (( ! _hold_failed )); then
     for _hg in "${_COMPOSE_GOAL_LINES[@]+"${_COMPOSE_GOAL_LINES[@]}"}"; do
       IFS=$'\x1f' read -r _hg_name _hg_mgr _hg_goal <<<"$_hg"
+      [[ "${COMPOSE_RESUME:-0}" == 1 ]] && _compose_goal_filed "$_hg_name" "$_hg_goal" && continue
       if _compose_seed_goal "$_hg_name" "$_hg_mgr" "$_hg_goal" "$self" "$_COMPOSE_KICKOFF" \
         && [[ -n "$_COMPOSE_KICKOFF" ]]; then
         _held_goals=$((_held_goals+1))
@@ -3128,6 +3145,8 @@ usage: 5dive team import <slug|path|file.tar.gz> [--auth-profile=<name>] [--type
   already here updates it in place (personas, skills, roles, loops; every
   agent's memory, channels and bot stay); an older or the same version is
   refused unless --allow-downgrade. 'team update <team>' fetches the newest.
+  An import runs to its end even if the terminal or app that started it goes
+  away; run it again to join it, or to finish one that was cut.
   Either way the template is saved as the team's manifest at
   ${STATE_DIR:-/var/lib/5dive}/teams/<slug>.5dive.yaml, every role is told that path, and
   'team ps' prints it. Edit it there to change policy (e.g. channel tiers).
@@ -3644,6 +3663,251 @@ _team_resolve_fail() {
   fail "$E_NOT_FOUND" "could not resolve template '$ref' — ${why}. This is NOT a claim that '$ref' does not exist; retry, or import a local file: 5dive team import ./<file>.5dive.yaml"
 }
 
+# -------- DIVE-11402: an import ends on the server, whoever is watching -------
+#
+# A hire from the app ran `team import` as one blocking call, and the box's shell
+# service kills a call at 300 s. A three-agent team takes longer than that on a new
+# server, so the import was cut before its last part: no kickoff, no team record,
+# and a "couldn't add the team" over three agents that all said Ready. The import
+# now runs in its own systemd unit (out of the caller's reach: the same reason and
+# shape as `agent install --detach`, src/cmd_auth.sh). The caller still waits and
+# still gets the import's own output and exit code; if the caller is killed, only
+# the waiting ends. A second import of a team already being set up joins that run.
+#
+# Two things are kept. teams/<key>.import.json says how the team's last import
+# stands (`project ls --json` hands it to the app): `running` with no such process
+# left reads as failed. team-import/<ref>.log (root only) has every line with its
+# time, which is what says where a slow import spent it.
+TEAM_IMPORT_MAX_SEC="${TEAM_IMPORT_MAX_SEC:-1500}"
+
+_team_import_rec_path() { printf '%s/teams/%s.import.json' "${STATE_DIR:-/var/lib/5dive}" "$1"; }
+
+# <pid> -> "<boot id>:<start time>": tells this process from a later one that got
+# its number. Nothing (rc 1) when there is no such process.
+_team_import_proc_stamp() {
+  local st boot; local -a f
+  [[ "$1" =~ ^[0-9]+$ ]] || return 1
+  { st=$(<"/proc/$1/stat"); } 2>/dev/null || return 1
+  read -ra f <<<"${st##*) }"
+  { boot=$(</proc/sys/kernel/random/boot_id); } 2>/dev/null || boot=""
+  printf '%s:%s' "$boot" "${f[19]:-}"
+}
+
+# <record file> -> running | done | failed, or nothing without a record.
+_team_import_rec_state() {
+  local state pid stamp
+  [[ -r "$1" ]] || return 0
+  IFS=$'\t' read -r state pid stamp < <(jq -r '[.state // "", (.pid // 0 | tostring), .stamp // ""] | @tsv' "$1" 2>/dev/null) || return 0
+  if [[ "$state" == running && "$(_team_import_proc_stamp "$pid")" != "$stamp" ]]; then state=failed; fi
+  printf '%s' "$state"
+}
+
+# <key> <jq filter> [jq args...] -> rewrite the record. Best-effort: a record that
+# cannot be written must not turn an import that works into a failure.
+_team_import_rec_set() {
+  local key="$1" filter="$2" f cur; shift 2
+  [[ -n "$key" ]] || return 0
+  f=$(_team_import_rec_path "$key")
+  mkdir -p "${f%/*}" 2>/dev/null || return 0
+  cur=$(jq -c 'objects' "$f" 2>/dev/null) || cur=""
+  jq -c "$@" "$filter" <<<"${cur:-"{}"}" >"$f.tmp" 2>/dev/null \
+    && chmod 644 "$f.tmp" 2>/dev/null && mv -f "$f.tmp" "$f" 2>/dev/null \
+    || { rm -f "$f.tmp" 2>/dev/null; warn "could not record how this import stands ($f)"; }
+  return 0
+}
+
+# Every team's last import, for `project ls --json`.
+_team_imports_json() {
+  local f state out='[]' one
+  for f in "${STATE_DIR:-/var/lib/5dive}"/teams/*.import.json; do
+    [[ -r "$f" ]] || continue
+    state=$(_team_import_rec_state "$f")
+    one=$(jq -c --arg s "$state" '{team, ref, state:$s, started_at, ended_at}' "$f" 2>/dev/null) || continue
+    out=$(jq -c --argjson o "$one" '. + [$o]' <<<"$out" 2>/dev/null) || out='[]'
+  done
+  printf '%s' "$out"
+}
+
+# What an earlier import of <key> left unfinished:
+#   {"prefix":"","made":[<agents it created>],"rewire":[<solo agents it took in>]}
+# or {} when there is nothing to finish. <prev> is the record's state BEFORE this
+# run. An import cut by a CLI older than the record left the manifest (written
+# first) and no project row (written last): what it made is every declared agent
+# created after that manifest and in no team.
+_team_import_unfinished() {
+  local key="$1" prev="$2" had_manifest="$3" spec="$4" f n
+  if [[ -n "$prev" ]]; then
+    [[ "$prev" == failed ]] || { printf '{}'; return 0; }
+    jq -c 'if ((.made // []) + (.rewire // []) | length) > 0
+           then {prefix: (.prefix // ""), made: (.made // []), rewire: (.rewire // [])} else {} end' \
+      "$(_team_import_rec_path "$key")" 2>/dev/null || printf '{}'
+    return 0
+  fi
+  [[ "$had_manifest" == 1 ]] || { printf '{}'; return 0; }
+  [[ "$(db "SELECT COUNT(*) FROM projects WHERE key=$(sqlq "$key");" 2>/dev/null)" == 0 ]] || { printf '{}'; return 0; }
+  local since at reg made='[]'
+  f=$(_team_manifest_path "$key")
+  since=$(stat -c %Y "$f" 2>/dev/null) || { printf '{}'; return 0; }
+  reg=$(registry_read 2>/dev/null) || { printf '{}'; return 0; }
+  while IFS=$'\t' read -r n at; do
+    [[ -n "$n" && -n "$at" ]] || continue
+    at=$(date -d "$at" +%s 2>/dev/null) || continue
+    (( at >= since )) || continue
+    [[ -z "$(_team_member_teams "$n")" ]] || continue
+    made=$(jq -c --arg n "$n" '. + [$n]' <<<"$made")
+  done < <(jq -r --argjson reg "$reg" '.agents | keys[] | . as $n | $reg.agents[$n] // empty | "\($n)\t\(.createdAt // "")"' <<<"$spec" 2>/dev/null)
+  [[ "$made" != '[]' ]] || { printf '{}'; return 0; }
+  jq -cn --argjson m "$made" '{prefix: "", made: $m, rewire: []}'
+}
+
+# Is this call one to hand to a unit? Root on a systemd box, and not already the job.
+_team_import_wants_job() {
+  local a
+  [[ -z "${FIVEDIVE_TEAM_IMPORT_JOB:-}" ]] || return 1
+  for a in "$@"; do [[ "$a" == -h || "$a" == --help ]] && return 1; done
+  case "${FIVEDIVE_TEAM_IMPORT_DETACH:-}" in 1) return 0 ;; 0) return 1 ;; esac
+  [[ $EUID -eq 0 && -d /run/systemd/system ]] && command -v systemd-run >/dev/null 2>&1
+}
+
+# `team import <args>` through a unit. Prints what the import prints and returns
+# its exit code. Nothing from the caller goes on the unit's command line or in its
+# environment (any user can read both): the environment and arguments sit in a
+# root-only script on /run that deletes itself as it starts.
+_team_import_job() {
+  local ref="" a skip=0 stdin=0
+  for a in "$@"; do
+    [[ "$a" == - || "$a" == *=- ]] && stdin=1
+    if (( skip )); then skip=0; continue; fi
+    case "$a" in
+      --auth-profile|--telegram-token|--prefix|--type|--lang) skip=1 ;;
+      -*) : ;;
+      *) [[ -n "$ref" ]] || ref="$a" ;;
+    esac
+  done
+  local tag; tag=$(basename -- "${ref:-none}" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9\n' '-' | cut -c1-48)
+  local base="${FIVEDIVE_TEAM_IMPORT_DIR:-/run/5dive-team-import}" unit="5dive-team-import-$tag"
+  local logdir="${STATE_DIR:-/var/lib/5dive}/team-import" dir="" log
+  log="$logdir/$tag.log"
+  { mkdir -p "$base" "$logdir" && chmod 700 "$base" "$logdir"; } 2>/dev/null \
+    || { FIVEDIVE_TEAM_IMPORT_JOB=1 cmd_team import "$@"; return $?; }
+  local lockfd; exec {lockfd}>"$base/$tag.lock"
+  flock "$lockfd"
+  if systemctl is-active --quiet "$unit" 2>/dev/null && dir=$(cat "$base/$tag.current" 2>/dev/null) && [[ -d "$dir" ]]; then
+    step "this team is already being set up on this server — waiting for that run"
+  else
+    find "$base" -mindepth 1 -maxdepth 1 -type d -name "$tag.*" -mmin +60 -exec rm -rf {} + 2>/dev/null || true
+    dir=$(mktemp -d "$base/$tag.XXXXXX") || fail "$E_GENERIC" "could not stage the import"
+    : >"$dir/err"; : >"$dir/out"; : >"$dir/stdin"
+    (( stdin )) && cat >"$dir/stdin"
+    local -a cmd=(bash "$(_compose_self)")
+    (( JSON_MODE )) && cmd+=(--json)
+    cmd+=(team import "$@")
+    ( umask 077
+      { export -p
+        printf 'export FIVEDIVE_TEAM_IMPORT_JOB=1\ncd %q 2>/dev/null || cd /\nd=%q log=%q max=%q\ncmd=(' "$PWD" "$dir" "$log" "$TEAM_IMPORT_MAX_SEC"
+        printf '%q ' "${cmd[@]}"
+        cat <<'JOB'
+)
+exec 3<"$d/stdin"; rm -f "$d/stdin" "$d/job.sh"
+umask 022
+printf '%(%FT%T%z)T import started\n' -1 >>"$log"; chmod 600 "$log"
+timeout --kill-after=20 "$max" "${cmd[@]}" <&3 3<&- >"$d/out" 2> >(
+  while IFS= read -r l || [[ -n "$l" ]]; do
+    printf '%s\n' "$l" >>"$d/err"; printf '%(%FT%T%z)T %s\n' -1 "$l" >>"$log"
+  done; : >"$d/err.end")
+rc=$?
+# The last lines, but never a wait on something the import left running.
+for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -e "$d/err.end" ]] && break; sleep 0.1; done
+printf '%(%FT%T%z)T import ended, exit %s\n' -1 "$rc" >>"$log"
+printf '%s\n' "$rc" >"$d/rc.tmp" && mv -f "$d/rc.tmp" "$d/rc"
+exit "$rc"
+JOB
+      } >"$dir/job.sh" )
+    systemctl reset-failed "$unit" >/dev/null 2>&1 || true
+    # KillMode=process: what a new agent's setup leaves running outlives the import,
+    # as it did when the import ran under the caller.
+    # Without the lock: a job that held it would keep a second caller from joining.
+    if ! ( exec {lockfd}>&-
+           exec systemd-run --quiet --collect --unit="$unit" --property=KillMode=process \
+             -- /bin/bash "$dir/job.sh" ) </dev/null >/dev/null 2>&1; then
+      # No unit to be had: run it here, as before.
+      local here="$dir/stdin" rc=0
+      exec {lockfd}>&-
+      FIVEDIVE_TEAM_IMPORT_JOB=1 cmd_team import "$@" <"$here" || rc=$?
+      rm -rf "$dir"
+      return "$rc"
+    fi
+    printf '%s\n' "$dir" >"$base/$tag.current"
+  fi
+  exec {lockfd}>&-
+
+  local seen=0 size gone=0 rc=""
+  while :; do
+    [[ -e "$dir/rc" ]] && rc=$(cat "$dir/rc")
+    size=$(stat -c %s "$dir/err" 2>/dev/null) || size=$seen
+    if (( size > seen )); then
+      { tail -c "+$((seen + 1))" "$dir/err" | head -c "$((size - seen))" >&2; } || true
+      seen=$size
+    fi
+    [[ -n "$rc" ]] && break
+    # The exit code is written before the unit ends, so look for it once more.
+    if (( gone )); then fail "$E_GENERIC" "the import stopped before it finished. Run it again: it carries on from where it stopped."; fi
+    systemctl is-active --quiet "$unit" 2>/dev/null || gone=1
+    sleep 0.3
+  done
+  cat "$dir/out"
+  # The import said what went wrong itself; do not add "no reason given".
+  (( rc == 0 )) || : >"$FIVE_REPORTED_FLAG" 2>/dev/null || true
+  return "$rc"
+}
+
+# Bring an agent an earlier, cut import left half made to where a finished one is.
+# Every step is one that can be run twice. 1 = some part failed (warned).
+_compose_finish_seat() {
+  local spec="$1" name="$2" spec_dir="$3" self="$4" agent_spec from bad=0 changed=0 err
+  agent_spec=$(jq -c --arg n "$name" '.agents[$n]' <<<"$spec")
+  if grep -qxF -- "$name" <<<"${COMPOSE_REPAIR_JOINED:-}"; then
+    # It was here before the team: only its place in the team is ours to write.
+    spec=$(_compose_adopted_spec "$spec" "$name")
+  else
+    # `agent import` records the pack as its last step: no record means the cut
+    # came before that, and the persona or skills may be missing.
+    from=$(jq -r '.pack_url // .pack_file // .pack // empty' <<<"$agent_spec")
+    [[ -n "$(jq -r '.pack_url // empty' <<<"$agent_spec")" || -z "$(jq -r '.pack_file // empty' <<<"$agent_spec")" ]] \
+      || from=$(_compose_resolve_path "$from" "$spec_dir")
+    if [[ -n "$from" && -z "$(registry_read | jq -r --arg n "$name" 'if .agents[$n].pack then "yes" else empty end')" ]]; then
+      if err=$(FIVEDIVE_PACK_ADD_SECTION=1 bash "$self" agent update "$name" "--from-pack=$from" --no-restart </dev/null 2>&1 >/dev/null); then
+        changed=1
+        if [[ -n "${COMPOSE_NAME_MAP:-}" ]]; then
+          _compose_rename_persona_file "$name" "$(jq -r '.type // "claude"' <<<"$agent_spec")" "$COMPOSE_NAME_MAP" || true
+        fi
+      else
+        warn "[$name] its persona and skills could not be finished${err:+ ($(tail -n 1 <<<"$err"))} — re-run the same import to retry"
+        bad=1
+      fi
+    fi
+    [[ -z "$from" ]] || _compose_pack_extra_skills "$agent_spec" "$name" "$self"
+  fi
+  local _COMPOSE_ROLE_SWAP=1 _COMPOSE_ROLE_CHANGED=0
+  _compose_wire_role "$spec" "$name" "$spec_dir" "$self" || true
+  (( _COMPOSE_ROLE_CHANGED )) && changed=1
+  # Its session started without these instructions: load them now.
+  if (( changed )); then
+    bash "$self" agent restart "$name" </dev/null >/dev/null 2>&1 || warn "[$name] could not restart it to load its instructions: sudo 5dive agent restart $name"
+  fi
+  return "$bad"
+}
+
+# Has <agent> ever been given this goal? (A run cut after filing it did.)
+_compose_goal_filed() {
+  [[ -n "$(db "SELECT 1 FROM tasks WHERE assignee=$(sqlq "$1") AND title=$(sqlq "$2") LIMIT 1;" 2>/dev/null)" ]]
+}
+
+# Was <lead> ever given a kickoff, open or closed?
+_compose_kickoff_ever() {
+  [[ -n "$(db "SELECT 1 FROM tasks WHERE assignee=$(sqlq "$1") AND body LIKE '%'||$(sqlq "$(_compose_kickoff_marker "$1")")||'%' LIMIT 1;" 2>/dev/null)" ]]
+}
+
 cmd_team() {
   local sub="${1:-}"; shift || true
   case "$sub" in
@@ -3932,6 +4196,20 @@ HELP
   slug_key=$(_team_slug_key "$ref")
   [[ -n "$reg_idx" ]] && slug_key=$(_team_registry_key "$ref" "$reg_idx")
 
+  # DIVE-11402: how the last import of this team stands, read before this run
+  # writes anything of its own.
+  local _ti_prev="" _ti_had_manifest=0
+  if [[ -n "$slug_key" ]]; then
+    tasks_db_init 2>/dev/null || true
+    local _ti_f; _ti_f=$(_team_import_rec_path "$slug_key")
+    _ti_prev=$(_team_import_rec_state "$_ti_f")
+    if [[ "$_ti_prev" == running ]]; then
+      [[ "$(jq -r '.pid // 0' "$_ti_f" 2>/dev/null)" == "$BASHPID" ]] && _ti_prev=failed \
+        || fail "$E_CONFLICT" "team '$slug_key' is already being set up on this server — wait for that to finish"
+    fi
+    [[ -e "$(_team_manifest_path "$slug_key")" ]] && _ti_had_manifest=1
+  fi
+
   # DIVE-5038: persisted BEFORE `up`, because the role text naming it is written
   # on create only. Read by _compose_write_role_md through dynamic scope.
   local COMPOSE_TEAM_MANIFEST=""
@@ -3971,7 +4249,21 @@ HELP
   root_name=""
   [[ -n "$spec_for_prefix" ]] && root_name=$(_compose_spec_root "$spec_for_prefix" 2>/dev/null) || root_name=""
 
-  if (( ! prefix_set )) && [[ -n "$spec_for_prefix" ]]; then
+  # DIVE-11402: an import that was cut is finished, under the names it used. The
+  # ladder below would read its half-made agents as somebody else's.
+  local _ti_resume='{}' COMPOSE_RESUME=0
+  if [[ -n "$slug_key" && -n "$spec_for_prefix" && -z "$COMPOSE_PREMIUM_UPDATE" ]]; then
+    _ti_resume=$(_team_import_unfinished "$slug_key" "$_ti_prev" "$_ti_had_manifest" "$spec_for_prefix") || _ti_resume='{}'
+    if [[ "$_ti_resume" != '{}' ]] && (( prefix_set )) && [[ "$name_prefix" != "$(jq -r .prefix <<<"$_ti_resume")" ]]; then
+      _ti_resume='{}'   # asked for under another name: a different roster
+    fi
+    if [[ "$_ti_resume" != '{}' ]]; then
+      COMPOSE_RESUME=1; name_prefix=$(jq -r .prefix <<<"$_ti_resume")
+      step "the last import of team '$slug_key' did not finish — carrying on from where it stopped"
+    fi
+  fi
+
+  if (( ! prefix_set && ! COMPOSE_RESUME )) && [[ -n "$spec_for_prefix" ]]; then
     local _choice _rc
     _choice=$(_team_choose_prefix "$slug_key" "$spec_for_prefix" \
                 "$(registry_read 2>/dev/null || echo '{}')" \
@@ -4025,6 +4317,32 @@ HELP
     done < <(_compose_same_persona "$spec_for_prefix" "$_reg1")
   fi
 
+  # DIVE-11402: which agents this import makes (now, or in the run it finishes) and
+  # which solo ones it takes in, on record before the first of them is touched.
+  local COMPOSE_REPAIR="" COMPOSE_REPAIR_JOINED=""
+  if [[ -n "$slug_key" && -n "$spec_for_prefix" ]]; then
+    local _ti_reg _ti_lists _ti_names="$spec_for_prefix" _ti_pid=$BASHPID
+    if [[ -n "$name_prefix" ]]; then _ti_names=$(_compose_apply_name_prefix "$spec_for_prefix" "$name_prefix" 2>/dev/null) || _ti_names=""; fi
+    _ti_reg=$(registry_read 2>/dev/null) || _ti_reg='{}'
+    _ti_lists=$(jq -cn --argjson was "$_ti_resume" --argjson reg "$_ti_reg" --argjson spec "${_ti_names:-"{}"}" --arg solo "$COMPOSE_ADOPT_REWIRE" '
+      ($spec.agents // {} | keys) as $decl
+      | (($was.rewire // []) | map(select(. as $n | $decl | index($n)))) as $wasin
+      | (($was.made // []) | map(select(. as $n | $decl | index($n)))) as $wasmade
+      | ($wasmade + [$decl[] | select($reg.agents[.] == null)] | unique) as $made
+      | {made: $made,
+         rewire: ($wasin + ($solo | split("\n") | map(select(length > 0))) - $made | unique),
+         repair: ($wasmade + $wasin | map(select($reg.agents[.] != null)) | unique),
+         joined: ($wasin - $wasmade)}' 2>/dev/null) || _ti_lists='{"made":[],"rewire":[],"repair":[],"joined":[]}'
+    COMPOSE_REPAIR=$(jq -r '.repair[]' <<<"$_ti_lists"); COMPOSE_REPAIR_JOINED=$(jq -r '.joined[]' <<<"$_ti_lists")
+    if [[ -n "$COMPOSE_REPAIR" ]]; then   # finished below, so neither taken in nor shared again
+      COMPOSE_ADOPT_REWIRE=$(grep -vxF -- "$COMPOSE_REPAIR" <<<"$COMPOSE_ADOPT_REWIRE") || COMPOSE_ADOPT_REWIRE=""
+      COMPOSE_ADOPT_SHARE=$(grep -vxF -- "$COMPOSE_REPAIR" <<<"$COMPOSE_ADOPT_SHARE") || COMPOSE_ADOPT_SHARE=""
+    fi
+    _team_import_rec_set "$slug_key" '{team:$k, ref:$r, state:"running", pid:$p, stamp:$s, started_at:$t, ended_at:null, prefix:$x, made:$l.made, rewire:$l.rewire}' \
+      --arg k "$slug_key" --arg r "$ref" --argjson p "$_ti_pid" --arg s "$(_team_import_proc_stamp "$_ti_pid")" \
+      --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg x "$name_prefix" --argjson l "$_ti_lists"
+  fi
+
   local _seat _agent
   while IFS=$'\t' read -r _seat _agent; do
     [[ -n "$_seat" ]] && step "$_agent is already on this box with the persona the '$_seat' seat asks for — $_agent fills that seat under its own name (memory, channels and bot kept), and every teammate addresses $_agent"
@@ -4041,7 +4359,10 @@ HELP
   cmd_compose_up "${_up_args[@]}" || _up_rc=$?
   # The staged template may hold pack links; they are live for minutes, not kept.
   [[ -n "$template_dir" ]] && rm -rf "$template_dir"
-  (( _up_rc == 0 )) || return "$_up_rc"
+  if (( _up_rc != 0 )); then
+    _team_import_rec_set "$slug_key" '.state = "failed" | .ended_at = $t' --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    return "$_up_rc"
+  fi
   _team_seat_map_write "$slug_key" "$COMPOSE_SEAT_MAP" || true
   # DIVE-9109: keep the signed label of a premium team (version, buyer) on the box.
   [[ -n "$premium_json" ]] && _team_premium_record "$premium_json"
@@ -4074,6 +4395,7 @@ HELP
   [[ -n "$root_name" ]] && _lead="${name_prefix:+${name_prefix}-}${root_name}"
   _team_record_team "$slug_key" "$_lead" "$ref" || true
   _team_tag_root_coordinator "$_lead" || true
+  _team_import_rec_set "$slug_key" '.state = "done" | .ended_at = $t' --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }
 
 # -------- DIVE-5729: team plan / start / decline -------------------------------

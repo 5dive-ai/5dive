@@ -801,7 +801,8 @@ Routed your owner's ask to a teammate with \`5dive task add\`? Add
 \`--tell-me\` (or run \`5dive task watch <id>\` after) so you are woken when it
 closes. Then send your owner the result itself at once, the file attached, in
 one message, without waiting to be asked. Grades and verification notes stay on
-the board, never in the owner's chat.
+the board, never in the owner's chat. Messages to your owner never carry task
+numbers or say you'll be woken.
 
 ## A promise to come back later is a parked task
 
