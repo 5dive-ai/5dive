@@ -137,6 +137,37 @@ arm_L1() {
 }
 check 'L1 the gate sees a team key land (and not one in another team'"'"'s file)' arm_L1
 
+# ---- F: a key that is a file (DIVE-11332) ------------------------------------------
+BQ=$'{\n  "type": "service_account",\n  "private_key": "-----BEGIN PRIVATE KEY-----\\nFAKE\\n-----END PRIVATE KEY-----\\n",\n  "note": "it\'s one"\n}'
+KD="$FIVEDIVE_CONNECTOR_DIR/teams/pack-felix.d"
+arm_F1() {
+  : >"$OS/acl"; put "$BQ" BIGQUERY_KEY --connector=team-pack-felix
+  (( RC == 0 )) && [[ "$(cat "$KD/BIGQUERY_KEY")" == "$BQ" && "$(stat -c %a "$KD/BIGQUERY_KEY")" == 640 && "$(stat -c %a "$KD")" == 750 ]] \
+    && grep -qxF "export BIGQUERY_KEY_FILE='$KD/BIGQUERY_KEY'" "$TF" && ! grep -q 'FAKE' "$TMP/out" \
+    && ! grep -q 'PRIVATE KEY' "$TF" && bash -n "$TF" && [[ -z "$(find "$KD" -name '.*' -type f)" ]]
+}
+check 'F1 a multi-line JSON key lands whole in its own file; the .sh gets one line naming it' arm_F1
+arm_F2() {
+  acl_has felix "$KD/BIGQUERY_KEY" && acl_has ada "$KD/BIGQUERY_KEY" && grep -qx "setfacl -m u:agent-ada:rx $KD" "$OS/acl" \
+    && grep -qx "chown root:team-pack-felix $KD/BIGQUERY_KEY" "$OS/acl" && ! grep -q 'agent-zed\|agent-carol' "$OS/acl"
+}
+check 'F2 the key file and its folder are read by the team and no one else' arm_F2
+arm_F3() {
+  _secret_key_landed BIGQUERY_KEY team-pack-felix && ! _secret_key_landed BIGQUERY_KEY team-biz || return 1
+  mv "$KD/BIGQUERY_KEY" "$KD/x"; _secret_key_landed BIGQUERY_KEY team-pack-felix; local r=$?; mv "$KD/x" "$KD/BIGQUERY_KEY"; (( r == 1 ))
+}
+check 'F3 the gate sees the key file land, and does not when the named file is gone' arm_F3
+arm_F4() {
+  put '{"type": "service_account", "k": "a b"}' BIGQUERY_KEY --connector=team-pack-felix
+  (( RC == 0 )) && [[ "$(cat "$KD/BIGQUERY_KEY")" == '{"type": "service_account", "k": "a b"}' && "$(grep -c BIGQUERY_KEY_FILE= "$TF")" == 1 ]] || return 1
+  put one_line_FAKE BIGQUERY_KEY --connector=team-pack-felix
+  grep -qx "export BIGQUERY_KEY='one_line_FAKE'" "$TF" && ! grep -q BIGQUERY_KEY_FILE "$TF" && [[ ! -e "$KD/BIGQUERY_KEY" ]] \
+    && grep -qx "export ARCHIVE_PASSWORD='arch_FAKE_pw3'" "$TF"
+}
+check 'F4 one-line JSON is a file too; a one-line key replaces the file and its line; other keys stay' arm_F4
+arm_F5() { put "$BQ" BIGQUERY_KEY --connector=tools; (( RC != 0 )) && ! grep -q BIGQUERY "$FIVEDIVE_CONNECTOR_DIR/tools.sh" 2>/dev/null; }
+check 'F5 the box-wide tools store still refuses a key file' arm_F5
+
 # ---- K: which team --connector=team means -------------------------------------------
 arm_K1() {
   [[ "$(_team_secret_keys_of felix)" == pack-felix && "$(_team_secret_keys_of ada)" == pack-felix \

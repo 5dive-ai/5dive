@@ -70,7 +70,9 @@ _secret_usage() {
       lands in /etc/5dive/connectors/teams/<team>.sh, which only that team's
       agents read (from their next command). <team> is a team import's name, or
       pack-<agent> for an agent and the helpers it hired. A login's name may end
-      _LOGIN or _USER beside its _PASSWORD. An agent asks for one with
+      _LOGIN or _USER beside its _PASSWORD. A key that is a file (BigQuery's
+      JSON, a PEM key) is saved whole, and the agents get its path as $KEY_FILE.
+      An agent asks for one with
       task need --type=secret --connector=team.
       --connector=project-<app> is for an app's own variable (any name): the
       value lands as KEY=value in /home/claude/projects/<app>/.env.local when
@@ -1040,6 +1042,13 @@ _secret_write() {
     local tkey="${connector#team-}" tf
     tf=$(_team_secret_file "$tkey")
     [[ -f "$tf" ]] && grep -qE "^export ${key}='" "$tf" && action="updated"
+    if _team_value_is_file "$value"; then
+      [[ -f "$tf" ]] && grep -qE "^export ${key}_FILE='" "$tf" && action="updated"
+      _team_secret_put "$tkey" "$key" "$value"
+      value=""
+      _secret_write_done "$key" "$connector" "$action" "$tf" "team ${tkey}'s agents, as the file \$${key}_FILE names" "$task"
+      return 0
+    fi
     _team_secret_put "$tkey" "$key" "$value"
     value=""
     _secret_write_done "$key" "$connector" "$action" "$tf" "team ${tkey}'s agents' environment, as \$${key}" "$task"
@@ -1202,38 +1211,65 @@ _team_secret_grant() {
   [[ -f "$f" && ! -L "$f" ]] || return 0
   grp=$(_team_handoff_group "$key")
   _sp_group_exists "$grp" || _sp_groupadd "$grp" || true
-  chown "root:${grp}" "$f" 2>/dev/null || chown root:root "$f" 2>/dev/null || true
-  chmod 640 "$f" 2>/dev/null || true
+  # DIVE-11332: the team's key files and their folder get the same readers.
+  local d="${f%.sh}.d" p; local -a ps=("$f")
+  if [[ -d "$d" && ! -L "$d" ]]; then
+    ps+=("$d")
+    for p in "$d"/*; do [[ -f "$p" && ! -L "$p" ]] && ps+=("$p"); done
+  fi
+  for p in "${ps[@]}"; do
+    chown "root:${grp}" "$p" 2>/dev/null || chown root:root "$p" 2>/dev/null || true
+    if [[ -d "$p" ]]; then chmod 750 "$p" 2>/dev/null || true; else chmod 640 "$p" 2>/dev/null || true; fi
+  done
   command -v setfacl >/dev/null 2>&1 || return 0
-  setfacl -b "$f" 2>/dev/null || true
+  for p in "${ps[@]}"; do setfacl -b "$p" 2>/dev/null || true; done
   while IFS= read -r m; do
     [[ -n "$m" ]] && _sp_user_exists "agent-${m}" || continue
     setfacl -m "u:agent-${m}:r" "$f" 2>/dev/null || warn "could not let $m read team '$key''s logins"
+    for p in "${ps[@]:1}"; do
+      if [[ -d "$p" ]]; then setfacl -m "u:agent-${m}:rx" "$p" 2>/dev/null || true
+      else setfacl -m "u:agent-${m}:r" "$p" 2>/dev/null || warn "could not let $m read team '$key''s key file"; fi
+    done
   done < <(_team_secret_members "$key")
 }
 
 # _team_secret_put <key> <VAR> <value> — one line into the team's file.
+_team_value_is_file() { [[ "$1" == *$'\n'* || "$1" == "{"* ]]; }
 _team_secret_put() {
-  local key="$1" var="$2" value="$3" f tmp
-  _tool_value_ok "$value" \
+  local key="$1" var="$2" value="$3" f tmp vdir vfile="" vtmp=""
+  f=$(_team_secret_file "$key"); vdir="${f%.sh}.d"
+  # DIVE-11332: a key that is a FILE (BigQuery's service-account JSON, a PEM key)
+  # has line breaks, spaces and quotes no export line can hold. It lands whole in
+  # teams/<key>.d/<KEY>, same readers as the .sh, which names it as $<KEY>_FILE.
+  if _team_value_is_file "$value"; then vfile="$vdir/$var"; fi
+  [[ -n "$vfile" ]] || _tool_value_ok "$value" \
     || fail "$E_VALIDATION" "$var must be one line of printable characters, no spaces or quotes. Nothing was saved"
-  f=$(_team_secret_file "$key")
   [[ -d "$TEAM_SECRETS_DIR" ]] || install -d -m 750 -g claude "$TEAM_SECRETS_DIR" 2>/dev/null || mkdir -p "$TEAM_SECRETS_DIR"
   chmod 750 "$TEAM_SECRETS_DIR" 2>/dev/null || true
-  [[ -L "$f" ]] && fail "$E_GENERIC" "$f is a link; nothing was saved"
+  [[ -L "$f" || -L "$vdir" ]] && fail "$E_GENERIC" "$f is a link; nothing was saved"
   exec 9>"$SECRET_WRITE_LOCK" || fail "$E_GENERIC" "cannot open secret-write lock"
   flock 9 || fail "$E_GENERIC" "cannot acquire secret-write lock"
   tmp=$(umask 077; mktemp "${f}.XXXXXX") || fail "$E_GENERIC" "could not stage team '$key''s logins"
+  if [[ -n "$vfile" ]]; then
+    # The key file first, so the .sh never names a file that is not there.
+    { [[ -d "$vdir" ]] || mkdir -m 750 "$vdir"; } \
+      && vtmp=$(umask 077; mktemp "$vdir/.${var}.XXXXXX") \
+      && printf '%s\n' "$value" > "$vtmp" && mv -f "$vtmp" "$vfile" \
+      || { unlink "$tmp" 2>/dev/null; [[ -z "$vtmp" ]] || unlink "$vtmp" 2>/dev/null; fail "$E_GENERIC" "could not save team '$key''s key file"; }
+  fi
   {
     if [[ -f "$f" ]]; then
-      grep -vE "^export ${var}=" "$f" || true
+      grep -vE "^export ${var}(_FILE)?=" "$f" || true
     else
       printf '# 5dive team logins for team %s (DIVE-10041). Read by this team'"'"'s agents only, through BASH_ENV.\n' "$key"
     fi
-    printf "export %s='%s'\n" "$var" "$value"
+    if [[ -n "$vfile" ]]; then printf "export %s_FILE='%s'\n" "$var" "$vfile"
+    else printf "export %s='%s'\n" "$var" "$value"; fi
   } > "$tmp"
   chmod 600 "$tmp"
   mv -f "$tmp" "$f" || { unlink "$tmp" 2>/dev/null; fail "$E_GENERIC" "could not save team '$key''s logins"; }
+  # One line replacing a key file: the old file is no longer named.
+  [[ -n "$vfile" || ! -f "$vdir/$var" ]] || unlink "$vdir/$var" 2>/dev/null || true
   exec 9>&-
   _team_secret_grant "$key"
 }

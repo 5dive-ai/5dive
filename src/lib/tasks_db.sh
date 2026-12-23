@@ -4872,8 +4872,12 @@ _secret_key_landed() { # <KEY>[,<KEY>...] <connector>
   if [[ "$conn" == team-* ]]; then
     local tf="${cdir}/teams/${conn#team-}.sh"
     [[ -e "$tf" && ! -r "$tf" ]] && return 2
-    grep -qE "^export ${key}='[^']" "$tf" 2>/dev/null
-    return
+    grep -qE "^export ${key}='[^']" "$tf" 2>/dev/null && return 0
+    # DIVE-11332: a key file, named by our exact line; both must hold.
+    local tv="${tf%.sh}.d/${key}"
+    grep -qxF "export ${key}_FILE='${tv}'" "$tf" 2>/dev/null || return 1
+    [[ -f "$tv" && ! -L "$tv" ]] || { [[ -x "${tv%/*}" ]] && return 1; return 2; }
+    return 0
   fi
   if [[ "$conn" == project-* ]]; then
     local pf; pf=$(_secret_project_file "$conn" 2>/dev/null) || return 1
