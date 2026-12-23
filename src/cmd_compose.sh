@@ -3766,7 +3766,8 @@ _team_import_wants_job() {
   [[ -z "${FIVEDIVE_TEAM_IMPORT_JOB:-}" ]] || return 1
   for a in "$@"; do [[ "$a" == -h || "$a" == --help ]] && return 1; done
   case "${FIVEDIVE_TEAM_IMPORT_DETACH:-}" in 1) return 0 ;; 0) return 1 ;; esac
-  [[ $EUID -eq 0 && -d /run/systemd/system ]] && command -v systemd-run >/dev/null 2>&1
+  [[ $EUID -eq 0 && -d /run/systemd/system ]] || return 1
+  command -v systemd-run >/dev/null 2>&1
 }
 
 # `team import <args>` through a unit. Prints what the import prints and returns
