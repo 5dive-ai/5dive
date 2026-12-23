@@ -549,11 +549,18 @@ _secret_drop_redeem() {
     _tool_link_ok "$tool" && [[ "$connector" == tools && "$key" == "${TOOL_ENV[$tool]// /,}" ]] \
       || { rm -f "$f"; fail "$E_CONFLICT" "link is malformed"; }
     local _multi=0; [[ "$key" == *,* ]] && _multi=1
-    ( _TOOL_ENV_ARG="" _TOOL_ENV_GIVEN=0; _tool_set "$tool" ) >/dev/null 2>&1 \
+    local _out _rc=0 _acct=""
+    _out=$( ( JSON_MODE=1 _TOOL_ENV_ARG="" _TOOL_ENV_GIVEN=0; _tool_set "$tool" ) 2>/dev/null ) || _rc=$?
+    # DIVE-11410: the vendor turned the key down (or could not be asked): the page
+    # shows that sentence, one of _tool_check's own, which never carry the key.
+    (( _rc != E_AUTH_REQUIRED )) \
+      || fail "$E_VALIDATION" "key check: $(jq -r '.error.message // empty' <<<"$_out" 2>/dev/null)"
+    (( _rc == 0 )) \
       || fail "$E_VALIDATION" "value refused: ${TOOL_KEY_HINT[$tool]:-$(_secret_drop_rule "$connector" 0 "$_multi")}"
+    _acct=$(jq -r '.data.account // empty' <<<"$_out" 2>/dev/null) || _acct=""
     _secret_drop_burn_tool "$tool"
     exec 8>&-
-    ok "saved $tool" '{task: "", tool: $t, name: $n, key: $k, connector: $c}' --arg t "$tool" --arg n "${TOOL_NAME[$tool]:-$tool}" --arg k "$key" --arg c "$connector"
+    ok "saved $tool" '{task: "", tool: $t, name: $n, key: $k, connector: $c, account: $a}' --arg t "$tool" --arg n "${TOOL_NAME[$tool]:-$tool}" --arg k "$key" --arg c "$connector" --arg a "$_acct"
     return 0
   fi
   # DIVE-6844: a saved value has no gate to re-check, clear or tell. Write it
@@ -1712,6 +1719,11 @@ class Handler(BaseHTTPRequestHandler):
             # DIVE-6727: name the rule the paste broke (static, from _peek, by the
             # gate's connector), never the value and never what the write said.
             rule = what.get("rule") or "The server refused that value."
+            # DIVE-11410: a tool's key the vendor turned down: say that instead.
+            try: said = str(json.loads(out)["error"]["message"])
+            except Exception: said = ""
+            if what.get("tool") and "key check: " in said:
+                rule = said.split("key check: ", 1)[1]
             return self.refused(what, html.escape(rule))
         if rc == 6:
             # Saved, but the task row did not take the clear: never claim the task
@@ -1727,6 +1739,10 @@ class Handler(BaseHTTPRequestHandler):
                 "working on it. It may have been saved. Ask your agent before trying again.</p>"))
         if rc != 0: return self.gone(rc)
         d = json.loads(out).get("data", {})
+        if d.get("tool") and d.get("account"):
+            return self.send_page(200, page("Connected", "<h1>Connected</h1><p>%s: <b>%s</b>.</p><p>Every agent on "
+                "your server can use it; nobody can see the key. You can close this tab.</p>"
+                % (html.escape(d.get("name") or d["tool"]), html.escape(d["account"]))))
         if d.get("tool"):
             return self.send_page(200, page("Connected", "<h1>Connected</h1><p><b>%s</b> is on your server now. "
                 "Every agent can use it; nobody can see the key. You can close this tab.</p>"

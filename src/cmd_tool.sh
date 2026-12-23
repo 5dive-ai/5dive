@@ -82,6 +82,14 @@ declare -gA TOOL_ENV=(
   # DIVE-11133: the same password opens Contacts (CardDAV) and Mail (IMAP/SMTP),
   # so the owner sees "iCloud"; the id stays icloud-calendar so a saved key keeps working.
   [icloud-calendar]="ICLOUD_LOGIN ICLOUD_APP_PASSWORD"
+  # DIVE-11410: Cloudbeds, the hotel's own account: its API key, read scopes only.
+  # The cloudbeds plugin (TOOL_PLUGIN) reads bookings with it and never writes one.
+  [cloudbeds]="CLOUDBEDS_API_KEY"
+)
+# DIVE-11410: a tool whose agents need a host plugin to use it. `tool set` checks
+# the key first (_tool_check), then installs the plugin if the box has not got it.
+declare -gA TOOL_PLUGIN=(
+  [cloudbeds]="cloudbeds@5dive-plugins"
 )
 # DIVE-10569: a tool whose key has a known shape is checked on the box, where
 # its key is pasted now (the box's own page, `secret link --tool=`), with the
@@ -89,9 +97,12 @@ declare -gA TOOL_ENV=(
 # member key (sk_live_), which runs the whole account.
 declare -gA TOOL_KEY_RE=(
   [mailbox]='^sk_agent_[A-Za-z0-9_-]{8,}$'
+  # The characters the cloudbeds plugin takes; none can end a quoted curl header.
+  [cloudbeds]='^[A-Za-z0-9._~+/=-]{8,}$'
 )
 declare -gA TOOL_KEY_HINT=(
   [mailbox]="Use an agent key from your Mailbox.bot dashboard: it starts with sk_agent_."
+  [cloudbeds]="Copy the whole API key exactly as Cloudbeds shows it, and nothing else."
   [icloud-calendar]="Use an app-specific password from account.apple.com (Sign-In and Security): four groups of four letters, like abcd-efgh-ijkl-mnop. Never your Apple ID password."
 )
 # DIVE-10823: a tool with two values checks each by its variable, not by its id:
@@ -107,10 +118,11 @@ declare -gA TOOL_VAR_LABEL=(
 )
 declare -gA TOOL_NAME=(
   [icloud-calendar]="iCloud"
+  [cloudbeds]="Cloudbeds"
 )
 TOOL_IDS=(github vercel stripe cloudflare meta elevenlabs fal higgsfield aws
   bitrix24 amocrm hubspot pipedrive notion asana calendly lexoffice sevdesk
-  holded vapi retell twilio telnyx mailbox icloud-calendar)
+  holded vapi retell twilio telnyx mailbox icloud-calendar cloudbeds)
 
 # Any other app (DIVE-5627): the CALLER names its variables, so a partner keeps
 # its own app list in its own code and this catalog stays the shared one.
@@ -164,6 +176,9 @@ _tool_usage() {
 
   iCloud (your own Apple ID; Calendar, Contacts and Mail, as on your iPhone):
     icloud-calendar ICLOUD_LOGIN ICLOUD_APP_PASSWORD   (an app-specific password)
+
+  Hotel (your own account; bookings are read, never changed):
+    cloudbeds CLOUDBEDS_API_KEY   (checked with Cloudbeds before it is saved)
 
   Any other app: name its variables (credential names, or *_LOGIN/_USER/_DOMAIN)
     5dive tool set <id> --env="APP_LOGIN APP_TOKEN"
@@ -240,6 +255,8 @@ cmd_tool() {
     # DIVE-9740: hidden, root. Installs the skills a just-saved tool drives
     # (TOOL_AGENT_SKILLS) on every existing employee; `tool set` starts it detached.
     _install_skills) _tool_install_skills "${rest[@]}" ;;
+    # DIVE-11410: hidden, root. The plugin a just-saved tool needs (TOOL_PLUGIN).
+    _install_plugin) _tool_install_plugin "${rest[@]}" ;;
     -h|--help|help) _tool_usage ;;
     *) fail "$E_USAGE" "unknown tool command: $sub (ls|set|rm|google|quickbooks|xero|ledger-refresh|phone|live-key)" ;;
   esac
@@ -344,6 +361,98 @@ _tool_set_vars() {
     | sed -E "s/^export ([A-Z0-9_]+)=.*/\1/"
 }
 
+# DIVE-11410: whose account a checked key opens (the hotel's name), kept beside
+# the keys so `tool ls` can show it. A name only, never a key: {"<id>": "<name>"}.
+_tool_accounts_file() { printf '%s/tool-accounts.json' "$CONNECTORS_DIR"; }
+_tool_account_of() {
+  local f; f=$(_tool_accounts_file)
+  [[ -r "$f" ]] || return 0
+  jq -r --arg id "$1" '.[$id] // empty | strings' "$f" 2>/dev/null || true
+}
+_tool_account_put() {  # <id> <name>; an empty name forgets it
+  local f tmp cur='{}'; f=$(_tool_accounts_file)
+  [[ -n "$2" || -f "$f" ]] || return 0
+  if [[ -s "$f" ]]; then cur=$(jq -c 'objects' "$f" 2>/dev/null) || cur='{}'; fi
+  [[ -n "$cur" ]] || cur='{}'
+  tmp=$(umask 077; mktemp "$f.XXXXXX") || return 0
+  if jq -c --arg id "$1" --arg n "$2" 'if $n == "" then del(.[$id]) else .[$id] = $n end' <<<"$cur" >"$tmp"; then
+    chown root:claude "$tmp" 2>/dev/null || true
+    chmod 640 "$tmp"; mv -f "$tmp" "$f"
+  else rm -f "$tmp"; fi
+  return 0
+}
+
+# DIVE-11410: ask the vendor whether a key works BEFORE it is saved, so a tile
+# never says connected on a key that opens nothing. Account name on stdout, rc 0;
+# or one plain sentence for the owner and rc 1. A tool with no check passes with
+# no name. The key reaches curl on stdin, never argv, and is in no message.
+_tool_check() {  # <id> <value>
+  case "$1" in
+    cloudbeds) _tool_check_cloudbeds "$2" ;;
+    *) return 0 ;;
+  esac
+}
+_tool_check_cloudbeds() {
+  local base="${CLOUDBEDS_API_BASE:-https://api.cloudbeds.com/api/v1.3}" out code body names
+  if ! out=$(printf 'header = "x-api-key: %s"\n' "$1" \
+      | curl -sS --max-time 20 -K - -w '\n%{http_code}' "$base/getHotels" 2>/dev/null); then
+    printf '%s' "Your server could not reach Cloudbeds. Try again in a few minutes."; return 1
+  fi
+  code="${out##*$'\n'}"; body="${out%$'\n'*}"
+  case "$code" in
+    200) ;;
+    401) printf '%s' "Cloudbeds did not accept this key. Copy it again, or make a new one in Cloudbeds."; return 1 ;;
+    403) printf '%s' "This key may not read your hotel. In Cloudbeds, tick read for hotel, reservations and rooms. Some Cloudbeds plans do not include API access."; return 1 ;;
+    *)   printf '%s' "Cloudbeds had a problem and could not check the key. Try again in a few minutes."; return 1 ;;
+  esac
+  # Cloudbeds also refuses with HTTP 200 and success:false.
+  if ! jq -e '.success == true' >/dev/null 2>&1 <<<"$body"; then
+    printf '%s' "Cloudbeds did not accept this key. Copy it again, or make a new one in Cloudbeds."; return 1
+  fi
+  names=$(jq -r '[(.data // [])[] | .propertyName // empty | strings | gsub("[[:cntrl:]]"; " ")] | map(select(. != "")) | join(", ") | .[0:120]' <<<"$body" 2>/dev/null) || names=""
+  if [[ -z "$names" ]]; then
+    printf '%s' "Cloudbeds took the key, but it opens no hotel. Make the key while signed in to your hotel."; return 1
+  fi
+  printf '%s' "$names"
+}
+
+# DIVE-11410: install the plugin a tool needs, detached like the skills below: it
+# also registers with every agent, which can outlast the page that saved the key.
+_tool_plugin_detach() {  # <id>
+  [[ -n "${TOOL_PLUGIN[$1]:-}" ]] || return 0
+  local self log="${STATE_DIR}/tool-plugins.log"
+  self="${FIVE_TOOL_SKILLS_SELF:-${__FIVE_BUNDLE:-$(realpath "${BASH_SOURCE[0]}")}}"
+  if [[ -n "${FIVE_TOOL_SKILLS_INLINE:-}" ]]; then   # harness seam
+    "$self" tool _install_plugin "$1" >>"$log" 2>&1 || true
+    return 0
+  fi
+  if command -v systemd-run >/dev/null 2>&1; then
+    systemd-run --quiet --collect --unit="5dive-tool-plugin-$(date +%s)-$$" \
+      -p RuntimeMaxSec=900 /bin/bash -c '"$0" tool _install_plugin "$2" >>"$1" 2>&1' \
+      "$self" "$log" "$1" >/dev/null 2>&1 && return 0
+  fi
+  setsid "$self" tool _install_plugin "$1" >>"$log" 2>&1 </dev/null &
+  return 0
+}
+# `plugin add` on a box that has it only re-registers it with the agents. A box
+# whose plugin list predates the plugin refreshes the list, then tries again.
+_tool_install_plugin() {  # <id>
+  require_root tool _install_plugin
+  local ref="${TOOL_PLUGIN[${1:-}]:-}" self try
+  [[ -n "$ref" ]] || fail "$E_USAGE" "no plugin goes with the tool '${1:-}'"
+  self="${FIVE_TOOL_SKILLS_SELF:-${__FIVE_BUNDLE:-$(realpath "${BASH_SOURCE[0]}")}}"
+  for try in 1 2 3; do
+    if "$self" plugin add "$ref" --yes --official-only; then
+      echo "$(date -Iseconds) $1: $ref installed"; return 0
+    fi
+    (( try < 3 )) || break
+    "$self" plugin marketplace upgrade "${ref#*@}" || true
+    sleep "${FIVE_TOOL_PLUGIN_RETRY_S:-20}"
+  done
+  echo "$(date -Iseconds) $1: $ref NOT installed after 3 tries"
+  return 1
+}
+
 _tool_ls() {
   local have id v connected out="[]" spec ids=() envs=() i
   for id in "${TOOL_IDS[@]}"; do ids+=("$id"); envs+=("${TOOL_ENV[$id]}"); done
@@ -359,13 +468,14 @@ _tool_ls() {
   # DIVE-10050: a seat that cannot read the key file does not know whether a
   # key is saved. Saying "not connected" there sent agents to ask the owner for
   # a key the box already had; say "unreadable" (connected: null) instead.
-  local blocker; blocker=$(_tool_keys_blocker)
+  local blocker acct; blocker=$(_tool_keys_blocker)
   for i in "${!ids[@]}"; do
     connected=true
     for v in ${envs[$i]}; do [[ "$have" == *" $v "* ]] || connected=false; done
     [[ -z "$blocker" ]] || connected=null
-    out=$(jq -c --arg id "${ids[$i]}" --arg env "${envs[$i]}" --argjson c "$connected" \
-      '. + [{id: $id, kind: "key", env: ($env | split(" ")), connected: $c} + (if $c == null then {unreadable: true} else {} end)]' <<<"$out")
+    acct=""; [[ "$connected" == true ]] && acct=$(_tool_account_of "${ids[$i]}")
+    out=$(jq -c --arg id "${ids[$i]}" --arg env "${envs[$i]}" --argjson c "$connected" --arg a "$acct" \
+      '. + [{id: $id, kind: "key", env: ($env | split(" ")), connected: $c} + (if $c == null then {unreadable: true} else {} end) + (if $a == "" then {} else {account: $a} end)]' <<<"$out")
   done
   [[ -z "$blocker" ]] || warn "this agent cannot read the saved tool keys ($blocker is closed to $(id -un 2>/dev/null || echo it)), so it cannot tell which tools are connected. That is a server permission problem, not a missing key: 'sudo 5dive tool ls' shows the real state, and 'sudo 5dive _secrets_posture' reopens it (DIVE-10050)"
   # Tailscale (DIVE-7996): the box itself on the owner's private network, not a
@@ -432,6 +542,13 @@ _tool_put_var() {
   _tool_value_ok "$value" \
     || fail "$E_VALIDATION" "$key must be one line of printable characters, no spaces or quotes. Nothing was saved"
   _tool_rewrite "$key" "export ${key}='${value}'"$'\n'
+  # DIVE-11410: this path checks nothing with the vendor, so a name an earlier
+  # key was checked under may no longer be this one's.
+  local id
+  for id in "${!TOOL_PLUGIN[@]}"; do
+    [[ " ${TOOL_ENV[$id]} " == *" $key "* ]] && { _tool_account_put "$id" ""; _tool_plugin_detach "$id"; }
+  done
+  return 0
 }
 
 _tool_set() {
@@ -462,10 +579,17 @@ _tool_set() {
       || fail "$E_VALIDATION" "${TOOL_KEY_HINT[$id]:-${vars[$i]} is not in its expected shape.} Nothing was saved"
     add+="export ${vars[$i]}='${vals[$i]}'"$'\n'
   done
+  # DIVE-11410: E_AUTH_REQUIRED is this check's alone here, so the one-time page
+  # can show the owner its sentence instead of the paste rule.
+  local account=""
+  account=$(_tool_check "$id" "${vals[0]}") || fail "$E_AUTH_REQUIRED" "$account Nothing was saved"
   _tool_rewrite "$env" "$add"
+  _tool_account_put "$id" "$account"
   _tool_skills_detach $env
-  ok "$id key saved; agents see $env from their next command" \
-     '{tool: $t, env: ($e | split(" ")), connected: true}' --arg t "$id" --arg e "$env"
+  _tool_plugin_detach "$id"
+  ok "$id key saved${account:+ ($account)}; agents see $env from their next command" \
+     '{tool: $t, env: ($e | split(" ")), connected: true} + (if $a == "" then {} else {account: $a} end)' \
+     --arg t "$id" --arg e "$env" --arg a "$account"
 }
 
 # DIVE-9740: a tool some skill drives (TOOL_AGENT_SKILLS in lib/agent_setup.sh,
@@ -535,6 +659,7 @@ _tool_rm() {
   fi
   _tool_resolve "$id" "$_TOOL_ENV_ARG" "$_TOOL_ENV_GIVEN"
   [[ -f "$TOOLS_ENV_FILE" ]] && _tool_rewrite "$_TOOL_VARS" ""
+  _tool_account_put "$id" ""
   ok "$id key removed" '{tool: $t, connected: false}' --arg t "$id"
 }
 

@@ -17,7 +17,7 @@ set -uo pipefail
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib/grading_tree.sh" \
   || printf 'grading tree: UNRESOLVED (tests/lib/grading_tree.sh not reachable; no tree named)\n' >&2
-trap 'rc=$?; [[ -n "${SRV_PID:-}" ]] && kill "$SRV_PID" 2>/dev/null; [[ -n "${KEEP_TMP:-}" ]] || rm -rf "${TMP:-}"; echo "HARNESS-RC=$rc"' EXIT
+trap 'rc=$?; [[ -n "${SRV_PID:-}" ]] && kill "$SRV_PID" 2>/dev/null; [[ -n "${CB_PID:-}" ]] && kill "$CB_PID" 2>/dev/null; [[ -n "${KEEP_TMP:-}" ]] || rm -rf "${TMP:-}"; echo "HARNESS-RC=$rc"' EXIT
 cd "$(dirname "$0")/.."
 REPO="$(pwd)"
 TMP="$(mktemp -d /tmp/secret-drop-link-unit.XXXXXX)"
@@ -1326,6 +1326,42 @@ code=$(curl -s -o "$TMP/t8.html" -w '%{http_code}' --data-urlencode "k0=owner@ic
 [[ "$(cat "$SKILLS_LOG")" == "tool _install_skills ICLOUD_LOGIN ICLOUD_APP_PASSWORD" ]] \
   && ok_t "L19m the save installs the icloud-calendar skill on today's agents" \
   || bad_t "L19m icloud skill install" "log=$(cat "$SKILLS_LOG")"
+# --- L19n-p: DIVE-11410 — Cloudbeds: the page names the hotel, or says why not.
+# The check itself is tests/tool_keys_unit.sh T3g; here a stub server on
+# loopback stands in for Cloudbeds.
+cat > "$TMP/cb.py" <<'PY'
+import http.server, json
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        ok = self.headers.get("x-api-key") == "cbat_GOOD_fixture_11410"
+        b = json.dumps({"success": True, "data": [{"propertyName": "Seaside <i>Inn</i>"}]} if ok else {"success": False}).encode()
+        self.send_response(200 if ok else 401); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+s = http.server.HTTPServer(("127.0.0.1", 0), H)
+print(s.server_port, flush=True); s.serve_forever()
+PY
+python3 -I "$TMP/cb.py" > "$TMP/cb.port" & CB_PID=$!
+for _ in $(seq 1 50); do [[ -s "$TMP/cb.port" ]] && break; sleep 0.1; done
+kill "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null
+CLOUDBEDS_API_BASE="http://127.0.0.1:$(cat "$TMP/cb.port")" python3 "$TMP/server.py" 127.0.0.1 "$PORT9" "$WRAP" "$SECRET_DROP_DIR" 0 2>> "$TMP/server9.log" & SRV_PID=$!
+for _ in $(seq 1 50); do curl -fsS "http://127.0.0.1:$PORT9/healthz" >/dev/null 2>&1 && break; sleep 0.1; done
+: > "$SKILLS_LOG"
+oc=$(mint --tool=cloudbeds); tc=$(tok_of "$oc"); hc=$(hash_of "$tc")
+curl -s -o "$TMP/c1.html" "$B9/$tc"
+code=$(curl -s -o "$TMP/c2.html" -w '%{http_code}' --data-urlencode "value=cbat_WRONG_fixture_11410" "$B9/$tc")
+[[ "$code" == 400 && -f "$SECRET_DROP_DIR/$hc" ]] && grep -q 'Connect <b>Cloudbeds</b>' "$TMP/c1.html" \
+  && grep -q 'Cloudbeds did not accept this key' "$TMP/c2.html" && has_form "$TMP/c2.html" 'name=value class=secret' \
+  && ! grep -q CLOUDBEDS "$TOOLS_ENV_FILE" && ! grep -q 'key check:\|cbat_WRONG' "$TMP/c2.html" "$TMP/server9.log" \
+  && ok_t "L19n a key Cloudbeds refuses: the page says so in plain words, nothing saved, the link still works, never echoed" \
+  || bad_t "L19n cloudbeds refused" "code=$code $(sed -n 's#.*<main>\(.*\)</main>.*#\1#p' "$TMP/c2.html" | head -c 400)"
+code=$(curl -s -o "$TMP/c3.html" -w '%{http_code}' --data-urlencode "value=cbat_GOOD_fixture_11410" "$B9/$tc")
+[[ "$code" == 200 ]] && grep -q '<h1>Connected</h1><p>Cloudbeds: <b>Seaside &lt;i&gt;Inn&lt;/i&gt;</b>' "$TMP/c3.html" \
+  && grep -qx "export CLOUDBEDS_API_KEY='cbat_GOOD_fixture_11410'" "$TOOLS_ENV_FILE" && ! grep -q cbat_GOOD "$TMP/c3.html" "$TMP/server9.log" \
+  && ok_t "L19o a good key: Connected, with the hotel's name (escaped), the key never echoed" \
+  || bad_t "L19o cloudbeds saved" "code=$code $(sed -n 's#.*<main>\(.*\)</main>.*#\1#p' "$TMP/c3.html" | head -c 400)"
+grep -qx 'tool _install_plugin cloudbeds' "$SKILLS_LOG" \
+  && ok_t "L19p the save starts the cloudbeds plugin install" || bad_t "L19p plugin install" "$(cat "$SKILLS_LOG")"
+kill "$CB_PID" 2>/dev/null; wait "$CB_PID" 2>/dev/null
 kill "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null; SRV_PID=""
 rc=0; printf 'sk_live_member0123456789\n' | ( _TOOL_ENV_ARG="" _TOOL_ENV_GIVEN=0; _tool_set mailbox ) >/dev/null 2>&1 || rc=$?
 [[ $rc -ne 0 ]] && grep -qx "export MAILBOX_BOT_API_KEY='${AGENTKEY}'" "$TOOLS_ENV_FILE" \
