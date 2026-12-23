@@ -6905,7 +6905,8 @@ _hb_wake() {
 # materialize if an unfinished instance from this template already exists, so
 # dailies don't pile up when the assignee is behind. On fire: clone
 # title/body/priority/assignee/created_by/fresh into a kind='standard' todo
-# stamped with from_template_id, then stamp the template's last_fired_at.
+# stamped with from_template_id and stamp the template's last_fired_at, in one
+# transaction that only one of two overlapping ticks can win (DIVE-11363).
 #
 # DIVE-5218 — BOUNDED CATCH-UP. This used to test the cron against `now` alone
 # (the "V1 LIMITATION: no catch-up"), which rested on one pass per minute. When a
@@ -7015,7 +7016,7 @@ _hb_proactive_capped() {
 }
 
 _hb_materialize_recurring() {
-  local now="$1" minute_start slot_ep slot_tag _wi tid sched last_fired policy bound assignee open open_read open_rc stamp_err n_made=0
+  local now="$1" minute_start slot_ep slot_tag _wi tid sched last_fired policy bound assignee open open_read open_rc stamp_err unfired_sql fire_read n_made=0
   local -a win_ep=() win_f=()
   local _w_ep _w_f
   while read -r _w_ep _w_f; do
@@ -7191,6 +7192,10 @@ _hb_materialize_recurring() {
       continue
     fi
     open="$open_read"
+    # DIVE-11363: true only while no other run has fired this template since this
+    # pass read it. Guards the fire below, and the two skip stamps, so the
+    # instance another run made a moment ago is not recorded as a blocker.
+    unfired_sql="COALESCE(last_fired_at,'')=$(sqlq "$last_fired")"
     # DIVE-2272 (decision DIVE-2270): the PER-TEMPLATE overlap policy. Reached
     # ONLY with a count that was actually read -- the UNREADABLE branch above
     # `continue`s, so a failed read can never reach the bound comparison below.
@@ -7225,7 +7230,7 @@ _hb_materialize_recurring() {
         # than new alarm machinery -- `task ls --recurring` and the DIVE-2237
         # reading table keep working unchanged, and a spawn-class template that
         # has genuinely run away reads the same as any other suppressed one.
-        stamp_err=$(db "UPDATE tasks SET last_skipped_at=datetime('now'), last_skip_reason='overlap bound' WHERE id=${tid};" 2>&1) \
+        stamp_err=$(db "UPDATE tasks SET last_skipped_at=datetime('now'), last_skip_reason='overlap bound' WHERE id=${tid} AND ${unfired_sql};" 2>&1) \
           || _hb_log "[materializer] $(_hb_ident "$tid") last_skipped_at stamp FAILED: ${stamp_err//$'\n'/ }" \
           || true
         _hb_log "[materializer] $(_hb_ident "$tid") on-overlap=spawn but ${open} open >= bound ${bound} — skip (bounded)"
@@ -7239,7 +7244,7 @@ _hb_materialize_recurring() {
       # one the scheduler never reached, and a monitor implemented as a
       # recurring task can switch itself off in silence. Best-effort: a failed
       # stamp must never change whether the pass fires anything.
-      stamp_err=$(db "UPDATE tasks SET last_skipped_at=datetime('now'), last_skip_reason='open instance' WHERE id=${tid};" 2>&1) \
+      stamp_err=$(db "UPDATE tasks SET last_skipped_at=datetime('now'), last_skip_reason='open instance' WHERE id=${tid} AND ${unfired_sql};" 2>&1) \
         || _hb_log "[materializer] $(_hb_ident "$tid") last_skipped_at stamp FAILED: ${stamp_err//$'\n'/ }" \
         || true
       _hb_log "[materializer] $(_hb_ident "$tid") due but an open instance exists — skip"
@@ -7250,13 +7255,25 @@ _hb_materialize_recurring() {
     local owed_clear_sql=""
     [[ "$skip_reason" == *", owed "*" UTC"* ]] \
       && owed_clear_sql=", last_skip_reason=$(sqlq "${skip_reason%%, owed *}${skip_reason#*, owed * UTC}")"
-    if db "INSERT INTO tasks (title, body, priority, assignee, created_by, kind, from_template_id, fresh)
-           SELECT title, body, priority, $(sqlq_or_null "$assignee"), created_by, 'standard', id, fresh FROM tasks WHERE id=${tid};
-           UPDATE tasks SET last_fired_at=datetime('now')${owed_clear_sql} WHERE id=${tid};" >/dev/null 2>&1; then
-      n_made=$((n_made + 1)); _hb_log "[materializer] $(_hb_ident "$tid") fired -> new standard todo${slot_tag}"
-    else
-      _hb_log "[materializer] $(_hb_ident "$tid") insert failed"
-    fi
+    # DIVE-11363: CLAIM THE SLOT AND CREATE THE INSTANCE IN ONE TRANSACTION.
+    # Cron starts tick N+1 while tick N still runs, and two ticks can reach this
+    # line in the same second: both read the template as due with no open
+    # instance, and both used to insert (8 times here 2026-12-03..23, each one a
+    # second full agent run). The stamp is now the claim: it lands only while
+    # last_fired_at is still the value this pass read, and the insert only
+    # happens when the stamp did. sqlite3 stops at the first error and the
+    # connection closes, so a failed insert rolls the stamp back too.
+    fire_read=$(db "BEGIN IMMEDIATE;
+           UPDATE tasks SET last_fired_at=datetime('now')${owed_clear_sql} WHERE id=${tid} AND ${unfired_sql};
+           INSERT INTO tasks (title, body, priority, assignee, created_by, kind, from_template_id, fresh)
+           SELECT title, body, priority, $(sqlq_or_null "$assignee"), created_by, 'standard', id, fresh FROM tasks WHERE id=${tid} AND changes()=1;
+           SELECT changes();
+           COMMIT;" 2>&1) || fire_read="failed: ${fire_read}"
+    case "$fire_read" in
+      1) n_made=$((n_made + 1)); _hb_log "[materializer] $(_hb_ident "$tid") fired -> new standard todo${slot_tag}" ;;
+      0) _hb_log "[materializer] $(_hb_ident "$tid") slot at ${minute_start} already fired by another heartbeat run — not firing it twice (DIVE-11363)" ;;
+      *) _hb_log "[materializer] $(_hb_ident "$tid") insert failed (${fire_read//$'\n'/ })" ;;
+    esac
   done < <(db "SELECT id||x'1f'||schedule||x'1f'||COALESCE(last_fired_at,'')||x'1f'||COALESCE(on_overlap,'skip')||x'1f'||COALESCE(overlap_bound,'')||x'1f'||COALESCE(assignee,'')||x'1f'||COALESCE(schedule_tz,'')||x'1f'||COALESCE(last_skipped_at,'')||x'1f'||COALESCE(last_skip_reason,'') FROM tasks WHERE kind='recurring' AND schedule IS NOT NULL AND status='todo';" 2>/dev/null)
   # DIVE-5218: record this pass's minute for the next pass's catch-up window.
   # Written AFTER the loop: a pass that dies midway leaves the old minute, and

@@ -843,5 +843,94 @@ else
   bad_t "6807 K7: a held yearly reminder in a local zone fires late once the floor clears" "instances=$(instances_of "$k7z") reason='$(why_of "$k7z")'"
 fi
 
+# ---------------------------------------------------------------------------
+# DIVE-11363: TWO HEARTBEAT RUNS AT ONCE FIRE A SLOT ONCE. Cron starts a tick
+# while the last one still runs; on 2026-12-23 06:15:16Z two of them each logged
+# "DIVE-11180 fired". Two real processes per round, held at a barrier right after
+# the open-instance count, so both have read the template as due before either
+# writes. Without the claim every round makes two.
+db "UPDATE tasks SET status='cancelled' WHERE kind='recurring';"
+eval "_db_real() $(declare -f db | sed 1d)"
+N=$(( $(date -u +%s) / 60 * 60 ))
+race_pass() {  # race_pass <now> <barrier dir> — one tick, in its own process
+  local bdir="$2"
+  db() {
+    local rc=0 i
+    _db_real "$@" || rc=$?
+    if [[ "$1" == "SELECT COUNT(*) FROM tasks WHERE from_template_id="* ]]; then
+      : >"$bdir/$BASHPID"
+      for (( i = 0; i < 1000; i++ )); do
+        (( $(ls "$bdir" | wc -l) >= 2 )) && { : >"$bdir.met"; break; }
+        sleep 0.01
+      done
+    fi
+    return "$rc"
+  }
+  _hb_materialize_recurring "$1"
+}
+race() {  # race <now>
+  local bdir; bdir=$(mktemp -d "$TMP/barrier.XXXXXX")
+  printf '%s\n' "$(( $1 - 60 ))" >"$LP"
+  ( race_pass "$1" "$bdir" ) & ( race_pass "$1" "$bdir" ) & wait
+  [[ -e "$bdir.met" ]] && met=$((met + 1))
+}
+for policy in skip spawn; do
+  bad=""; met=0; : >"$LOG"
+  for r in 1 2 3 4 5 6 7 8 9 10; do
+    k=$(mk_at "11363 ${policy} race ${r}" "$(cron_at "$N")" "$policy" 3)
+    race "$N"
+    [[ "$(instances_of "$k")" == "1" ]] || bad+=" round${r}=$(instances_of "$k")"
+    db "UPDATE tasks SET status='cancelled' WHERE id=${k};"
+  done
+  if [[ -z "$bad" && "$met" == "10" && "$(grep -c 'fired -> new' "$LOG")" == "10" && "$(grep -c 'already fired by another heartbeat run' "$LOG")" == "10" ]]; then
+    ok_t "11363 ${policy}: two runs at once make one instance, 10 rounds of 10"
+  else
+    bad_t "11363 ${policy}: two runs at once make one instance, 10 rounds of 10" "met=${met}${bad} log=$(tail -6 "$LOG")"
+  fi
+done
+
+# A template due twice in one hour still fires twice, each time under a race.
+N2=$((N + 1800)); met=0
+k=$(mk_at "11363 twice an hour" "$(date -u -d "@$N" +%-M),$(date -u -d "@$N2" +%-M) * * * *")
+race "$N";  a=$(instances_of "$k")
+db "UPDATE tasks SET status='done' WHERE from_template_id=${k};"
+# The stamp is the wall clock and this test is not 30 minutes long: put the gap back.
+db "UPDATE tasks SET last_fired_at=datetime(last_fired_at,'-30 minutes') WHERE id=${k};"
+race "$N2"; b=$(instances_of "$k")
+if [[ "$a/$b/$met" == "1/2/2" ]]; then
+  ok_t "11363: a template due twice in one hour fires once per slot"
+else
+  bad_t "11363: a template due twice in one hour fires once per slot" "after slot1=$a after slot2=$b met=$met"
+fi
+db "UPDATE tasks SET status='cancelled' WHERE id=${k};"
+
+# The slower run counts open instances AFTER the faster one fired: it must not
+# record that brand-new instance as a blocker ("open instance") on the template.
+k=$(mk_at "11363 late reader" "$(cron_at "$N")"); printf '%s\n' "$((N - 60))" >"$LP"
+( db() {
+    if [[ "$1" == "SELECT COUNT(*) FROM tasks WHERE from_template_id="* && ! -e "$TMP/other-ran" ]]; then
+      : >"$TMP/other-ran"; ( _hb_materialize_recurring "$N" )
+    fi
+    _db_real "$@"
+  }
+  _hb_materialize_recurring "$N" )
+if [[ -e "$TMP/other-ran" && "$(instances_of "$k")" == "1" && -z "$(last_skipped_of "$k")" ]]; then
+  ok_t "11363: a run that lost the slot stamps no skip on the template"
+else
+  bad_t "11363: a run that lost the slot stamps no skip on the template" "instances=$(instances_of "$k") last_skipped=$(last_skipped_of "$k")"
+fi
+
+# A fire that cannot insert leaves the slot unclaimed, so the next pass retries.
+k=$(mk_at "11363 insert fails" "$(cron_at "$((N + 60))")"); printf '%s\n' "$N" >"$LP"; : >"$LOG"
+db "CREATE TRIGGER t11363 BEFORE INSERT ON tasks WHEN NEW.from_template_id=${k} BEGIN SELECT RAISE(ABORT,'stub 11363'); END;"
+_hb_materialize_recurring "$((N + 60))"
+lf=$(last_fired_of "$k"); db "DROP TRIGGER t11363;"
+printf '%s\n' "$N" >"$LP"; _hb_materialize_recurring "$((N + 60))"
+if [[ -z "$lf" && "$(instances_of "$k")" == "1" ]] && grep -q 'insert failed (.*stub 11363' "$LOG"; then
+  ok_t "11363: a failed insert does not use up the slot, and logs why"
+else
+  bad_t "11363: a failed insert does not use up the slot, and logs why" "last_fired after failure='${lf}' instances=$(instances_of "$k") log=$(cat "$LOG")"
+fi
+
 echo "-- ${PASS} passed, ${FAIL} failed --"
 [[ $FAIL -eq 0 ]]
