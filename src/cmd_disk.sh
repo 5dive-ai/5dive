@@ -46,6 +46,26 @@
 #   journald is NOT swept: install.sh already caps it with a SystemMaxUse drop-in
 #               (DIVE-948), which is the bound the row asks for.
 #
+# THE ONE EXCEPTION, agent-tmp (DIVE-11346). No tool rebuilds an agent's scratch
+# files, so this class is on the list by lodar's word and not by the rule above.
+# He approved it on 2026-12-23 04:04Z, in these terms and no wider: on customer
+# servers, when under 10% of the disk is free, also clear temp files of finished
+# agent sessions, only if untouched for 7 days, always keeping unsaved code.
+# Widening any of these needs a new yes from him:
+#   when        only under the pressure line, measured again before each removal,
+#               and only if the temp folder is on the disk that is low.
+#   what        /tmp/claude-<uid>/<project>/<session uuid>/ and the newer
+#               /tmp/claude-<uid>/s/<12 digits>/, of a 5dive agent's own uid. Loose
+#               files and every other name are never touched. The CLI sets no TMPDIR
+#               for a seat, so there is no second place to look.
+#   only if ALL hold: no process has it open; nothing in it was written in 7 days;
+#               no transcript written in 7 days names it, nor does the newest
+#               transcript of any project (an idle agent's current session); no
+#               git copy in it may hold unsaved work (_disk_unsaved_git).
+#   no answer to any of these keeps the folder. Root only: nobody else sees every
+#               process. Symlinks are never followed. git and rm run as the agent,
+#               never as root. Each removal is logged: agent, size, path.
+#
 # THREE STATES for a chrome-tmp entry, and only one of them deletes: DEAD (old and
 # unheld) is removed; LIVE (held) and YOUNG are kept; UNKNOWN is kept. UNKNOWN is
 # what an unprivileged run sees for any entry whose owner has processes it cannot
@@ -77,6 +97,7 @@ DISK_TMP_ROOT="${FIVEDIVE_DISK_TMP_ROOT:-/tmp}"
 DISK_PROC="/proc"
 if [[ -n "${FIVEDIVE_DISK_PROC_ROOT:-}" && "$EUID" -ne 0 ]]; then DISK_PROC="$FIVEDIVE_DISK_PROC_ROOT"; fi
 DISK_CHROME_MIN_AGE="${FIVEDIVE_DISK_CHROME_MIN_AGE_MIN:-60}"
+DISK_AGENT_TMP_DAYS=7   # lodar's number (DIVE-11346), so deliberately not an env knob
 DISK_SWEEP_LOG="${FIVEDIVE_DISK_SWEEP_LOG:-/var/log/5dive/disk-sweep.log}"
 DISK_ALARM_PATH="${FIVEDIVE_DISK_ALARM_PATH:-/}"
 DISK_ALARM_PCT="${FIVEDIVE_DISK_ALARM_PCT:-5}"
@@ -423,13 +444,188 @@ _disk_sweep_system() {
   fi
 }
 
+# -------- agent-tmp (DIVE-11346): finished sessions' temp folders --------
+# Its limits are lodar's; they are in this file's header.
+
+# The 5dive agents among _disk_users: a person's own login on the box is not one.
+_disk_seats() {
+  if [[ -n "${FIVEDIVE_DISK_USERS:-}" ]]; then _disk_users; return 0; fi
+  _disk_users | grep -E '^(claude|agent-[^:]+):' || true
+}
+
+# _disk_week_old <dir> — true only when find answered and nothing was written in it.
+_disk_week_old() {
+  local o
+  o=$(find "$1" -xdev -mmin "-$((DISK_AGENT_TMP_DAYS * 1440))" -print -quit 2>/dev/null) || return 1
+  [[ -z "$o" ]]
+}
+
+# _disk_scan_transcripts <file of session ids, one per line> — the ids that a transcript written
+# in the last 7 days names, or the newest transcript of any project does, go into
+# _DISK_NAMED. Every user's transcripts are read. Returns 1 when any did not answer.
+declare -gA _DISK_NAMED=()
+_disk_scan_transcripts() {
+  _DISK_NAMED=()
+  local ids="$1" list cut line r t us f rel slug i rc out
+  local -a roots=() files=()
+  local -A nt nf
+  while IFS= read -r line; do roots+=("${line#*:}/.claude/projects"); done < <(_disk_users)
+  for r in "$AUTH_PROFILES_DIR"/*/claude/projects; do roots+=("$r"); done
+  cut=$(( $(date +%s) - DISK_AGENT_TMP_DAYS * 86400 ))
+  list=$(mktemp) || return 1
+  for r in "${roots[@]}"; do
+    [[ -e "$r" || -L "$r" ]] || continue
+    nt=() nf=()
+    find -L "$r" -type f -name '*.jsonl' -printf '%T@ %p\0' >"$list" 2>/dev/null || { rm -f "$list"; return 1; }
+    while IFS= read -r -d '' line; do
+      t="${line%% *}" f="${line#* }"; rel="${f#"$r"/}" slug="${rel%%/*}"
+      us="${t#*.}"; us="${t%%.*}${us:0:6}"; t="${t%%.*}"
+      if (( t >= cut )); then files+=("$f"); fi
+      if [[ "$rel" == */* && "$rel" != */*/* ]] && (( 10#$us >= 10#${nt[$slug]:-0} )); then nt[$slug]="$us" nf[$slug]="$f"; fi
+    done <"$list"
+    files+=("${nf[@]}")
+  done
+  rm -f "$list"
+  for f in "${files[@]}"; do f="${f##*/}"; _DISK_NAMED["${f%.jsonl}"]=1; done
+  for (( i = 0; i < ${#files[@]}; i += 500 )); do
+    rc=0
+    out=$(set -o pipefail; LC_ALL=C grep -aohF -f "$ids" -- "${files[@]:i:500}" 2>/dev/null | sort -u) || rc=$?
+    (( rc <= 1 )) || return 1   # 1 = no id named; anything above = a file did not answer
+    while IFS= read -r t; do if [[ -n "$t" ]]; then _DISK_NAMED["$t"]=1; fi; done <<<"$out"
+  done
+  return 0
+}
+
+# _disk_unsaved_git <user> <dir> — 0 = something git-shaped under <dir> may hold work
+# that exists nowhere else, or a question did not answer. Ported from ops
+# host-bin/5dive-tmp-sweep holds_unsaved_git (747dc0bd); keep the two alike.
+# HOLDS: any ref (branch, tag, stash) or HEAD not on a remote; changed or untracked files;
+# ignored files other than rebuildable output, e.g. .env or notes; a repo that a worktree
+# OUTSIDE <dir> still lives on; and every bare or mirror repo, which has no refs/remotes
+# to prove anything by. Added here: a repo whose config hides its untracked files, one
+# with assume-unchanged or skip-worktree files (git does not report their changes), and
+# one that <user> does not own (git runs as <user>, never as root).
+DISK_REBUILDABLE='(^|/)(node_modules|\.next|\.turbo|\.vite|\.parcel-cache|\.cache|dist|build|target|coverage|__pycache__|\.pytest_cache)(/|$)|\.tsbuildinfo$|(^|/)next-env\.d\.ts$'
+_disk_unsaved_git() {
+  local list rc=0
+  list=$(mktemp) || return 0
+  find "$2" -xdev -name node_modules -prune -o -name .git -print0 -prune \
+    -o -type f -name HEAD -print0 >"$list" 2>/dev/null || { rm -f "$list"; return 0; }
+  _disk_any_unsaved_git "$1" "$2" <"$list" || rc=$?
+  rm -f "$list"; return $rc
+}
+_disk_any_unsaved_git() {
+  local u="$1" root g d n st ig wt common refs run
+  root=$(readlink -f -- "$2") || return 0
+  while IFS= read -r -d '' g; do
+    d="${g%/*}"
+    if [[ "${g##*/}" == HEAD ]]; then
+      [[ -e "$d/objects" || -e "$d/refs" ]] && return 0
+      continue
+    fi
+    [[ "$(stat -c %U -- "$d" 2>/dev/null)" == "$u" ]] || return 0
+    run=(_disk_as "$u" env GIT_OPTIONAL_LOCKS=0 timeout 120 git -c core.fsmonitor=false -C "$d")
+    common=$("${run[@]}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null </dev/null) || return 0
+    common=$(readlink -f -- "$common") || return 0
+    if [[ "$common/" == "$root/"* ]]; then
+      refs=(HEAD --all)
+      wt=$("${run[@]}" worktree list --porcelain 2>/dev/null </dev/null) || return 0
+      while IFS= read -r n; do
+        n="${n#worktree }"; [[ -e "$n" && "$(readlink -f -- "$n")/" != "$root/"* ]] && return 0
+      done < <(grep '^worktree ' <<<"$wt")
+    else
+      refs=(HEAD)   # a linked worktree: its branches, tags and stashes stay in the parent
+    fi
+    n=$("${run[@]}" rev-list --count "${refs[@]}" --not --remotes 2>/dev/null </dev/null) || return 0
+    [[ "$n" == 0 ]] || return 0
+    n=$("${run[@]}" ls-files -v 2>/dev/null </dev/null) || return 0
+    LC_ALL=C grep -qE '^[a-zS] ' <<<"$n" && return 0
+    st=$("${run[@]}" -c core.quotePath=false status --porcelain --ignored --untracked-files=normal 2>/dev/null </dev/null) || return 0
+    ig=$(sed -n 's/^!! //p' <<<"$st" | grep -vE "$DISK_REBUILDABLE")
+    st=$(grep -v '^!! ' <<<"$st")
+    [[ -z "$st" && -z "$ig" ]] || return 0
+  done
+  return 1
+}
+
+# _disk_sweep_agent_tmp <dry> — the cheap questions first; the process scan and a
+# second look at the age come last, right before the removal they protect.
+_disk_sweep_agent_tmp() {
+  local dry="$1" tag="disk-sweep class=agent-tmp" pct line u home uid root base proj e sid ids tx i kb why=""
+  local freed=0 removed=0 failed=0 live=0 young=0 named=0 unsaved=0 unknown=0 other=0 roomy=0
+  local -a cand=() who=() ref=() dead=() dead_who=()
+  pct=$(_disk_free_pct "$DISK_ALARM_PATH") || { _disk_log "$tag skipped=free-space-unreadable"; return 0; }
+  if (( pct >= DISK_PRESSURE_PCT )); then
+    _disk_log "$tag skipped=disk-not-low free_pct=$pct runs_under_pct=$DISK_PRESSURE_PCT"; return 0
+  fi
+  if ! _disk_is_root; then _disk_log "$tag skipped=not-root"; return 0; fi
+  root=$(readlink -f -- "$DISK_TMP_ROOT") && [[ -d "$root" ]] || { _disk_log "$tag skipped=no-dir root=$DISK_TMP_ROOT"; return 0; }
+  if [[ "$(stat -c %d -- "$root" 2>/dev/null)" != "$(stat -c %d -- "$DISK_ALARM_PATH" 2>/dev/null)" ]]; then
+    _disk_log "$tag skipped=not-on-the-low-disk root=$root"; return 0
+  fi
+  while IFS= read -r line; do
+    u="${line%%:*}" home="${line#*:}"
+    uid=$(_disk_uid_of "$u"); base="$root/claude-$uid"
+    [[ -n "$uid" && -d "$base" && ! -L "$base" ]] || continue
+    # An agent with no transcript at all: they are somewhere we do not look, so
+    # "no transcript names it" would be no answer. One missing transcript is fine:
+    # Claude deletes its own after a month, and the folder stays behind.
+    tx=$(find -L "$home/.claude/projects" -maxdepth 2 -type f -name '*.jsonl' -print -quit 2>/dev/null) || tx=""
+    while IFS= read -r -d '' e; do
+      sid="${e##*/}" proj="${e%/*}"
+      if [[ "$(stat -c %u -- "$base" "$proj" "$e" 2>/dev/null | sort -u)" != "$uid" ]]; then other=$((other + 1)); continue; fi
+      if ! [[ "$sid" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ || "${proj##*/}/$sid" =~ ^s/[0-9]{12}$ ]]; then
+        other=$((other + 1)); continue
+      fi
+      if [[ -z "$tx" ]]; then unknown=$((unknown + 1)); continue; fi
+      if ! _disk_week_old "$e"; then young=$((young + 1)); continue; fi
+      cand+=("$e"); who+=("$u")
+      # A short id is searched for as s/<id>: 12 bare digits also end many a uuid.
+      if [[ "${proj##*/}" == s ]]; then ref+=("s/$sid"); else ref+=("$sid"); fi
+    done < <(find "$base" -mindepth 2 -maxdepth 2 -type d -print0 2>/dev/null)
+  done < <(_disk_seats)
+
+  if (( ${#cand[@]} )); then
+    if ids=$(mktemp) && printf '%s\n' "${ref[@]}" >"$ids" && _disk_scan_transcripts "$ids"; then
+      for i in "${!cand[@]}"; do
+        if [[ -n "${_DISK_NAMED[${ref[i]}]:-}" ]]; then named=$((named + 1))
+        elif _disk_unsaved_git "${who[i]}" "${cand[i]}"; then unsaved=$((unsaved + 1))
+        else dead+=("${cand[i]}"); dead_who+=("${who[i]}"); fi
+      done
+    else why=" unknown_reason=transcripts-unreadable"; unknown=$((unknown + ${#cand[@]})); fi
+    rm -f "${ids:-}"
+  fi
+  if (( ${#dead[@]} )); then
+    if ! readlink "$DISK_PROC/$$/cwd" >/dev/null 2>&1 || ! _disk_scan_holders "$root" || (( ${#_DISK_BLIND[@]} )); then
+      why=" unknown_reason=holders-unreadable"; unknown=$((unknown + ${#dead[@]})); dead=()
+    fi
+  fi
+  for i in "${!dead[@]}"; do
+    e="${dead[i]}" u="${dead_who[i]}"
+    pct=$(_disk_free_pct "$DISK_ALARM_PATH") || pct=100
+    if (( pct >= DISK_PRESSURE_PCT )); then roomy=$((roomy + 1)); continue; fi
+    if _disk_held "$e"; then live=$((live + 1)); continue; fi
+    if ! _disk_week_old "$e"; then young=$((young + 1)); continue; fi
+    kb=$(_disk_kb "$e")
+    if [[ "$dry" == 1 ]]; then
+      removed=$((removed + 1)); freed=$((freed + kb)); _disk_log "$tag would-remove agent=$u kb=$kb path=$(printf %q "$e")"
+    elif _disk_as "$u" rm -rf --one-file-system -- "$e" 2>/dev/null && [[ ! -e "$e" ]]; then
+      removed=$((removed + 1)); freed=$((freed + kb)); _disk_log "$tag removed agent=$u kb=$kb path=$(printf %q "$e")"
+    else
+      failed=$((failed + 1)); _disk_log "$tag FAILED agent=$u kb=$kb path=$(printf %q "$e")"
+    fi
+  done
+  _DISK_FREED_KB=$(( _DISK_FREED_KB + freed ))
+  _disk_log "$tag freed_kb=$freed removed=$removed kept_live=$live kept_young=$young kept_named=$named kept_unsaved_git=$unsaved kept_unknown=$unknown kept_other=$other kept_enough_space=$roomy failed=$failed$why$(_disk_dry_tag "$dry")"
+}
+
 _DISK_FREED_KB=0
 cmd_disk_sweep() {
   local dry=0 a pct_before pct_after
   for a in "$@"; do
     case "$a" in
       --dry-run) dry=1 ;;
-      -h|--help) echo "usage: 5dive disk sweep [--dry-run]   # delete ONLY rebuildable caches (see: 5dive disk --help)"; return 0 ;;
+      -h|--help) echo "usage: 5dive disk sweep [--dry-run]   # clear rebuildable caches, and old session temp folders when the disk is nearly full (see: 5dive disk --help)"; return 0 ;;
       *) die "disk sweep: unknown flag '$a'" ;;
     esac
   done
@@ -441,6 +637,7 @@ cmd_disk_sweep() {
   _disk_sweep_chrome_cache "$dry"
   _disk_sweep_pip "$dry"
   _disk_sweep_system "$dry"
+  _disk_sweep_agent_tmp "$dry"   # last: it runs only if the caches above left the disk still low
   pct_after=$(_disk_free_pct "$DISK_ALARM_PATH" || echo '?')
   _disk_log "disk-sweep total freed_kb=$_DISK_FREED_KB free_pct_before=$pct_before free_pct_after=$pct_after$(_disk_dry_tag "$dry")"
 }
@@ -635,12 +832,15 @@ cmd_disk() {
     grow)  cmd_disk_grow "$@" ;;
     ""|-h|--help|help)
       cat <<'EOF'
-usage: 5dive disk sweep [--dry-run]   delete ONLY caches a tool rebuilds on its own:
+usage: 5dive disk sweep [--dry-run]   delete caches a tool rebuilds on its own:
                                       old, unheld Chrome temp files in /tmp and leaked
                                       Chrome cache dirs in ~/.cache; old Codex releases
                                       (never the current or newest one); npm, nvm and
                                       pip download caches (via npm/nvm/pip); apt-get
                                       clean; disabled snap revisions. Logs what it freed.
+                                      Under 10% free it also clears temp folders of
+                                      finished agent sessions untouched for 7 days, and
+                                      keeps any that hold unsaved code.
        5dive disk alarm               tell the box owner when the disk is under 5% free, again if it keeps dropping
        5dive disk grow [--dry-run]    on a box 5dive built: grow / (ext4, last partition)
                                       into the rest of its disk after a move to a bigger
