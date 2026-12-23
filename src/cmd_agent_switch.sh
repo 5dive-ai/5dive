@@ -518,9 +518,12 @@ _switch_seed_agy_token() { # <name> <account|"">
   home=$(_switch_home "$name"); dir="$home/.gemini/antigravity-cli"
   src=$(profile_type_auth_path "${2:-}" antigravity 2>/dev/null) || return 0
   [[ -n "$src" && -s "$src" && ! -L "$src" ]] || return 0
-  _switch_no_symlink "$dir/antigravity-oauth-token" "$home" || return 1
+  local f
+  for f in "" -unified -unified-session; do
+    _switch_no_symlink "$dir/antigravity-oauth-token$f" "$home" || return 1
+  done
   install -d -o "$user" -g "$user" -m 700 "$home/.gemini" "$dir" 2>/dev/null || true
-  install -o "$user" -g "$user" -m 600 "$src" "$dir/antigravity-oauth-token"
+  _agy_cred_install "$src" "$dir" "$user"
 }
 
 # Refuse <path> when it, or any directory between <base> and it, is a symlink.

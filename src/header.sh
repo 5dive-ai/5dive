@@ -385,6 +385,8 @@ declare -A TYPE_AUTH=(
   # binary writes the token-blob file with this exact name — no .json
   # extension, just the bare filename. Agent users run without a DBus
   # session, so the file path is always the live sentinel.
+  # DIVE-11420: a newer sign-in lands in antigravity-oauth-token-unified beside
+  # it. Never test this path directly: _agy_cred_path (lib/validation.sh) picks.
   [antigravity]="/home/claude/.gemini/antigravity-cli/antigravity-oauth-token"
   # grok writes ~/.grok/auth.json on successful `grok login --device-auth`.
   # Verified empirically — auth.json.lock pre-exists the actual auth.json

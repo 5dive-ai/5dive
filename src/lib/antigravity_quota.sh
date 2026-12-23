@@ -151,7 +151,7 @@ _agq_fetch_json() {
   local bin="${TYPE_BIN[antigravity]:-/home/claude/.local/bin/agy}"
   [[ -x "$bin" ]] || return 0
   # Skip spawning agy when the seat has no credential file at all.
-  [[ -s "${home}/.gemini/antigravity-cli/antigravity-oauth-token" ]] || return 0
+  [[ -s "$(_agy_cred_path "${home}/.gemini/antigravity-cli")" ]] || return 0
   local me
   me=$(id -un 2>/dev/null || true)
   if [[ "$me" == "agent-${agent}" ]]; then

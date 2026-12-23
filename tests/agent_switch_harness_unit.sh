@@ -1023,6 +1023,17 @@ cmp -s "$AUTH_PROFILES_DIR/agyacct/antigravity/.gemini/antigravity-cli/antigravi
   && grep -q '^preseed-agy ada$' "$TMP/calls" \
   && ok_t "Y7 claude -> antigravity: the Google sign-in is put in Ada's own ~/.gemini (as create does) and the default skills are seeded" \
   || bad_t "Y7 token/preseed" "$(ls -la "$YH/.gemini/antigravity-cli" 2>&1) calls=$(cat "$TMP/calls")"
+# DIVE-11420: the same copy when the account's fresh login is agy's -unified file.
+( UA="$AUTH_PROFILES_DIR/agyuni/antigravity/.gemini/antigravity-cli"; UY="$YH/.gemini/antigravity-cli"; T=antigravity-oauth-token
+  mkdir -p "$UA"; echo stale >"$UA/$T"; touch -d '1 hour ago' "$UA/$T"; echo uni-blob >"$UA/$T-unified"
+  cp -a "$UY" "$TMP/agy-seat-was"
+  _switch_seed_agy_token ada agyuni && [[ "$(cat "$UY/$T-unified")" == uni-blob && -e "$UY/$T-unified-session" ]] || exit 1
+  _switch_seed_agy_token ada agyacct && [[ ! -e "$UY/$T-unified-session" ]] || exit 2
+  rm -f "$UY/$T-unified-session"; ln -s "$TMP/planted" "$UY/$T-unified-session"
+  ! _switch_seed_agy_token ada agyuni 2>/dev/null && [[ ! -e "$TMP/planted" ]] || exit 3
+  rm -rf "$UY"; mv "$TMP/agy-seat-was" "$UY" ); rc=$?
+[[ "$rc" == 0 ]] && ok_t "Y7b switch: a fresh -unified login lands with its marker, an old-name one clears it, a planted symlink is refused" \
+  || bad_t "Y7b unified switch" "step $rc"
 [[ "$(grep -cF "$LY" "$YG")" == 1 && "$(blocks "$YG")" == 1 ]] && grep -q 'from=claude' "$YG" \
   && grep -q '^## Memory' "$YG" && grep -q 'ada-reads-poetry' "$YG" \
   && ! grep -q 'Reply through mcp reply' "$YG" && ! grep -q 'claude-side plugin section' "$YG" \
