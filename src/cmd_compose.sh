@@ -3315,7 +3315,7 @@ _team_project_prefix() {
 # teams, because a project's team is derived from root_of(lead_agent)).
 _team_record_team() {
   local key="$1" lead="$2" ref="$3"
-  [[ -n "$key" ]] || { warn "could not derive a project key from '$ref' — the roster is up, but this team was not recorded. Record it yourself: 5dive project add <key> --lead-agent=<lead>"; return 0; }
+  [[ -n "$key" ]] || { warn "could not derive a project key from '$ref' — the roster is up, but this team was not recorded. Record it yourself: 5dive project add <project> --lead-agent=<lead>"; return 0; }
   [[ -n "$lead" ]] || { warn "this template has no single root (no agent without reports_to, or more than one) — the roster is up, but its team lead could not be derived, so no project row was written."; return 0; }
   declare -F db >/dev/null 2>&1 || return 0
   tasks_db_init 2>/dev/null || return 0

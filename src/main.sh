@@ -61,7 +61,7 @@ Agents:
   5dive agent types
   5dive agent create <name> --type=<type> [--channels=none|telegram|discord|dashboard|buzz|teams[,ch...]]
                             # (or a channel a plugin adds: 5dive plugin list)
-                            [--telegram-token=<bot-token>] [--discord-token=<token>]
+                            [--telegram-token=-] [--discord-token=-]
                             [--workdir=<path>] [--auth-profile=<name>]
                             [--provider=<id> --api-key=<key|->]
                             [--with-skills=<spec>[,<spec>...]] [--no-skills]
@@ -108,8 +108,8 @@ Agents:
                             # nightly refresh leaves the agent alone. --defer-auth skips the auth gate so the
                             # agent can be created before credentials exist; useful
                             # when the agent's own first-run UI handles sign-in.
-  5dive agent clone <src> <dst> [--channels=...] [--telegram-token=...]
-                                [--discord-token=...] [--workdir=...]
+  5dive agent clone <src> <dst> [--channels=...] [--telegram-token=-]
+                                [--discord-token=-] [--workdir=...]
   5dive agent start <name>
   5dive agent stop <name>                            # stops the SERVICE. To end the current TURN, see 'agent halt'
   5dive agent halt <name> [--reason=<why>] [--no-requeue]
@@ -426,7 +426,7 @@ Triggers (signed external event -> ordinary task):
   sudo 5dive trigger replay <delivery-id>
 
 Projects (ident namespaces for the queue; default 'dive' = TASK-N; DIVE-N on older boards):
-  5dive project add <key> --prefix=FROG [--name=] [--goal=] [--folder=] [--lead-agent=<agent>]
+  5dive project add <project> --prefix=FROG [--name=] [--goal=] [--folder=] [--lead-agent=<agent>]
   5dive project ls | show <key>
   5dive project set-status <key> active|complete|archived|binned|backlogged
   # tasks then number per project: FROG-1, FROG-2 …
