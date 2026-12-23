@@ -137,7 +137,8 @@ _disk_dry_tag() { if [[ "$1" == 1 ]]; then printf ' dry_run=1'; fi; }
 # that a live process holds (fd, cwd, exe or memory map) goes into _DISK_HELD; the uid of every process we could
 # not read goes into _DISK_BLIND. Globals, not stdout: `x=$(fn)` would run this in
 # a subshell and lose the blind set, which is a flag about the measurement.
-declare -gA _DISK_HELD=() _DISK_BLIND=()
+declare -gA _DISK_HELD=()
+declare -gA _DISK_BLIND=()
 _disk_scan_holders() {
   _DISK_HELD=() _DISK_BLIND=()
   local root="${1:-$DISK_TMP_ROOT}" errf p pid uid
@@ -466,10 +467,11 @@ _disk_week_old() {
 declare -gA _DISK_NAMED=()
 _disk_scan_transcripts() {
   _DISK_NAMED=()
-  local ids="$1" list cut line r t us f rel slug i rc out
+  local ids="$1" users list cut line r t us f rel slug i rc out
   local -a roots=() files=()
   local -A nt nf
-  while IFS= read -r line; do roots+=("${line#*:}/.claude/projects"); done < <(_disk_users)
+  users=$(_disk_users) && [[ -n "$users" ]] || return 1
+  while IFS= read -r line; do roots+=("${line#*:}/.claude/projects"); done <<<"$users" || return 1
   for r in "$AUTH_PROFILES_DIR"/*/claude/projects; do roots+=("$r"); done
   cut=$(( $(date +%s) - DISK_AGENT_TMP_DAYS * 86400 ))
   list=$(mktemp) || return 1
@@ -491,7 +493,7 @@ _disk_scan_transcripts() {
     rc=0
     out=$(set -o pipefail; LC_ALL=C grep -aohF -f "$ids" -- "${files[@]:i:500}" 2>/dev/null | sort -u) || rc=$?
     (( rc <= 1 )) || return 1   # 1 = no id named; anything above = a file did not answer
-    while IFS= read -r t; do if [[ -n "$t" ]]; then _DISK_NAMED["$t"]=1; fi; done <<<"$out"
+    while IFS= read -r t; do if [[ -n "$t" ]]; then _DISK_NAMED["$t"]=1; fi; done <<<"$out" || return 1
   done
   return 0
 }
@@ -505,6 +507,9 @@ _disk_scan_transcripts() {
 # to prove anything by. Added here: a repo whose config hides its untracked files, one
 # with assume-unchanged or skip-worktree files (git does not report their changes), and
 # one that <user> does not own (git runs as <user>, never as root).
+# On a full disk bash cannot make the temp file behind a big `<<<`, and the command
+# then never runs. So each answer below is read in a form where "did not run" keeps
+# the folder; `x=$(grep … <<<"$y") || x=""` would read it as "nothing unsaved".
 DISK_REBUILDABLE='(^|/)(node_modules|\.next|\.turbo|\.vite|\.parcel-cache|\.cache|dist|build|target|coverage|__pycache__|\.pytest_cache)(/|$)|\.tsbuildinfo$|(^|/)next-env\.d\.ts$'
 _disk_unsaved_git() {
   local list rc=0
@@ -515,7 +520,7 @@ _disk_unsaved_git() {
   rm -f "$list"; return $rc
 }
 _disk_any_unsaved_git() {
-  local u="$1" root g d n st ig wt common refs run
+  local u="$1" root g d n st wt common refs run
   root=$(readlink -f -- "$2") || return 0
   while IFS= read -r -d '' g; do
     d="${g%/*}"
@@ -539,11 +544,11 @@ _disk_any_unsaved_git() {
     n=$("${run[@]}" rev-list --count "${refs[@]}" --not --remotes 2>/dev/null </dev/null) || return 0
     [[ "$n" == 0 ]] || return 0
     n=$("${run[@]}" ls-files -v 2>/dev/null </dev/null) || return 0
-    LC_ALL=C grep -qE '^[a-zS] ' <<<"$n" && return 0
+    [[ "$(LC_ALL=C grep -cE '^[a-zS] ' <<<"$n")" == 0 ]] || return 0
     st=$("${run[@]}" -c core.quotePath=false status --porcelain --ignored --untracked-files=normal 2>/dev/null </dev/null) || return 0
-    ig=$(sed -n 's/^!! //p' <<<"$st" | grep -vE "$DISK_REBUILDABLE")
-    st=$(grep -v '^!! ' <<<"$st")
-    [[ -z "$st" && -z "$ig" ]] || return 0
+    while IFS= read -r n; do
+      [[ -z "$n" || ( "$n" == '!! '* && "${n#!! }" =~ $DISK_REBUILDABLE ) ]] || return 0
+    done <<<"$st" || return 0
   done
   return 1
 }

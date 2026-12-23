@@ -347,13 +347,13 @@ alog() { grep agent-tmp "$FIVEDIVE_DISK_SWEEP_LOG"; }
 arestore; ( exec 3<"$AP/${U}02/f"; exec sleep 300 ) & HOLDERS+=($!)
 sleep 0.5; mkproc
 arestore; DF="89 11" asweep
-check "agent-tmp: at 11% free nothing is deleted, and the log says why" '[[ -z "$(agone)" ]] && alog | grep -q "skipped=disk-not-low free_pct=11 runs_under_pct=10"' "gone=$(agone) $(cat "$TMP/out")"
+check "agent-tmp: at 11% free nothing is deleted, and the log says why" '[[ -z "$(agone)" ]] && grep -q "skipped=disk-not-low free_pct=11 runs_under_pct=10" <<<"$(alog)"' "gone=$(agone) $(cat "$TMP/out")"
 DF="90 10" asweep
 check "agent-tmp: at exactly 10% free nothing is deleted"               '[[ -z "$(agone)" ]]' "gone=$(agone)"
 SHIM='_disk_is_root() { return 1; }' asweep
-check "agent-tmp: a run that is not root deletes nothing"               '[[ -z "$(agone)" ]] && alog | grep -q skipped=not-root' "$(alog)"
+check "agent-tmp: a run that is not root deletes nothing"               '[[ -z "$(agone)" ]] && grep -q skipped=not-root <<<"$(alog)"' "$(alog)"
 ALARM_PATH=/proc asweep
-check "agent-tmp: a temp folder on another disk than the low one is left alone" '[[ -z "$(agone)" ]] && alog | grep -q skipped=not-on-the-low-disk' "$(alog)"
+check "agent-tmp: a temp folder on another disk than the low one is left alone" '[[ -z "$(agone)" ]] && grep -q skipped=not-on-the-low-disk <<<"$(alog)"' "$(alog)"
 asweep "" --dry-run
 check "agent-tmp: --dry-run deletes nothing and names what it would"    '[[ -z "$(agone)" ]] && [[ $(alog | grep -c "would-remove agent=$ME kb=[0-9]* path=") == 5 ]]' "$(alog)"
 arestore; asweep
@@ -383,31 +383,55 @@ s16 a git copy git cannot read
 L
 check "agent-tmp: loose files and any other name are never touched"     '[[ -e $AB/loose-file && -e $AB/loose-dir && -e $AS-lookalike && -e $AP/not-a-session/f ]]'
 check "agent-tmp: a symlink is not followed, as the folder or inside it" '[[ -L $AP/${U}07 && -e $TMP/home/victim/data ]]'
-check "agent-tmp: each removal is logged with agent, size and path"     'alog | grep -qE " removed agent=$ME kb=[1-9][0-9]* path=$AP/${U}01$" && [[ $(alog | grep -c " removed agent=") == 5 ]]' "$(alog)"
-check "agent-tmp: the summary counts every state"                       'alog | grep -qE "freed_kb=[1-9][0-9]* removed=5 kept_live=1 kept_young=2 kept_named=4 kept_unsaved_git=11 kept_unknown=0 kept_other=1 kept_enough_space=0 failed=0$"' "$(alog | tail -1)"
+check "agent-tmp: each removal is logged with agent, size and path"     'grep -qE " removed agent=$ME kb=[1-9][0-9]* path=$AP/${U}01$" <<<"$(alog)" && [[ $(alog | grep -c " removed agent=") == 5 ]]' "$(alog)"
+check "agent-tmp: the summary counts every state"                       'grep -qE "freed_kb=[1-9][0-9]* removed=5 kept_live=1 kept_young=2 kept_named=4 kept_unsaved_git=11 kept_unknown=0 kept_other=1 kept_enough_space=0 failed=0$" <<<"$(alog)"' "$(alog | tail -1)"
 arestore; SHIM='_disk_as() { echo "$*" >>"$TMP/as"; shift; "$@"; }' asweep
 check "agent-tmp: every git and every rm runs as the folder's owner"    '[[ $(grep -c "^$ME rm -rf " "$TMP/as") == 5 ]] && grep -q "^$ME env .* git .* status " "$TMP/as" && ! grep -vq "^$ME " "$TMP/as"' "$(head -3 "$TMP/as")"
 arestore; SHIM='_disk_free_pct() { if [[ -e "$AP/${U}01" && -e "$AP/${U}04" && -e "$AS/000000000001" && -e "$AS/000000000005" && -e "$AS/000000000010" ]]; then echo 9; else echo 10; fi; }' asweep
-check "agent-tmp: it stops as soon as 10% is free again"                '[[ $(agone | wc -w) == 1 ]] && alog | grep -qE "removed=1 .*kept_enough_space=[4-9]"' "gone=$(agone) $(alog)"
+check "agent-tmp: it stops as soon as 10% is free again"                '[[ $(agone | wc -w) == 1 ]] && grep -qE "removed=1 .*kept_enough_space=[4-9]" <<<"$(alog)"' "gone=$(agone) $(alog)"
 
 echo "== agent-tmp: no answer keeps everything"
 arestore "u01 s01"; mkproc 0; asweep
-check "agent-tmp: one process it cannot read, whoever owns it -> all kept" '[[ -z "$(agone)" ]] && alog | grep -q "unknown_reason=holders-unreadable"' "gone=$(agone) $(alog)"
+check "agent-tmp: one process it cannot read, whoever owns it -> all kept" '[[ -z "$(agone)" ]] && grep -q "unknown_reason=holders-unreadable" <<<"$(alog)"' "gone=$(agone) $(alog)"
 arestore "u01 s01"; chmod -R u+rwX "$TMP/proc" 2>/dev/null; rm -rf "${TMP:?}/proc"; mkdir "$TMP/proc"; asweep
-check "agent-tmp: no process list at all -> all kept"                   '[[ -z "$(agone)" ]] && alog | grep -q "unknown_reason=holders-unreadable"' "gone=$(agone)"
+check "agent-tmp: no process list at all -> all kept"                   '[[ -z "$(agone)" ]] && grep -q "unknown_reason=holders-unreadable" <<<"$(alog)"' "gone=$(agone)"
 arestore "u01 s01"; mkproc; chmod 000 "$TMP/home/.claude/projects/-other/${U}99.jsonl"; asweep; chmod 600 "$TMP/home/.claude/projects/-other/${U}99.jsonl"
-check "agent-tmp: a transcript it cannot read -> all kept"              '[[ -z "$(agone)" ]] && alog | grep -q "unknown_reason=transcripts-unreadable"' "gone=$(agone)"
+check "agent-tmp: a transcript it cannot read -> all kept"              '[[ -z "$(agone)" ]] && grep -q "unknown_reason=transcripts-unreadable" <<<"$(alog)"' "gone=$(agone)"
 arestore "u01 s01"; chmod 000 "$TMP/home/.claude/projects/-other"; asweep; chmod 700 "$TMP/home/.claude/projects/-other"
-check "agent-tmp: a transcript folder it cannot read -> all kept"       '[[ -z "$(agone)" ]] && alog | grep -q "unknown_reason=transcripts-unreadable"' "gone=$(agone)"
+check "agent-tmp: a transcript folder it cannot read -> all kept"       '[[ -z "$(agone)" ]] && grep -q "unknown_reason=transcripts-unreadable" <<<"$(alog)"' "gone=$(agone)"
 arestore "u01 s01"; mv "$TMP/home/.claude" "$TMP/home/.claude-away"; asweep
-check "agent-tmp: an agent with no transcripts at all -> all kept"      '[[ -z "$(agone)" ]] && alog | grep -qE "removed=0 .*kept_unknown=3 "' "gone=$(agone) $(alog)"
+check "agent-tmp: an agent with no transcripts at all -> all kept"      '[[ -z "$(agone)" ]] && grep -qE "removed=0 .*kept_unknown=3 " <<<"$(alog)"' "gone=$(agone) $(alog)"
 mutant '/if \[\[ -z "\$tx" \]\]; then unknown=/d' && { arestore "u01 s01"; asweep "$TMP/mut.sh"; }
 check "MUTANT agent-tmp without the no-transcripts check deletes: u01"  '[[ ! -e $AP/${U}01 ]]' "gone=$(agone)"
 mv "$TMP/home/.claude-away" "$TMP/home/.claude"
 arestore "u01 s01"; chmod 000 "$AP/${U}01"; asweep; chmod 700 "$AP/${U}01" 2>/dev/null
 check "agent-tmp: a folder it cannot look into is kept"                 '[[ -e $AP/${U}01 && ! -e $AS/000000000001 ]]' "gone=$(agone)"
 arestore "u01 s01"; DF="x y" asweep
-check "agent-tmp: free space it cannot read -> all kept"                '[[ -z "$(agone)" ]] && alog | grep -q skipped=free-space-unreadable' "gone=$(agone)"
+check "agent-tmp: free space it cannot read -> all kept"                '[[ -z "$(agone)" ]] && grep -q skipped=free-space-unreadable <<<"$(alog)"' "gone=$(agone)"
+
+# A full disk: bash cannot write the temp file behind a big `<<<`, so the command
+# reading it never runs. `ulimit -f` with SIGXFSZ ignored fails that write the same
+# way, without root. s17 hides one untracked file and s18 one hidden change, each in
+# an answer over the limit.
+AFULL='trap "" XFSZ; ulimit -f 80'
+for i in 17 18; do
+  mkdir -p "$AS/0000000000$i/scratchpad"; apushed "$(ar $i)" "b$i"
+  ( cd "$(ar $i)" && seq -f "a-long-file-name-so-that-the-listing-passes-the-limit-%05g" 1 1500 | xargs touch )
+done
+git -C "$(ar 18)" add .; agit "$(ar 18)" commit -q -m many; git -C "$(ar 18)" push -q origin HEAD:refs/heads/b18; git -C "$(ar 18)" fetch -q origin
+echo z >"$(ar 18)/f"; git -C "$(ar 18)" update-index --assume-unchanged f
+mkdir "$TMP/full.keep"; mv "$AS/000000000017" "$AS/000000000018" "$TMP/full.keep/"; aold "$TMP/full.keep"
+afull() { # <source> — both folders fresh, then one sweep on the "full disk"
+  arestore "s01"; rm -rf "${AS:?}/000000000017" "${AS:?}/000000000018"
+  cp -a "$TMP/full.keep/." "$AS/"; SHIM="$AFULL" asweep "$1"
+}
+afull ""
+check "agent-tmp: a full disk that hides git's answer keeps the folder"  '[[ -e $(ar 17) && -e $(ar 18) && ! -e $AS/000000000001 ]] && grep -q "cannot create temp file" "$TMP/out"' "$(tail -5 "$TMP/out")"
+if mutant 's/done <<<"\$st" \|\| return 0/done <<<"$st"/; s/\[\[ "\$\((LC_ALL=C grep) -cE (.*) <<<"\$n"\)" == 0 \]\] \|\| return 0/\1 -qE \2 <<<"$n" \&\& return 0/'; then
+  afull "$TMP/mut.sh"
+  check "MUTANT agent-tmp reading 'did not run' as 'nothing unsaved' deletes: s17 s18" '[[ ! -e $(ar 17) && ! -e $(ar 18) ]]' "$(tail -5 "$TMP/out")"
+fi
+rm -rf "$AS/000000000017" "$AS/000000000018"
 
 echo "== agent-tmp mutation arms: each guard removed must let its folder go"
 # amut <sed-expr> <ids that must now be gone> <guard>
@@ -424,10 +448,10 @@ amut 's/if \[\[ -n "\$\{_DISK_NAMED\[.*named=.*$/if false; then :/'             
 amut 's/elif _disk_unsaved_git .*; then unsaved=/elif false; then unsaved=/'       "s03 s06 s07 s08 s09 s11 s12 s13 s14 s15 s16" "the git check"
 amut 's/refs=\(HEAD --all\)/refs=(HEAD --branches)/'                               "s06 s07" "stash and tag refs"
 amut 's/ --untracked-files=normal//'                                               "s13"     "--untracked-files=normal"
-amut '/grep -qE .\^\[a-zS\] /d'                                                    "s14 s15" "the hidden-change check"
+amut '/grep -cE .\^\[a-zS\] /d'                                                    "s14 s15" "the hidden-change check"
 amut 's/-e "\$d\/objects" \|\| -e "\$d\/refs"/-e "$d\/none"/'                      "s08"     "the bare-repo check"
 amut 's/n="\$\{n#worktree \}"; .*$/:/'                                             "s11"     "the outside-worktree check"
-amut 's/\| grep -vE "\$DISK_REBUILDABLE"/| grep -vE ./'                            "s09"     "the ignored-file check"
+amut 's/=~ \$DISK_REBUILDABLE/=~ ./'                                                "s09"     "the ignored-file check"
 if mutant 's/if \(\( pct >= DISK_PRESSURE_PCT \)\); then$/if false; then/; s/if \(\( pct >= DISK_PRESSURE_PCT \)\); then roomy=.*$//'; then
   arestore "$WANT"; DF="89 11" asweep "$TMP/mut.sh"
   check "MUTANT agent-tmp without the 10% line deletes at 11% free" '[[ "$(agone)" == "$WANT" ]]' "gone=$(agone)"
