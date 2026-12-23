@@ -92,6 +92,33 @@ rm -f "$DIVE4414_REC"
   && ok_t 'bogus isolation fails before cmd_create is reached' \
   || bad_t 'bogus isolation reached cmd_create' "$(tr '\n' ' ' < "$DIVE4414_REC")"
 
+echo '== a bot token on stdin reaches create (DIVE-11352) =='
+# `--telegram-token=-` is the documented form: import hands the "-" through and
+# leaves stdin unread, so create reads the token and it is never in argv.
+cat > "$TMP/p.persona.yaml" <<'YAML'
+openagent: "0.1"
+id: fixture
+name: Fixture
+role: Tester
+face: {ref: "face.png", anchor: "a plain face"}
+voice: {written: {tone: "plain"}}
+behavior: {style: "plain"}
+YAML
+FIVE_VERSION="${FIVE_VERSION:-0.0.0-test}"
+srcs=("$TMP/fixture.tar.gz")
+if python3 -c 'import yaml' 2>/dev/null; then srcs+=("--from-persona=$TMP/p.persona.yaml")
+else echo 'skip - persona import: python3 yaml is not installed here'; fi
+for src in "${srcs[@]}"; do
+  label=pack; [[ "$src" == --from-persona=* ]] && label=persona
+  export DIVE4414_REC="$TMP/$label.token.argv"
+  printf 'fake-token' | ( cmd_create() { printf '%s\n' "$@" > "$DIVE4414_REC"; cat > "$DIVE4414_REC.stdin"; return 1; }
+    cmd_import "$src" --as=fixture-token --channels=telegram --telegram-token=- ) >/dev/null 2>"$TMP/$label.err"
+  eq_t "$label import: create gets --telegram-token=-, not the token" \
+    '--telegram-token=-' "$(grep -m1 '^--telegram-token=' "$DIVE4414_REC" 2>/dev/null)"
+  eq_t "$label import: the token is still on stdin for create" \
+    fake-token "$(cat "$DIVE4414_REC.stdin" 2>/dev/null || tail -1 "$TMP/$label.err")"
+done
+
 echo '== production wiring =='
 SRC="$ROOT/src/cmd_pack.sh"
 grep -q 'p_iso="${1#--isolation=}"; p_iso_set=1' "$SRC" \

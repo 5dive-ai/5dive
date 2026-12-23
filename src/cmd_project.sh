@@ -41,7 +41,7 @@ cmd_project_add() {
     shift
   done
   key="${words[0]:-}"
-  [[ -n "$key" ]] || fail "$E_USAGE" "usage: 5dive project add <key> --prefix=FROG [--name=] [--description=] [--goal=] [--folder=] [--lead-agent=]"
+  [[ -n "$key" ]] || fail "$E_USAGE" "usage: 5dive project add <project> --prefix=FROG [--name=] [--description=] [--goal=] [--folder=] [--lead-agent=]"
   key="${key,,}"
   valid_project_key "$key" || fail "$E_VALIDATION" "bad key '$key' (lowercase slug: [a-z][a-z0-9-]*)"
   # Default the prefix to the upper-cased key when not given (frog -> FROG).
