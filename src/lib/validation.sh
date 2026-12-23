@@ -836,7 +836,8 @@ _agy_cred_path() {
 # Inside a dir we can enter, our own answer is the answer: no sudo.
 _agy_test() {
   test "$@" 2>/dev/null && return 0
-  [[ $EUID -ne 0 && ! -x "$(dirname "${!#}")" ]] && sudo -n test "$@" 2>/dev/null
+  [[ $EUID -ne 0 && ! -x "$(dirname "${!#}")" ]] || return 1
+  sudo -n test "$@" 2>/dev/null
 }
 
 # _agy_cred_install <src> <seat antigravity-cli dir> <user> — copy a login into
