@@ -4554,8 +4554,7 @@ cmd_create() {
       _agy_home="/home/agent-${name}/.gemini/antigravity-cli"
       install -d -m 700 -o "agent-${name}" -g "agent-${name}" \
         "/home/agent-${name}/.gemini" "$_agy_home"
-      if install -m 600 -o "agent-${name}" -g "agent-${name}" \
-           "$_agy_src" "${_agy_home}/antigravity-oauth-token"; then
+      if _agy_cred_install "$_agy_src" "$_agy_home" "agent-${name}"; then
         step "Seeded agy OAuth token into agent-${name} runtime"
       fi
     fi

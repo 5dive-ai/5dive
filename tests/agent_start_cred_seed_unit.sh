@@ -133,6 +133,24 @@ check "agy: token seeded with sudo unavailable" \
 check "agy: no false alarm on a successful seed" \
       "$(grep -c 'ERROR: antigravity credential EXISTS' <<<"$out")" "0"
 
+# DIVE-11420: a -unified login. agy reads it only with the marker beside it.
+agy_seed() { run_block "$AGY_BLOCK" TYPE=antigravity HOME="$1" PROFILE_STATE_DIR="$2" WORKDIR="$TMP"; }
+UP="$TMP/profile-agy-uni"; UD="$UP/.gemini/antigravity-cli"; mkdir -p "$UD"
+UH="$TMP/home-agy-uni"; UL="$UH/.gemini/antigravity-cli"; mkdir -p "$UL"
+N=antigravity-oauth-token
+echo old-stale > "$UL/$N"; touch -d '2 hours ago' "$UL/$N"      # the seat's earlier login
+echo stale > "$UD/$N"; touch -d '1 hour ago' "$UD/$N"; echo fresh-uni > "$UD/$N-unified"
+out=$(agy_seed "$UH" "$UP")
+check "agy unified: the fresh -unified login is seeded under its own name" "$(cat "$UL/$N-unified" 2>/dev/null)" "fresh-uni"
+check "agy unified: the marker that makes agy read it is written" "$([[ -e "$UL/$N-unified-session" ]] && echo yes)" yes
+check "agy unified: 0600 on the seat" "$(stat -c %a "$UL/$N-unified" 2>/dev/null)" 600
+check "agy unified: no false alarm" "$(grep -c 'ERROR\|warn: antigravity' <<<"$out")" 0
+echo seat-refreshed > "$UL/$N-unified"; agy_seed "$UH" "$UP" >/dev/null
+check "agy unified: a restart keeps the seat's own newer copy" "$(cat "$UL/$N-unified")" seat-refreshed
+sleep 0.05; echo back-to-old > "$UD/$N"; agy_seed "$UH" "$UP" >/dev/null
+check "agy unified: a later old-name sign-in is seeded" "$(cat "$UL/$N")" back-to-old
+check "agy unified: and the marker goes, so agy reads the old name" "$([[ -e "$UL/$N-unified-session" ]] && echo yes)" ""
+
 # ---------- claude degraded-start verdict ----------
 # The Claude block reads a fixed system path, so intercept only that one grep
 # and leave every ordinary grep in this harness delegated to the real binary.

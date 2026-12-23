@@ -157,6 +157,17 @@ mk "$AUTH_PROFILES_DIR/agynort/antigravity/.gemini/antigravity-cli/antigravity-o
 mk "$AGENT_HOME_ROOT/agent-agyfresh/.gemini/antigravity-cli/antigravity-oauth-token" \
    "{\"token\":{\"access_token\":\"ya29.new\",\"token_type\":\"Bearer\",\"refresh_token\":\"1//rt2\",\"expiry\":\"${fut_iso}\"},\"auth_method\":\"consumer\"}"
 
+# DIVE-11420: the same logins under agy's newer -unified name; a stale (lapsed,
+# unrenewable) old-name file beside them must not be the one graded.
+_AGYF=.gemini/antigravity-cli/antigravity-oauth-token
+_lapsed="{\"token\":{\"access_token\":\"x\",\"expiry\":\"${past_iso}\"}}"
+_good="{\"token\":{\"access_token\":\"y\",\"refresh_token\":\"r\",\"expiry\":\"${fut_iso}\"}}"
+mk "$AUTH_PROFILES_DIR/agyuni/antigravity/$_AGYF-unified" "$_good"
+mk "$AUTH_PROFILES_DIR/agyboth/antigravity/$_AGYF" "$_lapsed"
+touch -d '1 hour ago' "$AUTH_PROFILES_DIR/agyboth/antigravity/$_AGYF"
+mk "$AUTH_PROFILES_DIR/agyboth/antigravity/$_AGYF-unified" "$_good"
+mk "$AGENT_HOME_ROOT/agent-agyuniseat/$_AGYF-unified" "$_good"
+
 # --- assertions -----------------------------------------------------------
 check "absent credential -> needs_login"                "$(state grok dead)"    needs_login
 check "expired, unrenewable -> expired"                 "$(state grok lapsed)"  expired
@@ -213,6 +224,10 @@ check "antigravity seat: live refreshed seat file wins over stale profile seed" 
 check "antigravity seat with no live file yet -> graded from seed, still ok+refreshable" \
   "$(seat antigravity agyseed firstboot)" "ok|${past}|true"
 
+check "antigravity -unified only -> ok"          "$(seat antigravity agyuni)" "ok|${future}|true"
+check "antigravity both files -> the fresh one"   "$(seat antigravity agyboth)" "ok|${future}|true"
+check "antigravity seat with only -unified wins"  "$(seat antigravity agynort agyuniseat)" "ok|${future}|true"
+
 # Also verify the Python fast-path in src/cmd_agent.sh (`agent list`) agrees
 # with bash `agent_auth_health` on all four antigravity cases.
 _py_agy=$(python3 - "$SRC/cmd_agent.sh" "$AUTH_PROFILES_DIR" "$CONNECTORS_DIR" "$AGENT_HOME_ROOT" "$past" "$future" <<'PY'
@@ -242,12 +257,15 @@ out = [
     ah("antigravity", "agynort", ""),
     ah("antigravity", "agyseed", "agyfresh"),
     ah("antigravity", "agyseed", "firstboot"),
+    ah("antigravity", "agyuni", ""),
+    ah("antigravity", "agyboth", ""),
+    ah("antigravity", "agynort", "agyuniseat"),
 ]
 print("|".join(f"{s},{e},{str(r).lower()}" for s, e, r in out))
 PY
 )
-check "cmd_agent.sh Python fast-path agrees on all 4 antigravity auth cases" \
-  "$_py_agy" "ok,${past},true|expired,${past},false|ok,${future},true|ok,${past},true"
+check "cmd_agent.sh Python fast-path agrees on all 7 antigravity auth cases" \
+  "$_py_agy" "ok,${past},true|expired,${past},false|ok,${future},true|ok,${past},true|ok,${future},true|ok,${future},true|ok,${future},true"
 
 # MUTANT (DIVE-10825): stripping `.token.refresh_token?` from `_cred_refreshable`
 # must flip the refreshable antigravity profile seed back to `expired`.

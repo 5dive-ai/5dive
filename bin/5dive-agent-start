@@ -2455,9 +2455,26 @@ if [[ "$TYPE" == "antigravity" ]]; then
   AGENT_AGY_DIR="$HOME/.gemini/antigravity-cli"
   install -d -m 700 "$HOME/.gemini"
   install -d -m 700 "$AGENT_AGY_DIR"
-  SHARED_AGY_AUTH="${PROFILE_STATE_DIR:+$PROFILE_STATE_DIR/.gemini/antigravity-cli/antigravity-oauth-token}"
-  SHARED_AGY_AUTH="${SHARED_AGY_AUTH:-/home/claude/.gemini/antigravity-cli/antigravity-oauth-token}"
-  LOCAL_AGY_AUTH="$AGENT_AGY_DIR/antigravity-oauth-token"
+  # DIVE-11420: a newer Google sign-in is saved as antigravity-oauth-token-unified,
+  # and agy reads it only when antigravity-oauth-token-unified-session is beside
+  # it (without it, only the old name). Same pick as _agy_cred_path in
+  # src/lib/validation.sh: the newest non-empty file; the marker breaks a tie.
+  agy_test() {
+    test "$@" 2>/dev/null && return 0
+    [[ ! -x "$(dirname "${!#}")" ]] && sudo -n test "$@" 2>/dev/null
+  }
+  agy_cred_path() {
+    local old="$1/antigravity-oauth-token" uni="$1/antigravity-oauth-token-unified"
+    if agy_test -s "$uni" \
+       && { ! agy_test -s "$old" || agy_test "$uni" -nt "$old" \
+            || { agy_test -e "${uni}-session" && ! agy_test "$old" -nt "$uni"; }; }; then
+      printf '%s\n' "$uni"
+    else
+      printf '%s\n' "$old"
+    fi
+  }
+  SHARED_AGY_AUTH="$(agy_cred_path "${PROFILE_STATE_DIR:-/home/claude}/.gemini/antigravity-cli")"
+  LOCAL_AGY_AUTH="$(agy_cred_path "$AGENT_AGY_DIR")"
   # DIVE-1900: every one of test/-nt/cat below used to be `sudo -n` ONLY.
   # Standard-isolation agents have NO passwordless sudo, so the very first
   # `sudo -n test -e` failed, the whole branch was skipped, and NOTHING was
@@ -2473,7 +2490,14 @@ if [[ "$TYPE" == "antigravity" ]]; then
     TMP="$(mktemp -p "$AGENT_AGY_DIR" .oauth.XXXXXX)"
     if { cat "$SHARED_AGY_AUTH" 2>/dev/null || sudo -n cat "$SHARED_AGY_AUTH" 2>/dev/null; } > "$TMP" && [[ -s "$TMP" ]]; then
       chmod 600 "$TMP"
+      # Keep the login's own name, and set or clear the marker to match.
+      LOCAL_AGY_AUTH="$AGENT_AGY_DIR/${SHARED_AGY_AUTH##*/}"
       mv "$TMP" "$LOCAL_AGY_AUTH"
+      if [[ "$SHARED_AGY_AUTH" == *-unified ]]; then
+        ( umask 077; : > "${LOCAL_AGY_AUTH}-session" )
+      else
+        rm -f "${LOCAL_AGY_AUTH}-unified-session"
+      fi
       cred_seed_ok
     else
       rm -f "$TMP"
