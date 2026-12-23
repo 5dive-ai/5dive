@@ -205,7 +205,7 @@ require_sqlite() {
 # block, and a store stamped '3932-1' has never seen the triggers block, so
 # either literal skips one population's migration entirely. A THIRD value that
 # no store carries is the only resolution that re-migrates both.
-_TASKS_SCHEMA_EPOCH='11187-1'  # DIVE-11187: +tasks.verify_command_by and its trigger (on top of 11019-1: DIVE-11019: +guard_requests.target (on top of 10801-1: DIVE-10801: +knocks.kind (on top of 10767-1: DIVE-10767: +guard_steps/requests/blocks/log/seen (on top of 9510-1: DIVE-9510: +loop_runs.params_json (on top of 8035-1: DIVE-8035: +humans.role/teams_id/email, +human_access, +knocks (on top of 5769-1: +team_members, 4911-1: +tasks.gate_renag_failed_at/_via))))
+_TASKS_SCHEMA_EPOCH='11404-1'  # DIVE-11404: team members' titles filled from their roles, once (on top of 11187-1: DIVE-11187: +tasks.verify_command_by and its trigger (on top of 11019-1: DIVE-11019: +guard_requests.target (on top of 10801-1: DIVE-10801: +knocks.kind (on top of 10767-1: DIVE-10767: +guard_steps/requests/blocks/log/seen (on top of 9510-1: DIVE-9510: +loop_runs.params_json (on top of 8035-1: DIVE-8035: +humans.role/teams_id/email, +human_access, +knocks (on top of 5769-1: +team_members, 4911-1: +tasks.gate_renag_failed_at/_via)))))
 
 # DIVE-3931: Event -> Task ingress lives in the task store because ingress ends
 # at the queue. One SQL emitter serves fresh stores and migrations so the two
@@ -2183,6 +2183,8 @@ tasks_db_init() {
         # anything as one that predates everything — absence read as evidence,
         # which is the exact failure the marker exists to prevent.
         printf "INSERT OR IGNORE INTO task_prefs(key,value) VALUES ('ledger_started',datetime('now'));\n"
+        # DIVE-11404: a new board has no team from before titles were saved.
+        printf "INSERT OR IGNORE INTO task_prefs(key,value) VALUES ('team_titles_filled',datetime('now'));\n"
         printf "SELECT 'column:'||name FROM pragma_table_info('tasks');\n"
       )) || fail "$E_GENERIC" "failed to initialise tasks db at $TASKS_DB"
       _TASKS_DB_GATE_COLUMNS=''
@@ -2629,7 +2631,7 @@ _tasks_columns_have_all_additive() { # <newline-delimited pragma names>
 # losing it downgrades a truthful complete zero to `unknown`. Two of two seeds in the
 # migration were self-healing, which is why the list is enumerated rather than the
 # exception hand-carved.
-_TASKS_SELFHEAL_PREFS=(ledger_started gate_history_coverage)
+_TASKS_SELFHEAL_PREFS=(ledger_started gate_history_coverage 'team_titles_filled')
 
 _tasks_db_migration_needed() {
   local payload row k in_list=''
@@ -3701,6 +3703,23 @@ CREATE TABLE IF NOT EXISTS team_members (
   PRIMARY KEY (team, agent)
 );
 CREATE INDEX IF NOT EXISTS team_members_agent_idx ON team_members(agent);
+MIG
+  # DIVE-11404: teams imported before the import saved a title. Once per store, so a title
+  # the owner clears later stays cleared. Same rule as _compose_role_title: a lead's
+  # trailing " coordinator" is the routing tag, not his job. Only members of a team, only
+  # an empty title, and never a role that carries another routing tag.
+  sqlite3 -cmd ".timeout 5000" "$TASKS_DB" <<'MIG' >/dev/null 2>&1 || true
+BEGIN IMMEDIATE;
+UPDATE agents_org
+   SET title = CASE WHEN COALESCE(reports_to,'')='' AND lower(role) LIKE '_% coordinator'
+                    THEN substr(role, 1, length(role)-12) ELSE role END,
+       updated_at = datetime('now')
+ WHERE NOT EXISTS (SELECT 1 FROM task_prefs WHERE key='team_titles_filled')
+   AND COALESCE(title,'')='' AND COALESCE(role,'')<>'' AND length(role)<=60
+   AND lower(role)<>'coordinator' AND lower(role) NOT LIKE '%gate notifier%'
+   AND name IN (SELECT agent FROM team_members);
+INSERT OR IGNORE INTO task_prefs(key,value) VALUES ('team_titles_filled', datetime('now'));
+COMMIT;
 MIG
   # DIVE-3931: additive Event -> Task ingress tables. This is the exact SQL
   # emitted for a fresh store above; IF NOT EXISTS makes the common path inert.
