@@ -538,7 +538,7 @@ Memory (queryable team memory — read-path,):
   5dive memory search "<query>" [--limit=N] [--max-tokens=T]  # BM25-ranked snippets from the agent's memory stores + wiki, with provenance
 
 Box disk:
-  5dive disk sweep [--dry-run] | alarm | tick                   # SAFE box-disk sweep (rebuildable caches only) + low-disk alarm
+  5dive disk sweep [--dry-run] | alarm | tick                   # SAFE box-disk sweep (rebuildable caches; when nearly full, old session temp folders too) + low-disk alarm
 
 Dev-team tools (the devteam plugin — sudo 5dive plugin install devteam; DIVE-6938):
   5dive proof publish|on|off|status|scorecard        # zero-human proof badge, computed from digest (devteam plugin: docs/zero-human.md)
@@ -1901,7 +1901,8 @@ main() {
       # registry mutation/lock, no audit (same posture as usage).
       cmd_digest "$@" ;;
     disk)
-      # DIVE-5190: the SAFE box-disk sweep (allowlisted, rebuildable caches only)
+      # DIVE-5190: the SAFE box-disk sweep (an allowlist: rebuildable caches and,
+      # under 10% free, finished sessions' week-old temp folders, DIVE-11346)
       # and the once-per-episode low-disk alarm; `tick` is the hourly root cron
       # driver. No registry mutation/lock; no audit line — it logs what it freed
       # to its own log, same posture as digest.

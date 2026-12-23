@@ -1087,7 +1087,8 @@ DIGESTCRON
   # DIVE-5190: the SAFE box-disk sweep + low-disk alarm, hourly. The sweep
   # deletes only an allowlist of caches a tool rebuilds (old unheld Chrome temp
   # entries in /tmp, npm/nvm download caches via their own commands, apt-get
-  # clean, disabled snap revisions) and logs what it freed; the alarm tells the
+  # clean, disabled snap revisions) plus, under 10% free, finished agent sessions'
+  # temp folders untouched for 7 days (DIVE-11346), and logs what it freed; the alarm tells the
   # box owner once when the disk is under 5% free. install.sh comes from main but
   # the bundle comes from the fleet pin, so the cron is written only when the
   # INSTALLED bundle carries the verb — an older pin gets no cron rather than an
