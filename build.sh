@@ -182,6 +182,7 @@ LAZY_FILES=(
   src/cmd_people.sh
   src/cmd_guard.sh
   src/guard_posture.sh
+  src/guard_skills.sh
   src/cmd_owner_ask.sh
   src/cmd_telegram_app.sh
   src/cmd_board.sh
