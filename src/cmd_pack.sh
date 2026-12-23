@@ -3851,13 +3851,17 @@ _pack_loop_fire_now() {
               AND body LIKE '%'||$(sqlq "$(_compose_loop_marker "$lid")")||'%'
             ORDER BY id DESC LIMIT 1;" 2>/dev/null | head -1)
   [[ "$tid" =~ ^[0-9]+$ ]] || return 1
-  made=$(db "INSERT INTO tasks (title, body, priority, assignee, created_by, kind, from_template_id, fresh)
+  # One transaction (DIVE-11363): a heartbeat tick between the insert and the
+  # stamp would read the template as never fired and fire it again.
+  made=$(db "BEGIN IMMEDIATE;
+             INSERT INTO tasks (title, body, priority, assignee, created_by, kind, from_template_id, fresh)
                SELECT title, body, priority, assignee, created_by, 'standard', id, fresh FROM tasks
                WHERE id=${tid} AND NOT EXISTS (SELECT 1 FROM tasks i WHERE i.from_template_id=${tid}
                                                  AND i.status NOT IN ('done','cancelled'));
-             SELECT changes();" 2>/dev/null | tail -1)
-  [[ "$made" == "1" ]] || return 1
-  db "UPDATE tasks SET last_fired_at=datetime('now') WHERE id=${tid};" >/dev/null 2>&1 || true
+             UPDATE tasks SET last_fired_at=datetime('now') WHERE id=${tid} AND changes()=1;
+             SELECT changes();
+             COMMIT;" 2>/dev/null | tail -1)
+  [[ "$made" == "1" ]]
 }
 _pack_apply_loops() {  # <manifest.json> <agent>
   local mf="$1" as="$2" all valid n_all n
