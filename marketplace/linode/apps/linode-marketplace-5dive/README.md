@@ -1,6 +1,6 @@
 # Linode Marketplace App: 5dive
 
-5dive runs a team of AI agents on your own server. Agents such as Claude Code
+5dive runs a team of AI employees on your own server. Agents such as Claude Code
 and Codex run as always-on Linux services, share one task list, hand work to
 each other and check each other's results. Link the server to the free 5dive
 app to hire a team and talk to it from your phone.

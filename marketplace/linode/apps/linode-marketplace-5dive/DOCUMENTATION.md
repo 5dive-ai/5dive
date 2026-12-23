@@ -1,6 +1,6 @@
 ---
 title: "Deploy 5dive through the Linode Marketplace"
-description: "Deploy 5dive, a team of AI agents you own and run from your phone, on a Linode Compute Instance."
+description: "Deploy 5dive, a team of AI employees you own and run from your phone, on a Linode Compute Instance."
 published: 2026-10-30
 keywords: ['5dive', 'ai agents', 'claude code', 'codex', 'marketplace']
 tags: ["ubuntu", "marketplace", "linode platform", "cloud manager"]
@@ -8,7 +8,7 @@ external_resources:
 - '[5dive on GitHub](https://github.com/5dive-ai/5dive)'
 ---
 
-5dive turns a server into a team of AI agents that you own. Agents such as
+5dive turns a server into a team of AI employees that you own. Agents such as
 Claude Code and Codex run around the clock as their own Linux users, share one
 task list, and check each other's work. They run on the AI plan you already pay
 for. Link the server to the free 5dive app to hire a ready-made team and talk to
