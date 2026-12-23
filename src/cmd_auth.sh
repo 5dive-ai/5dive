@@ -111,7 +111,8 @@ auth_probe_output() {
   [[ -n "$probe" ]] || return 2
   [[ "$run_as" =~ ^[a-z_][a-z0-9_-]*$ ]] || return 2
   [[ "$secs" =~ ^[0-9]+$ ]] && (( secs > 0 )) || secs=5
-  local env_src='' f
+  # DIVE-11378: claude's login umask is 0002, so what a probe writes would be group-writable.
+  local env_src='umask 022; ' f
   for f in /etc/5dive/connectors/anthropic.env /etc/5dive/connectors/openai.env; do
     env_src+="[ -r $f ] && set -a && . $f && set +a; "
   done
