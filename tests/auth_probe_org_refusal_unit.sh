@@ -88,5 +88,17 @@ got=$(printf 'caller-stdin\n' | auth_probe_output claude "" 30 "$probe")
   && ok "the probe runs with </dev/null (the caller's stdin never reaches it)" \
   || bad "the probe runs with </dev/null (the caller's stdin never reaches it)" "$got"
 
+# --- DIVE-11378: a probe leaves nothing group-writable, and starts no servers --
+got=$(umask 0002; auth_probe_output claude "" 30 'umask')
+[[ "$got" == *0022* ]] && ok "the probe runs with umask 022, whatever the login's is" \
+  || bad "the probe runs with umask 022, whatever the login's is" "$got"
+[[ " ${TYPE_PROBE[claude]} " == *" --strict-mcp-config "* ]] \
+  && ok "the claude probe starts no plugin or connector servers" \
+  || bad "the claude probe starts no plugin or connector servers" "${TYPE_PROBE[claude]}"
+source "$SRC/cmd_heartbeat.sh"
+auth_probe_output() { printf '%s\n' "$4"; }
+got=$(unset _HB_QUOTA_PROBE_CMD; _hb_quota_probe_run someprofile)
+[[ "$got" == *" --strict-mcp-config "* ]] && ok "nor does the hourly limit probe" || bad "nor does the hourly limit probe" "$got"
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

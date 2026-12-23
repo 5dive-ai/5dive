@@ -1519,7 +1519,8 @@ resolve_canonical_provider_hermes() {
 # (fall back to sentinel-file presence). Args deliberately keep the prompt
 # short — we care about "did the API accept our creds", not the response.
 declare -A TYPE_PROBE=(
-  [claude]='/home/claude/.local/bin/claude --print ping'
+  # --strict-mcp-config with no config: a probe starts no plugin or connector servers (DIVE-11378).
+  [claude]='/home/claude/.local/bin/claude --print ping --strict-mcp-config'
   # hermes/openclaw used to probe via `--print ping` against Anthropic; with the
   # OpenAI OAuth flow that argument shape no longer maps to a quick health check
   # we can rely on, so fall back to file-presence (auth_status_one returns "ok"

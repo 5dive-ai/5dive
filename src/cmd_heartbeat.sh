@@ -11469,7 +11469,7 @@ _hb_quota_probe_run() {
   fi
   declare -F auth_probe_output >/dev/null 2>&1 || return 0
   bin="${TYPE_BIN[claude]:-/home/claude/.local/bin/claude}"
-  cmd="${bin} --print $(printf '%q' "Reply with exactly this word and nothing else: ${_HB_QUOTA_PROBE_SENTINEL}")"
+  cmd="${bin} --strict-mcp-config --print $(printf '%q' "Reply with exactly this word and nothing else: ${_HB_QUOTA_PROBE_SENTINEL}")"
   auth_probe_output claude "$profile" "$_HB_QUOTA_PROBE_TIMEOUT_SEC" "$cmd" || true
   return 0
 }
