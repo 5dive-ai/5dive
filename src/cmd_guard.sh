@@ -15,6 +15,8 @@
 #         (the line gets the prefix "#5dive-guard:<id> ")
 #   user  lock one user (usermod -L and -e 1; the old expiry is kept for undo)
 #   port  drop inbound to one tcp/udp port
+#   file  close one secret file to other accounts (mode only)   | fix only:
+#   ssh   turn SSH password logins off                          | one owner tap
 #   url   listed, refused in v1: blocking one web address needs a change to the
 #         site's own web server config, per server (iteration 2)
 #
@@ -87,6 +89,9 @@ _guard_usage() {
     key   SHA256:<fp>     switch off one login key a person added
     user  <name>          lock one user
     port  <n>[/tcp|udp]   drop everything coming in to one port
+    file  <full path>     close one secret file to the server's other accounts (its mode, nothing else)
+    ssh   passwords       turn off SSH logins with a password; login keys keep working
+                          file and ssh only ever run as a fix, one owner tap each
     url                   not available on this box yet
 
   Every block lifts by itself after 24 hours, and the owner gets a card with
@@ -111,11 +116,13 @@ _guard_step() {
     key)  printf '1|switch off one login key' ;;
     user) printf '1|lock one user' ;;
     port) printf '1|drop all inbound to one port' ;;
+    file) printf '1|close one secret file to other accounts, on the owner'"'"'s tap' ;;
+    ssh)  printf '1|turn SSH password logins off, on the owner'"'"'s tap' ;;
     url)  printf '0|block one web address (not available on this box yet)' ;;
     *)    return 1 ;;
   esac
 }
-_GUARD_STEP_ORDER="ip key user port url"   # display order only; _guard_step decides
+_GUARD_STEP_ORDER="ip key user port file ssh url"   # display order only; _guard_step decides
 
 # The words on the owner's ask card, per step.
 _guard_ask_words() {
@@ -210,17 +217,19 @@ _guard_write_ok() {
 
 _guard_steps() {
   [[ $# -eq 0 ]] || fail "$E_USAGE" "usage: 5dive guard steps [--json]"
-  local s info avail what row seat since json="[]" text=""
+  local s info avail what row seat since fx json="[]" text=""
   for s in $_GUARD_STEP_ORDER; do
     info=$(_guard_step "$s") || continue
     avail="${info%%|*}"; what="${info#*|}"
     row=$(db "SELECT seat||x'1f'||on_at FROM guard_steps WHERE step=$(sqlq "$s");")
     seat=""; since=""
     [[ -n "$row" ]] && { seat="${row%%$'\x1f'*}"; since="${row#*$'\x1f'}"; }
-    json=$(jq -c --arg s "$s" --arg a "$avail" --arg w "$what" --arg seat "$seat" --arg since "$since" \
+    fx=0; _guard_fix_only "$s" && fx=1
+    json=$(jq -c --arg fx "$fx" --arg s "$s" --arg a "$avail" --arg w "$what" --arg seat "$seat" --arg since "$since" \
       '. + [{step:$s, available:($a=="1"), on:($seat!=""), seat:(if $seat=="" then null else $seat end),
-             since:(if $since=="" then null else ($since|tonumber) end), what:$w}]' <<<"$json")
+             since:(if $since=="" then null else ($since|tonumber) end), what:$w, fix_only:($fx=="1")}]' <<<"$json")
     if [[ "$avail" != 1 ]]; then text+=$(printf '%-5s %s' "$s" "not available on this box yet")$'\n'
+    elif (( fx )); then text+=$(printf '%-5s one fix at a time — %s' "$s" "$what")$'\n'
     elif [[ -n "$seat" ]]; then text+=$(printf '%-5s on for %s since %s — %s' "$s" "$seat" "$(_guard_when "$since")" "$what")$'\n'
     else text+=$(printf '%-5s off — %s' "$s" "$what")$'\n'; fi
   done
@@ -265,8 +274,12 @@ _guard_ls() {
 # ---------------------------------------------------------------------------
 
 _guard_step_usable() {  # <step> — refuse a step not in the list, and url
-  local info; info=$(_guard_step "$1") || fail "$E_VALIDATION" "'$1' is not a guard step (ip, key, user, port)."
+  local info; info=$(_guard_step "$1") || fail "$E_VALIDATION" "'$1' is not a guard step (ip, key, user, port, file, ssh)."
   [[ "${info%%|*}" == 1 ]] || fail "$E_VALIDATION" "The $1 step is not available on this box yet."
+}
+_guard_step_standing() {  # <step> — a step that can be turned on; file and ssh never can
+  _guard_step_usable "$1"
+  ! _guard_fix_only "$1" || fail "$E_PERMISSION" "The $1 step runs only as one fix on the owner's tap: 5dive guard fix $1 <target> --why=\"…\"."
 }
 
 _guard_log() {  # <act> <step> <target> <block> <seat> <by> <why>
@@ -298,7 +311,7 @@ _guard_ask() {
     esac
   done
   [[ -n "$step" ]] || fail "$E_USAGE" "usage: 5dive guard ask <step> [--why=\"<one line>\"]"
-  _guard_step_usable "$step"
+  _guard_step_standing "$step"
   [[ -n "$seat" ]] || fail "$E_USAGE" "Name the agent that asks with --seat=<agent>."
   valid_sender_label "$seat" || fail "$E_VALIDATION" "'$seat' is not an agent name."
   local cur; cur=$(db "SELECT seat FROM guard_steps WHERE step=$(sqlq "$step");")
@@ -367,7 +380,7 @@ _guard_on() {
     [[ -z "$caller" ]] || fail "$E_PERMISSION" "Only the owner can turn a step on; ask with: 5dive guard ask <step>."
   fi
   [[ -n "$step" ]] || fail "$E_USAGE" "usage: 5dive guard on <step> --seat=<agent>"
-  _guard_step_usable "$step"
+  _guard_step_standing "$step"
   if [[ -z "$seat" ]]; then
     seat=$(db "SELECT seat FROM guard_requests WHERE step=$(sqlq "$step") AND status='pending' ORDER BY id DESC LIMIT 1;")
     [[ -n "$seat" ]] || fail "$E_USAGE" "Name the agent with --seat=<agent>."
@@ -397,7 +410,7 @@ _guard_off() {
   local caller="$1"; shift
   [[ $# -eq 1 && "$1" != -* ]] || fail "$E_USAGE" "usage: 5dive guard off <step>"
   local step="$1"
-  _guard_step "$step" >/dev/null || fail "$E_VALIDATION" "'$step' is not a guard step (ip, key, user, port)."
+  _guard_step "$step" >/dev/null || fail "$E_VALIDATION" "'$step' is not a guard step (ip, key, user, port, file, ssh)."
   local cur; cur=$(db "SELECT seat FROM guard_steps WHERE step=$(sqlq "$step");")
   if [[ -z "$cur" ]]; then
     ok "The $step step is already off." '{step:$s, changed:false}' --arg s "$step"; return 0
@@ -426,7 +439,7 @@ _guard_block() {
   done
   [[ -n "$step" && -n "$target" ]] || fail "$E_USAGE" "usage: 5dive guard block <step> <target> --why=\"<one line>\""
   # 1. the step is in the list (and available)
-  _guard_step_usable "$step"
+  _guard_step_standing "$step"
   # 2. the step is on for this caller (the owner may always block)
   local srow sseat="" baseline="[]"
   srow=$(db "SELECT seat||x'1f'||baseline FROM guard_steps WHERE step=$(sqlq "$step");")
@@ -446,12 +459,14 @@ _guard_block() {
 # canonical target (not in a $(…): a refusal must reach the caller in its own
 # output mode). <baseline> '[]' waives the fresh rule: only an owner-approved fix.
 _guard_check_target() {  # <step> <target> <baseline json> <caller>
-  G_CANON=""
+  G_CANON=""; G_OPEN=1; G_IDENT=""
   case "$1" in
     ip)   _guard_check_ip "$2" ;;
     key)  _guard_check_key "$2" "$3" ;;
     user) _guard_check_user "$2" "$3" "$4" ;;
     port) _guard_check_port "$2" "$3" ;;
+    file) _guard_check_file "$2" ;;
+    ssh)  _guard_check_ssh "$2" ;;
   esac
   [[ -n "$G_CANON" ]] || fail "$E_VALIDATION" "'$2' is not something the $1 step can block."
 }
@@ -462,7 +477,15 @@ _guard_check_target() {  # <step> <target> <baseline json> <caller>
 _guard_block_do() {
   local caller="$1" step="$2" target="$3" why="$4" sign="$5" baseline="$6" hold="$7" fixed_by="$8"
   _guard_check_target "$step" "$target" "$baseline" "$caller"
-  local canon="$G_CANON"
+  local canon="$G_CANON" shown="$G_CANON"
+  if _guard_fix_only "$step"; then
+    shown=""   # the owner's tap reads a target as "blocked"; these two are not
+    if (( ! G_OPEN )); then
+      ok "That is already closed." '{step:$s, target:null, existing:true, carded:false}' --arg s "$step"
+      return 0
+    fi
+    _guard_retire_undone "$step" "$canon"
+  fi
   # already blocked: the same block, no second card
   local prev; prev=$(db "SELECT id FROM guard_blocks WHERE step=$(sqlq "$step") AND target=$(sqlq "$canon") AND status='active' LIMIT 1;")
   if [[ -n "$prev" ]]; then
@@ -474,7 +497,7 @@ _guard_block_do() {
   local now; now=$(_guard_now)
   local n_hour n_active
   n_hour=$(db "SELECT COUNT(*) FROM guard_blocks WHERE created_at > $((now - 3600)) AND status != 'failed';")
-  n_active=$(db "SELECT COUNT(*) FROM guard_blocks WHERE status='active';")
+  n_active=$(db "SELECT COUNT(*) FROM guard_blocks WHERE status='active' AND step NOT IN ('file','ssh');")
   (( n_hour < GUARD_RATE_HOUR )) || fail "$E_CONFLICT" "That is $GUARD_RATE_HOUR blocks in the last hour, the most allowed; ask the owner."
   (( n_active < GUARD_RATE_ACTIVE )) || fail "$E_CONFLICT" "$GUARD_RATE_ACTIVE blocks are in force, the most allowed; ask the owner."
 
@@ -492,7 +515,7 @@ _guard_block_do() {
   local data
   if ! data=$(_guard_apply "$step" "$canon" "$id"); then
     db "UPDATE guard_blocks SET status='failed', ended_at=$now WHERE id=$id;" >/dev/null
-    fail "$E_GENERIC" "The block could not be applied, so nothing changed."
+    fail "$E_GENERIC" "The fix could not be applied, so nothing changed."
   fi
   db "UPDATE guard_blocks SET undo_data=$(sqlq "$data") WHERE id=$id;" >/dev/null
   if [[ -n "$fixed_by" ]]; then
@@ -509,14 +532,15 @@ _guard_block_do() {
     markup=$(jq -cn --arg u "gu:${id}:${n_undo}" --arg k "gk:${id}:${n_keep}" \
       '{inline_keyboard:[[{text:"Undo", callback_data:$u}, {text:"Keep", callback_data:$k}]]}')
   else
-    plain="Fixed with your yes: ${name} blocked ${what}. It stays until you tap Undo."
-    html="Fixed with your yes: <b>$(_guard_html "$name")</b> blocked $(_guard_html "$what"). It stays until you tap Undo."
+    what=$(_guard_done_words "$step" "$canon")
+    plain="Fixed with your yes: ${name} ${what}. It stays until you tap Undo."
+    html="Fixed with your yes: <b>$(_guard_html "$name")</b> $(_guard_html "$what"). It stays until you tap Undo."
     markup=$(jq -cn --arg u "gu:${id}:${n_undo}" '{inline_keyboard:[[{text:"Undo", callback_data:$u}]]}')
   fi
   local carded=0; _guard_card "$who" "$html" "$plain" "$markup" && carded=1
   if (( JSON_MODE )); then
-    jq -cn --arg i "$id" --arg s "$step" --arg t "$canon" --arg u "${undo_at/NULL/}" --arg c "$carded" \
-      '{ok:true, data:{id:($i|tonumber), step:$s, target:$t, undo_at:(if $u == "" then null else ($u|tonumber) end), existing:false, carded:($c=="1")}}'
+    jq -cn --arg i "$id" --arg s "$step" --arg t "$shown" --arg u "${undo_at/NULL/}" --arg c "$carded" \
+      '{ok:true, data:{id:($i|tonumber), step:$s, target:(if $t == "" then null else $t end), undo_at:(if $u == "" then null else ($u|tonumber) end), existing:false, carded:($c=="1")}}'
   else
     printf '%s\n' "$id"
   fi
@@ -550,8 +574,18 @@ _guard_fix() {
   # Every rule but the fresh one is checked now, so the owner never gets a
   # button that would only be refused; the tap checks them all again.
   _guard_check_target "$step" "$target" '[]' "$caller"
-  local canon="$G_CANON"
+  local canon="$G_CANON" ident="$G_IDENT"
   local prev
+  if _guard_fix_only "$step"; then
+    if (( ! G_OPEN )); then
+      ok "That is already closed, so there is nothing to fix." '{request:null, step:$s, target:$t, status:"closed", carded:false}' \
+        --arg s "$step" --arg t "$canon"
+      return 0
+    fi
+    _guard_retire_undone "$step" "$canon"
+    # an offer about a file that has been replaced since is not this offer
+    db "UPDATE guard_requests SET status='stale' WHERE step=$(sqlq "$step") AND target=$(sqlq "$canon") AND status='pending' AND COALESCE(ident,'') != $(sqlq "$ident");" >/dev/null
+  fi
   prev=$(db "SELECT id FROM guard_blocks WHERE step=$(sqlq "$step") AND target=$(sqlq "$canon") AND status='active' LIMIT 1;")
   if [[ -n "$prev" ]]; then
     ok "$canon is already blocked (#$prev)." '{request:null, block:($b|tonumber), step:$s, target:$t, status:"blocked", carded:false}' \
@@ -566,14 +600,15 @@ _guard_fix() {
   fi
   local nonce
   nonce=$(_human_nonce_mint) || fail "$E_GENERIC" "Could not make the owner's button."
-  rid=$(db "INSERT INTO guard_requests (seat, step, why, target, nonce_hash, created_at)
-            VALUES ($(sqlq "$seat"), $(sqlq "$step"), $(sqlq "$why"), $(sqlq "$canon"), $(sqlq "$(_human_nonce_sha "$nonce")"), $(_guard_now));
+  rid=$(db "INSERT INTO guard_requests (seat, step, why, target, ident, nonce_hash, created_at)
+            VALUES ($(sqlq "$seat"), $(sqlq "$step"), $(sqlq "$why"), $(sqlq "$canon"), $(sqlq_or_null "$ident"), $(sqlq "$(_human_nonce_sha "$nonce")"), $(_guard_now));
             SELECT last_insert_rowid();")
   [[ "$rid" =~ ^[0-9]+$ ]] || fail "$E_GENERIC" "The fix was not recorded."
   _guard_log fix-ask "$step" "$canon" "" "$seat" "$seat" "$why"
-  local name="${seat^}" what w="${why%.}"; what=$(_guard_target_words "$step" "$canon")
-  local plain="${name} found: ${w}."$'\n'"The fix: block ${what}. It stays until you tap Undo."
-  local html; html="<b>$(_guard_html "$name")</b> found: $(_guard_html "$w")."$'\n'"The fix: block $(_guard_html "$what"). It stays until you tap Undo."
+  local name="${seat^}" what w="${why%.}"; what=$(_guard_offer_words "$step" "$canon")
+  local plain="${name} found: ${w}."$'\n'"The fix: ${what}. It stays until you tap Undo."
+  local html; html="<b>$(_guard_html "$name")</b> found: $(_guard_html "$w")."$'\n'"The fix: $(_guard_html "$what"). It stays until you tap Undo."
+  [[ "$step" != file ]] || { plain+=" If an app stops working, tap it."; html+=" If an app stops working, tap it."; }
   local markup; markup=$(jq -cn --arg c "gfx:${rid}:${nonce}" '{inline_keyboard:[[{text:"Apply the fix", callback_data:$c}]]}')
   local carded=0; _guard_card "$seat" "$html" "$plain" "$markup" && carded=1
   ok "Asked the owner to apply the fix (request #$rid)." '{request:($r|tonumber), step:$s, target:$t, status:"pending", carded:($c=="1")}' \
@@ -583,11 +618,12 @@ _guard_fix() {
 _guard_fix_apply() {  # <caller> <rid> <proof> <by>
   local caller="$1" rid="$2" proof="$3" by="$4"
   [[ "$rid" =~ ^[0-9]{1,12}$ ]] || fail "$E_VALIDATION" "The request id must be a number."
-  local row; row=$(db "SELECT seat||x'1f'||step||x'1f'||COALESCE(target,'')||x'1f'||status||x'1f'||nonce_hash||x'1f'||COALESCE(why,'')
+  _guard_fix_lock
+  local row; row=$(db "SELECT seat||x'1f'||step||x'1f'||COALESCE(target,'')||x'1f'||status||x'1f'||nonce_hash||x'1f'||COALESCE(ident,'')||x'1f'||COALESCE(why,'')
                        FROM guard_requests WHERE id=$rid;")
   [[ -n "$row" ]] || fail "$E_NOT_FOUND" "There is no request #$rid."
-  local rseat rstep rtarget rstatus rhash rwhy
-  IFS=$'\x1f' read -r rseat rstep rtarget rstatus rhash rwhy <<<"$row"
+  local rseat rstep rtarget rstatus rhash rident rwhy
+  IFS=$'\x1f' read -r rseat rstep rtarget rstatus rhash rident rwhy <<<"$row"
   [[ -n "$rtarget" ]] || fail "$E_VALIDATION" "Request #$rid asks to turn a step on, not for a fix."
   # The seat that offered the fix never applies it: only the owner's tap proof.
   if [[ -n "$caller" ]]; then
@@ -595,11 +631,23 @@ _guard_fix_apply() {  # <caller> <rid> <proof> <by>
       || fail "$E_PERMISSION" "Only the owner's tap can apply a fix."
   fi
   if [[ "$rstatus" != pending ]]; then
-    [[ "$rstatus" == applied ]] && { ok "The fix is already applied." '{request:($r|tonumber), target:$t, changed:false}' --arg r "$rid" --arg t "$rtarget"; return 0; }
+    [[ "$rstatus" == applied ]] && {
+      _guard_fix_only "$rstep" && rtarget=""
+      ok "The fix is already applied." '{request:($r|tonumber), target:(if $t == "" then null else $t end), changed:false}' --arg r "$rid" --arg t "$rtarget"; return 0; }
     fail "$E_CONFLICT" "Request #$rid was already answered."
   fi
   _guard_step_usable "$rstep"
   [[ -z "$by" ]] && by="${SUDO_USER:-root}"
+  # The owner said yes to the file that was there then, not to one put in its
+  # place since. _guard_apply holds the handle it opens to the same identity.
+  GUARD_WANT_IDENT="$rident"
+  if [[ "$rstep" == file ]]; then
+    _guard_check_target "$rstep" "$rtarget" '[]' "$caller"
+    if [[ "$G_IDENT" != "$rident" ]]; then
+      db "UPDATE guard_requests SET status='stale' WHERE id=$rid AND status='pending';" >/dev/null
+      fail "$E_CONFLICT" "The file was replaced after this was offered, so nothing was changed. Ask for a new offer."
+    fi
+  fi
   _guard_block_do "$rseat" "$rstep" "$rtarget" "$rwhy" "" '[]' 0 "$by"
   db "UPDATE guard_requests SET status='applied', answered_at=$(_guard_now), answered_by=$(sqlq "$by") WHERE id=$rid AND status='pending';" >/dev/null
 }
@@ -610,6 +658,22 @@ _guard_target_words() {  # <step> <canon>
     key)  printf 'the login key %s' "$2" ;;
     user) printf 'the user %s' "$2" ;;
     port) printf 'port %s' "$2" ;;
+    file) printf 'the file %s' "$2" ;;
+    ssh)  printf 'SSH password logins' ;;
+  esac
+}
+_guard_offer_words() {  # <step> <canon> — "The fix: …"
+  case "$1" in
+    file) printf 'close the file %s to the other accounts on this server' "$2" ;;
+    ssh)  printf 'turn off logins with a password. Login keys keep working' ;;
+    *)    printf 'block %s' "$(_guard_target_words "$1" "$2")" ;;
+  esac
+}
+_guard_done_words() {  # <step> <canon> — "Root …"
+  case "$1" in
+    file) printf 'closed the file %s to the other accounts on this server' "$2" ;;
+    ssh)  printf 'turned off logins with a password. Login keys keep working' ;;
+    *)    printf 'blocked %s' "$(_guard_target_words "$1" "$2")" ;;
   esac
 }
 
@@ -757,6 +821,232 @@ _guard_baseline() {
 }
 
 # ---------------------------------------------------------------------------
+# the two fix-only steps (DIVE-11423): file, ssh
+#
+# Neither can be turned on, neither can block on its own: each runs once, for
+# one target, on the owner's Apply tap. Both are decided here, root-side, and
+# checked again at the tap. Each check sets G_CANON, G_OPEN (1 = the hole is
+# there now, 0 = it is already closed) and G_IDENT (which file it was).
+# ---------------------------------------------------------------------------
+
+_guard_fix_only() { [[ "$1" == file || "$1" == ssh ]]; }
+
+# Where a secret file may be closed. Everything else is refused: under /etc,
+# /usr, /var/lib or /run a service reads files through the open mode, and a
+# tighter one stops it (the web server's own config, a unit's settings).
+_guard_file_roots() { printf '%s' /srv:/opt:/home:/root:/var/www:/var/backups:/tmp; }
+
+# The mode change. The path is walked from / one folder at a time and no
+# symlink is followed anywhere; the mode is changed on the file handle that was
+# checked, so nothing swapped into the path afterwards is reached. Content is
+# never opened. It only takes rights away: the bits for other accounts.
+#   check <path> <roots>          {v:open|closed|no, ident, why}
+#   close <path> <roots> <ident>  {ident, old, new}, rc 1 = nothing changed
+#   undo  <path> <roots> <that>   rc 2 = the file is not as the fix left it
+_GUARD_FILE_PY='
+import grp, json, os, pwd, stat, subprocess, sys
+op, raw, roots = sys.argv[1], os.fsencode(sys.argv[2]), sys.argv[3].split(":")
+def no(why):
+    print(json.dumps({"v": "no", "why": why})); sys.exit(0 if op == "check" else 1)
+try: path = raw.decode("utf-8")
+except UnicodeDecodeError: no("the path is not plain text")
+if not path.isprintable() or len(path) > 400: no("the path is too long or has characters that cannot be shown")
+parts = path.split("/")
+if parts[0] != "" or len(parts) < 3 or any(p in ("", ".", "..") for p in parts[1:]):
+    no("give the full path, with no .. or // in it")
+if not any(path.startswith(r + "/") for r in roots):
+    no("only files under " + ", ".join(roots) + " are closed this way; anywhere else the system itself may need to read them")
+fd = os.open("/", os.O_PATH | os.O_DIRECTORY)
+try:
+    for p in parts[1:-1]:
+        nfd = os.open(p, os.O_PATH | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=fd); os.close(fd); fd = nfd
+    f = os.open(parts[-1], os.O_PATH | os.O_NOFOLLOW, dir_fd=fd)
+except FileNotFoundError: no("there is no such file")
+except OSError: no("part of the path is a link or not a folder")
+st = os.fstat(f)
+if stat.S_ISLNK(st.st_mode): no("it is a link, not a file")
+if not stat.S_ISREG(st.st_mode): no("it is not a regular file")
+born = subprocess.run(["stat", "-L", "-c", "%w", "/proc/self/fd/%d" % f], pass_fds=[f], capture_output=True, text=True,
+                      env={"PATH": "/usr/bin:/bin", "TZ": "UTC", "LC_ALL": "C"}).stdout.strip()
+ident = "%d:%d:%d:%s" % (st.st_ino, st.st_uid, st.st_gid, born)
+mode = stat.S_IMODE(st.st_mode)
+def put(m):
+    os.chmod("/proc/self/fd/%d" % f, m)
+    if stat.S_IMODE(os.fstat(f).st_mode) != m: sys.exit(1)
+if op == "undo":
+    was = json.loads(sys.argv[4])
+    if ident != was["ident"] or mode != was["new"]: sys.exit(2)
+    put(was["old"]); sys.exit(0)
+if not mode & 0o007:
+    if op == "check": print(json.dumps({"v": "closed", "ident": ident})); sys.exit(0)
+    sys.exit(1)
+if st.st_nlink != 1: no("the same file also has another name on this server, so closing it could reach further")
+if mode & 0o001: no("it is a program other accounts run")
+# A file the web server opens itself must stay readable to it after the change.
+name = parts[-1]
+if name.endswith(".php") or name.startswith(".ht"):
+    web = []
+    for a in ("www-data", "caddy", "nginx", "apache", "http"):
+        try: web.append(pwd.getpwnam(a))
+        except KeyError: pass
+    def reads(a):
+        if a.pw_uid == st.st_uid: return True
+        try: member = a.pw_gid == st.st_gid or a.pw_name in grp.getgrgid(st.st_gid).gr_mem
+        except KeyError: member = False
+        return member and bool(mode & 0o040)
+    own_site = name.endswith(".php") and st.st_uid != 0
+    if web and not own_site and not any(reads(a) for a in web):
+        no("the web server reads this file as another account, so closing it would stop the site; its group has to change first")
+if op == "check": print(json.dumps({"v": "open", "ident": ident})); sys.exit(0)
+if ident != sys.argv[4]: sys.exit(1)
+new = mode & ~0o007
+put(new)
+print(json.dumps({"ident": ident, "old": mode, "new": new}))
+'
+_guard_file_py() { python3 -I -c "$_GUARD_FILE_PY" "$1" "$2" "$(_guard_file_roots)" "${@:3}"; }
+
+_guard_check_file() {  # <path>
+  local t="$1" r v
+  [[ "$t" != *[[:cntrl:]]* ]] || fail "$E_VALIDATION" "A path is one line with no control characters."
+  command -v python3 >/dev/null 2>&1 || fail "$E_NOT_INSTALLED" "Closing a file needs python3 on this box."
+  r=$(_guard_file_py check "$t" 2>/dev/null) || r=""
+  v=$(jq -r '.v // empty' <<<"$r" 2>/dev/null) || v=""
+  case "$v" in
+    open)   G_OPEN=1 ;;
+    closed) G_OPEN=0 ;;
+    no)     fail "$E_PERMISSION" "That file is not closed: $(jq -r .why <<<"$r")." ;;
+    *)      fail "$E_GENERIC" "The file could not be checked, so nothing is offered." ;;
+  esac
+  G_IDENT=$(jq -r .ident <<<"$r")
+  G_CANON="$t"
+}
+
+# sshd keeps the FIRST value it reads and reads the folder in name order, so
+# this name sorts before 5dive's own 00-5dive-hardening.conf.
+GUARD_SSH_DROPIN="00-00-5dive-no-passwords.conf"
+_guard_sshd_T()          { sshd -T 2>/dev/null; }
+_guard_sshd_test()       { sshd -t >/dev/null 2>&1; }
+_guard_sshd_dropin_dir() { printf '%s' /etc/ssh/sshd_config.d; }
+_guard_sshd_files()      { printf '%s\n' /etc/ssh/sshd_config; ls -1 /etc/ssh/sshd_config.d/*.conf 2>/dev/null; return 0; }
+_guard_sshd_reload()     { systemctl try-reload-or-restart ssh >/dev/null 2>&1 || systemctl try-reload-or-restart sshd >/dev/null 2>&1; }
+
+_guard_ssh_val() { awk -v k="$1" '$1 == k { $1 = ""; sub(/^ /, ""); print }' <<<"$2"; }   # <key> <sshd -T text>
+_guard_ssh_pw_open() {  # <sshd -T text> — rc 0 when a password still opens a login
+  [[ "$(_guard_ssh_val passwordauthentication "$1")" == yes ]] && return 0
+  [[ "$(_guard_ssh_val kbdinteractiveauthentication "$1")" == yes && "$(_guard_ssh_val usepam "$1")" == yes ]]
+}
+
+# The accounts a login key really opens under these settings, one per line: a
+# login shell, sshd lets the account in, and sshd accepts the key file (it
+# ignores one that other accounts could change).
+_guard_ssh_key_accounts() {  # <sshd -T text>
+  local eff="$1" acct file fp rest shell groups g ok p m keys pw prl au ag du dg
+  keys=$(_guard_key_lines) || keys=""; pw=$(_guard_passwd_lines) || pw=""
+  prl=$(_guard_ssh_val permitrootlogin "$eff")
+  au=" $(_guard_ssh_val allowusers "$eff" | tr '\n' ' ') "; du=" $(_guard_ssh_val denyusers "$eff" | tr '\n' ' ') "
+  ag=" $(_guard_ssh_val allowgroups "$eff" | tr '\n' ' ') "; dg=" $(_guard_ssh_val denygroups "$eff" | tr '\n' ' ') "
+  while IFS=$'\t' read -r acct file fp rest; do
+    [[ -n "$fp" ]] || continue
+    shell=$(awk -F: -v u="$acct" '$1 == u { print $7; exit }' <<<"$pw")
+    [[ "$shell" != */nologin && "$shell" != */false ]] || continue
+    [[ "$acct" != root || "$prl" == yes || "$prl" == prohibit-password || "$prl" == without-password ]] || continue
+    [[ -z "${au// /}" || "$au" == *" $acct "* ]] || continue
+    [[ "$du" != *" $acct "* ]] || continue
+    groups=$(_guard_groups_of "$acct"); ok=1; [[ -z "${ag// /}" ]] || ok=0
+    for g in ${groups//,/ }; do
+      [[ "$ag" != *" $g "* ]] || ok=1
+      if [[ "$dg" == *" $g "* ]]; then ok=0; break; fi
+    done
+    for p in "$file" "${file%/*}" "${file%/*/*}"; do
+      m=$(stat -c %a -- "$p" 2>/dev/null) || m=777
+      (( (8#$m & 8#022) == 0 )) || ok=0
+    done
+    if (( ok )); then printf '%s\n' "$acct"; fi
+  done <<<"$keys" | sort -u
+  return 0
+}
+
+_guard_check_ssh() {  # passwords
+  [[ "$1" == passwords ]] || fail "$E_VALIDATION" "The ssh step does one thing: 5dive guard fix ssh passwords."
+  local eff f have who u files
+  eff=$(_guard_sshd_T) || eff=""
+  [[ -n "$eff" ]] || fail "$E_GENERIC" "The SSH settings could not be read, so nothing is offered."
+  G_CANON=passwords; G_IDENT=""; G_OPEN=0
+  _guard_ssh_pw_open "$eff" || return 0
+  G_OPEN=1
+  # Nobody may be locked out: keys work here, and everyone who comes in with a
+  # password today has one.
+  [[ "$(_guard_ssh_val pubkeyauthentication "$eff")" != no ]] || fail "$E_PERMISSION" "Login keys are switched off on this server, so passwords stay: turning them off would lock everyone out."
+  f=$(_guard_ssh_val authorizedkeysfile "$eff")
+  [[ -z "$f" || "$f" == *.ssh/authorized_keys* ]] || fail "$E_PERMISSION" "This server keeps its login keys somewhere else, so it cannot be checked that one works."
+  [[ "$(_guard_ssh_val authenticationmethods "$eff")" != *@(password|keyboard-interactive)* ]] \
+    || fail "$E_PERMISSION" "This server asks for a password as a second step on purpose, so it is not turned off."
+  have=$(_guard_ssh_key_accounts "$eff")
+  [[ -n "$have" ]] || fail "$E_PERMISSION" "No login key works on this server yet: turning passwords off would lock everyone out. Add a key first."
+  who=$(_guard_auth_lines $(( $(_guard_now) - 30 * 86400 )) \
+    | awk '/ Accepted (password|keyboard-interactive[^ ]*) for / { for (i = 1; i < NF; i++) if ($i == "for") { print $(i+1); break } }' | sort -u) || who=""
+  while IFS= read -r u; do
+    [[ -n "$u" ]] || continue
+    grep -qxF -- "$u" <<<"$have" || fail "$E_PERMISSION" "$(_guard_clean "$u" 32) logs in with a password and has no login key, so turning passwords off would lock them out. Add a key first."
+  done <<<"$who"
+  # A Match block overrides the general setting, so the fix would not reach it.
+  files=$(_guard_sshd_files) || files=""
+  while IFS= read -r f; do
+    [[ -r "$f" ]] || continue
+    if awk 'tolower($1) == "match" { m = (tolower($2) != "all") } m && tolower($1) ~ /^(passwordauthentication|kbdinteractiveauthentication)$/ && tolower($2) == "yes" { hit = 1 } END { exit !hit }' "$f"; then
+      fail "$E_PERMISSION" "A Match rule in $f allows passwords for some logins; that line has to be changed by hand."
+    fi
+  done <<<"$files"
+}
+
+_guard_ssh_apply() {  # <id>
+  local d f tmp eff
+  d=$(_guard_sshd_dropin_dir); f="$d/$GUARD_SSH_DROPIN"
+  [[ -d "$d" && ! -L "$d" ]] || return 1
+  if [[ -e "$f" || -L "$f" ]]; then   # only a file an earlier fix wrote is replaced
+    [[ -f "$f" && ! -L "$f" ]] && grep -q '^# 5dive-guard:' -- "$f" || return 1
+  fi
+  tmp=$(mktemp "$d/.5dive-guard.XXXXXX") || return 1
+  { printf '# 5dive-guard:%s\n# Password logins are off, on the owner'"'"'s yes. Undo: 5dive guard undo %s\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n' "$1" "$1" >"$tmp" \
+      && chmod 644 "$tmp" && mv -f "$tmp" "$f"; } || { rm -f "$tmp"; return 1; }
+  # Valid, and really winning, before the running sshd is told.
+  if _guard_sshd_test && eff=$(_guard_sshd_T) && [[ -n "$eff" ]] && ! _guard_ssh_pw_open "$eff" && _guard_sshd_reload; then
+    jq -cn --arg f "$f" '{file:$f}'; return 0
+  fi
+  rm -f "$f"; _guard_sshd_reload || true
+  return 1
+}
+
+_guard_ssh_lift() {  # <id> — rc 2: the file is gone or no longer ours
+  local f keep; f="$(_guard_sshd_dropin_dir)/$GUARD_SSH_DROPIN"
+  [[ -f "$f" && ! -L "$f" ]] && grep -qx "# 5dive-guard:$1" -- "$f" || return 2
+  keep=$(cat -- "$f") || return 1
+  rm -f "$f" || return 1
+  if _guard_sshd_test && _guard_sshd_reload; then return 0; fi
+  printf '%s\n' "$keep" >"$f"; _guard_sshd_reload || true
+  return 1
+}
+
+# A fix something else undid is over: its row must not stand in the way of
+# offering it again.
+_guard_retire_undone() {  # <step> <canon>
+  local id
+  for id in $(db "SELECT id FROM guard_blocks WHERE step=$(sqlq "$1") AND target=$(sqlq "$2") AND status='active';"); do
+    db "UPDATE guard_blocks SET status='undone', ended_at=$(_guard_now), ended_by='something else' WHERE id=$id AND status='active';" >/dev/null
+    _guard_log undo "$1" "$2" "$id" "" "something else" "found open again"
+  done
+  return 0
+}
+
+# One tap at a time: a double tap must not apply twice.
+_guard_fix_lock_file() { printf '%s' /run/5dive-guard-fix.lock; }
+_guard_fix_lock() {
+  local fd
+  { exec {fd}>"$(_guard_fix_lock_file)"; } 2>/dev/null && flock -w 30 "$fd" \
+    || fail "$E_CONFLICT" "Another fix is being applied right now; tap again in a minute."
+}
+
+# ---------------------------------------------------------------------------
 # apply / undo
 # ---------------------------------------------------------------------------
 
@@ -871,11 +1161,14 @@ _guard_apply() {  # <step> <canon> <id>
       usermod -L "$t" >/dev/null 2>&1 || return 1
       usermod -e 1 "$t" >/dev/null 2>&1 || { (( locked )) || usermod -U "$t" >/dev/null 2>&1; return 1; }
       jq -cn --arg l "$locked" --arg e "$exp" '{was_locked:($l=="1"), expire:$e}' ;;
+    file) _guard_file_py close "$t" "${GUARD_WANT_IDENT:-}" ;;
+    ssh)  _guard_ssh_apply "$id" ;;
     *) return 1 ;;
   esac
 }
 
-# Lift a block. rc != 0 = it could not be lifted (the row stays active).
+# Lift a block. rc 1 = it could not be lifted (the row stays active); rc 2 (file,
+# ssh) = something else changed it since, so there is nothing left to undo.
 _guard_lift() {  # <step> <canon> <id> <undo data json>
   local step="$1" t="$2" id="$3" data="${4:-}"
   [[ -n "$data" ]] || data='{}'
@@ -902,6 +1195,8 @@ _guard_lift() {  # <step> <canon> <id> <undo data json>
       else
         usermod -e "" "$t" >/dev/null 2>&1 || return 1
       fi ;;
+    file) _guard_file_py undo "$t" "$data" >/dev/null 2>&1 ;;
+    ssh)  _guard_ssh_lift "$id" ;;
     *) return 1 ;;
   esac
 }
@@ -1006,21 +1301,28 @@ _guard_undo() {
   local step target bseat status uhash data
   IFS=$'\x1f' read -r step target bseat status uhash data <<<"$row"
   # The owner, the seat that made it, or anyone carrying the Undo button's proof.
-  if [[ -n "$caller" && "$caller" != "$bseat" ]]; then
+  # Undoing a file or ssh fix opens the hole again, so there the seat needs the tap too.
+  if [[ -n "$caller" ]] && { [[ "$caller" != "$bseat" ]] || _guard_fix_only "$step"; }; then
     [[ "$G_PROOF" =~ ^[0-9a-f]{32}$ && "$(_human_nonce_sha "$G_PROOF")" == "$uhash" ]] \
       || fail "$E_PERMISSION" "Only the owner's Undo tap or the agent that made it can undo block #$id."
   fi
-  local by="${G_BY:-${caller:-${SUDO_USER:-root}}}"
+  local by="${G_BY:-${caller:-${SUDO_USER:-root}}}" shown="$target" lrc=0
+  if _guard_fix_only "$step"; then shown=""; fi
   if [[ "$status" != active ]]; then
-    ok "Block #$id is already undone." '{id:($i|tonumber), status:$s, target:$t, changed:false}' --arg i "$id" --arg s "$status" --arg t "$target"
+    ok "Block #$id is already undone." '{id:($i|tonumber), status:$s, target:(if $t == "" then null else $t end), changed:false}' --arg i "$id" --arg s "$status" --arg t "$shown"
     return 0
   fi
-  _guard_lift "$step" "$target" "$id" "$data" || fail "$E_GENERIC" "Block #$id could not be lifted; it is still in force."
+  _guard_lift "$step" "$target" "$id" "$data" || lrc=$?
+  if (( lrc == 2 )) && _guard_fix_only "$step"; then
+    _guard_retire_undone "$step" "$target"
+    fail "$E_CONFLICT" "Something else changed this after the fix, so there was nothing left to undo."
+  fi
+  (( lrc == 0 )) || fail "$E_GENERIC" "Block #$id could not be lifted; it is still in force."
   local won; won=$(db "UPDATE guard_blocks SET status='undone', undo_at=NULL, ended_at=$(_guard_now), ended_by=$(sqlq "$by")
                        WHERE id=$id AND status='active'; SELECT changes();")
   if [[ "$won" == 1 ]]; then _guard_log undo "$step" "$target" "$id" "$bseat" "$by" ""; fi
   local words; words=$(_guard_undo_words "$step" "$target")
-  ok "$words" '{id:($i|tonumber), status:"undone", target:$t, changed:true, words:$w}' --arg i "$id" --arg t "$target" --arg w "$words"
+  ok "$words" '{id:($i|tonumber), status:"undone", target:(if $t == "" then null else $t end), changed:true, words:$w}' --arg i "$id" --arg t "$shown" --arg w "$words"
 }
 
 _guard_undo_words() {
@@ -1029,6 +1331,8 @@ _guard_undo_words() {
     key)  printf 'Undone: the login key %s works again.' "$2" ;;
     user) printf 'Undone: %s can log in again.' "$2" ;;
     port) printf 'Undone: port %s is open again.' "$2" ;;
+    file) printf 'Undone: other accounts can read %s again.' "$2" ;;
+    ssh)  printf 'Undone: SSH accepts passwords again.' ;;
   esac
 }
 

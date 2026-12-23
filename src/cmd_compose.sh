@@ -1232,8 +1232,12 @@ _compose_loop_present() {
   [[ -n "$title" ]] && title_clause=" OR title=$(sqlq "$title")"
   n=$(db "SELECT COUNT(*) FROM tasks
           WHERE kind='recurring' AND assignee=$(sqlq "$agent")
+            AND NOT (status='cancelled' AND COALESCE(result,'')='agent removed')
             AND ( body LIKE '%'||$(sqlq "$marker")||'%'
                OR body LIKE '%'||$(sqlq "$pack_marker")||'%'${title_clause} );" 2>/dev/null | head -1)
+  # DIVE-11423: a loop `agent rm` cancelled belongs to an agent that is gone. It
+  # never fires again, so a second hire under the same name must get its own.
+  #
   # A STORE ERROR ANSWERS 'ABSENT', DELIBERATELY. Both directions are wrong when
   # the db is unreadable; this one is wrong LOUDLY. Answering 'present' would skip
   # the create and print "already present" — a company that comes up idle while the

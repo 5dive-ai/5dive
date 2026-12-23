@@ -21,6 +21,8 @@
 #       and the template stamped last_fired_at, as a heartbeat fire leaves it.
 #       A loop without the flag beside it gets no run until its cron slot.
 #   P7  a re-import of the same pack fires nothing again (the loop was there).
+#   P9  DIVE-11423: loops `agent rm` cancelled are not "already there": a second
+#       hire under the same name gets live ones and its first run.
 #   P8  "atHire" that is not true/false makes the entry malformed: skipped.
 #
 # Run: bash tests/pack_loops_unit.sh
@@ -109,6 +111,14 @@ sqlite3 "$DB" "UPDATE tasks SET status='done' WHERE kind='standard' AND assignee
 check "P7 a re-import fires nothing again, even with the first run closed" \
   '[[ $(inst cy "Root: watch this server") == 1 && $(rows cy) == 2 ]] && grep -q "STEP Standing loops: 0 set up, 2 already there$" "$TMP/out"' \
   "inst=$(inst cy "Root: watch this server") $(cat "$TMP/out")"
+
+# What `agent rm` does to the board (src/cmd_agent_lifecycle.sh), then a second hire.
+sqlite3 "$DB" "UPDATE tasks SET status='cancelled', result='agent removed' WHERE assignee='cy' AND status NOT IN ('done','cancelled');"
+: >"$TMP/out"; _pack_apply_loops "$TMP/m6.json" cy
+live() { sqlite3 "$DB" "SELECT COUNT(*) FROM tasks WHERE assignee='cy' AND kind='$1' AND status='todo';"; }
+check "P9 a second hire under a removed agent's name gets its own live loops, and the first run starts at once" \
+  '[[ $(live recurring) == 2 && $(live standard) == 1 ]] && grep -q "STEP Standing loops: 2 set up, 0 already there, 1 running now" "$TMP/out"' "$(live recurring) $(live standard) $(cat "$TMP/out")"
+check "P9b (source-level) agent rm still leaves the mark P9 relies on" 'grep -q "result='"'"'agent removed'"'"'" "$ROOT/src/cmd_agent_lifecycle.sh"'
 
 printf '{"loops":[{"id":"w","title":"w","cron":"0 * * * *","atHire":"yes"}]}' >"$TMP/m8.json"
 : >"$TMP/out"; _pack_apply_loops "$TMP/m8.json" dee

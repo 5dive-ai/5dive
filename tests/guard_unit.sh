@@ -46,6 +46,14 @@
 #          owner's tap applies exactly that block (fresh rule waived, no 24h
 #          lift, Undo only); a second tap and the sweep change nothing. X6 the
 #          migration adds guard_requests.target to an existing store.
+#   H1-H9  DIVE-11423 file: hostile paths (a link, a link folder, .., a folder, a
+#          newline, a system path, a second name, a program) are refused at offer
+#          time; a path with spaces works; only the tap closes it, mode only;
+#          a second tap changes nothing; a file swapped between offer and tap is
+#          left alone; Undo needs the tap and never reopens a changed file.
+#   M1-M10 DIVE-11423 ssh passwords: refused with no working key, with a person who
+#          only has a password, with a Match rule; the drop-in sorts first and
+#          wins; bad or losing settings are rolled back; Undo removes it.
 #   C1     every callback_data fits Telegram's 64 bytes, at a 12-digit id.
 #   Z1     no real firewall/usermod/systemctl binary was ever reached.
 #
@@ -100,6 +108,7 @@ _task_resolve_gate_notifier() { printf 'root'; }
 CARDS="$TMP/cards"; CARDS_TEXT="$TMP/cards.text"; : >"$CARDS"; : >"$CARDS_TEXT"
 _task_send_owner() { printf '%s\n' "$2" >>"$CARDS"; printf '%s\n' "$4" >>"$CARDS_TEXT"; TASK_SEND_DELIVERED=1; }
 _guard_unit_dir() { printf '%s' "$TMP/units"; }
+_guard_fix_lock_file() { printf '%s' "$TMP/fix.lock"; }
 mkdir -p "$TMP/units"
 
 H="$TMP/home"
@@ -202,7 +211,7 @@ order_ok=1
 for s in $_GUARD_STEP_ORDER; do _guard_step "$s" >/dev/null || order_ok=0; done
 case_steps=$(sed -n '/^_guard_step() {/,/^}/p' "$SRC/cmd_guard.sh" | grep -oE '^    [a-z]+\)' | tr -d ' )' | sort | tr '\n' ' ')
 check "F3 the display order names only listed steps; the case is the whole list; steps --json shows url off" \
-  '(( order_ok )) && [[ "$case_steps" == "ip key port url user " \
+  '(( order_ok )) && [[ "$case_steps" == "file ip key port ssh url user " \
      && $(out_of "" steps | jq -c "[.data.steps[] | select(.step==\"url\") | .available]") == "[false]" ]]' "case=$case_steps"
 
 # ================================================================ G — the grant
@@ -459,10 +468,126 @@ X6=$(
     INSERT INTO guard_requests (seat, step, nonce_hash, created_at) VALUES ('root','ip','h',1);
     UPDATE task_prefs SET value='10801-1' WHERE key='schema_epoch';"
   tasks_db_init >/dev/null 2>&1
-  sqlite3 "$TASKS_DB" "SELECT COALESCE(target,'NULL')||':'||step FROM guard_requests; SELECT value FROM task_prefs WHERE key='schema_epoch';" | paste -sd' '
+  sqlite3 "$TASKS_DB" "SELECT COALESCE(target,'NULL')||':'||step FROM guard_requests; SELECT name FROM pragma_table_info('guard_requests') WHERE name='ident'; SELECT value FROM task_prefs WHERE key='schema_epoch';" | paste -sd' '
 )
 check "X6 an existing guard_requests gains target by ALTER; its old Turn-on row keeps target NULL" \
-  '[[ "$X6" == "NULL:ip $_TASKS_SCHEMA_EPOCH" ]]' "$X6"
+  '[[ "$X6" == "NULL:ip ident $_TASKS_SCHEMA_EPOCH" ]]' "$X6"
+
+# ================================================================ H — file (DIVE-11423)
+db "DELETE FROM guard_blocks; DELETE FROM guard_requests;" >/dev/null; : >"$NFTRULES"
+F="$TMP/files"; mkdir -p "$F/srv/shop" "$F/etc"; chmod 755 "$F" "$F/srv" "$F/srv/shop"
+_guard_file_roots() { printf '%s' "$F/srv"; }
+mk() { printf 'OPENAI_API_KEY=made-up-value\n' >"$1"; chmod "${2:-644}" "$1"; }
+mode() { stat -c %a -- "$1"; }
+offer() { : >"$CARDS"; : >"$CARDS_TEXT"; OUT=$(out_of root fix "$1" "$2" --why="${3:-every account can read a key in it}"); ORID=$(jq -r '.data.request // empty' <<<"$OUT"); ON=$(jq -r '.inline_keyboard[0][0].callback_data' <"$CARDS" 2>/dev/null); ON=${ON##*:}; }
+tap() { out_of root fix --request="$ORID" --proof="$ON" --by=telegram:1234567890; }
+E="$F/srv/shop/.env"; mk "$E"; mk "$F/etc/outside.env"; mkdir "$F/srv/shop/dir.env"
+ln -s "$E" "$F/srv/shop/link.env"; ln -s "$F/srv/shop" "$F/srv/linkdir"; ln -s "$F/etc" "$F/srv/out"
+mk "$F/srv/shop/two.env"; ln "$F/srv/shop/two.env" "$F/srv/shop/two-b.env"; mk "$F/srv/shop/run.sh" 755
+mkfifo -m 644 "$F/srv/shop/pipe.env"
+: >"$CARDS"; H1BAD=""
+for p in "$F/srv/shop/link.env" "$F/srv/linkdir/.env" "$F/srv/out/outside.env" "$F/srv/../etc/outside.env" "$F/srv/shop/../shop/.env" \
+         "$F/srv/shop/dir.env" "$F/srv/shop" "$F/srv" "$F/srv//shop/.env" "$F/srv/shop/.env/" "srv/shop/.env" "$F/etc/outside.env" /etc/passwd /etc/shadow \
+         "$F/srv/shop/two.env" "$F/srv/shop/run.sh" "$F/srv/shop/pipe.env" "$F/srv/shop/none.env" "$E$NL" "$E${NL}x" "$E"$'\t' "$E"$'\u202e'; do
+  [[ $(rc_of root fix file "$p" --why=x) != 0 ]] || H1BAD+="[$p] "
+done
+check "H1 hostile paths are refused at offer time: links, .., folders, a pipe, a second name, a program, a system path, control characters; no card, no mode changed" \
+  '[[ -z "$H1BAD" && ! -s "$CARDS" && $(mode "$E") == 644 && $(mode "$F/etc/outside.env") == 644 && $(mode "$F/srv/shop/two.env") == 644 ]]' "$H1BAD"
+check "H2 file and ssh can never be turned on or used as a block, by a seat or the owner" \
+  '[[ $(rc_of "" on file --seat=root) == "$E_PERMISSION" && $(rc_of root ask ssh) == "$E_PERMISSION" \
+     && $(rc_of "" block file "$E" --why=x) == "$E_PERMISSION" && $(rc_of root block ssh passwords --why=x) == "$E_PERMISSION" && $(mode "$E") == 644 \
+     && $(out_of "" steps | jq -c "[.data.steps[] | select(.fix_only) | .step]") == "[\"file\",\"ssh\"]" ]]'
+offer file "$E"; H3=$OUT
+check "H3 the offer is one card naming the file and the fix; nothing changes, and the seat cannot apply it" \
+  '[[ $(wc -l <"$CARDS") == 1 && $(mode "$E") == 644 && $(rc_of root fix --request="$ORID") == "$E_PERMISSION" && $(mode "$E") == 644 ]] \
+   && grep -qxF "The fix: close the file $E to the other accounts on this server. It stays until you tap Undo. If an app stops working, tap it." "$CARDS_TEXT"' "$H3 $(cat "$CARDS_TEXT")"
+: >"$CARDS"; : >"$CARDS_TEXT"
+H4=$(tap); H4ID=$(jq -r .data.id <<<"$H4"); UNF=$(jq -r '.inline_keyboard[0][0].callback_data' <"$CARDS"); UNF=${UNF##*:}
+check "H4 the tap takes the other accounts' rights away and nothing else; the undo is recorded; one Undo card" \
+  '[[ $(mode "$E") == 640 && $(cat "$E") == OPENAI_API_KEY=made-up-value && $(jq -r .data.target <<<"$H4") == null \
+     && $(db "SELECT undo_data FROM guard_blocks WHERE id=$H4ID;" | jq -r .old) == 420 && $(wc -l <"$CARDS") == 1 ]] \
+   && grep -qxF "Fixed with your yes: Root closed the file $E to the other accounts on this server. It stays until you tap Undo." "$CARDS_TEXT"' "$H4 $(mode "$E") $(cat "$CARDS_TEXT")"
+check "H5 a second tap changes nothing and sends no second card; an offer on a closed file says closed" \
+  '[[ $(tap | jq -r .data.changed) == false && $(wc -l <"$CARDS") == 1 && $(db "SELECT COUNT(*) FROM guard_blocks;") == 1 \
+     && $(out_of root fix file "$E" --why=x | jq -r .data.status) == closed ]]'
+check "H6 the seat cannot undo its own fix without the tap; the Undo tap restores the old mode" \
+  '[[ $(rc_of root undo "$H4ID") == "$E_PERMISSION" && $(mode "$E") == 640 \
+     && $(out_of root undo "$H4ID" --proof="$UNF" | jq -r .data.status) == undone && $(mode "$E") == 644 ]]'
+offer file "$E"; mv "$E" "$E.was"; mk "$E"
+H7RC=$(rc_of root fix --request="$ORID" --proof="$ON"); H7M=$(mode "$E"); R1=$ORID
+offer file "$E"; rm "$E"; ln -s "$F/etc/outside.env" "$E"; H7RC2=$(rc_of root fix --request="$ORID" --proof="$ON")
+check "H7 a file swapped between offer and tap (another file, a link) is not touched; a new offer can be made" \
+  '[[ $H7RC == "$E_CONFLICT" && $H7M == 644 && "$ORID" != "$R1" && $H7RC2 != 0 && $(mode "$F/etc/outside.env") == 644 && $(db "SELECT COUNT(*) FROM guard_blocks WHERE status=\"active\";") == 0 ]]' "$H7RC $H7RC2 $R1 $ORID"
+rm "$E"; mk "$E" 664; offer file "$E"; H8=$(tap); H8ID=$(jq -r .data.id <<<"$H8"); H8M=$(mode "$E"); chmod 644 "$E"   # something undoes the fix
+offer file "$E"; H8R=$ORID; H8B=$(tap); UN2=$(jq -r '.inline_keyboard[0][0].callback_data' <"$CARDS" | tail -n1)
+check "H8 a fix something else undid can be offered and applied again; the old row is closed" \
+  '[[ $H8M == 660 && -n "$H8R" && $(mode "$E") == 640 && $(db "SELECT status||\" \"||ended_by FROM guard_blocks WHERE id=$H8ID;") == "undone something else" ]]' "$H8 / $H8B"
+H9ID=$(jq -r .data.id <<<"$H8B"); chmod 600 "$E"; H9RC=$(rc_of "" undo "$H9ID")
+S9="$F/srv/shop/my shop.env"; mk "$S9"; offer file "$S9"; tap >/dev/null
+check "H9 Undo never widens a file changed since; a path with spaces is closed like any other" \
+  '[[ $H9RC == "$E_CONFLICT" && $(mode "$E") == 600 && $(mode "$S9") == 640 ]]' "$H9RC $(mode "$E") $(mode "$S9")"
+
+# ================================================================ M — ssh passwords (DIVE-11423)
+D="$TMP/sshd.d"; mkdir -p "$D"; MAIN="$TMP/sshd_config"; : >"$MAIN"
+printf 'PasswordAuthentication yes\n' >"$D/00-5dive-hardening.conf"
+_guard_sshd_dropin_dir() { printf '%s' "$D"; }
+_guard_sshd_files() { printf '%s\n' "$MAIN" "$D"/*.conf; }
+SSHD_VALID=0; SSHD_EXTRA=""; RELOADS="$TMP/reloads"; : >"$RELOADS"
+_guard_sshd_test() { return "$SSHD_VALID"; }
+_guard_sshd_reload() { echo r >>"$RELOADS"; }
+_guard_sshd_T() {  # the first value in name order wins, as sshd reads it
+  local v; v=$(LC_ALL=C; cat "$D"/*.conf | awk '$1 == "PasswordAuthentication" { print $2; exit }')
+  printf 'port 22\npermitrootlogin prohibit-password\npubkeyauthentication yes\npasswordauthentication %s\nkbdinteractiveauthentication no\nusepam yes\nauthorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2\n%s' "$v" "$SSHD_EXTRA"
+}
+KEYS_OFF=0; eval "$(declare -f _guard_key_lines | sed '1s/_guard_key_lines/_real_key_lines/')"
+_guard_key_lines() { (( KEYS_OFF )) || _real_key_lines; }
+chmod -R go-w "$H"
+N_CONF="$D/$GUARD_SSH_DROPIN"
+KEYS_OFF=1; M1=$(err_of root fix ssh passwords --why=x); KEYS_OFF=0
+chmod -R g+w "$H"; M1B=$(err_of root fix ssh passwords --why=x); chmod -R go-w "$H"
+check "M1 no login key, or only key files sshd ignores: refused, nobody is locked out" '[[ "$M1" == *"No login key works"* && "$M1B" == *"No login key works"* && ! -e "$N_CONF" ]]' "$M1 / $M1B"
+eval "$(declare -f journalctl | sed '1s/journalctl/_real_journalctl/')"
+journalctl() { printf '%s.000001 box sshd[9]: Accepted password for frank from 198.51.100.10 port 5555 ssh2\n' "$((NOW - 9000))"; }
+M2=$(err_of root fix ssh passwords --why=x); eval "$(declare -f _real_journalctl | sed '1s/_real_journalctl/journalctl/')"
+printf 'Match User bob\n  PasswordAuthentication yes\n' >"$MAIN"; M2B=$(err_of root fix ssh passwords --why=x); : >"$MAIN"
+SSHD_EXTRA=$'authenticationmethods publickey,password\n'; M2C=$(err_of root fix ssh passwords --why=x); SSHD_EXTRA=""
+check "M2 refused: someone who logs in with a password and has no key, a Match rule that keeps passwords, a password as second step; any other target" \
+  '[[ "$M2" == *"frank logs in with a password"* && "$M2B" == *"A Match rule"* && "$M2C" == *"second step"* && $(rc_of root fix ssh "passwords;id" --why=x) == "$E_VALIDATION" ]]' "$M2 / $M2B / $M2C"
+offer ssh passwords "SSH accepts passwords"
+check "M3 the offer changes nothing and says what stays" \
+  '[[ -n "$ORID" && ! -e "$N_CONF" && ! -s "$RELOADS" ]] && grep -qxF "The fix: turn off logins with a password. Login keys keep working. It stays until you tap Undo." "$CARDS_TEXT"' "$OUT $(cat "$CARDS_TEXT")"
+SSHD_VALID=1; M4=$(rc_of root fix --request="$ORID" --proof="$ON"); SSHD_VALID=0
+check "M4 settings sshd calls invalid are rolled back" '[[ $M4 != 0 && ! -e "$N_CONF" && $(_guard_sshd_T) == *"passwordauthentication yes"* && $(db "SELECT COUNT(*) FROM guard_blocks WHERE step=\"ssh\" AND status=\"active\";") == 0 ]]' "$M4"
+printf 'PasswordAuthentication yes\n' >"$D/00-0-first.conf"; M5=$(rc_of root fix --request="$ORID" --proof="$ON"); rm "$D/00-0-first.conf"
+check "M5 a drop-in that still loses to an earlier one is not called fixed" '[[ $M5 != 0 && ! -e "$N_CONF" ]]' "$M5"
+: >"$RELOADS"; : >"$CARDS"; M6=$(tap); M6ID=$(jq -r .data.id <<<"$M6"); UNS=$(jq -r '.inline_keyboard[0][0].callback_data' <"$CARDS"); UNS=${UNS##*:}
+check "M6 the tap writes a drop-in that wins over 00-5dive-hardening.conf and reloads once" \
+  '[[ -f "$N_CONF" && $(mode "$N_CONF") == 644 && $(_guard_sshd_T) == *"passwordauthentication no"* && $(wc -l <"$RELOADS") == 1 \
+     && $(out_of root fix ssh passwords --why=x | jq -r .data.status) == closed ]]' "$M6 $(ls "$D")"
+check "M7 Undo needs the tap and removes exactly that drop-in" \
+  '[[ $(rc_of root undo "$M6ID") == "$E_PERMISSION" && -f "$N_CONF" && $(out_of root undo "$M6ID" --proof="$UNS" | jq -r .data.status) == undone \
+     && ! -e "$N_CONF" && -f "$D/00-5dive-hardening.conf" && -z "$(ls -A "$D" | grep "^\.5dive")" ]]'
+ln -s "$F/etc/outside.env" "$N_CONF"; offer ssh passwords; M8=$(rc_of root fix --request="$ORID" --proof="$ON")
+check "M8 a link planted at the drop-in's name is not written through" '[[ $M8 != 0 && $(cat "$F/etc/outside.env") == OPENAI_API_KEY=made-up-value ]]' "$M8"
+rm -f "$N_CONF"; db "UPDATE guard_requests SET status='stale' WHERE status='pending';" >/dev/null
+# M9 under the CLI's own `set -euo pipefail` (header.sh) nothing falls out silently.
+strict() { ( set -euo pipefail; G "$@" ) 2>/dev/null; }
+printf 'ssh-ed25519 LOOSE loose\n' >"$H/frank.keys"; mkdir -p "$H/frank/.ssh"; mv "$H/frank.keys" "$H/frank/.ssh/authorized_keys"; chmod 777 "$H/frank/.ssh"   # a last account whose key does not count
+: >"$CARDS"; M9=$(strict root fix ssh passwords --why=x); ORID=$(jq -r .data.request <<<"$M9"); ON=$(jq -r '.inline_keyboard[0][0].callback_data' <"$CARDS"); ON=${ON##*:}
+M9B=$(strict root fix --request="$ORID" --proof="$ON"); mk "$S9"; : >"$CARDS"
+M9C=$(strict root fix file "$S9" --why=x); ORID=$(jq -r .data.request <<<"$M9C"); ON=$(jq -r '.inline_keyboard[0][0].callback_data' <"$CARDS"); ON=${ON##*:}
+M9D=$(strict root fix --request="$ORID" --proof="$ON")
+check "M9 strict mode: both steps offer and apply" '[[ $(jq -r .ok <<<"$M9B") == true && -f "$N_CONF" && $(jq -r .ok <<<"$M9D") == true && $(mode "$S9") == 640 ]]' "$M9 / $M9B / $M9C / $M9D"
+# M10 the real sshd, on scratch settings: the name wins, the old suggested one does not.
+if SSHD_REAL=$(type -P sshd || ls /usr/sbin/sshd 2>/dev/null) && [[ -n "$SSHD_REAL" ]]; then
+  V="$TMP/real"; mkdir -p "$V/d"; command ssh-keygen -q -t ed25519 -N '' -f "$V/hk"
+  printf 'HostKey %s\nInclude %s/*.conf\n' "$V/hk" "$V/d" >"$V/c"; printf 'PasswordAuthentication yes\n' >"$V/d/00-5dive-hardening.conf"
+  real() { "$SSHD_REAL" -T -f "$V/c" 2>&1 | awk '$1 == "passwordauthentication" { print $2 }'; }
+  printf 'PasswordAuthentication no\n' >"$V/d/00-no-passwords.conf"; M10A=$(real); rm "$V/d/00-no-passwords.conf"
+  printf 'PasswordAuthentication no\n' >"$V/d/$GUARD_SSH_DROPIN"; M10B=$(real)
+  if [[ -z "$M10A$M10B" ]]; then echo "skip - M10 this sshd prints no settings here"; else
+  check "M10 the real sshd reads the new drop-in first (the old suggested name lost)" '[[ "$M10A" == yes && "$M10B" == no ]]' "$M10A $M10B"; fi
+else echo "skip - M10 no sshd here"; fi
 
 # ================================================================ C — callback size
 n32="0123456789abcdef0123456789abcdef"
