@@ -5206,7 +5206,9 @@ _pack_reclaim_claudemd() {
   live="$stage/.md.live"
   _pack_as "$name" cat -- "$md" >"$live" 2>/dev/null || { echo "failed - -"; return 1; }
   off=$(_pack_tail_offset "$live")
-  [[ "$off" =~ ^[0-9]+$ ]] && (( off > 0 )) || { echo "drift-noboundary - -"; return 0; }
+  # DIVE-11402: off 0 = no pack section above the CLI's own block. `team import`
+  # finishing a cut import says so, and the section goes in; else left alone.
+  [[ "$off" =~ ^[0-9]+$ ]] && (( off > 0 || ${FIVEDIVE_PACK_ADD_SECTION:-0} == 1 )) || { echo "drift-noboundary - -"; return 0; }
   { cat "$stage/CLAUDE.md"; printf '\n'; tail -c +"$((off + 1))" "$live"; } >"$stage/.md.new" || { echo "failed - -"; return 1; }
   if (( dry )); then
     # The diff --dry-run prints: what the swap would change, nothing written.
