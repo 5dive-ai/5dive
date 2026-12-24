@@ -1,21 +1,21 @@
 {
-  "generatedAtUtc": "2026-12-23T02:02:16Z",
-  "date": "2026-12-23",
+  "generatedAtUtc": "2026-12-24T02:01:34Z",
+  "date": "2026-12-24",
   "week": {
-    "shipped": 2216,
+    "shipped": 2254,
     "humanAsks": 39
   },
   "day": {
-    "shipped": 120,
-    "humanAsks": 0
+    "shipped": 112,
+    "humanAsks": 1
   },
   "cumulative": {
-    "daysPublished": 166,
-    "shipped": 9485,
-    "humanAsks": 432,
+    "daysPublished": 167,
+    "shipped": 9597,
+    "humanAsks": 433,
     "since": "2026-07-11"
   },
-  "cliVersion": "0.172.0",
+  "cliVersion": "0.174.0",
   "source": "5dive digest --json [--30d]",
   "methodology": "https://github.com/5dive-ai/5dive/blob/main/docs/zero-human.md",
   "window": {
@@ -27,26 +27,26 @@
   },
   "corroborators": {
     "verifierFirstPassRate": {
-      "value": "43.7%",
+      "value": "43.9%",
       "window": "30d",
-      "firstPass": 403,
-      "graded": 923,
-      "shippedStandardTasks": 2217,
-      "coveragePct": 41.6,
+      "firstPass": 410,
+      "graded": 933,
+      "shippedStandardTasks": 2254,
+      "coveragePct": 41.4,
       "basis": "live tasks.db query: status='done' AND kind='standard' AND done_at within the last 30 calendar days from datetime('now') \u2014 a DIFFERENT instrument from this datapoint's own week.shipped above (a frozen sum of the last 30 PUBLISHED daily datapoints, DIVE-1552, which can span more than 30 calendar days while publishing is paused). Do not read the two as the same number.",
       "iterationNullGraded": 2,
       "iterationNullBiasPctPtsMax": 0.2,
       "note": "rows with a NULL iteration count as first-pass, biasing this rate UP by at most iterationNullBiasPctPtsMax"
     },
     "policyBlockedAttempts": {
-      "value": 2466,
+      "value": 2588,
       "window": "30d",
       "instrumentedSites": 48,
-      "firedSites": 40,
-      "firedSitesLifetime": 53,
+      "firedSites": 42,
+      "firedSitesLifetime": 54,
       "ledgerSince": "2026-07-25 12:04:55",
-      "ledgerAgeDays": 150.6,
-      "note": "a site that never fires is not evidence of compliance \u2014 -5 of 48 instrumented sites have never fired lifetime; no baseline exists yet while the ledger is young (see ledgerAgeDays)"
+      "ledgerAgeDays": 151.6,
+      "note": "a site that never fires is not evidence of compliance \u2014 -6 of 48 instrumented sites have never fired lifetime; no baseline exists yet while the ledger is young (see ledgerAgeDays)"
     }
   },
   "publishedBy": {

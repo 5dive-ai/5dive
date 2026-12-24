@@ -1,26 +1,20 @@
 {
-  "date": "2026-12-23",
-  "generatedAtUtc": "2026-12-23T02:02:16Z",
+  "date": "2026-12-24",
+  "generatedAtUtc": "2026-12-24T02:01:34Z",
   "window": {
     "days": 30,
-    "from": "2026-11-23",
-    "to": "2026-12-22",
+    "from": "2026-11-24",
+    "to": "2026-12-23",
     "basis": "each task counts once, on the UTC day of its last task.done; the window is the whole days before the publish date"
   },
   "totals": {
-    "shipped": 2213,
-    "reviewed": 1006,
-    "firstTry": 504,
-    "sentBack": 502,
-    "sendBacks": 867
+    "shipped": 2249,
+    "reviewed": 1014,
+    "firstTry": 511,
+    "sentBack": 503,
+    "sendBacks": 871
   },
   "days": [
-    {
-      "date": "2026-11-23",
-      "reviewed": 29,
-      "firstTry": 12,
-      "sentBack": 17
-    },
     {
       "date": "2026-11-24",
       "reviewed": 40,
@@ -194,11 +188,17 @@
       "reviewed": 40,
       "firstTry": 19,
       "sentBack": 21
+    },
+    {
+      "date": "2026-12-23",
+      "reviewed": 37,
+      "firstTry": 19,
+      "sentBack": 18
     }
   ],
   "reasons": {
     "basis": "one fixed category per send-back, by rule from the reviewer's finding; no match or no preserved finding = other. Sums to totals.sendBacks.",
-    "total": 867,
+    "total": 871,
     "categories": [
       {
         "key": "conflict",
@@ -213,27 +213,27 @@
       {
         "key": "writing",
         "label": "Unclear writing",
-        "count": 153
+        "count": 147
       },
       {
         "key": "tests",
         "label": "Failing tests",
-        "count": 409
+        "count": 414
       },
       {
         "key": "proof",
         "label": "No proof it works",
-        "count": 54
+        "count": 55
       },
       {
         "key": "ask",
         "label": "Not what was asked",
-        "count": 26
+        "count": 27
       },
       {
         "key": "other",
         "label": "Other",
-        "count": 132
+        "count": 135
       }
     ]
   },
