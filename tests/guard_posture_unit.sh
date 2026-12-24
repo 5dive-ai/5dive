@@ -41,6 +41,7 @@
 #       .1, a dated .gz, Caddy's own roll), and a covered window has no gap line.
 #   W7  web: a log that starts inside the window is NOT CHECKED with its start time;
 #       so are an empty log and a journal that starts late.
+#   P5g  DIVE-11518: a port one of 5dive's own services holds is never a finding.
 #   P5c-P8b, W9  DIVE-11423: a port the firewall closes is named, one it opens to all
 #       is a finding, one opened to a single address is not; a program owned by an
 #       account with full sudo is no finding; the box's own probe is no leak.
@@ -199,6 +200,10 @@ UFW+=$'8080/tcp                   ALLOW IN    Anywhere\n'; OUT=$(_guard_look_pos
 check "P5d an ordinary port someone opened in the firewall is a finding: which, and that anyone reaches it" \
   '[[ $(item open-port | jq -r "[.[] | select(.where | test(\":8080/\"))][0] | .where + \"|\" + .who + \"|\" + .sev") == "0.0.0.0:8080/tcp (python3, firewall: allowed)|anyone on the internet|medium" \
      && $(item open-port | jq -r "[.[] | select(.where | test(\":8080/\"))][0].why") == *"a firewall rule lets everyone in"* ]]' "$(item open-port)"
+_guard_pid_cgroup() { [[ "$1" == 50 ]] && printf '0::/system.slice/5dive-mail.service\n'; return 0; }; OUT=$(_guard_look_posture 2>/dev/null)
+check "P5g DIVE-11518: a port a 5dive service holds is no finding whatever its process is called; it is named in CHECKED" \
+  '[[ $(item open-port | jq -r "map(.where) | join(\" \")") != *:8080* && $(jq -r ".data.checked | join(\" \")" <<<"$OUT") == *"5dive'"'"'s own services need open"*"8080/tcp (5dive-mail)"* ]]' "$OUT"
+_guard_pid_cgroup() { :; }
 UFW=${UFW/8080\/tcp                   ALLOW IN    Anywhere/8080\/tcp                   ALLOW IN    198.51.100.7}; OUT=$(_guard_look_posture 2>/dev/null)
 check "P5e a port opened for one address only is not open to everyone" '[[ $(item open-port | jq -r "map(.where) | join(\" \")") != *:8080* ]]' "$(item open-port)"
 UFW=""; NFT=$'table inet filter {\n chain input {\n  type filter hook input priority 0; policy drop;\n  ip saddr 198.51.100.7 tcp dport 8080 accept\n }\n}\n'

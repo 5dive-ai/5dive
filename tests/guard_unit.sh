@@ -54,6 +54,12 @@
 #   M1-M10 DIVE-11423 ssh passwords: refused with no working key, with a person who
 #          only has a password, with a Match rule; the drop-in sorts first and
 #          wins; bad or losing settings are rolled back; Undo removes it.
+#   V1-V9  DIVE-11518 the owner who only uses the app: the output names the app chat
+#          when the button is there, and says NO BUTTON when nothing reached the
+#          owner; `guard cards` lists what to tap with no proof in it; the app's
+#          exec applies and undoes, the offering seat running the same line does
+#          not; the seat is told; port 25 of 5dive's own mail is never offered,
+#          whatever its process calls itself.
 #   C1     every callback_data fits Telegram's 64 bytes, at a 12-digit id.
 #   Z1     no real firewall/usermod/systemctl binary was ever reached.
 #
@@ -107,6 +113,10 @@ _task_agent_channel() { return 0; }
 _task_resolve_gate_notifier() { printf 'root'; }
 CARDS="$TMP/cards"; CARDS_TEXT="$TMP/cards.text"; : >"$CARDS"; : >"$CARDS_TEXT"
 _task_send_owner() { printf '%s\n' "$2" >>"$CARDS"; printf '%s\n' "$4" >>"$CARDS_TEXT"; TASK_SEND_DELIVERED=1; }
+_owner_app_linked() { return "${APP_LINKED:-1}"; }; box_is_chat_only() { return "${CHAT_ONLY:-1}"; }
+registry_read() { printf '{"agents":{"root":{"channels":"%s"}}}' "${ROOT_CH:-dashboard}"; }
+TOLD="$TMP/told"; : >"$TOLD"; _owner_ask_wake() { printf '%s|%s\n' "$1" "$2" >>"$TOLD"; }
+_guard_pid_cgroup() { case "$1" in 60) printf '0::/system.slice/5dive-mail.service\n' ;; 61) printf '0::/system.slice/system-5dive\\x2dapp.slice/5dive-app@claude.shop.service\n' ;; 62) printf '0::/user.slice/user-1002.slice/user@1002.service/app.slice/5dive-mail.service\n' ;; *) printf '0::/system.slice/other.service\n' ;; esac; }
 _guard_unit_dir() { printf '%s' "$TMP/units"; }
 _guard_fix_lock_file() { printf '%s' "$TMP/fix.lock"; }
 mkdir -p "$TMP/units"
@@ -611,6 +621,47 @@ if SSHD_REAL=$(type -P sshd || ls /usr/sbin/sshd 2>/dev/null) && [[ -n "$SSHD_RE
   if [[ -z "$M10A$M10B" ]]; then echo "skip - M10 this sshd prints no settings here"; else
   check "M10 the real sshd reads the new drop-in first (the old suggested name lost)" '[[ "$M10A" == yes && "$M10B" == no ]]' "$M10A $M10B"; fi
 else echo "skip - M10 no sshd here"; fi
+
+# ================================================================ V — the owner who only uses the app
+db "DELETE FROM guard_requests; UPDATE guard_blocks SET status='undone'; DELETE FROM guard_steps;" >/dev/null
+NOW=$((NOW + 100000)); LISTEN_EXTRA='tcp LISTEN 0 5 0.0.0.0:4501 0.0.0.0:* users:(("nc",pid=20,fd=3))
+tcp LISTEN 0 5 0.0.0.0:4502 0.0.0.0:* users:(("nc",pid=20,fd=3))
+tcp LISTEN 0 5 0.0.0.0:4503 0.0.0.0:* users:(("nc",pid=20,fd=3))
+tcp LISTEN 0 5 0.0.0.0:25 0.0.0.0:* users:(("MainThread",pid=60,fd=3))
+tcp LISTEN 0 5 0.0.0.0:4600 0.0.0.0:* users:(("node",pid=61,fd=3))
+tcp LISTEN 0 5 0.0.0.0:4601 0.0.0.0:* users:(("node",pid=62,fd=3))'
+_task_agent_channel() { return 1; }   # no Telegram on this box
+: >"$CARDS"; JSON_MODE=0
+V1=$(out_of root fix port 4501 --why="an open port"); V1A=$(out_of root fix port 4501 --why=again); V1C=$(out_of root ask ip --why=x)
+check "V1 nothing reaches the owner: the plain output says NO BUTTON and what to say, first time, asked again, and for Turn on" \
+  '[[ "$V1" == *"NO BUTTON reached the owner"*"sudo 5dive guard fix --request="* && "$V1" != *"Asked the owner"* \
+     && "$V1A" == *"NO BUTTON"* && "$V1C" == *"NO BUTTON"*"guard on --request="* && ! -s "$CARDS" ]]' "$V1 / $V1A / $V1C"
+APP_LINKED=0
+V2=$(out_of root fix port 4502 --why="another open port"); V2A=$(out_of root fix port 4502 --why=again)
+check "V2 the app reaches the owner: the output says the button is in the app chat, not Telegram" \
+  '[[ "$V2" == *"Asked the owner"*"in your chat in the 5dive app."* && "$V2" != *Telegram* && "$V2A" == *"in your chat in the 5dive app."* ]]' "$V2 / $V2A"
+CHAT_ONLY=0; V3=$(out_of root fix port 4502 --why=x); CHAT_ONLY=1; ROOT_CH=telegram; V3B=$(out_of root fix port 4502 --why=x); ROOT_CH=dashboard
+check "V3 a server the app cannot call, or an agent with no app chat, has no button in the app" '[[ "$V3" == *"NO BUTTON"* && "$V3B" == *"NO BUTTON"* ]]' "$V3 / $V3B"
+JSON_MODE=1
+check "V4 --json: carded and via" '[[ $(out_of root fix port 4503 --why=x | jq -c "[.data.carded, .data.via]") == "[true,\"app\"]" ]]'
+V5=$(out_of "" cards --seat=root); VR=$(jq -r '.data.requests[] | select(.words | test("4501")) | .id' <<<"$V5")
+check "V5 cards lists each offer and the Turn on ask with words and why, oldest first, no proof; another seat's list is empty" \
+  '[[ $(jq -c "[.data.requests[] | .kind]" <<<"$V5") == "[\"fix\",\"on\",\"fix\",\"fix\"]" && $(jq -r ".data.requests[0] | .why + \"|\" + .words" <<<"$V5") == "an open port|block port 4501/tcp" \
+     && ! "$V5" =~ [0-9a-f]{32} && $(out_of "" cards --seat=other | jq -c .data) == "{\"requests\":[],\"blocks\":[]}" ]]' "$V5"
+check "V6 the agent running the app's own line is refused, and nothing is blocked" \
+  '[[ $(rc_of root fix --request="$VR" --by=app) == "$E_PERMISSION" && $(rc_of - fix --request="$VR" --by=app) == "$E_PERMISSION" ]] && ! grep -q "dport 4501 " "$NFTRULES"'
+V7=$(out_of "" fix --request="$VR" --by=app); VB=$(jq -r .data.id <<<"$V7")
+for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -s "$TOLD" ]] && break; sleep 0.1; done
+V7C=$(out_of "" cards --seat=root)
+check "V7 the app's tap applies it; the card moves to in force with Undo; the agent is told once" \
+  '[[ $(jq -r ".data.blocks[] | select(.id == $VB) | .words + \"|\" + (.undo_at|tostring)" <<<"$V7C") == "blocked port 4501/tcp|null" \
+     && $(jq -r ".data.requests | map(.id) | index($VR)" <<<"$V7C") == null && $(grep -c "^root|The owner tapped Apply on fix #$VR " "$TOLD") == 1 ]] && grep -q "dport 4501 " "$NFTRULES"' "$V7 / $V7C / $(cat "$TOLD")"
+check "V8 the app's Undo lifts it" '[[ $(out_of "" undo "$VB" --by=app | jq -r .data.status) == undone ]] && ! grep -q "dport 4501 " "$NFTRULES"'
+db "INSERT INTO guard_requests (seat, step, why, target, nonce_hash, created_at) VALUES ('root','port','old offer','25/tcp','x',$NOW);" >/dev/null
+check "V9 5dive's own mail port is never offered, though its process says MainThread; an old offer of it is not drawn; an app the owner runs and a look-alike user unit are still closable" \
+  '[[ $(err_of root fix port 25 --why=x) == *"5dive itself"* && $(out_of "" cards | jq -c "[.data.requests[] | select(.why == \"old offer\")]") == "[]" \
+     && $(rc_of root fix port 4600 --why=x) == 0 && $(rc_of root fix port 4601 --why=x) == 0 ]]'
+_task_agent_channel() { return 0; }; APP_LINKED=1
 
 # ================================================================ C — callback size
 n32="0123456789abcdef0123456789abcdef"
