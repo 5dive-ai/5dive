@@ -1442,9 +1442,9 @@ _guard_timer_words() {  # <step> <hold secs>
 # Written, enabled and running: files left by a failed enable do not count.
 _guard_timer_live() {
   local d; d=$(_guard_unit_dir)
-  [[ -f "$d/5dive-guard.timer" && -f "$d/5dive-guard.service" ]] \
-    && systemctl is-enabled --quiet 5dive-guard.timer >/dev/null 2>&1 \
-    && systemctl is-active --quiet 5dive-guard.timer >/dev/null 2>&1
+  [[ -f "$d/5dive-guard.timer" && -f "$d/5dive-guard.service" ]] || return 1
+  systemctl is-enabled --quiet 5dive-guard.timer >/dev/null 2>&1 || return 1
+  systemctl is-active --quiet 5dive-guard.timer >/dev/null 2>&1
 }
 
 # DIVE-11530: run by every `install.sh --upgrade`. A box whose blocks were made
