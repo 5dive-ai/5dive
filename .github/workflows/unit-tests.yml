@@ -245,7 +245,12 @@ jobs:
           # plugins-pin-drift workflow files the bump as an issue when plugins@main moves.
           git init --quiet "$RUNNER_TEMP/5dive-plugins"
           git -C "$RUNNER_TEMP/5dive-plugins" remote add origin https://github.com/5dive-ai/5dive-plugins
-          git -C "$RUNNER_TEMP/5dive-plugins" fetch --quiet --depth 1 origin "$PLUGINS_REF"
+          # DIVE-11474: GitHub answers this fetch 403 now and then; try again before going red.
+          for wait_s in 10 30 60 0; do
+            git -C "$RUNNER_TEMP/5dive-plugins" fetch --quiet --depth 1 origin "$PLUGINS_REF" && break
+            [ "$wait_s" != 0 ] || exit 1
+            echo "plugins fetch failed; trying again in ${wait_s}s" >&2; sleep "$wait_s"
+          done
           git -C "$RUNNER_TEMP/5dive-plugins" checkout --quiet FETCH_HEAD
           echo "TELEGRAM_CODEX_PLUGIN_DIR=$RUNNER_TEMP/5dive-plugins/plugins/telegram-codex" >> "$GITHUB_ENV"
       # DIVE-2229: fetch-depth is load-bearing, not hygiene. actions/checkout@v4
@@ -498,7 +503,12 @@ jobs:
           # plugins-pin-drift workflow files the bump as an issue when plugins@main moves.
           git init --quiet "$RUNNER_TEMP/5dive-plugins"
           git -C "$RUNNER_TEMP/5dive-plugins" remote add origin https://github.com/5dive-ai/5dive-plugins
-          git -C "$RUNNER_TEMP/5dive-plugins" fetch --quiet --depth 1 origin "$PLUGINS_REF"
+          # DIVE-11474: GitHub answers this fetch 403 now and then; try again before going red.
+          for wait_s in 10 30 60 0; do
+            git -C "$RUNNER_TEMP/5dive-plugins" fetch --quiet --depth 1 origin "$PLUGINS_REF" && break
+            [ "$wait_s" != 0 ] || exit 1
+            echo "plugins fetch failed; trying again in ${wait_s}s" >&2; sleep "$wait_s"
+          done
           git -C "$RUNNER_TEMP/5dive-plugins" checkout --quiet FETCH_HEAD
           echo "TELEGRAM_CODEX_PLUGIN_DIR=$RUNNER_TEMP/5dive-plugins/plugins/telegram-codex" >> "$GITHUB_ENV"
       # DIVE-2229: full history — pinned baselines must resolve here too, and the
@@ -809,7 +819,12 @@ jobs:
           # plugins-pin-drift workflow files the bump as an issue when plugins@main moves.
           git init --quiet "$RUNNER_TEMP/5dive-plugins"
           git -C "$RUNNER_TEMP/5dive-plugins" remote add origin https://github.com/5dive-ai/5dive-plugins
-          git -C "$RUNNER_TEMP/5dive-plugins" fetch --quiet --depth 1 origin "$PLUGINS_REF"
+          # DIVE-11474: GitHub answers this fetch 403 now and then; try again before going red.
+          for wait_s in 10 30 60 0; do
+            git -C "$RUNNER_TEMP/5dive-plugins" fetch --quiet --depth 1 origin "$PLUGINS_REF" && break
+            [ "$wait_s" != 0 ] || exit 1
+            echo "plugins fetch failed; trying again in ${wait_s}s" >&2; sleep "$wait_s"
+          done
           git -C "$RUNNER_TEMP/5dive-plugins" checkout --quiet FETCH_HEAD
           echo "TELEGRAM_CODEX_PLUGIN_DIR=$RUNNER_TEMP/5dive-plugins/plugins/telegram-codex" >> "$GITHUB_ENV"
       # DIVE-2229: full history — pinned baselines must resolve here too.
@@ -1005,7 +1020,12 @@ jobs:
           # plugins-pin-drift workflow files the bump as an issue when plugins@main moves.
           git init --quiet "$RUNNER_TEMP/5dive-plugins"
           git -C "$RUNNER_TEMP/5dive-plugins" remote add origin https://github.com/5dive-ai/5dive-plugins
-          git -C "$RUNNER_TEMP/5dive-plugins" fetch --quiet --depth 1 origin "$PLUGINS_REF"
+          # DIVE-11474: GitHub answers this fetch 403 now and then; try again before going red.
+          for wait_s in 10 30 60 0; do
+            git -C "$RUNNER_TEMP/5dive-plugins" fetch --quiet --depth 1 origin "$PLUGINS_REF" && break
+            [ "$wait_s" != 0 ] || exit 1
+            echo "plugins fetch failed; trying again in ${wait_s}s" >&2; sleep "$wait_s"
+          done
           git -C "$RUNNER_TEMP/5dive-plugins" checkout --quiet FETCH_HEAD
           echo "TELEGRAM_CODEX_PLUGIN_DIR=$RUNNER_TEMP/5dive-plugins/plugins/telegram-codex" >> "$GITHUB_ENV"
       # DIVE-2229: full history — pinned baselines must resolve here too.
@@ -1113,7 +1133,12 @@ jobs:
           # plugins-pin-drift workflow files the bump as an issue when plugins@main moves.
           git init --quiet "$RUNNER_TEMP/5dive-plugins"
           git -C "$RUNNER_TEMP/5dive-plugins" remote add origin https://github.com/5dive-ai/5dive-plugins
-          git -C "$RUNNER_TEMP/5dive-plugins" fetch --quiet --depth 1 origin "$PLUGINS_REF"
+          # DIVE-11474: GitHub answers this fetch 403 now and then; try again before going red.
+          for wait_s in 10 30 60 0; do
+            git -C "$RUNNER_TEMP/5dive-plugins" fetch --quiet --depth 1 origin "$PLUGINS_REF" && break
+            [ "$wait_s" != 0 ] || exit 1
+            echo "plugins fetch failed; trying again in ${wait_s}s" >&2; sleep "$wait_s"
+          done
           git -C "$RUNNER_TEMP/5dive-plugins" checkout --quiet FETCH_HEAD
           echo "TELEGRAM_CODEX_PLUGIN_DIR=$RUNNER_TEMP/5dive-plugins/plugins/telegram-codex" >> "$GITHUB_ENV"
       # DIVE-2229: full history — pinned baselines must resolve here too.
@@ -1320,7 +1345,12 @@ jobs:
         run: |
           git init --quiet "$RUNNER_TEMP/5dive-plugins"
           git -C "$RUNNER_TEMP/5dive-plugins" remote add origin https://github.com/5dive-ai/5dive-plugins
-          git -C "$RUNNER_TEMP/5dive-plugins" fetch --quiet --depth 1 origin "$DEVTEAM_PLUGINS_REF"
+          # DIVE-11474: GitHub answers this fetch 403 now and then; try again before going red.
+          for wait_s in 10 30 60 0; do
+            git -C "$RUNNER_TEMP/5dive-plugins" fetch --quiet --depth 1 origin "$DEVTEAM_PLUGINS_REF" && break
+            [ "$wait_s" != 0 ] || exit 1
+            echo "plugins fetch failed; trying again in ${wait_s}s" >&2; sleep "$wait_s"
+          done
           git -C "$RUNNER_TEMP/5dive-plugins" checkout --quiet FETCH_HEAD
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { fetch-depth: 0 }
