@@ -66,6 +66,7 @@ Agents:
                             [--provider=<id> --api-key=<key|->]
                             [--with-skills=<spec>[,<spec>...]] [--no-skills]
                             [--no-team-bot] [--defer-auth] [--can-push]
+                            [--email-inbound=open] [--email-notices=<site>[,<site>...]]
                             [--human=<id>] [--own-login]
                             [--chat-only] [--stopped]
                             # --chat-only: a claude agent on --channels=dashboard
