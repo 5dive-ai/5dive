@@ -37,6 +37,11 @@
 #   T1     port: the sshd port, a baseline port, an agent's and 5dive's listener
 #          are refused; a new port is blocked by an nft dport rule.
 #   L1     look: auth-fails counts per IP; keys never print a key body.
+#   L2-L7  DIVE-11488 the login log rotates: a login only in auth.log.1 or only in
+#          auth.log.2.gz is found; a log shorter than --since, a damaged file and
+#          no log at all are not_checked, never a clean empty list; a short journal
+#          is filled in from the files without counting a line twice; the old stamp
+#          with no year; the 500-row cap says so.
 #   D1     the root half reads its operation from stdin.
 #   A1-A3  ask + the owner's tap: one card with gon:<rid>:<nonce32>, at most 3
 #          lines; a wrong proof is refused; the right one turns the step on FOR
@@ -198,6 +203,7 @@ journalctl() {
   printf '%s.000001 box sshd[4]: Failed password for invalid user admin from 203.0.113.51 port 3 ssh2\n' "$((NOW - 39))"
   return 0
 }
+_guard_auth_log_bases() { printf '%s\n' "$TMP/log/auth.log" "$TMP/log/secure"; }   # never this box's own login log
 
 G() { _guard_run "$@"; }        # G <caller> <verb> … — caller "" = the owner
 rc_of() { ( G "$@" ) >/dev/null 2>&1; echo $?; }
@@ -398,6 +404,41 @@ check "L1 look auth-fails counts per address; look keys never prints a key body 
   '[[ $(jq -c "[.data.items[] | [.ip,.fails]]" <<<"$L1") == "[[\"203.0.113.50\",2],[\"203.0.113.51\",1]]" \
      && $(jq -r ".data.items | length" <<<"$L2") -ge 4 && "$L2" != *ssh-ed25519* && "$L2" != *laptop* \
      && $(jq -r "[.data.items[] | select(.account==\"bob\") | .comment] | first" <<<"$L2") == "bo…" ]]' "$L1 / $L2"
+
+# L2-L7 the rotated login log. AL <file> <age in seconds> <message>: one line, new stamp.
+AD="$TMP/log"; mkdir -p "$AD"; eval "$(declare -f journalctl | sed '1s/journalctl/_real_journalctl/')"; journalctl() { :; }
+AL() { printf '%s box %s\n' "$(date -u -d "@$((NOW - $2))" +%Y-%m-%dT%H:%M:%S.000001+00:00)" "$3" >>"$AD/$1"; }
+DAY=86400; ACC() { printf 'sshd[7]: Accepted publickey for %s from 198.51.100.%s port 5555 ssh2' "$1" "$2"; }
+AL auth.log.2 $((9*DAY)) "CRON[1]: session opened"; AL auth.log.2 $((8*DAY)) "$(ACC gail 21)"; AL auth.log.2 $((8*DAY)) "sshd[7]: Invalid user x from 203.0.113.61 port 3"
+AL auth.log.1 $((6*DAY)) "CRON[1]: session opened"; AL auth.log.1 $((5*DAY)) "sshd-session[7]: $(ACC hank 22 | cut -d' ' -f2-)"; AL auth.log $DAY "CRON[1]: session opened"
+gzip "$AD/auth.log.2"; printf 'not a log\n' >"$AD/auth.log.bak"
+who_in() { jq -c '[.data.items[].user]' <<<"$1"; }; nc_of() { jq -r '.data.not_checked[]' <<<"$1"; }
+L2A=$(out_of root look logins --since=$((NOW - 8*DAY - 60))); L2B=$(out_of root look auth-fails --since=$((NOW - 8*DAY - 60))); L2C=$(out_of root look logins)
+check "L2 a login only in auth.log.1 and one only in auth.log.2.gz are both found, oldest first; auth-fails too; nothing is not_checked" \
+  '[[ $(who_in "$L2A") == "[\"gail\",\"hank\"]" && $(jq -c ".data.not_checked" <<<"$L2A") == "[]" && $(jq -r .data.items[].ip <<<"$L2B") == 203.0.113.61 \
+     && $(jq -c "[.data.items, .data.not_checked]" <<<"$L2C") == "[[],[]]" ]]' "$L2A / $L2B / $L2C"
+L3A=$(out_of root look logins --since=$((NOW - 20*DAY))); L3B=$(JSON_MODE=0; out_of root look auth-fails --since=$((NOW - 20*DAY)))
+check "L3 a log that starts later than --since is reported as not checked, with its start, in JSON and in text" \
+  '[[ $(jq -r .data.log_from <<<"$L3A") == $((NOW - 9*DAY)) && $(nc_of "$L3A") == "logins before $(_guard_when $((NOW - 9*DAY))): the login log starts there"* && "$L3B" == *"NOT CHECKED: logins before "* ]]' "$L3A / $L3B"
+journalctl() {   # a journal that only holds the last 5 days, with a line the file has too
+  printf '%s.000001 box sshd[7]: Accepted publickey for hank from 198.51.100.22 port 5555 ssh2\n%s.000001 box sshd[7]: Accepted publickey for ivy from 198.51.100.23 port 5555 ssh2\n' "$((NOW - 5*DAY))" "$((NOW - 60))"; }
+L4=$(out_of root look logins --since=$((NOW - 8*DAY - 60))); L4B=$(_guard_recent_login_sources)
+check "L4 a journal shorter than --since is filled in from the files, no line twice; a block sees those logins too" \
+  '[[ $(who_in "$L4") == "[\"gail\",\"hank\",\"ivy\"]" && $(jq -c .data.not_checked <<<"$L4") == "[]" && "$L4B" == *198.51.100.21* && "$L4B" != *"#start"* ]]' "$L4 / $L4B"
+journalctl() { :; }
+mv "$AD/auth.log.1" "$TMP/ok1"; printf 'junk' >"$AD/auth.log.1.gz"; touch -d "@$((NOW - 2*DAY))" "$AD/auth.log.1.gz"
+L5=$(out_of root look logins --since=$((NOW - 8*DAY - 60))); rm "$AD/auth.log.1.gz"; mkdir "$TMP/away"; mv "$AD"/auth.log* "$TMP/away/"; L5B=$(out_of root look logins)
+check "L5 a damaged file is a hole: older logins still listed, not checked from there; no log at all is said, not an empty clean list" \
+  '[[ $(who_in "$L5") == "[\"gail\"]" && $(jq -r .data.log_from <<<"$L5") == $((NOW - DAY)) && $(nc_of "$L5") == "logins before "* && $(jq -c .data.log_from <<<"$L5B") == null && $(nc_of "$L5B") == "logins: no login log could be read on this server" ]]' "$L5 / $L5B"
+OLD() { date -d "@$((NOW - $1))" "+%b %e %H:%M:%S"; }   # NOW is 15 January: 20 days back is last year
+printf '%s box CRON[1]: x\n%s box %s\n' "$(OLD $((25*DAY)))" "$(OLD $((20*DAY)))" "$(ACC judy 24)" >"$AD/secure-20270101"; : >"$AD/secure"; touch -d "@$((NOW - 14*DAY))" "$AD/secure-20270101"
+L6=$(out_of root look logins --since=$((NOW - 21*DAY)))
+check "L6 the old stamp without a year, in a dated file of last year, beside an empty live one" \
+  '[[ $(jq -c "[.data.items[] | [.user,.at]]" <<<"$L6") == "[[\"judy\",$((NOW - 20*DAY))]]" && $(jq -c .data.not_checked <<<"$L6") == "[]" ]]' "$L6"
+rm "$AD"/secure*; AL auth.log $((2*DAY)) "CRON[1]: x"; L7L=$(AL auth.log 90 "$(ACC kim 25)"; tail -n 1 "$AD/auth.log"); for ((i = 0; i < 500; i++)); do printf '%s\n' "$L7L"; done >>"$AD/auth.log"
+L7=$(out_of root look logins)
+check "L7 more than 500 logins: the newest 500, and it says so" '[[ $(jq ".data.items | length" <<<"$L7") == 500 && $(nc_of "$L7") == "the full list: only 500 of 501 are shown (the newest)" ]]' "${L7: -300}"
+rm -r "$AD"; eval "$(declare -f _real_journalctl | sed '1s/_real_journalctl/journalctl/')"
 
 # ================================================================ D — the root half
 _people_caller_seat() { printf 'root'; }
