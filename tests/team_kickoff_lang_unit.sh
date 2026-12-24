@@ -120,6 +120,10 @@ grep -qF '`5dive agent send owner "<your message>"`' <<<"$b" && grep -q 'You wri
   && ! grep -q 'No chat with your owner yet' <<<"$b" \
   && ok_t 'L3b the lead is told to write first, how, and to put its day-one checklist in that message' \
   || bad_t 'L3b the kickoff does not tell the lead to write first' "$b"
+# DIVE-11509: a numbered checklist became the tap buttons, with no Yes among them.
+grep -qF 'Start checklist lines with "-", never a number' <<<"$b" && grep -qF '"1. Yes, start" and "2. Change something"' <<<"$b" \
+  && ok_t 'L3c the lead is told: checklist lines are not numbered, the only numbered lines are Yes and Change' \
+  || bad_t 'L3c the kickoff does not say how to give the owner a Yes to tap' "$b"
 k1="${rows%%|*}"
 run_up --lang=en >/dev/null; run_up >/dev/null
 rows=$(kick_rows)
