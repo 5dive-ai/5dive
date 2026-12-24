@@ -3153,6 +3153,27 @@ _resolve_inherit_sources() {
 # message. Checked where Claude Code really runs it (the checkout, for a
 # directory-source marketplace) and Claude Code's own 15-minute failure cache.
 # Emits `ok:` / `issue:` lines; never fails. Root reads the seat's files.
+# DIVE-11539: whose mail reaches a new seat without the owner's Allow, as its team
+# file says (a hotel's Desk: its guests are nearly all new senders). Runs before the
+# seat gets its address: the email plugin keeps the setting in the owner's record and
+# the connect takes it from there, tonight or whenever the owner turns email on, so
+# no restart is owed. Best-effort: without it the seat has the ordinary door.
+agent_mail_settings_for_new_seat() {  # <name> <inbound: open|""> <sites: a,b|"">
+  [[ -n "$2$3" ]] || return 0
+  declare -F _plugin_verb_claims >/dev/null 2>&1 && [[ -n "$(_plugin_verb_claims email 2>/dev/null)" ]] || return 0
+  local bin="${BIN_DIR:-/usr/local/bin}/5dive" sites=()
+  if [[ "$2" == open ]]; then
+    IN_REGISTRY_LOCK="${IN_REGISTRY_LOCK:-0}" timeout 30 "$bin" email gate "$1" inbound off </dev/null >&2 \
+      || warn "a first email from someone new to $1 waits for your Allow; let them in: sudo 5dive email gate $1 inbound off"
+  fi
+  if [[ -n "$3" ]]; then
+    IFS=, read -r -a sites <<<"$3"
+    IN_REGISTRY_LOCK="${IN_REGISTRY_LOCK:-0}" timeout 30 "$bin" email notices "$1" "${sites[@]}" </dev/null >&2 \
+      || warn "notices from ${sites[*]} are not let in to $1 yet: sudo 5dive email notices $1 ${sites[*]}"
+  fi
+  return 0
+}
+
 # DIVE-9924: on a box whose agents each have <agent>@<name>.5dive.app (the email
 # plugin's mail server, signed by 5dive), a new agent gets its address too, on
 # its own. `--if-needed` gives only agents without an address theirs.
@@ -3781,6 +3802,7 @@ cmd_create() {
   local heartbeat_fresh=""   # DIVE-8189: --fresh / --no-fresh; "" = org-chart default
   local autonomy="standard"   # DIVE-499
   local can_push=0            # DIVE-1462/STEER-4: delegated-push (builder) capability
+  local email_inbound="" email_notices=""   # DIVE-11539: whose mail reaches the seat unasked
   local can_deploy=0          # INST-5: delegated-deploy (production ship) capability
   local inherit_memory=""     # DIVE-990 memory-as-onboarding
   local human_id=""           # DIVE-4698: quick-pair to a person this box already knows
@@ -3819,6 +3841,8 @@ cmd_create() {
       --inherit-memory=*)          inherit_memory="${1#--inherit-memory=}" ;;
       --human=*)                   human_id="${1#--human=}" ;;
       --can-push)                  can_push=1 ;;
+      --email-inbound=*)           email_inbound="${1#--email-inbound=}" ;;
+      --email-notices=*)           email_notices="${1#--email-notices=}" ;;
       --can-deploy)                can_deploy=1 ;;
       --chat-only)                 chat_only=1 ;;
       --stopped)                   create_stopped=1 ;;
@@ -3907,6 +3931,9 @@ cmd_create() {
       || fail "$E_VALIDATION" "--telegram-profile is for claude and codex agents only (type is $type) — no other type's telegram bridge has a lite profile"
   fi
   valid_autonomy "$autonomy" || fail "$E_VALIDATION" "invalid --autonomy '$autonomy' (standard|yolo|son-of-anton|full)"
+  # DIVE-11539
+  [[ -z "$email_inbound" || "$email_inbound" == open ]] || fail "$E_VALIDATION" "--email-inbound must be 'open'"
+  [[ -z "$email_notices" || "$email_notices" =~ ^([a-z0-9-]+\.)+[a-z]{2,}(,([a-z0-9-]+\.)+[a-z]{2,})*$ ]] || fail "$E_VALIDATION" "--email-notices takes sites, like booking.com,airbnb.com"
   # DIVE-1462/STEER-4: --can-push grants the delegated-push (builder) capability.
   # It is a STANDARD-isolation refinement: admin agents already reach `_push_do`
   # through their broad sudo (so the flag is a redundant no-op there — accept it,
@@ -4969,6 +4996,7 @@ cmd_create() {
   # writes (`agent config` refuses an unregistered seat) and BEFORE the first
   # start, so that start is the only one: never a restart once the app shows it.
   # (No-op with --stopped too: the seat is not running, the change is saved.)
+  agent_mail_settings_for_new_seat "$name" "$email_inbound" "$email_notices" || true
   agent_mail_for_new_seat "$name" || true
   local _ch_now
   _ch_now=$(jq -r --arg n "$name" '.agents[$n].channels // empty' "$REGISTRY" 2>/dev/null) || _ch_now=""

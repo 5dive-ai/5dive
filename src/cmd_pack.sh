@@ -3651,7 +3651,8 @@ _IMPORT_OWN_BOOL_FLAGS=(--report-import --allow-hooks)
 # already pre-pairs a named person (DIVE-4698), import simply never forwarded it.
 _IMPORT_CREATE_PASSTHRU_VALUE_FLAGS=(--heartbeat-every --inherit-memory --base-url
                                      --telegram-home-channel --telegram-allowed-users
-                                     --telegram-cos --telegram-cos-avatar --human)
+                                     --telegram-cos --telegram-cos-avatar --human
+                                     --email-inbound --email-notices)
 _IMPORT_CREATE_PASSTHRU_BOOL_FLAGS=(--no-heartbeat --no-team-bot --can-push --can-deploy)
 
 # rc 0 if <arg> matches one of the <flag> names in value form (--flag=<v>).

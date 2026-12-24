@@ -29,6 +29,10 @@
 #       pack:           <slug>             # import a character pack instead of a
 #                                          # bare create — supplies persona+skills
 #                                          # +model/effort (5dive agent import)
+#       email_inbound:  open               # DIVE-11539: strangers' mail reaches this seat
+#                                          # without the owner's Allow (a hotel's guests)
+#       email_notices:  [booking.com]      # DIVE-11539: sites whose notices by email reach
+#                                          # this seat at once
 #       prefer_type:    codex|claude       # DIVE-7080: the harness this seat runs on
 #                                          # WHEN the box has a sign-in for it (Pixel
 #                                          # makes pictures only on Codex). No sign-in:
@@ -124,11 +128,14 @@ KNOWN = {
     "pack_file", # DIVE-9107: the seat's pack as a file beside the yaml (a team
              # export bundle). `pack:` is optional: a custom agent has none.
     "can_push", # DIVE-6543: the push grant is the seat's, not the box's.
+    "email_inbound", "email_notices", # DIVE-11539: whose mail reaches the seat unasked.
     "prefer_type", # DIVE-7080: the harness a seat takes when the box can sign it in.
     "prefer_why",  # DIVE-7080: what that harness gets the owner, in their words.
 }
 if "pack_url" in defaults:
     print("error: 'pack_url' is one seat's pack link — it cannot be a default", file=sys.stderr); sys.exit(3)
+if "email_inbound" in defaults or "email_notices" in defaults:
+    print("error: 'email_inbound' and 'email_notices' are one seat's: they cannot be a default", file=sys.stderr); sys.exit(3)
 if "pack_file" in defaults:
     print("error: 'pack_file' is one seat's pack — it cannot be a default", file=sys.stderr); sys.exit(3)
 
@@ -150,6 +157,12 @@ for name, spec in agents.items():
     for k in spec:
         if k not in KNOWN:
             print(f"warning: agent '{name}': unknown key '{k}' (ignored)", file=sys.stderr)
+    # DIVE-11539: one seat's job, never a team-wide default: it lets strangers write to it.
+    if m.get("email_inbound") not in (None, "open"):
+        print(f"error: agent '{name}': email_inbound must be 'open'", file=sys.stderr); sys.exit(3)
+    en = m.get("email_notices")
+    if en is not None and not (isinstance(en, list) and en and all(isinstance(d, str) and re.fullmatch(r"([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}", d) for d in en)):
+        print(f"error: agent '{name}': email_notices must be a list of sites, like [booking.com]", file=sys.stderr); sys.exit(3)
     pt = m.get("prefer_type")
     if pt is not None and pt not in ("claude", "codex"):
         print(f"error: agent '{name}': prefer_type must be claude or codex", file=sys.stderr); sys.exit(3)
@@ -396,6 +409,9 @@ _compose_create_args() {
   [[ -n "$profile"   ]] && printf '%s\n' "--auth-profile=${profile}"
   [[ -n "$isolation" ]] && printf '%s\n' "--isolation=${isolation}"
   _compose_push_args "$spec" "$isolation"
+  # DIVE-11539: whose mail reaches the seat unasked (the same two lines in both builders).
+  jq -r '(if .email_inbound == "open" then "--email-inbound=open" else empty end),
+         (if ((.email_notices // []) | length) > 0 then "--email-notices=" + (.email_notices | join(",")) else empty end)' <<<"$spec"
   _compose_role_tier "$spec" "$isolation"
   [[ -n "$provider"  ]] && printf '%s\n' "--provider=${provider}"
   [[ -n "$api_key"   ]] && printf '%s\n' "--api-key=${api_key}"
@@ -531,6 +547,9 @@ _compose_import_args() {
   local iso; iso=$(_compose_seat_isolation "$spec")
   [[ -n "$iso" ]] && printf '%s\n' "--isolation=${iso}"
   _compose_push_args "$spec" "$iso"
+  # DIVE-11539: whose mail reaches the seat unasked (the same two lines in both builders).
+  jq -r '(if .email_inbound == "open" then "--email-inbound=open" else empty end),
+         (if ((.email_notices // []) | length) > 0 then "--email-notices=" + (.email_notices | join(",")) else empty end)' <<<"$spec"
   _compose_role_tier "$spec" "$iso"
 }
 
