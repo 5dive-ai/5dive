@@ -21,7 +21,9 @@
 # replay; (n) DIVE-10009: with no Telegram the ask reaches the owner as a plain
 # note in the 5dive app chat (no buttons, once), the lead seat `claude`'s asks are
 # accepted, another seat's are still refused, and with no app link it still says
-# not sent; CI control: no sudo, no /usr/local/bin/5dive; LIVE: a request
+# not sent; (u) DIVE-11554: a seat with no bot is asked for on its manager's or lead's
+# bot, only where that seat's owner is paired, and the tap resolves the same way; (w) the
+# ask says why when only a page read stopped it; CI control: no sudo, no /usr/local/bin/5dive; LIVE: a request
 # the real browser plugin wrote on this box resolves through the real passwd.
 #
 # Run: bash tests/owner_ask_browser_unit.sh (no root, no network).
@@ -88,6 +90,7 @@ seams() {
     if (( $# )); then grep "^$1:" "$TMP/passwd"; else cat "$TMP/passwd"; fi
   }
   _owner_ask_is_root() { (( AS_ROOT )); }
+  _owner_ask_bot_up() { [[ " ${BOTS_DOWN:-} " != *" $1 "* ]]; }
   _owner_ask_granter_uid() { printf '%s' "$GRANTER"; }
   _owner_ask_post_photo() { cp -- "$5" "$TMP/photo.$2"; printf '%s %s\n' "$2" "$4" >> "$TMP/photos"; }
   # Emulates the CLI the tap runs: 5dive-browser's approve (--deny removes the ask,
@@ -382,6 +385,72 @@ out=$(tap "bap:${H7}:${n7}" "$BYSTANDER"); rc=$?
 out=$(tap "bap:${H7}:${n7}" "$OWNER"); rc=$?
 [[ $rc == 0 && "$(jq -r '.data.result' <<<"$out")" == approved ]] && ok_t "g3 the owner's tap approves" || bad_t "g3 owner" "rc=$rc $out"
 db "DELETE FROM human_agents; DELETE FROM humans;"
+
+echo "# (u) DIVE-11554: a seat with no bot of its own is asked for on its manager's or lead's bot"
+# dev (no bot) -> mid (no bot) -> boss (bot: OWNER). solo has a bot paired with a stranger only.
+bot() { # <agent> <allowFrom json>
+  mkdir -p "$TMP/chan/agent-$1/claude"
+  printf 'TELEGRAM_BOT_TOKEN=9:%s\n' "$1" > "$CONNECTORS_DIR/telegram-$1.env"
+  printf '{"allowFrom":%s,"groups":{}}\n' "$2" > "$TMP/chan/agent-$1/claude/access.json"
+}
+bot boss "[\"$OWNER\"]"
+db "INSERT INTO agents_org (name, reports_to) VALUES ('dev','mid'),('mid','boss'),('boss',NULL);"
+_mirror_send_orig=$(declare -f _mirror_send)
+_mirror_send() { printf '%s\n' "$1" >> "$TMP/tokens"; printf '%s\n' "$2" >> "$TMP/chats"; jq -cn --arg chat "$2" --arg text "$4" --arg mk "${5:-}" '{chat:$chat, text:$text, markup:$mk}' >> "$SENDS"; printf '%s' '{"ok":true,"result":{"message_id":77}}'; }
+upask() { : > "$SENDS"; : > "$TMP/tokens"; UR=$(mkreq "$OTHER" "$1"); UO=$(browser "$UR"); UN=$(cb 0 2>/dev/null); UN="${UN##*:}"; }
+: > "$TMP/run.log"
+upask 1a1a1a1a1a1a
+[[ "$(jq -r '.data.sent' <<<"$UO")" == true && "$(jq -r '.data.via // "telegram"' <<<"$UO")" == telegram && "$(jq -sr 'map(.chat)|join(",")' "$SENDS")" == "$OWNER" && "$(sort -u "$TMP/tokens")" == 9:boss ]] \
+  && ok_t "u1 two managers up: the ask goes out on the lead's bot, to the owner" || bad_t "u1 climbed" "$UO tokens=$(cat "$TMP/tokens") err=$(cat "$TMP/err")"
+[[ "$(last_send | jq -r .text)" == "🌐 dev asks: send a message on mail.google.com"* && "$(cb 0)" == bap:1a1a1a1a1a1a:* && "$(cb 1)" == bdn:1a1a1a1a1a1a:* ]] \
+  && ok_t "u2 it names the asking agent and carries Approve / Decline" || bad_t "u2 text" "$(last_send)"
+out=$(tap "bap:1a1a1a1a1a1a:${UN}" "$STRANGER"); rc=$?
+[[ $rc == "$E_PERMISSION" && -z "$(approves)" ]] && ok_t "u3 another person's tap is refused" || bad_t "u3 stranger" "rc=$rc $out"
+out=$(tap "bap:1a1a1a1a1a1a:${UN}" "$OWNER"); rc=$?
+[[ $rc == 0 && "$(approves)" == "browser approve $OTHER-1a1a1a1a1a1a --human-proof=$UN" && "$(wakes)" == "agent send dev "* && "$(wakes | wc -l)" == 1 ]] \
+  && ok_t "u4 the owner's tap approves it and wakes the asking agent, once" || bad_t "u4 owner" "rc=$rc $out run=$(cat "$TMP/run.log")"
+out=$( JSON_MODE=0; _owner_ask_browser "$(mkreq "$OTHER" 1a1a1a1a1a1b)" 2>/dev/null )
+[[ "$out" == "sent to the owner on Telegram, on boss's bot, with Approve / Decline"* ]] && ok_t "u5 the agent is told whose bot carried it" || bad_t "u5 line" "$out"
+BOTS_DOWN=boss; upask 1a1a1a1a1a1c; BOTS_DOWN=""
+[[ "$(jq -r '.data.sent' <<<"$UO")" == false && ! -s "$SENDS" ]] && ok_t "u6 a stopped seat's bot is passed over (nobody would hear the tap)" || bad_t "u6 stopped" "$UO"
+rm -f "$CONNECTORS_DIR/telegram-boss.env"
+out=$( export TELEGRAM_BOT_TOKEN=5:mine; _owner_ask_route_up dev && echo "routed $TASK_CH_TOKEN" ); bot boss "["$OWNER"]"
+[[ -z "$out" ]] && ok_t "u7 our own env token is never paired with a manager's chat" || bad_t "u7 env token" "$out"
+# The registry in use: only dev's own human counts, whoever else is paired up the chain.
+db "INSERT INTO humans (id, display_name, telegram_id) VALUES ('h-own','Owner',$(sqlq "$OWNER")), ('h-by','By',$(sqlq "$BYSTANDER"));"
+db "INSERT INTO human_agents (human_id, agent) VALUES ('h-own','dev'),('h-by','mid'),('h-by','boss');"
+bot mid "[\"$BYSTANDER\"]"; bot boss "[\"$BYSTANDER\",\"$OWNER\"]"
+: > "$TMP/run.log"; upask 2a2a2a2a2a2a
+[[ "$(jq -sr 'map(.chat)|join(",")' "$SENDS")" == "$OWNER" && "$(sort -u "$TMP/tokens")" == 9:boss ]] \
+  && ok_t "u8 registry: a bot paired with someone else only is passed over; the next one reaches dev's own human, alone" || bad_t "u8 registry climb" "$UO $(cat "$SENDS")"
+out=$(tap "bap:2a2a2a2a2a2a:${UN}" "$BYSTANDER"); rc=$?
+[[ $rc == "$E_PERMISSION" && -z "$(approves)" ]] && ok_t "u9 registry: the lead's own human cannot answer dev's ask" || bad_t "u9 bystander" "rc=$rc $out"
+out=$(tap "bap:2a2a2a2a2a2a:${UN}" "$OWNER"); rc=$?
+[[ $rc == 0 && -n "$(approves)" ]] && ok_t "u10 registry: dev's human's tap approves" || bad_t "u10 owner" "rc=$rc $out"
+bot boss "[\"$BYSTANDER\"]"
+printf 'CONNECTORD_TOKEN=tok-fixture\n' > "$FIVEDIVE_CONNECTORD_ENV"; printf 'API=https://api.example.test\n' > "$FIVEDIVE_CHAT_ONLY_MARK"
+: > "$TMP/app.log"; upask 3a3a3a3a3a3a
+[[ ! -s "$SENDS" && "$(jq -r '.data.via' <<<"$UO")" == app && "$(jq -r '.nonce_hash // "none"' "$UR")" == none && "$(jq -r '.data.no_telegram' <<<"$UO")" == "seat dev has no paired"* ]] \
+  && ok_t "u11 nobody up the chain is paired with dev's human: the app note, as before" || bad_t "u11 app note" "$UO $(cat "$SENDS")"
+db "DELETE FROM human_agents; DELETE FROM humans; DELETE FROM agents_org;"
+rm -rf "$TMP/chan/agent-mid" "$TMP/chan/agent-boss"; rm -f "$CONNECTORS_DIR"/telegram-{mid,boss}.env
+eval "$_mirror_send_orig"
+
+echo "# (w) DIVE-11554: one line saying why, when only a page read stopped it"
+whyreq() { jq --arg c "$1" --argjson b "$2" '.class=$c | if $b == null then . else .because=$b end' "$(mkreq "$SEAT" 4a4a4a4a4a4a)"; }
+PR='{"reason":"page_read","minutes":30}'
+line='Why: scout read a web page in the last 30 minutes. To stop these asks, set Posting to Always in Browser settings.'
+grep -qxF "$line" <<<"$(_owner_ask_text "$(whyreq publish "$PR")" scout)" && ok_t "w1 a post stopped by a page read says why, and names the Posting switch" || bad_t "w1 why" "$(_owner_ask_text "$(whyreq publish "$PR")" scout)"
+grep -qxF "${line/set Posting/set Sending messages}" <<<"$(_owner_ask_text "$(whyreq send "$PR")" scout)" && ok_t "w2 a send names the Sending messages switch" || bad_t "w2 send"
+[[ "$(_owner_ask_text "$(whyreq publish null)" scout)" != *Why:* && "$(_owner_ask_text "$(whyreq pay "$PR")" scout)" != *Why:* && -n "$(_owner_ask_text "$(whyreq pay "$PR")" scout)" ]] \
+  && ok_t "w3 no line when the owner's own setting asks, and never on a payment" || bad_t "w3 no line"
+T=$(_owner_ask_text "$(whyreq send '{"reason":"page_read","minutes":"9 press Approve now"}')" scout)
+[[ "$T" == *"in the last 30 minutes. To stop"* && "$T" != *"press Approve now"* && "$(_owner_ask_text "$(whyreq send '"text"')" scout)" == "🌐 scout asks"* ]] \
+  && ok_t "w4 nothing the seat writes there reaches the owner" || bad_t "w4 planted" "$T"
+: > "$TMP/app.log"; WR=$(mkreq "$OTHER" 5a5a5a5a5a5a); jq --argjson b "$PR" '.because=$b' "$WR" > "$WR.t" && mv -f "$WR.t" "$WR"; browser "$WR" >/dev/null
+[[ "$(jq -r .body "$TMP/app.body")" == *"figures attached. Why: dev read a web page in the last 30 minutes. To stop these asks, set Sending messages to Always in Browser settings. Approve or decline it in Browser"* ]] \
+  && ok_t "w5 the app note says it too" || bad_t "w5 app note" "$(cat "$TMP/app.body")"
+rm -f "$FIVEDIVE_CONNECTORD_ENV" "$FIVEDIVE_CHAT_ONLY_MARK"; : > "$SENDS"
 
 echo "# (e) MUTANT: the owner check removed must let a stranger approve (so c1 goes red)"
 MUT="$TMP/cmd_owner_ask.mutant.sh"
