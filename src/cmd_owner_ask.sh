@@ -24,7 +24,8 @@
 # and access.json, narrowed by the human registry when it is in use — the lookup
 # gate alerts use, and the send goes through _task_send_gate_owner. The tap is
 # checked against the SAME function, so the person the ask reached and the person
-# whose tap counts cannot drift apart.
+# whose tap counts cannot drift apart. A seat with no bot of its own is asked for on
+# its manager's or lead's bot, by that same function (_owner_ask_route_up, DIVE-11554).
 #
 # WHY ROOT, AND WHY TEMP + RENAME. 5dive-browser trusts nonce_hash only in a
 # request the granting uid (root) owns: the request sits in the seat's own
@@ -152,18 +153,19 @@ _owner_ask_rewrite() {
   )
 }
 
-# _owner_ask_route <agent name> — who owns this seat's asks, and on which bot.
-# Sets TASK_CH_* (the seat's channel), OA_OWNER_HID (registry only) and OA_OWNER_TG
+# _owner_ask_route <agent name> [<bot seat>] — who owns this seat's asks, and on which
+# bot: its own, or <bot seat>'s (_owner_ask_route_up). The owner is always <agent name>'s.
+# Sets TASK_CH_* (that bot's channel), OA_OWNER_HID (registry only) and OA_OWNER_TG
 # (the owner's Telegram ids, one per line). 1 with OA_ROUTE_WHY when there is nobody.
 # With the registry in use it is the one person the seat's gates belong to (linked
 # up the org chart, or the sole human on record), and only if that person is paired
 # to the seat's bot; without it, the users paired to that bot (access.json allowFrom),
 # the people _task_send_owner DMs.
 _owner_ask_route() {
-  local name="$1" chat
+  local name="$1" bot="${2:-$1}" chat
   OA_ROUTE_WHY="" OA_OWNER_HID="" OA_OWNER_TG=""
-  if ! _task_agent_channel "$name"; then
-    OA_ROUTE_WHY="seat ${name} has no paired Telegram channel (no bot token or access.json)"
+  if ! _task_agent_channel "$bot"; then
+    OA_ROUTE_WHY="seat ${bot} has no paired Telegram channel (no bot token or access.json)"
     return 1
   fi
   if _human_registry_active; then
@@ -181,18 +183,60 @@ _owner_ask_route() {
       return 1
     fi
     if ! jq -e --arg c "$chat" '(.allowFrom // []) | index($c) != null' "$TASK_CH_ACCESS" >/dev/null 2>&1; then
-      OA_ROUTE_WHY="owner ${OA_OWNER_HID} is not paired to ${name}'s bot"
+      OA_ROUTE_WHY="owner ${OA_OWNER_HID} is not paired to ${bot}'s bot"
       return 1
     fi
     OA_OWNER_TG="$chat"
   else
     OA_OWNER_TG=$(jq -r '(.allowFrom // [])[] | tostring' "$TASK_CH_ACCESS" 2>/dev/null)
     if [[ -z "$OA_OWNER_TG" ]]; then
-      OA_ROUTE_WHY="nobody is paired to ${name}'s bot (access.json allowFrom is empty)"
+      OA_ROUTE_WHY="nobody is paired to ${bot}'s bot (access.json allowFrom is empty)"
       return 1
     fi
   fi
 }
+
+# DIVE-11554 — A SEAT WITH NO BOT ASKS ON ITS LEAD'S. The route above looked at the
+# asking seat's own bot only, so a seat without one fell to a plain app note with
+# nothing to press, while its owner sat in Telegram talking to the lead (box report
+# 4673). So: the seat's own bot, then up reports_to, then the lead, to the first bot
+# that reaches THIS seat's owner. With the registry in use that is the seat's own
+# human and nobody else; a bot paired only with other people is passed over. The ask
+# and the tap both resolve here. Nothing found: 1, with the reason for the seat's own
+# bot, and the caller keeps its app note.
+# A bot whose seat is stopped is passed over too: nobody is polling it, so the
+# buttons would sit there dead.
+_owner_ask_bot_up() { systemctl is-active --quiet "5dive-agent@$1.service" 2>/dev/null; }
+_owner_ask_route_up() { # <agent name>
+  local name="$1" why c
+  _owner_ask_route "$name" && return 0
+  why="$OA_ROUTE_WHY"
+  local -a chain=()
+  mapfile -t chain < <(_task_escalation_chain "$name")
+  # _task_agent_channel falls back to the caller's own env token; for another seat's
+  # bot that would pair our token with its chat.
+  local TELEGRAM_BOT_TOKEN=""
+  for c in "${chain[@]}"; do
+    [[ -n "$c" ]] || continue
+    _owner_ask_route "$name" "$c" && _owner_ask_bot_up "$c" && return 0
+  done
+  OA_ROUTE_WHY="$why" OA_OWNER_HID="" OA_OWNER_TG=""
+  TASK_CH_TOKEN="" TASK_CH_ACCESS="" TASK_CH_TYPE="" TASK_CH_AGENT=""
+  return 1
+}
+
+# DIVE-11554 — WHY IT ASKS. When the owner lets a kind go ahead and only a recent page
+# read stopped it (DIVE-7972), the browser (1.120.0) puts `because` in the request, and
+# the owner reads one line: the reason, and the switch that ends it, by the name it has
+# on the Browser screen. The words are fixed here: the request is the seat's to write,
+# so only a reason this knows and a number are taken from it. Expects $n, the agent.
+OWNER_ASK_WHY_JQ='
+    def why_line: (.because | if type == "object" then . else {} end) as $b
+      | {publish: "Posting", send: "Sending messages"}[.class // "" | tostring] as $switch
+      | if $b.reason == "page_read" and $switch != null
+        then ($b.minutes | if type == "number" and . >= 1 and . <= 1440 then floor else 30 end) as $m
+             | "Why: \($n | tostring | gsub("[\\p{Cc}\\p{Cf}]"; " ")) read a web page in the last \($m) minutes. To stop these asks, set \($switch) to Always in Browser settings."
+        else empty end;'
 
 # The ask as the owner reads it: who, what, on which site, and the payload the
 # page showed. Every value is the seat's, so control and format characters go and
@@ -203,7 +247,7 @@ _owner_ask_route() {
 # under that yes. So it gets its own verb and footer; "once, within 30 minutes"
 # would have the owner approve one thing and grant another.
 _owner_ask_text() { # <request json> <agent name>
-  jq -r --arg n "$2" --argjson ttl "$OWNER_ASK_TTL" '
+  jq -r --arg n "$2" --argjson ttl "$OWNER_ASK_TTL" "$OWNER_ASK_WHY_JQ"'
     def c: tostring | gsub("[\\p{Cc}\\p{Cf}]"; " ") | if length > 200 then .[0:200] + "…" else . end;
     (.payload // {}) as $p
     | ((.source // "") == "phone-routine") as $routine
@@ -217,7 +261,7 @@ _owner_ask_text() { # <request json> <agent name>
       + (if ($p | length) == 0 and (.typed.fields | type) == "array" and (.typed.fields | length) > 0
          then [ "what the agent typed (not read off the page): " + (.typed.fields | map("\(.field // "" | c) \"\(.text // "" | c)\"") | join(" · ")) ]
          else [] end)
-      + (if $routine then [] else [ "step \(.step // "?" | c): button \"\(.label // "" | c)\"" ] end)
+      + (if $routine then [] else [ "step \(.step // "?" | c): button \"\(.label // "" | c)\"" ] + [ why_line ] end)
       + [ "id: \(.id)" ]
       + (if $routine
          then [ "Approve keeps this routine: it runs these steps, any send, post or payment among them, whenever it is replayed, until the steps change. Decline drops it." ]
@@ -292,7 +336,7 @@ _owner_ask_note() { # <agent name> <why there is no Telegram route>
     _owner_ask_note_said app "$why" "already sent to the owner in the 5dive app chat; not sent again"; return 0
   fi
   _owner_app_linked || { _owner_ask_not_sent "$why"; return 0; }
-  text=$(jq -r --arg n "$name" '
+  text=$(jq -r --arg n "$name" "$OWNER_ASK_WHY_JQ"'
     def c: tostring | gsub("[\\p{Cc}\\p{Cf}]"; " ") | if length > 200 then .[0:200] + "…" else . end;
     (.payload // {}) as $p
     | (.typed.fields | if type == "array" then . else [] end) as $tf
@@ -305,7 +349,7 @@ _owner_ask_note() { # <agent name> <why there is no Telegram route>
          elif ($tf | length) > 0
          then "the page did not show it; what the agent typed: " + ($tf | map("\(.field // "" | c) \"\(.text // "" | c)\"") | join(" · "))
          else "the page did not show what it will do" end) as $what
-    | "\($n | c) is waiting for your OK: \($verb) on \(.site // "?" | c): \($what). Approve or decline it in Browser › Waiting for you."' \
+    | "\($n | c) is waiting for your OK: \($verb) on \(.site // "?" | c): \($what). \([ why_line + " " ] | join(""))Approve or decline it in Browser › Waiting for you."' \
     <<<"$body" 2>/dev/null)
   [[ -n "$text" ]] || text="${name} is waiting for your OK on a browser step. Approve or decline it in Browser › Waiting for you."
   # A subshell: _owner_note_send `fail`s (exits) on what it cannot send.
@@ -357,9 +401,10 @@ _owner_ask_browser() {
       && { _owner_ask_not_sent "local-only: shown in the office chat; approve with sudo 5dive browser approve ${OA_ID}"; return 0; }
     _owner_ask_not_sent "local-only: the office chat did not take the ask (sudo 5dive local status)"; return 0
   fi
-  _owner_ask_route "$name" || { _owner_ask_note "$name" "$OA_ROUTE_WHY"; return 0; }
+  _owner_ask_route_up "$name" || { _owner_ask_note "$name" "$OA_ROUTE_WHY"; return 0; }
 
-  local nonce hash body text markup
+  local nonce hash body text markup on=""
+  [[ "${TASK_CH_AGENT:-$name}" == "$name" ]] || on=", on ${TASK_CH_AGENT}'s bot,"
   nonce=$(_human_nonce_mint) || { _owner_ask_not_sent "could not mint the owner's proof"; return 0; }
   hash=$(_human_nonce_sha "$nonce")
   [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || { _owner_ask_not_sent "could not hash the owner's proof"; return 0; }
@@ -383,7 +428,7 @@ _owner_ask_browser() {
   if (( JSON_MODE )); then
     jq -cn --arg id "$OA_ID" --arg t "${TASK_SEND_TARGETS:-}" '{ok:true, data:{sent:true, id:$id, targets:$t}}'
   else
-    printf 'sent to the owner on Telegram with Approve / Decline (%s) — their tap answers it; nothing runs before then.\n' "${TASK_SEND_TARGETS:-}"
+    printf 'sent to the owner on Telegram%s with Approve / Decline (%s) — their tap answers it; nothing runs before then.\n' "$on" "${TASK_SEND_TARGETS:-}"
   fi
 }
 
@@ -429,7 +474,7 @@ _owner_ask_tap() {
     || _owner_ask_refuse "no pending ask ${hex}: it was already answered, spent or expired — nothing was authorised"
   AUDIT_ARGS+=("id=${OA_ID}")
   local name="${OA_SEAT#agent-}" req="$OA_DIR/$OA_ID.json"
-  _owner_ask_route "$name" || _owner_ask_refuse "no owner route for ${name}: ${OA_ROUTE_WHY}"
+  _owner_ask_route_up "$name" || _owner_ask_refuse "no owner route for ${name}: ${OA_ROUTE_WHY}"
   grep -qxF -- "$uid" <<<"$OA_OWNER_TG" || _owner_ask_refuse "only the box owner can answer ask ${OA_ID}"
 
   local want asked
