@@ -54,6 +54,10 @@
 #   M1-M10 DIVE-11423 ssh passwords: refused with no working key, with a person who
 #          only has a password, with a Match rule; the drop-in sorts first and
 #          wins; bad or losing settings are rolled back; Undo removes it.
+#   W1-W15 DIVE-11530 the timer: fix, block, keep and on each set it up; when it
+#          cannot be, the block stands and the card and the answer say it will not
+#          survive a restart (or lift by itself); the update step repairs a box
+#          that has blocks and no working timer, and is silent otherwise.
 #   C1     every callback_data fits Telegram's 64 bytes, at a 12-digit id.
 #   Z1     no real firewall/usermod/systemctl binary was ever reached.
 #
@@ -611,6 +615,66 @@ if SSHD_REAL=$(type -P sshd || ls /usr/sbin/sshd 2>/dev/null) && [[ -n "$SSHD_RE
   if [[ -z "$M10A$M10B" ]]; then echo "skip - M10 this sshd prints no settings here"; else
   check "M10 the real sshd reads the new drop-in first (the old suggested name lost)" '[[ "$M10A" == yes && "$M10B" == no ]]' "$M10A $M10B"; fi
 else echo "skip - M10 no sshd here"; fi
+
+# ================================================================ W — the timer (DIVE-11530)
+# Each arm starts on a box with no unit files and no step turned on.
+UT="$TMP/units/5dive-guard.timer"; US="$TMP/units/5dive-guard.service"
+wreset() {
+  db "DELETE FROM guard_blocks; DELETE FROM guard_requests; DELETE FROM guard_steps;" >/dev/null
+  : >"$NFTRULES"; : >"$CARDS"; : >"$CARDS_TEXT"; : >"$TMP/systemctl.log"; rm -f "$UT" "$US"
+}
+armed() { [[ -f "$UT" && -f "$US" ]] && grep -q "enable --now 5dive-guard.timer" "$TMP/systemctl.log"; }
+dead_systemctl() { printf 'systemctl %s\n' "$*" >>"$TMP/systemctl.log"; return 1; }
+wstep() { db "INSERT INTO guard_steps (step, seat, on_at, on_by, baseline) VALUES ('$1','root',$NOW,'t','[]');" >/dev/null; }  # on, as an older box has it: no timer
+wrow() { db "INSERT INTO guard_blocks (step,target,seat,why,created_at,undo_at,undo_hash,keep_hash) VALUES ('$1','$2','root','x',$((NOW - 7200)),$3,'h','h'); SELECT last_insert_rowid();"; }
+
+wreset; offer port 25 "mail port open"; W1A=0; armed && W1A=1; W1=$(tap)
+check "W1 fix: the owner's tap on a port with no step ever turned on sets the timer up; the offer alone does not" \
+  '[[ $W1A == 0 && $(jq -r .data.target <<<"$W1") == 25/tcp && $(jq -r ".data.warning // \"none\"" <<<"$W1") == none ]] && armed \
+   && grep -qxF "Fixed with your yes: Root blocked port 25/tcp. It stays until you tap Undo." "$CARDS_TEXT"' "$W1"
+: >"$NFTRULES"; W2=$(out_of "" _sweep)   # the restart
+check "W2 what that timer runs puts the block back after a restart" '[[ $(jq -c ".data.reapplied | length" <<<"$W2") == 1 ]] && grep -q "tcp dport 25 " "$NFTRULES"' "$W2"
+wreset; wstep ip; W3=$(out_of root block ip 203.0.113.60 --why=scan)
+check "W3 a 24-hour block sets the timer up" '[[ $(jq -r .data.undo_at <<<"$W3") == $((NOW + 86400)) ]] && armed' "$W3"
+NOW=$((NOW + 86401)); W4=$(out_of "" _sweep); NOW=$((NOW - 86401))
+check "W4 what that timer runs lifts it after 24 hours" '[[ $(jq -c ".data.undone | length" <<<"$W4") == 1 && ! -s "$NFTRULES" ]]' "$W4"
+wreset; W5ID=$(wrow port 587/tcp $((NOW + 9999))); W5=$(out_of "" keep "$W5ID")
+check "W5 keep sets the timer up" '[[ $(jq -r .data.changed <<<"$W5") == true ]] && armed' "$W5"
+wreset; W6=$(out_of "" on port --seat=root); check "W6 on still sets the timer up" '[[ $(jq -r .data.changed <<<"$W6") == true ]] && armed' "$W6"
+
+# the timer cannot be set up: the block stands and the owner is told
+eval "ok_$(declare -f systemctl)"; eval "$(declare -f dead_systemctl | sed '1s/dead_systemctl/systemctl/')"
+wreset; offer port 25 "mail port open"; : >"$CARDS_TEXT"; W7=$(strict root fix --request="$ORID" --proof="$ON")
+check "W7 fix with no timer (strict mode): blocked, and the card and the answer say it will not survive a restart" \
+  '[[ $(jq -r .ok <<<"$W7") == true && $(jq -r .data.warning <<<"$W7") == *"will not survive a restart"* ]] \
+   && grep -q "tcp dport 25 " "$NFTRULES" && grep -q "^Careful: this block will not survive a restart of the server, because" "$CARDS_TEXT"' "$W7 / $(cat "$CARDS_TEXT")"
+wreset; wstep ip; W8=$(out_of root block ip 203.0.113.61 --why=scan)
+check "W8 a 24-hour block with no timer never promises to lift by itself" \
+  '[[ $(jq -r .data.warning <<<"$W8") == *"will not lift by itself"* ]] && ! grep -q "It lifts by itself" "$CARDS_TEXT" && grep -q "and will not lift by itself" "$CARDS_TEXT"' "$W8 / $(cat "$CARDS_TEXT")"
+W8ID=$(jq -r .data.id <<<"$W8"); : >"$CARDS_TEXT"; W9=$(strict "" keep "$W8ID"); W9T=$(JSON_MODE=0; out_of "" keep "$W8ID")
+check "W9 keep with no timer: kept, and the card and the answer say it" \
+  '[[ $(jq -r .data.status <<<"$W9") == kept && $(jq -r .data.warning <<<"$W9") == *"will not survive a restart"* && "$W9T" == *"will not survive a restart"* ]] && grep -q "will not survive a restart" "$CARDS_TEXT"' "$W9 / $W9T"
+W10RC=$(rc_of "" _timer_heal); W10=$(err_of "" _timer_heal; out_of "" _timer_heal)
+check "W10 the update step says so when it cannot set the timer up" '[[ $W10RC != 0 ]]' "$W10"
+eval "$(declare -f ok_systemctl | sed '1s/ok_systemctl/systemctl/')"
+
+# the update step
+W11F=0; [[ -f "$UT" ]] && W11F=1; systemctl() { printf 'systemctl %s\n' "$*" >>"$TMP/systemctl.log"; [[ "$1" != is-* ]] || [[ -f "$TMP/enabled" ]]; }
+: >"$TMP/systemctl.log"; W11=$(out_of "" _timer_heal)
+check "W11 unit files left by a failed enable are not taken for a working timer" '[[ $W11F == 1 && $(jq -r .data.changed <<<"$W11") == true ]] && armed' "$W11"
+: >"$TMP/enabled"; : >"$TMP/systemctl.log"; W12=$( (set -euo pipefail; G "" _timer_heal) 2>&1; echo "rc=$?")
+check "W12 a second run is silent and enables nothing" '[[ "$W12" == rc=0 ]] && ! grep -q "enable --now" "$TMP/systemctl.log"' "$W12"
+wreset; W13=$(out_of "" _timer_heal; echo "rc=$?"); W13F=0; [[ -e "$UT" ]] && W13F=1
+W13ID=$(wrow port 25/tcp NULL); db "UPDATE guard_blocks SET status='undone' WHERE id=$W13ID;" >/dev/null; wrow file /srv/x.env NULL >/dev/null
+W13B=$(out_of "" _timer_heal; echo "rc=$?")
+check "W13 no block, an undone one, or a closed file: silent, nothing written" '[[ "$W13" == rc=0 && "$W13B" == rc=0 && $W13F == 0 && ! -e "$UT" ]]' "$W13 / $W13B"
+W14BAD=""
+for w in "port 25/tcp NULL" "ip 203.0.113.62 NULL" "user mallory $((NOW + 9999))"; do
+  wreset; read -r a b c <<<"$w"; wrow "$a" "$b" "$c" >/dev/null; out_of "" _timer_heal >/dev/null; armed || W14BAD+="[$w] "
+done
+check "W14 an active port or ip block, or any 24-hour one, gets the timer on update" '[[ -z "$W14BAD" ]]' "$W14BAD"
+check "W15 install.sh --upgrade runs the step, only on a CLI that has it" \
+  'awk "/^if \[\[ \"\\$\{1:-\}\" == \"--upgrade\" \]\]/{u=1} u && /grep -q ._guard_timer_heal/{g=1} g && /guard _timer_heal/{f=1} /^# --- Install \(default\)/{u=0} END{exit !f}" install.sh'
 
 # ================================================================ C — callback size
 n32="0123456789abcdef0123456789abcdef"

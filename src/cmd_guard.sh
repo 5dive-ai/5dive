@@ -203,6 +203,7 @@ _guard_run() {
     _sweep)
       [[ -z "$caller" ]] || fail "$E_PERMISSION" "Only the box's own timer runs the sweep."
       _guard_sweep "$@" ;;
+    _timer_heal) _guard_timer_heal "$@" ;;
     *) fail "$E_USAGE" "Unknown guard command: $sub (try: 5dive guard --help)." ;;
   esac
 }
@@ -526,9 +527,12 @@ _guard_block_do() {
 
   local name="${who^}" what; [[ "$who" == owner ]] && name="You"; what=$(_guard_target_words "$step" "$canon")
   local w="${why%.}" plain html markup
+  local timer_warn="" lifts=" It lifts by itself in 24 hours."
+  _guard_needs_timer "$step" "$hold" && ! _guard_timer_ensure && timer_warn=$(_guard_timer_words "$step" "$hold")
+  if [[ -n "$timer_warn" ]] && (( hold > 0 )); then lifts=""; fi
   if (( hold > 0 )); then
-    plain="${name} blocked ${what}: ${w}. It lifts by itself in 24 hours."
-    html="<b>$(_guard_html "$name")</b> blocked $(_guard_html "$what"): $(_guard_html "$w"). It lifts by itself in 24 hours."
+    plain="${name} blocked ${what}: ${w}.${lifts}"
+    html="<b>$(_guard_html "$name")</b> blocked $(_guard_html "$what"): $(_guard_html "$w").${lifts}"
     markup=$(jq -cn --arg u "gu:${id}:${n_undo}" --arg k "gk:${id}:${n_keep}" \
       '{inline_keyboard:[[{text:"Undo", callback_data:$u}, {text:"Keep", callback_data:$k}]]}')
   else
@@ -537,12 +541,15 @@ _guard_block_do() {
     html="Fixed with your yes: <b>$(_guard_html "$name")</b> $(_guard_html "$what"). It stays until you tap Undo."
     markup=$(jq -cn --arg u "gu:${id}:${n_undo}" '{inline_keyboard:[[{text:"Undo", callback_data:$u}]]}')
   fi
+  if [[ -n "$timer_warn" ]]; then plain+=$'\n'"$timer_warn"; html+=$'\n'"$(_guard_html "$timer_warn")"; fi
   local carded=0; _guard_card "$who" "$html" "$plain" "$markup" && carded=1
   if (( JSON_MODE )); then
-    jq -cn --arg i "$id" --arg s "$step" --arg t "$shown" --arg u "${undo_at/NULL/}" --arg c "$carded" \
-      '{ok:true, data:{id:($i|tonumber), step:$s, target:(if $t == "" then null else $t end), undo_at:(if $u == "" then null else ($u|tonumber) end), existing:false, carded:($c=="1")}}'
+    jq -cn --arg w "$timer_warn" --arg i "$id" --arg s "$step" --arg t "$shown" --arg u "${undo_at/NULL/}" --arg c "$carded" \
+      '{ok:true, data:({id:($i|tonumber), step:$s, target:(if $t == "" then null else $t end), undo_at:(if $u == "" then null else ($u|tonumber) end), existing:false, carded:($c=="1")}
+        + (if $w == "" then {} else {warning:$w} end))}'
   else
     printf '%s\n' "$id"
+    [[ -z "$timer_warn" ]] || warn "$timer_warn"
   fi
 }
 
@@ -1351,13 +1358,21 @@ _guard_keep() {
       || fail "$E_PERMISSION" "Only the owner's Keep tap can keep block #$id."
   fi
   [[ "$status" == active ]] || fail "$E_CONFLICT" "Block #$id is already undone, so there is nothing to keep."
+  local timer_warn="" said="Kept."
+  _guard_needs_timer "$step" 0 && ! _guard_timer_ensure && timer_warn=$(_guard_timer_words "$step" 0)
+  [[ -z "$timer_warn" ]] || said="Kept. $timer_warn"
   if [[ -z "$undo_at" ]]; then
-    ok "Kept." '{id:($i|tonumber), status:"kept", changed:false}' --arg i "$id"; return 0
+    ok "$said" '{id:($i|tonumber), status:"kept", changed:false} + (if $w == "" then {} else {warning:$w} end)' --arg i "$id" --arg w "$timer_warn"
+    return 0
   fi
   local by="${G_BY:-${caller:-${SUDO_USER:-root}}}"
   db "UPDATE guard_blocks SET undo_at=NULL WHERE id=$id AND status='active';" >/dev/null
   _guard_log keep "$step" "$target" "$id" "$bseat" "$by" ""
-  ok "Kept." '{id:($i|tonumber), status:"kept", changed:true}' --arg i "$id"
+  if [[ -n "$timer_warn" ]]; then   # the tap's own answer is only "Kept."
+    local note; note="You kept the block on $(_guard_target_words "$step" "$target"). $timer_warn"
+    _guard_card "$bseat" "$(_guard_html "$note")" "$note" "" || true
+  fi
+  ok "$said" '{id:($i|tonumber), status:"kept", changed:true} + (if $w == "" then {} else {warning:$w} end)' --arg i "$id" --arg w "$timer_warn"
 }
 
 # ---------------------------------------------------------------------------
@@ -1409,10 +1424,46 @@ _guard_sweep() {
 
 _guard_unit_dir() { printf '%s' /etc/systemd/system; }
 
-# The every-minute timer, written and enabled on the first `guard on`.
+# DIVE-11530: does this block depend on the sweep? A firewall rule is gone
+# after a restart until the sweep puts it back; a 24-hour block of any step is
+# lifted only by the sweep.
+_guard_needs_timer() {  # <step> <hold secs; 0 = until Undo>
+  [[ "$1" == ip || "$1" == port ]] || (( $2 > 0 ))
+}
+
+# What the owner is told when the timer could not be set up.
+_guard_timer_words() {  # <step> <hold secs>
+  local w=""
+  [[ "$1" == ip || "$1" == port ]] && w="will not survive a restart of the server"
+  if (( $2 > 0 )); then w+="${w:+ and }will not lift by itself"; fi
+  printf 'Careful: this block %s, because the guard'"'"'s timer could not be set up.' "$w"
+}
+
+# Written, enabled and running: files left by a failed enable do not count.
+_guard_timer_live() {
+  local d; d=$(_guard_unit_dir)
+  [[ -f "$d/5dive-guard.timer" && -f "$d/5dive-guard.service" ]] || return 1
+  systemctl is-enabled --quiet 5dive-guard.timer >/dev/null 2>&1 || return 1
+  systemctl is-active --quiet 5dive-guard.timer >/dev/null 2>&1
+}
+
+# DIVE-11530: run by every `install.sh --upgrade`. A box whose blocks were made
+# before `fix`, `block` and `keep` set the timer up gets it here. Silent when
+# there is nothing to do. Any caller: it only ever writes our own fixed units.
+_guard_timer_heal() {
+  [[ $# -eq 0 ]] || fail "$E_USAGE" "usage: 5dive guard _timer_heal"
+  local n; n=$(db "SELECT COUNT(*) FROM guard_blocks WHERE status='active' AND (step IN ('ip','port') OR undo_at IS NOT NULL);")
+  [[ "$n" =~ ^[0-9]+$ ]] || fail "$E_GENERIC" "The guard's blocks could not be read."
+  (( n > 0 )) || return 0
+  _guard_timer_live && return 0
+  _guard_timer_ensure || fail "$E_GENERIC" "The guard's timer could not be set up; $n block(s) in force will not survive a restart or lift by themselves."
+  ok "The guard's timer is set up; blocks now survive a restart and lift on time." '{blocks:($n|tonumber), changed:true}' --arg n "$n"
+}
+
+# The every-minute timer, written and enabled on the first `guard on` or block.
 _guard_timer_ensure() {
   local d; d=$(_guard_unit_dir)
-  [[ -f "$d/5dive-guard.timer" && -f "$d/5dive-guard.service" ]] && return 0
+  _guard_timer_live && return 0
   command -v systemctl >/dev/null 2>&1 || return 1
   cat >"$d/5dive-guard.service" <<'UNIT' || return 1
 [Unit]

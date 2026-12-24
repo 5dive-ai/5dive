@@ -2429,6 +2429,17 @@ if [[ "${1:-}" == "--upgrade" ]]; then
     echo "warn: ${_as_out##*$'\n'} (the upgrade went ahead; the next one retries)" >&2
   fi
 
+  # DIVE-11530: a box whose guard blocks were made with no timer gets the timer,
+  # so they survive a restart and 24-hour ones lift. Silent when there is nothing
+  # to do; a bundle that predates the verb is skipped. Never blocks the upgrade.
+  if grep -q '_guard_timer_heal' "$BIN_DIR/5dive" 2>/dev/null; then
+    if _gt_out="$("$BIN_DIR/5dive" guard _timer_heal 2>&1)"; then
+      if [[ -n "$_gt_out" ]]; then printf '%s\n' "$_gt_out" | sed 's/^/  /'; fi
+    else
+      echo "warn: ${_gt_out##*$'\n'} (the next upgrade retries)" >&2
+    fi
+  fi
+
   # >>> DIVE-5247 partner plugin migration (extracted verbatim by tests/sysadmin_core_seams_unit.sh)
   # `5dive sysadmin` left core for the partner plugin. A box that already has the
   # sysadmin seat (a partner box built before the move) gets the plugin in the SAME
