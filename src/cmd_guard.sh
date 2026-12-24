@@ -1764,7 +1764,7 @@ if start is not None: print("#start %d" % start)
 # to <since>; when it does not, or holds no sshd line, the log files fill in what
 # is older (DIVE-11488: they rotate, and only the live one was read).
 _guard_auth_read() {  # <since>
-  local since="$1" out="" older="" jstart="" fstart="" before=0 f
+  local since="$1" out="" older="" jstart="" fstart="" before=0
   local -a files=()
   if command -v journalctl >/dev/null 2>&1; then
     out=$(journalctl -q --no-pager -o short-unix --since "@$since" -t sshd -t sshd-session 2>/dev/null \
@@ -1773,7 +1773,7 @@ _guard_auth_read() {  # <since>
   fi
   if [[ -z "$out" || -z "$jstart" ]] || (( jstart > since )); then
     [[ -z "$out" ]] || before=$(awk 'NR == 1 { print $1; exit }' <<<"$out")
-    while IFS= read -r f; do [[ -z "$f" ]] || files+=("$f"); done < <(_guard_auth_log_files)
+    mapfile -t files < <(_guard_auth_log_files)
     if (( ${#files[@]} )); then
       older=$(python3 -I -c "$_GUARD_AUTH_FILES_PY" "$since" "$before" "${files[@]}" 2>/dev/null) || older=""
       fstart=$(awk '$1 == "#start" { print $2 }' <<<"$older")
