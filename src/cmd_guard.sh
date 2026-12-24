@@ -73,6 +73,8 @@ _guard_usage() {
   5dive guard keep <id>                      the block stays until someone undoes it
   5dive guard ls [--all] [--json]            every block, undo, keep, on and off: who, when, why
   5dive guard look auth-fails|logins|ports|users|keys|cron [--since=<unix time>] [--json]
+                                             auth-fails and logins read the rotated logs too, and
+                                             say so when the log starts later than --since
   5dive guard look posture [--json]          what only root sees: who can read each secret file,
                                              sshd's real settings, ports against the firewall,
                                              sudoers, root's PATH, what root runs (DIVE-11132)
@@ -1458,27 +1460,29 @@ _guard_look() {
     web)     _guard_look_web "$since"; return ;;
     skills)  _guard_look_skills; return ;;    # src/guard_skills.sh (DIVE-11330)
   esac
-  local items
+  local items auth="" from="" notc='[]' total=0
   case "$view" in
     auth-fails)
       [[ -n "$since" ]] || since=$((now - 3600))
-      items=$(_guard_auth_lines "$since" | awk -v s="$since" '
-        $1 < s { next }
+      auth=$(_guard_auth_read "$since") || auth=""
+      items=$(awk -v s="$since" '
+        $1 == "#start" || $1 < s { next }
         / Failed [a-z-]+ for / && !/ for invalid user / { ip=""; if (match($0, / from [0-9A-Fa-f:.]+ port /)) ip=substr($0, RSTART+6, RLENGTH-12) }
         / Invalid user .* from / { ip=""; if (match($0, / from [0-9A-Fa-f:.]+ port /)) ip=substr($0, RSTART+6, RLENGTH-12) }
         (/ Failed [a-z-]+ for / && !/ for invalid user /) || / Invalid user .* from / {
           if (ip != "") { n[ip]++; if ($1 > last[ip]) last[ip]=$1 }
         }
-        END { for (i in n) printf "%s\t%d\t%d\n", i, n[i], last[i] }' \
-        | sort -t$'\t' -k2,2nr | awk 'NR <= 500' \
+        END { for (i in n) printf "%s\t%d\t%d\n", i, n[i], last[i] }' <<<"$auth" \
+        | sort -t$'\t' -k2,2nr \
         | jq -Rcs 'split("\n") | map(select(length>0) | split("\t") | {ip:.[0], fails:(.[1]|tonumber), last:(.[2]|tonumber)})') || items="[]" ;;
     logins)
       [[ -n "$since" ]] || since=$((now - 86400))
-      items=$(_guard_auth_lines "$since" | awk -v s="$since" '
-        $1 < s { next }
+      auth=$(_guard_auth_read "$since") || auth=""
+      items=$(awk -v s="$since" '
+        $1 == "#start" || $1 < s { next }
         / Accepted [a-z-]+ for [^ ]+ from [0-9A-Fa-f:.]+ port / {
           for (i=1; i<=NF; i++) if ($i=="Accepted") { printf "%s\t%s\t%s\t%s\n", $(i+3), $(i+5), $1, $(i+1); break }
-        }' | tail -n 500 \
+        }' <<<"$auth" \
         | jq -Rcs 'split("\n") | map(select(length>0) | split("\t") | {user:.[0], ip:.[1], at:(.[2]|tonumber), method:.[3]})') || items="[]" ;;
     ports)
       items=$(_guard_listen | sort -u | jq -Rcs 'split("\n") | map(select(length>0) | split("\t")
@@ -1509,11 +1513,24 @@ _guard_look() {
   if [[ -n "$since" && "$view" =~ ^(users|keys|cron)$ ]]; then
     items=$(jq -c --argjson s "$since" 'map(select(.first_seen >= $s))' <<<"$items")
   fi
+  # an empty list from a log that is too short is not a clean one: say so
+  if [[ "$view" == auth-fails || "$view" == logins ]]; then
+    from=$(awk '$1 == "#start" { print $2 }' <<<"$auth")
+    total=$(jq length <<<"$items")
+    if [[ "$view" == logins ]]; then items=$(jq -c '.[-500:]' <<<"$items"); else items=$(jq -c '.[:500]' <<<"$items"); fi
+    notc=$({
+      if [[ -z "$from" ]]; then printf 'logins: no login log could be read on this server\n'
+      elif (( from > since )); then printf 'logins before %s: the login log starts there, later than the time asked for (%s)\n' "$(_guard_when "$from")" "$(_guard_when "$since")"; fi
+      (( total <= 500 )) || printf 'the full list: only 500 of %s are shown (%s)\n' "$total" "$([[ "$view" == logins ]] && printf 'the newest' || printf 'the most failures')"
+    } | jq -Rcs 'split("\n") | map(select(length>0))') || notc='[]'
+  fi
   if (( JSON_MODE )); then
-    jq -cn --arg v "$view" --arg s "$since" --argjson i "$items" \
-      '{ok:true, data:{view:$v, since:(if $s=="" then null else ($s|tonumber) end), items:$i}}'
+    printf '%s' "$items" | jq -c --arg v "$view" --arg s "$since" --arg f "$from" --argjson nc "$notc" \
+      '{ok:true, data:({view:$v, since:(if $s=="" then null else ($s|tonumber) end), items:.}
+        + (if $v == "logins" or $v == "auth-fails" then {log_from:(if $f=="" then null else ($f|tonumber) end), not_checked:$nc} else {} end))}'
   else
     jq -r '.[] | [.[] | if type=="array" then join(",") else tostring end] | join("\t")' <<<"$items"
+    jq -r '.[] | "NOT CHECKED: \(.)"' <<<"$notc"
   fi
 }
 
@@ -1645,38 +1662,137 @@ _guard_service_addrs() {
   return 0
 }
 
-# sshd's log lines since <unix time>, as "<unix time> <message>".
-_guard_auth_lines() {  # <since>
-  local since="$1" out=""
-  if command -v journalctl >/dev/null 2>&1; then
-    out=$(journalctl -q --no-pager -o short-unix --since "@$since" -t sshd -t sshd-session 2>/dev/null \
-            | awk '{ t=int($1); $1=""; $2=""; $3=""; sub(/^ +/, ""); print t" "$0 }') || out=""
-  fi
-  if [[ -z "$out" ]]; then
-    local f
-    for f in /var/log/auth.log /var/log/secure; do
-      [[ -r "$f" ]] || continue
-      out=$(python3 -I -c '
-import sys, datetime, re
-year = datetime.datetime.now().year
-for line in open(sys.argv[1], errors="replace"):
-    if "sshd" not in line: continue
-    p = line.split(None, 1)
+# The login log files, live and rotated, compressed or not: auth.log on
+# Debian/Ubuntu, secure elsewhere. The first of the two that exists.
+_guard_auth_log_bases() { printf '%s\n' /var/log/auth.log /var/log/secure; }
+_guard_auth_log_files() {
+  local base f
+  for base in $(_guard_auth_log_bases); do
+    [[ -e "$base" || -e "$base.1" ]] || continue
+    for f in "$base" "$base"[.-]*; do
+      [[ -f "$f" && "${f#"$base"}" =~ ^([.-][0-9]+)?(\.(gz|xz|bz2|zst))?$ ]] && printf '%s\n' "$f"
+    done
+    return 0
+  done
+  return 0
+}
+
+# The time of the oldest entry the journal still holds; nothing without one.
+_guard_journal_start() {
+  journalctl -q --no-pager -o short-unix --system 2>/dev/null | awk '$1 ~ /^[0-9]/ { print int($1); exit }' || true
+}
+
+# <since> <before, 0 = no end> <file>… — sshd's lines in that window, oldest
+# first, then "#start <unix time>": how far back the files go without a hole. A
+# file that cannot be read is a hole: older files still count, #start stops at it. Files are read newest first and only
+# until one begins at or before <since>; grep does the bulk, because an auth.log
+# can be hundreds of megabytes.
+_GUARD_AUTH_FILES_PY='
+import sys, os, re, gzip, datetime, subprocess
+since, before = int(sys.argv[1]), int(sys.argv[2])
+def when(line, mtime):
     try:
-        t = datetime.datetime.fromisoformat(p[0]).timestamp()
+        return int(datetime.datetime.fromisoformat(line.split(None, 1)[0]).timestamp())
     except Exception:
+        pass
+    # the old syslog stamp has no year: the latest one that is not after the file was last written
+    y = datetime.datetime.fromtimestamp(mtime).year
+    for year in (y, y - 1):
         try:
-            t = datetime.datetime.strptime(str(year) + " " + line[:15], "%Y %b %d %H:%M:%S").timestamp()
+            t = int(datetime.datetime.strptime("%d %s" % (year, line[:15]), "%Y %b %d %H:%M:%S").timestamp())
         except Exception:
             continue
-    m = re.search(r"sshd(?:-session)?\[\d+\]: (.*)", line)
-    if m: print(int(t), m.group(1))
-' "$f" 2>/dev/null) || out=""
-      break
-    done
+        if t <= mtime + 86400: return t
+    return None
+def first(path, mtime):
+    with (gzip.open if path.endswith(".gz") else open)(path, "rb") as f:
+        empty = True
+        for _ in range(200):
+            line = f.readline(65536)
+            if not line: break
+            empty = False
+            t = when(line.decode("utf-8", "replace"), mtime)
+            if t is not None: return t
+    if empty: return None
+    raise ValueError("no time in it")
+files = []
+for path in sys.argv[3:]:
+    mtime = 0
+    try:
+        mtime = os.stat(path).st_mtime
+        t = first(path, mtime)
+        if t is not None: files.append((t, True, path, mtime))
+    except Exception:
+        files.append((int(mtime), False, path, mtime))
+files.sort(key=lambda x: x[0], reverse=True)
+rx = re.compile(r"sshd(?:-session)?\[\d+\]: (.*)")
+start, hole, chunks = None, False, []
+for t0, ok, path, mtime in files:
+    if not ok: hole = True
+    if not ok or (before and t0 >= before):
+        if not hole: start = t0
+        continue
+    gz = None
+    if path.endswith(".gz"):
+        gz = subprocess.Popen(["gzip", "-dc", "--", path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        g = subprocess.Popen(["grep", "-aF", "sshd"], stdin=gz.stdout, stdout=subprocess.PIPE)
+        gz.stdout.close()
+    else:
+        g = subprocess.Popen(["grep", "-aF", "--", "sshd", path], stdout=subprocess.PIPE)
+    out = []
+    for raw in g.stdout:
+        line = raw.decode("utf-8", "replace")
+        m = rx.search(line)
+        if not m: continue
+        t = when(line, mtime)
+        if t is None or t < since or (before and t >= before): continue
+        out.append("%d %s" % (t, m.group(1)))
+    bad = g.wait() > 1
+    if gz is not None and gz.wait() != 0: bad = True
+    chunks.append(out)
+    hole = hole or bad
+    if not hole: start = t0
+    if t0 <= since: break
+for out in reversed(chunks):
+    for line in out: print(line)
+if start is not None: print("#start %d" % start)
+'
+
+# sshd's log lines since <unix time>, oldest first, as "<unix time> <message>",
+# and one "#start <unix time>" line: how far back the log really goes. No #start
+# line: no login log could be read. The journal answers alone when it reaches back
+# to <since>; when it does not, or holds no sshd line, the log files fill in what
+# is older (DIVE-11488: they rotate, and only the live one was read).
+_guard_auth_read() {  # <since>
+  local since="$1" out="" older="" jstart="" fstart="" before=0 f
+  local -a files=()
+  if command -v journalctl >/dev/null 2>&1; then
+    out=$(journalctl -q --no-pager -o short-unix --since "@$since" -t sshd -t sshd-session 2>/dev/null \
+            | awk '$1 ~ /^[0-9]/ { t=int($1); $1=""; $2=""; $3=""; sub(/^ +/, ""); print t" "$0 }') || out=""
+    jstart=$(_guard_journal_start) || jstart=""
   fi
-  [[ -n "$out" ]] && printf '%s\n' "$out"
+  if [[ -z "$out" || -z "$jstart" ]] || (( jstart > since )); then
+    [[ -z "$out" ]] || before=$(awk 'NR == 1 { print $1; exit }' <<<"$out")
+    while IFS= read -r f; do [[ -z "$f" ]] || files+=("$f"); done < <(_guard_auth_log_files)
+    if (( ${#files[@]} )); then
+      older=$(python3 -I -c "$_GUARD_AUTH_FILES_PY" "$since" "$before" "${files[@]}" 2>/dev/null) || older=""
+      fstart=$(awk '$1 == "#start" { print $2 }' <<<"$older")
+      older=$(awk '$1 != "#start"' <<<"$older")
+    fi
+  fi
+  [[ -z "$older" ]] || printf '%s\n' "$older"
+  [[ -z "$out" ]] || printf '%s\n' "$out"
+  # A journal with no sshd line proves nothing where the files are the login log.
+  if [[ -n "$jstart" ]] && [[ -n "$out" || ${#files[@]} -eq 0 ]] && { [[ -z "$fstart" ]] || (( jstart < fstart )); }; then
+    fstart="$jstart"
+  fi
+  [[ -z "$fstart" ]] || printf '#start %s\n' "$fstart"
   return 0
+}
+
+# The same lines alone.
+_guard_auth_lines() {  # <since>
+  _guard_auth_read "$1" | awk '$1 != "#start"' || true
 }
 
 # Cron entries: "<where>\t<sha256 of the line, 16 hex>". Never the line itself.
