@@ -48,6 +48,13 @@
 # seat's tools and instructions, not the kernel, because that seat could run
 # iptables itself. On a STANDARD seat the sudoers line is the boundary.
 #
+# THE APP (DIVE-11518). An owner with no Telegram gets the same buttons in the
+# agent's chat in the 5dive app. The app draws them from `guard cards` (this
+# box's own record, never the agent's words about it) and a tap runs `guard
+# fix|on --request=` or `guard undo|keep` over the app's exec, which
+# _people_caller_seat names as the owner by its cgroup. So there is no nonce to
+# hand out, and a seat running the same line is still refused.
+#
 # STATE lives in the tasks DB (guard_steps, guard_requests, guard_blocks,
 # guard_log, guard_seen; src/lib/tasks_db.sh) and in audit_log. Since DIVE-9001
 # no seat can open that DB except through the CLI, and only root writes these
@@ -72,6 +79,9 @@ _guard_usage() {
   5dive guard undo <id>                      the block is lifted now
   5dive guard keep <id>                      the block stays until someone undoes it
   5dive guard ls [--all] [--json]            every block, undo, keep, on and off: who, when, why
+  5dive guard cards [--seat=<agent>] [--json]
+                                             what waits for the owner's tap, and the fixes and
+                                             blocks in force (the app's buttons read this)
   5dive guard look auth-fails|logins|ports|users|keys|cron [--since=<unix time>] [--json]
                                              auth-fails and logins read the rotated logs too, and
                                              say so when the log starts later than --since
@@ -194,6 +204,7 @@ _guard_run() {
   case "$sub" in
     steps)  _guard_steps "$@" ;;
     ls)     _guard_ls "$@" ;;
+    cards)  _guard_cards "$@" ;;
     look)   _guard_look "$@" ;;
     ask)    _guard_write_ok "$caller"; _guard_ask "$caller" "$@" ;;
     on)     _guard_write_ok "$caller"; _guard_on "$caller" "$@" ;;
@@ -272,6 +283,47 @@ _guard_ls() {
              + (if .block then " #\(.block)" else "" end) + " by \(.by // .seat // "?")" + (if .why then ": \(.why)" else "" end)' <<<"$log"
 }
 
+# What the owner can tap, as the app draws it. Read-only and no proof in it: the
+# app's tap is the owner by where it runs, so there is nothing here to steal.
+_guard_cards() {
+  local a seat=""
+  for a in "$@"; do
+    case "$a" in
+      --seat=*) seat="${a#*=}"; valid_sender_label "$seat" || fail "$E_VALIDATION" "'$seat' is not an agent name." ;;
+      *) fail "$E_USAGE" "usage: 5dive guard cards [--seat=<agent>] [--json]" ;;
+    esac
+  done
+  local only="" rows id s step target why at undo words kind reqs="[]" blocks="[]"
+  [[ -z "$seat" ]] || only="AND seat=$(sqlq "$seat")"
+  rows=$(db "SELECT id||x'1f'||seat||x'1f'||step||x'1f'||COALESCE(target,'')||x'1f'||COALESCE(why,'')||x'1f'||created_at
+             FROM guard_requests WHERE status='pending' $only ORDER BY id DESC LIMIT 20;") || rows=""
+  while IFS=$'\x1f' read -r id s step target why at; do
+    [[ "$id" =~ ^[0-9]+$ ]] || continue
+    if [[ -n "$target" ]]; then
+      # A port offered before it was known to be 5dive's own is not offered here.
+      [[ "$step" != port ]] || ( _guard_check_port "$target" '[]' ) >/dev/null 2>&1 || continue
+      kind=fix; words=$(_guard_offer_words "$step" "$target")
+    else kind=on; words="$(_guard_ask_words "$step") without asking each time. Each block lifts by itself after 24 hours"; fi
+    reqs=$(jq -c --arg i "$id" --arg k "$kind" --arg s "$s" --arg p "$step" --arg w "$why" --arg d "$words" --arg a "$at" \
+      '[{id:($i|tonumber), kind:$k, seat:$s, step:$p, why:$w, words:$d, at:($a|tonumber)}] + .' <<<"$reqs")
+  done <<<"$rows"
+  rows=$(db "SELECT id||x'1f'||seat||x'1f'||step||x'1f'||target||x'1f'||COALESCE(why,'')||x'1f'||created_at||x'1f'||COALESCE(undo_at,'')
+             FROM guard_blocks WHERE status='active' $only ORDER BY id DESC LIMIT 50;") || rows=""
+  while IFS=$'\x1f' read -r id s step target why at undo; do
+    [[ "$id" =~ ^[0-9]+$ ]] || continue
+    words=$(_guard_done_words "$step" "$target")
+    blocks=$(jq -c --arg i "$id" --arg s "$s" --arg p "$step" --arg w "$why" --arg d "$words" --arg a "$at" --arg u "$undo" \
+      '[{id:($i|tonumber), seat:$s, step:$p, why:$w, words:$d, at:($a|tonumber), undo_at:(if $u == "" then null else ($u|tonumber) end)}] + .' <<<"$blocks")
+  done <<<"$rows"
+  if (( JSON_MODE )); then
+    jq -cn --argjson r "$reqs" --argjson b "$blocks" '{ok:true, data:{requests:$r, blocks:$b}}'
+    return 0
+  fi
+  [[ "$reqs$blocks" != "[][]" ]] || { echo "Nothing waits for the owner, and nothing is in force."; return 0; }
+  jq -r '.[] | "waiting #\(.id) \(.seat): \(.words)"' <<<"$reqs"
+  jq -r '.[] | "in force #\(.id) \(.seat): \(.words)"' <<<"$blocks"
+}
+
 # ---------------------------------------------------------------------------
 # ask / on / off
 # ---------------------------------------------------------------------------
@@ -302,6 +354,40 @@ _guard_card() {  # <seat> <html text> <plain text> <markup json>
   [[ "${TASK_SEND_DELIVERED:-0}" == 1 ]]
 }
 
+# Can the owner see this seat's buttons in the 5dive app? The box is linked, the
+# app can call it (a chat-only server only reports to it), and the seat has app
+# chat, where the buttons are drawn.
+_guard_app_reaches() {  # <seat>
+  [[ -n "$1" && "$1" != owner ]] || return 1
+  ! box_is_chat_only || return 1
+  _owner_app_linked || return 1
+  local ch; ch=$(registry_read 2>/dev/null | jq -r --arg n "$1" '.agents[$n].channels // ""' 2>/dev/null) || ch=""
+  [[ ",$ch," == *,dashboard,* ]]
+}
+
+# Where the owner finds the button; sets G_VIA: telegram, app, telegram+app or "".
+_guard_via() {  # <telegram took it 1|0> <seat>
+  G_VIA=""; (( $1 )) && G_VIA=telegram
+  if _guard_app_reaches "$2"; then G_VIA+="${G_VIA:++}app"; fi
+}
+# What the agent is told about it. It repeats this to the owner, so a button
+# nobody was sent must never be implied (DIVE-11518).
+_guard_via_words() {  # <request id> <button> <what the owner runs instead>
+  case "$G_VIA" in
+    telegram)       printf 'The "%s" button is in their Telegram.' "$2" ;;
+    app)            printf 'The "%s" button is in your chat in the 5dive app.' "$2" ;;
+    "telegram+app") printf 'The "%s" button is in their Telegram and in your chat in the 5dive app.' "$2" ;;
+    *) printf 'NO BUTTON reached the owner: this server has no Telegram or 5dive app chat to them. Do not tell them to tap one. Say what you found, and that they can do it on the server with: sudo 5dive guard %s' "$3" ;;
+  esac
+}
+# An offer made earlier: its Telegram card went out then, if there is a Telegram.
+_guard_via_waiting() {  # <seat>
+  local tg=0 nt
+  if _task_agent_channel "$1" 2>/dev/null; then tg=1
+  elif nt=$(_task_resolve_gate_notifier 2>/dev/null) && [[ -n "$nt" ]] && _task_agent_channel "$nt" 2>/dev/null; then tg=1; fi
+  _guard_via "$tg" "$1"
+}
+
 _guard_ask() {
   local caller="$1"; shift
   local step="" why="" seat="$caller" a
@@ -324,7 +410,9 @@ _guard_ask() {
   fi
   local prev; prev=$(db "SELECT id FROM guard_requests WHERE seat=$(sqlq "$seat") AND step=$(sqlq "$step") AND status='pending' ORDER BY id DESC LIMIT 1;")
   if [[ -n "$prev" ]]; then
-    ok "Request #$prev is already waiting for the owner." '{request:($r|tonumber), step:$s, status:"pending", carded:false}' --arg r "$prev" --arg s "$step"
+    _guard_via_waiting "$seat"
+    ok "Request #$prev is already waiting for the owner. $(_guard_via_words "$prev" "Turn on" "on --request=$prev")" \
+      '{request:($r|tonumber), step:$s, status:"pending", carded:false, via:(if $v == "" then null else $v end)}' --arg r "$prev" --arg s "$step" --arg v "$G_VIA"
     return 0
   fi
   local nonce rid
@@ -340,8 +428,11 @@ _guard_ask() {
   [[ -n "$why" ]] && { plain+=$'\n'"Why: $why"; html+=$'\n'"Why: $(_guard_html "$why")"; }
   local markup; markup=$(jq -cn --arg c "gon:${rid}:${nonce}" '{inline_keyboard:[[{text:"Turn on", callback_data:$c}]]}')
   local carded=0; _guard_card "$seat" "$html" "$plain" "$markup" && carded=1
-  ok "Asked the owner (request #$rid)." '{request:($r|tonumber), step:$s, status:"pending", carded:($c=="1")}' \
-    --arg r "$rid" --arg s "$step" --arg c "$carded"
+  _guard_via "$carded" "$seat"
+  local said="Asked the owner (request #$rid)."; [[ -n "$G_VIA" ]] || said="Recorded as request #$rid."
+  ok "$said $(_guard_via_words "$rid" "Turn on" "on --request=$rid")" \
+    '{request:($r|tonumber), step:$s, status:"pending", carded:($v != ""), via:(if $v == "" then null else $v end)}' \
+    --arg r "$rid" --arg s "$step" --arg v "$G_VIA"
 }
 
 _guard_on() {
@@ -545,6 +636,11 @@ _guard_block_do() {
   fi
   if [[ -n "$timer_warn" ]]; then plain+=$'\n'"$timer_warn"; html+=$'\n'"$(_guard_html "$timer_warn")"; fi
   local carded=0; _guard_card "$who" "$html" "$plain" "$markup" && carded=1
+  _guard_via "$carded" "$who"; [[ -z "$G_VIA" ]] || carded=1
+  # stdout stays the bare number: the watcher and scripts read it.
+  if (( ! carded )) && [[ "$who" != owner && -z "$fixed_by" ]]; then
+    warn "NO BUTTON reached the owner, so tell them what you blocked and why; they can lift it on the server with: sudo 5dive guard undo $id"
+  fi
   if (( JSON_MODE )); then
     jq -cn --arg w "$timer_warn" --arg i "$id" --arg s "$step" --arg t "$shown" --arg u "${undo_at/NULL/}" --arg c "$carded" \
       '{ok:true, data:({id:($i|tonumber), step:$s, target:(if $t == "" then null else $t end), undo_at:(if $u == "" then null else ($u|tonumber) end), existing:false, carded:($c=="1")}
@@ -603,8 +699,10 @@ _guard_fix() {
   fi
   prev=$(db "SELECT id FROM guard_requests WHERE step=$(sqlq "$step") AND target=$(sqlq "$canon") AND status='pending' ORDER BY id DESC LIMIT 1;")
   if [[ -n "$prev" ]]; then
-    ok "Fix #$prev is already waiting for the owner." '{request:($r|tonumber), step:$s, target:$t, status:"pending", carded:false}' \
-      --arg r "$prev" --arg s "$step" --arg t "$canon"
+    _guard_via_waiting "$seat"
+    ok "Fix #$prev is already waiting for the owner. $(_guard_via_words "$prev" "Apply the fix" "fix --request=$prev")" \
+      '{request:($r|tonumber), step:$s, target:$t, status:"pending", carded:false, via:(if $v == "" then null else $v end)}' \
+      --arg r "$prev" --arg s "$step" --arg t "$canon" --arg v "$G_VIA"
     return 0
   fi
   local nonce
@@ -620,8 +718,11 @@ _guard_fix() {
   [[ "$step" != file ]] || { plain+=" If an app stops working, tap it."; html+=" If an app stops working, tap it."; }
   local markup; markup=$(jq -cn --arg c "gfx:${rid}:${nonce}" '{inline_keyboard:[[{text:"Apply the fix", callback_data:$c}]]}')
   local carded=0; _guard_card "$seat" "$html" "$plain" "$markup" && carded=1
-  ok "Asked the owner to apply the fix (request #$rid)." '{request:($r|tonumber), step:$s, target:$t, status:"pending", carded:($c=="1")}' \
-    --arg r "$rid" --arg s "$step" --arg t "$canon" --arg c "$carded"
+  _guard_via "$carded" "$seat"
+  local said="Asked the owner to apply the fix (request #$rid)."; [[ -n "$G_VIA" ]] || said="Recorded the fix as request #$rid."
+  ok "$said $(_guard_via_words "$rid" "Apply the fix" "fix --request=$rid")" \
+    '{request:($r|tonumber), step:$s, target:$t, status:"pending", carded:($v != ""), via:(if $v == "" then null else $v end)}' \
+    --arg r "$rid" --arg s "$step" --arg t "$canon" --arg v "$G_VIA"
 }
 
 _guard_fix_apply() {  # <caller> <rid> <proof> <by>
@@ -659,6 +760,15 @@ _guard_fix_apply() {  # <caller> <rid> <proof> <by>
   fi
   _guard_block_do "$rseat" "$rstep" "$rtarget" "$rwhy" "" '[]' 0 "$by"
   db "UPDATE guard_requests SET status='applied', answered_at=$(_guard_now), answered_by=$(sqlq "$by") WHERE id=$rid AND status='pending';" >/dev/null
+  _guard_tell_seat "$rseat" "The owner tapped Apply on fix #$rid ($rstep $rtarget). Check that the hole is closed, then record the fix so you notice if it comes undone."
+}
+
+# The seat learns that its fix ran; nothing else told it. In the background: a busy
+# seat must not hold up the owner's tap.
+_guard_tell_seat() {  # <seat> <message>
+  [[ "$1" != owner ]] || return 0
+  ( _owner_ask_wake "$1" "$2" ) </dev/null >/dev/null 2>&1 &
+  disown 2>/dev/null || true
 }
 
 _guard_target_words() {  # <step> <canon>
@@ -799,12 +909,27 @@ _guard_check_port() {  # <n[/tcp|udp]> <baseline json>
     [[ "$lp" == "$canon" ]] || continue
     [[ "${names,,}" =~ (5dive|shelld|connectord|sshd) ]] && fail "$E_PERMISSION" "Port $canon is used by 5dive itself, so it is never closed."
     for pid in ${pids//,/ }; do
+      [[ -z "$(_guard_own_unit "$pid")" ]] || fail "$E_PERMISSION" "Port $canon is used by 5dive itself, so it is never closed."
       owner=$(_guard_pid_owner "$pid")
       [[ "$owner" == claude || "$owner" == agent-* ]] && fail "$E_PERMISSION" "Port $canon belongs to an agent, so it is never closed."
     done
   done <<<"$listen"
   _guard_in_baseline "$baseline" "$canon" && fail "$E_PERMISSION" "Port $canon was already open when the step was turned on, so it is not touched."
   G_CANON="$canon"
+}
+
+# The 5dive service a process runs in, "" when it is not one of ours. The unit is
+# what systemd (root) started it in; a process picks its own name (5dive-mail's is
+# "MainThread", DIVE-11518). Templates are left out on purpose: 5dive-agent@ and
+# 5dive-app@ run what the owner and the agents put there.
+_guard_pid_cgroup() { cat "/proc/$1/cgroup" 2>/dev/null || true; }
+_guard_own_unit() {  # <pid>
+  [[ "$1" =~ ^[0-9]+$ ]] || return 0
+  local l re='^[0-9]+:[^:]*:/system\.slice/((5dive-[a-z0-9-]+|shelld|connectord)\.service)(/|$)'
+  while IFS= read -r l; do
+    [[ "$l" =~ $re ]] && { printf '%s' "${BASH_REMATCH[1]%.service}"; return 0; }
+  done <<<"$(_guard_pid_cgroup "$1")"
+  return 0
 }
 
 # The accounts 5dive and its agents run as. root is NOT here: a key planted on

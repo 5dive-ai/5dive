@@ -321,7 +321,7 @@ _gp_posture_ports() {
   [[ "$backend" == "none found" && -n "$nft" ]] && grep -q 'hook input' <<<"$nft" && backend="nftables"
   [[ "$backend" == "none found" && -n "$ipt" ]] && grep -qE -- '^-P INPUT (DROP|REJECT)|-j (DROP|REJECT)' <<<"$ipt" && backend="iptables"
   sshp=$(_guard_sshd_ports | sort -u | paste -sd'|' -)
-  local seen="" closed=""
+  local seen="" closed="" ours="" unit
   while IFS=$'\t' read -r proto addr port pid; do
     [[ -n "$port" ]] || continue
     n=$((n + 1))
@@ -336,6 +336,9 @@ _gp_posture_ports() {
     case "$v" in
       filtered) closed+="${closed:+, }${port}/${proto} (${proc:-unknown process})"; continue ;;
     esac
+    # 5dive's own service, open because it has to be (agent mail comes in on 25)
+    unit=$(_guard_own_unit "$pid")
+    [[ -z "$unit" ]] || { ours+="${ours:+, }${port}/${proto} (${unit})"; continue; }
     local why="${proc:-a process} answers on ${addr}:${port}/${proto}, usually ${what}"
     [[ "$v" == allowed ]] && why+="; a firewall rule lets everyone in"
     [[ "$user" == root ]] && why+="; it runs as root, so a hole in it is the whole server"
@@ -351,6 +354,7 @@ _gp_posture_ports() {
   done < <(_gp_listen_addrs)
   _gp_checked "ports: ${n} listening, ${pub} on a public address besides SSH and web; firewall: ${backend}"
   [[ -z "$closed" ]] || _gp_checked "ports that listen on every address and that the firewall closes, so nobody outside reaches them: ${closed}"
+  [[ -z "$ours" ]] || _gp_checked "ports 5dive's own services need open, not findings and never to be closed: ${ours}"
   _gp_not "ports from OUTSIDE: a cloud firewall or the provider's network may close what this box leaves open (only an outside scan shows that)"
 }
 
