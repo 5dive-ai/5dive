@@ -41,6 +41,9 @@
 #       .1, a dated .gz, Caddy's own roll), and a covered window has no gap line.
 #   W7  web: a log that starts inside the window is NOT CHECKED with its start time;
 #       so are an empty log and a journal that starts late.
+#   P5c-P8b, W9  DIVE-11423: a port the firewall closes is named, one it opens to all
+#       is a finding, one opened to a single address is not; a program owned by an
+#       account with full sudo is no finding; the box's own probe is no leak.
 #   T1  text mode prints severity, who, fix and re-breaks lines.
 #
 # Isolation: sources src/ directly; every reach of the box is a stubbed _gp_*
@@ -119,6 +122,9 @@ LOGS=""; _gp_access_logs() { [[ -n "$LOGS" ]] && printf '%s\n' "$LOGS"; return 0
 JOURNAL=""; _gp_access_journal() { [[ -n "$JOURNAL" ]] && printf '%s\n' "$JOURNAL"; return 0; }
 JSTART=""; _gp_journal_start() { printf '%s' "$JSTART"; }
 _gp_sudoers_files() { :; }
+REAL_FULL_SUDO=$(declare -f _gp_full_sudo)
+FULL_SUDO=""; _gp_full_sudo() { [[ " $FULL_SUDO " == *" $1 "* ]]; }
+_guard_file_roots() { printf '%s' "$R/srv:$R/home"; }
 
 clean_box() {
   rm -rf "${R:?}/etc/caddy/"* "$R/srv/"*/.env* "$R/home/owner/app/"* "$R/opt/job/"*
@@ -159,15 +165,15 @@ check "P1a the 0644 Caddyfile with a hash: path, line, mode, every account, high
   '[[ $(jq -r .where <<<"$CF") == "$R/etc/caddy/Caddyfile lines 3 (mode 644 "* && $(jq -r .sev <<<"$CF") == high \
      && $(jq -r .who <<<"$CF") == "every account on this server (3 accounts, every agent included)" \
      && $(jq -r .fix <<<"$CF") == "chgrp caddy "*"&& chmod 640 "* ]]' "$CF"
-check "P1b the 0644 .env with a fake key: path, line 2, every account, high, chmod o-rwx" \
+check "P1b the 0644 .env with a fake key: path, line 2, every account, high, one guard fix" \
   '[[ $(jq -r .where <<<"$EV") == "$R/srv/shop/.env lines 2 (mode 644 "* && $(jq -r .sev <<<"$EV") == high \
-     && $(jq -r .fix <<<"$EV") == "chmod o-rwx '"'"'$R/srv/shop/.env'"'"'"* ]]' "$EV"
+     && $(jq -r .fix <<<"$EV") == "5dive guard fix file '"'"'$R/srv/shop/.env'"'"' --why="* ]]' "$EV"
 check "P1c 0.0.0.0:8080 with no firewall rule: anyone on the internet, says root, offers guard fix port" \
   '[[ $(jq -r .where <<<"$PT") == "0.0.0.0:8080/tcp (python3, firewall: no rule)" && $(jq -r .who <<<"$PT") == "anyone on the internet" \
      && $(jq -r .why <<<"$PT") == *"runs as root"* && $(jq -r .fix <<<"$PT") == *"5dive guard fix port 8080/tcp"* ]]' "$PT"
-check "P1d PasswordAuthentication yes: high, names the file and line that set it, the fix writes a 00- drop-in" \
+check "P1d PasswordAuthentication yes: high, names the file and line that set it, the fix is one guard fix" \
   '[[ $(jq -r .sev <<<"$SS") == high && $(jq -r .where <<<"$SS") == *"set at $R/etc/ssh/sshd_config:2"* \
-     && $(jq -r .fix <<<"$SS") == *"00-no-passwords.conf"*"sshd -t"* && $(jq -r .rebreak <<<"$SS") == *"FIRST value"* ]]' "$SS"
+     && $(jq -r .fix <<<"$SS") == "5dive guard fix ssh passwords --why="* && $(jq -r .rebreak <<<"$SS") == *"FIRST value"* ]]' "$SS"
 check "P2 no secret content is ever printed (fake key, hash)" \
   '[[ "$OUT" != *FAKEFAKE* && "$OUT" != *FAKEHASH* && "$OUT" != *NOISE* ]]'
 check "P3 no finding for a 0600 .env, a .env.example, a Caddy file with no secret, a loopback port" \
@@ -187,6 +193,17 @@ check "P5 ufw default deny filters 8080; Redis allowed from Anywhere is high; ch
   '[[ $(item open-port | jq -r "map(.where) | join(\";\")") == "0.0.0.0:6379/tcp (redis-server, firewall: allowed)" \
      && $(item open-port | jq -r ".[0].sev") == high && $(jq -r ".data.checked | join(\" \")" <<<"$OUT") == *"firewall: ufw (active)"* ]]' \
   "$(item open-port)"
+check "P5c the port the firewall closes is named in CHECKED, with who reaches it" \
+  '[[ $(jq -r ".data.checked | join(\" \")" <<<"$OUT") == *"nobody outside reaches them: 8080/tcp (python3)"* ]]' "$OUT"
+UFW+=$'8080/tcp                   ALLOW IN    Anywhere\n'; OUT=$(_guard_look_posture 2>/dev/null)
+check "P5d an ordinary port someone opened in the firewall is a finding: which, and that anyone reaches it" \
+  '[[ $(item open-port | jq -r "[.[] | select(.where | test(\":8080/\"))][0] | .where + \"|\" + .who + \"|\" + .sev") == "0.0.0.0:8080/tcp (python3, firewall: allowed)|anyone on the internet|medium" \
+     && $(item open-port | jq -r "[.[] | select(.where | test(\":8080/\"))][0].why") == *"a firewall rule lets everyone in"* ]]' "$(item open-port)"
+UFW=${UFW/8080\/tcp                   ALLOW IN    Anywhere/8080\/tcp                   ALLOW IN    198.51.100.7}; OUT=$(_guard_look_posture 2>/dev/null)
+check "P5e a port opened for one address only is not open to everyone" '[[ $(item open-port | jq -r "map(.where) | join(\" \")") != *:8080* ]]' "$(item open-port)"
+UFW=""; NFT=$'table inet filter {\n chain input {\n  type filter hook input priority 0; policy drop;\n  ip saddr 198.51.100.7 tcp dport 8080 accept\n }\n}\n'
+OUT=$(_guard_look_posture 2>/dev/null)
+check "P5f the same in nftables" '[[ $(item open-port | jq length) == 0 ]]' "$(item open-port)"
 UFW=""; NFT=$'table inet filter {\n chain input {\n  type filter hook input priority 0; policy drop;\n  tcp dport 22 accept\n }\n}\n'
 OUT=$(_guard_look_posture 2>/dev/null)
 check "P5b nftables input policy drop filters both" '[[ $(item open-port | jq length) == 0 ]]' "$(item open-port)"
@@ -201,6 +218,18 @@ check "P6 a root service running a script any account can write; root's PATH fol
   '[[ $(item root-runs-writable | jq -r ".[0].where") == "$R/opt/job/run.sh (run by shopjob.service as root)" \
      && $(item root-runs-writable | jq -r ".[0].who") == "every account" \
      && $(item root-path | jq -r ".[0].where") == "$R/bin (in root'"'"'s PATH, mode 775 "* ]]' "$(jq -c .data.items <<<"$OUT")"
+
+# P8 — a program root runs, owned by an account that is already root by sudo (a 5dive
+# server's own node): not a finding, said in CHECKED. The same file owned by anyone else is.
+clean_box; printf '#!/bin/sh\n' >"$R/opt/job/node"; chmod 755 "$R/opt/job" "$R/opt/job/node"; SERVICES="mail.service	$R/opt/job/node"
+GP_ROOT_USER=gp-nobody; FULL_SUDO="$(id -un)"; OUT=$(_guard_look_posture 2>/dev/null); FULL_SUDO=""; OUT2=$(_guard_look_posture 2>/dev/null); GP_ROOT_USER=$(id -un)
+check "P8 a root service's program owned by an account with full sudo is no finding but is named in CHECKED; owned by an ordinary account it is high" \
+  '[[ $(jq ".data.items | length" <<<"$OUT") == 0 && $(jq -r ".data.checked | join(\" \")" <<<"$OUT") == *"already has full control of this server, so no new way in: $R/opt/job/node"* \
+     && $(jq -r "[.data.items[] | select(.check == \"root-runs-writable\") | .sev] | first" <<<"$OUT2") == high ]]' "$OUT / $(jq -c .data.items <<<"$OUT2")"
+SERVICES=""; rm -f "$R/opt/job/node"
+SU=$(sudo() { printf 'User x may run the following commands on h:\n    %s\n' "$LINE"; }; eval "$REAL_FULL_SUDO"
+     for LINE in '(ALL) NOPASSWD: ALL' '(ALL : ALL) NOPASSWD: ALL' '(ALL : ALL) ALL' '(root) NOPASSWD: /usr/local/bin/5dive _guard' '(claude) NOPASSWD: ALL'; do _gp_full_sudo x && printf y || printf n; done)
+check "P8b full sudo is only ALL, as root, with no password" '[[ "$SU" == yynnn ]]' "$SU"
 
 # P7 — the noise a real box showed (poke-two, 2026-12-21: 290 hits before, 52 after)
 clean_box
@@ -250,6 +279,12 @@ check "W1 refused source listed; /.htaccess and ?rest_route users are leaks; an 
 check "W4 the box's own address (its leak probe) is never a refused source; hosts lists the names served" \
   '[[ $(jq -c "[.data.sources[].ip]" <<<"$OUT") == "[\"203.0.113.9\"]" && $(jq -c "[.data.hosts[].host]" <<<"$OUT") == "[\"blog.example.com\"]" ]]' "$OUT"
 check "W2 a query value never prints" '[[ "$OUT" != *SEKRETVALUE* ]]'
+cp "$LOGF" "$LOGF.own"; printf '{"ts":%s.1,"request":{"client_ip":"192.0.2.10","host":"blog.example.com","uri":"/.env"},"status":200}\n' "$((NOW - 10))" >>"$LOGF.own"
+_gp_route_urls() { printf 'https://box.example.com/shop/\n'; }
+LOGS="$LOGF.own"; OUT=$(_guard_look_web "" 2>/dev/null)
+check "W9 the server's own probe is never a leak a stranger got; a stranger's still is" \
+  '[[ $(jq -r "[.data.leaks[].path] | sort | join(\" \")" <<<"$OUT") == "/.htaccess /?rest_route=/wp/v2/users&token=…" ]]' "$OUT"
+check "W9b the web view lists every published route, for the leak probe" '[[ $(jq -c .data.routes <<<"$OUT") == "[\"https://box.example.com/shop/\"]" ]]' "$OUT"
 LOGS=""; OUT=$(_guard_look_web "" 2>/dev/null)
 check "W3 no access log: NOT CHECKED with the log line to add, and no sources or leaks" \
   '[[ $(jq -r ".data.not_checked[0]" <<<"$OUT") == *"no access log"*"output file"* && $(jq ".data.leaks | length" <<<"$OUT") == 0 ]]' "$OUT"

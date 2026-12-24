@@ -205,7 +205,7 @@ require_sqlite() {
 # block, and a store stamped '3932-1' has never seen the triggers block, so
 # either literal skips one population's migration entirely. A THIRD value that
 # no store carries is the only resolution that re-migrates both.
-_TASKS_SCHEMA_EPOCH='11404-1'  # DIVE-11404: team members' titles filled from their roles, once (on top of 11187-1: DIVE-11187: +tasks.verify_command_by and its trigger (on top of 11019-1: DIVE-11019: +guard_requests.target (on top of 10801-1: DIVE-10801: +knocks.kind (on top of 10767-1: DIVE-10767: +guard_steps/requests/blocks/log/seen (on top of 9510-1: DIVE-9510: +loop_runs.params_json (on top of 8035-1: DIVE-8035: +humans.role/teams_id/email, +human_access, +knocks (on top of 5769-1: +team_members, 4911-1: +tasks.gate_renag_failed_at/_via)))))
+_TASKS_SCHEMA_EPOCH='11423-1'  # DIVE-11423: +guard_requests.ident (on top of 11404-1: DIVE-11404: team members' titles filled from their roles, once (on top of 11187-1: DIVE-11187: +tasks.verify_command_by and its trigger (on top of 11019-1: DIVE-11019: +guard_requests.target (on top of 10801-1: DIVE-10801: +knocks.kind (on top of 10767-1: DIVE-10767: +guard_steps/requests/blocks/log/seen (on top of 9510-1: DIVE-9510: +loop_runs.params_json (on top of 8035-1: DIVE-8035: +humans.role/teams_id/email, +human_access, +knocks (on top of 5769-1: +team_members, 4911-1: +tasks.gate_renag_failed_at/_via))))))
 
 # DIVE-3931: Event -> Task ingress lives in the task store because ingress ends
 # at the queue. One SQL emitter serves fresh stores and migrations so the two
@@ -1226,6 +1226,7 @@ CREATE TABLE IF NOT EXISTS guard_requests (
   step        TEXT NOT NULL,
   why         TEXT,
   target      TEXT,
+  ident       TEXT,
   nonce_hash  TEXT NOT NULL,
   status      TEXT NOT NULL DEFAULT 'pending',
   created_at  INTEGER NOT NULL,
@@ -3641,6 +3642,7 @@ CREATE TABLE IF NOT EXISTS guard_requests (
   step        TEXT NOT NULL,
   why         TEXT,
   target      TEXT,
+  ident       TEXT,
   nonce_hash  TEXT NOT NULL,
   status      TEXT NOT NULL DEFAULT 'pending',
   created_at  INTEGER NOT NULL,
@@ -3690,6 +3692,11 @@ MIG
   _greq_cols=$(sqlite3 -cmd ".timeout 5000" "$TASKS_DB" "SELECT name FROM pragma_table_info('guard_requests');" 2>/dev/null)
   if ! grep -qx target <<<"$_greq_cols"; then
     sqlite3 -cmd ".timeout 5000" "$TASKS_DB" "ALTER TABLE guard_requests ADD COLUMN target TEXT;" >/dev/null 2>&1 || true
+  fi
+  # DIVE-11423: which file a fix was offered for, so a file put in its place
+  # before the owner's tap is not the one that gets changed.
+  if ! grep -qx ident <<<"$_greq_cols"; then
+    sqlite3 -cmd ".timeout 5000" "$TASKS_DB" "ALTER TABLE guard_requests ADD COLUMN ident TEXT;" >/dev/null 2>&1 || true
   fi
   # DIVE-5769: team membership (see _tasks_schema). A brand-new table, never
   # referenced by tasks/projects, and EMPTY on arrival — which is the signal every

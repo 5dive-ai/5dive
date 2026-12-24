@@ -67,6 +67,10 @@ _gp_root_cron() {  # "<file>:<line>\t<command>" for system cron lines run as roo
   done
   return 0
 }
+_gp_full_sudo() {  # <account> — it may already run anything as root with no password (the box's own account does)
+  local l; l=$(sudo -n -l -U "$1" 2>/dev/null) || return 1
+  grep -qE '^[[:space:]]*\((ALL|root)([[:space:]]*:[[:space:]]*ALL)?\) NOPASSWD: ALL$' <<<"$l"
+}
 _gp_etc_world_writable() { find /etc -xdev -type f -perm -0002 2>/dev/null | head -n 50; return 0; }
 _gp_access_logs() {  # the live logs and the rotated ones: at midnight logrotate leaves the live file empty
   local c=/var/log/caddy n=/var/log/nginx/access.log
@@ -74,6 +78,11 @@ _gp_access_logs() {  # the live logs and the rotated ones: at midnight logrotate
   return 0
 }
 _gp_access_journal() { command -v journalctl >/dev/null 2>&1 && journalctl -q --no-pager -o cat -u caddy --since "@$1" 2>/dev/null | grep -F '"request"' | tail -n "$GP_LOG_LINES"; return 0; }
+_gp_route_urls() {  # the address of every route 5dive published, one per line (an agent may not be able to read the Caddyfile)
+  lazy_need _route_list_lines _route_url
+  local n rows; rows=$(_route_list_lines) || return 0
+  while read -r n _; do [[ -z "$n" ]] || { _route_url "$n"; echo; }; done <<<"$rows"
+}
 _gp_journal_start() {  # unix time of the oldest line the system journal still holds
   local t=""
   IFS=' ' read -r t _ < <(journalctl -q --no-pager -o short-unix 2>/dev/null) || true
@@ -214,7 +223,12 @@ _gp_posture_secrets() {
     hit=$((hit + 1))
     case "$f" in
       */caddy/*|*/Caddyfile) fix="chgrp caddy $(_gp_q "$f") && chmod 640 $(_gp_q "$f") && caddy validate --config /etc/caddy/Caddyfile" ;;
-      *)            fix="chmod o-rwx $(_gp_q "$f")   (if a service reads it as another account, first: chgrp <that service's group> $(_gp_q "$f") && chmod g+r $(_gp_q "$f"))" ;;
+      *)
+        fix=""; local r; local -a froots=(); IFS=: read -ra froots <<<"$(_guard_file_roots)"
+        for r in "${froots[@]}"; do
+          [[ "$f" == "$r"/* ]] && fix="5dive guard fix file $(_gp_q "$f") --why=\"every account on this server can read it\"   (one Apply tap for the owner; an app that reads it as another account needs its group set first)"
+        done
+        [[ -n "$fix" ]] || fix="chmod o-rwx $(_gp_q "$f")   (if a service reads it as another account, first: chgrp <that service's group> $(_gp_q "$f") && chmod g+r $(_gp_q "$f"))" ;;
     esac
     [[ "$sev" == medium ]] && fix="chmod g-rwx $(_gp_q "$f")  (only if no service reads it through group ${grp})"
     _gp_find "$sev" "secret-file" "${f}${lines:+ lines $lines} (mode $mode $own:$grp)" "$who" \
@@ -242,7 +256,7 @@ _gp_posture_ssh() {
   prl=$(awk '$1=="permitrootlogin"{print $2}' <<<"$t"); pep=$(awk '$1=="permitemptypasswords"{print $2}' <<<"$t")
   port=$(awk '$1=="port"{print $2}' <<<"$t" | paste -sd, -)
   _gp_checked "SSH: effective settings from sshd -T (port ${port:-22}: passwords ${pa:-?}, keyboard-interactive ${kbd:-?}, root login ${prl:-?})"
-  local fix='printf "PasswordAuthentication no\nKbdInteractiveAuthentication no\n" > /etc/ssh/sshd_config.d/00-no-passwords.conf && sshd -t && systemctl reload ssh   (first make sure your own key login works)'
+  local fix='5dive guard fix ssh passwords --why="SSH accepts passwords, so anyone can keep guessing"   (one Apply tap for the owner; it checks first that a login key works, and undoes itself if the new settings are not valid)'
   local rb='sshd keeps the FIRST value it reads: a drop-in that sorts earlier, cloud-init on a rebuild, or an edit to sshd_config can turn it back on. Re-check: sshd -T | grep -i passwordauth'
   if [[ "$pa" == yes ]]; then
     setat=$(_gp_sshd_files | while IFS= read -r f; do grep -nisE '^[[:space:]]*PasswordAuthentication[[:space:]]+yes' -- "$f" 2>/dev/null | head -n1 | cut -d: -f1 | sed "s#^#$f:#"; done | head -n1) || setat=""
@@ -255,10 +269,10 @@ _gp_posture_ssh() {
   fi
   [[ "$pep" == yes ]] && _gp_find high "ssh-empty-passwords" "sshd PermitEmptyPasswords yes" \
     "anyone on the internet" "an account with no password logs in with none" \
-    'printf "PermitEmptyPasswords no\n" > /etc/ssh/sshd_config.d/00-no-empty.conf && sshd -t && systemctl reload ssh' "$rb"
+    'printf "PermitEmptyPasswords no\n" > /etc/ssh/sshd_config.d/00-00-no-empty.conf && sshd -t && systemctl reload ssh' "$rb"
   [[ "$prl" == yes ]] && _gp_find "$([[ "$pa" == yes ]] && echo high || echo medium)" "ssh-root-login" "sshd PermitRootLogin yes" \
     "anyone on the internet who reaches port ${port:-22}" "the root account itself is a login target" \
-    'printf "PermitRootLogin prohibit-password\n" > /etc/ssh/sshd_config.d/00-root-keys-only.conf && sshd -t && systemctl reload ssh' "$rb"
+    'printf "PermitRootLogin prohibit-password\n" > /etc/ssh/sshd_config.d/00-00-root-keys-only.conf && sshd -t && systemctl reload ssh' "$rb"
   return 0
 }
 
@@ -300,12 +314,14 @@ _gp_port_risk() {  # <port> -> "high|<what it usually is>" or "medium|a service"
 _gp_posture_ports() {
   local ufw nft ipt backend proto addr port pid proc user v risk sev what sshp n=0 pub=0
   ufw=$(_gp_ufw); nft=$(_gp_nft); ipt=$(_gp_ipt)
+  # a rule for one source address says nothing about everyone else
+  nft=$(awk '!/ saddr /' <<<"$nft"); ipt=$(awk '!/ -s [^ ]/' <<<"$ipt")
   backend="none found"
   grep -q '^Status: active' <<<"$ufw" && backend="ufw (active)"
   [[ "$backend" == "none found" && -n "$nft" ]] && grep -q 'hook input' <<<"$nft" && backend="nftables"
   [[ "$backend" == "none found" && -n "$ipt" ]] && grep -qE -- '^-P INPUT (DROP|REJECT)|-j (DROP|REJECT)' <<<"$ipt" && backend="iptables"
   sshp=$(_guard_sshd_ports | sort -u | paste -sd'|' -)
-  local seen=""
+  local seen="" closed=""
   while IFS=$'\t' read -r proto addr port pid; do
     [[ -n "$port" ]] || continue
     n=$((n + 1))
@@ -318,22 +334,23 @@ _gp_posture_ports() {
     v=$(_gp_fw_verdict "$port" "$proto" "$ufw" "$nft" "$ipt" "$proc")
     risk=$(_gp_port_risk "$port"); sev=${risk%%|*}; what=${risk#*|}
     case "$v" in
-      filtered) continue ;;
-      allowed) [[ "$sev" == high ]] || continue ;;
+      filtered) closed+="${closed:+, }${port}/${proto} (${proc:-unknown process})"; continue ;;
     esac
     local why="${proc:-a process} answers on ${addr}:${port}/${proto}, usually ${what}"
+    [[ "$v" == allowed ]] && why+="; a firewall rule lets everyone in"
     [[ "$user" == root ]] && why+="; it runs as root, so a hole in it is the whole server"
     local fix rb
     case "$v" in
       docker) fix="publish it as 127.0.0.1:${port}:<container port> in its docker run or compose file, then recreate the container"
               rb="Docker writes its own rules ahead of ufw and nftables input rules: a host firewall rule does not close a published port." ;;
-      *) fix="bind ${proc:-the service} to 127.0.0.1 in its own config, or close it: 5dive guard fix port ${port}/${proto} --why=\"open to the internet with no firewall rule\" (one Apply tap for the owner)"
+      *) fix="bind ${proc:-the service} to 127.0.0.1 in its own config, or close it: 5dive guard fix port ${port}/${proto} --why=\"${proc:-a service} on port ${port} is open to the internet\" (one Apply tap for the owner)"
          rb="A restart re-reads the service's own config: if that still says 0.0.0.0 it listens again; a firewall reset or flush also drops the block." ;;
     esac
     _gp_find "$sev" "open-port" "${addr}:${port}/${proto} (${proc:-unknown process}, firewall: $([[ "$v" == open ]] && echo "no rule" || echo "$v"))" \
       "anyone on the internet" "$why" "$fix" "$rb"
   done < <(_gp_listen_addrs)
   _gp_checked "ports: ${n} listening, ${pub} on a public address besides SSH and web; firewall: ${backend}"
+  [[ -z "$closed" ]] || _gp_checked "ports that listen on every address and that the firewall closes, so nobody outside reaches them: ${closed}"
   _gp_not "ports from OUTSIDE: a cloud firewall or the provider's network may close what this box leaves open (only an outside scan shows that)"
 }
 
@@ -342,7 +359,8 @@ _gp_writable_by_others() {  # <path> -> who, empty if only root can write it
   o=$(stat -L -c %U -- "$p" 2>/dev/null) || return 0   # -L: a symlink's own 777 means nothing, its target does
   m=$(stat -L -c %a -- "$p" 2>/dev/null)
   if _gp_as_nobody test -w "$p"; then printf 'every account'; return; fi
-  [[ "$o" != root && "$o" != "$GP_ROOT_USER" ]] && { printf 'account %s (its owner)' "$o"; return; }
+  # an owner that already has full sudo gains nothing by changing what root runs
+  [[ "$o" != root && "$o" != "$GP_ROOT_USER" ]] && ! _gp_full_sudo "$o" && { printf 'account %s (its owner)' "$o"; return; }
   if (( (8#$m & 8#020) )); then local g; g=$(stat -L -c %G -- "$p"); [[ "$g" != root && "$g" != "$GP_ROOT_GROUP" ]] && printf 'group %s' "$g"; fi
   return 0
 }
@@ -380,14 +398,18 @@ _gp_posture_root_runs() {
   _gp_checked "root's PATH: ${n} folders, owner and mode"
   # what root executes: running services and system cron jobs
   n=0
-  local svcs=""; svcs=$(_gp_root_services) || svcs=""   # capture first: no procsub writer to SIGPIPE
+  local eq="" own; local svcs=""; svcs=$(_gp_root_services) || svcs=""   # capture first: no procsub writer to SIGPIPE
   while IFS=$'\t' read -r unit argv; do
     [[ -n "$unit" ]] || continue; n=$((n + 1))
     for a in $argv; do
       _gp_runnable "$a" || continue
       [[ "$a" == /proc/* || "$a" == /dev/* ]] && continue
       who=$(_gp_writable_by_others "$a"); [[ -z "$who" ]] && who=$(_gp_writable_by_others "$(dirname -- "$a")")
-      [[ -n "$who" ]] || continue
+      if [[ -z "$who" ]]; then
+        own=$(stat -L -c %U -- "$a" 2>/dev/null) || own=root
+        [[ "$own" == root || "$own" == "$GP_ROOT_USER" || ",$eq," == *",$a (${own}),"* ]] || eq+="${eq:+,}$a (${own})"
+        continue
+      fi
       _gp_find high "root-runs-writable" "$a (run by $unit as root)" "$who" \
         "whoever can change it runs code as root at the next restart" "chown root:root $(_gp_q "$a") && chmod go-w $(_gp_q "$a") $(_gp_q "$(dirname -- "$a")")" \
         "A deploy that writes this file as its own user puts the owner back; move the deploy to write elsewhere."
@@ -407,6 +429,7 @@ _gp_posture_root_runs() {
     done
   done <<<"$crons"
   _gp_checked "what root runs: ${n} running services, ${nc} system cron lines (each file they execute, and its folder)"
+  [[ -z "$eq" ]] || _gp_checked "run by root and owned by an account that already has full control of this server, so no new way in: ${eq//,/, }"
   # world-writable files where the system reads its own config
   while IFS= read -r f; do
     [[ -n "$f" ]] || continue
@@ -532,7 +555,7 @@ _guard_look_web() {
       END { for (ip in r) if (r[ip] >= min) printf "%s\t%d\t%d\t%d\t%d\n", ip, r[ip], t[ip], f[ip], l[ip] }' \
     | sort -t$'\t' -k2,2nr | head -n 50 \
     | jq -Rcs 'split("\n") | map(select(length>0) | split("\t") | {ip:.[0], refused:(.[1]|tonumber), requests:(.[2]|tonumber), first:(.[3]|tonumber), last:(.[4]|tonumber)})')
-  leaks=$(printf '%s\n' "$ev" | awk -F'\t' 'NF >= 5 && $4 ~ /^2/' | python3 -I -c '
+  leaks=$(printf '%s\n' "$ev" | awk -F'\t' -v own=" $own " 'NF >= 5 && $4 ~ /^2/ && index(own, " " $2 " ") == 0' | python3 -I -c '
 import sys, re, json
 rx = re.compile(sys.argv[1], re.I)
 keep = re.compile(r"^(rest[._]route|author)$", re.I)
@@ -557,6 +580,7 @@ print(json.dumps([dict(v, sources=len(v["sources"])) for v in sorted(out.values(
   hosts=$(printf '%s\n' "$ev" | awk -F'\t' 'NF >= 5 && $3 != "-" && $4 ~ /^[23]/ { h=tolower($3); sub(/:[0-9]+$/, "", h); if (h ~ /^[a-z0-9.-]+\.[a-z]{2,}$/) n[h]++ }
       END { for (h in n) printf "%s\t%d\n", h, n[h] }' | sort -t$'\t' -k2,2nr | head -n 30 \
     | jq -Rcs 'split("\n") | map(select(length>0) | split("\t") | {host:.[0], answered:(.[1]|tonumber)})')
+  local routes; routes=$(_gp_route_urls 2>/dev/null | jq -Rcs 'split("\n") | map(select(startswith("https://")))') || routes='[]'
   local notc='[]'
   if (( nfiles == 0 && nev == 0 )); then
     notc=$(jq -cn '["web traffic: no access log on this server. Caddy writes none until a site block has a log line: add  log { output file /var/log/caddy/access.log }  to each site, then systemctl reload caddy"]')
@@ -564,8 +588,8 @@ print(json.dumps([dict(v, sources=len(v["sources"])) for v in sorted(out.values(
     notc=$(_gp_web_gaps "$since" <<<"$starts" | jq -Rcs 'split("\n") | map(select(length>0))')
   fi
   if (( JSON_MODE )); then
-    printf '%s' "$leaks" | jq -c --argjson s "$since" --argjson src "$sources" --argjson n "$nev" --argjson nc "$notc" --argjson min "$GP_REFUSED_MIN" --argjson h "$hosts" \
-      '{ok:true, data:{view:"web", since:$s, requests:$n, refused_min:$min, sources:$src, leaks:., hosts:$h, not_checked:$nc}}'
+    printf '%s' "$leaks" | jq -c --argjson s "$since" --argjson src "$sources" --argjson n "$nev" --argjson nc "$notc" --argjson min "$GP_REFUSED_MIN" --argjson h "$hosts" --argjson rt "$routes" \
+      '{ok:true, data:{view:"web", since:$s, requests:$n, refused_min:$min, sources:$src, leaks:., hosts:$h, routes:$rt, not_checked:$nc}}'
   else
     printf 'requests read: %s since %s\n' "$nev" "$(_guard_when "$since")"
     jq -r '.[] | "source \(.ip): \(.refused) refused of \(.requests)"' <<<"$sources"

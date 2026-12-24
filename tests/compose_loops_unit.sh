@@ -119,7 +119,7 @@ fi
 # RECONCILE ARMS — the trap. Run for real against a sqlite store.
 # ---------------------------------------------------------------------------
 DB="$TMP/tasks.db"
-sqlite3 "$DB" "CREATE TABLE tasks (id INTEGER PRIMARY KEY, kind TEXT, assignee TEXT, title TEXT, body TEXT, schedule TEXT);"
+sqlite3 "$DB" "CREATE TABLE tasks (id INTEGER PRIMARY KEY, kind TEXT, assignee TEXT, title TEXT, body TEXT, schedule TEXT, status TEXT DEFAULT 'todo', result TEXT);"
 
 # A stub standing in for the CLI binary _compose_apply_loops shells out to. It
 # writes the row the real `task add --recurring` writes, so the reconcile is
