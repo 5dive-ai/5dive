@@ -2616,6 +2616,9 @@ HELP
   done
   # <<< DIVE-2347 degraded-skill derivation
 
+  local -a _no_ai=()
+  mapfile -t _no_ai < <(_compose_no_ai "${_brought_up_names[@]+"${_brought_up_names[@]}"}")
+
   # DIVE-3994: the roles whose optional bot token was unset, as reported by the
   # parser. Restricted to agents this run actually brought up — a re-run over an
   # already-imported company must not re-announce a channel it did not touch.
@@ -2641,7 +2644,7 @@ HELP
     # your box, she leads this team" instead of counting a new CEO. `seat` is the
     # template's name for the role; `agent` is who fills it. `adopt_ambiguous`:
     # seats whose persona is on the box more than once, so none was taken.
-    ok "" '{file:$f, created:($c|tonumber), started:($s|tonumber), skipped:($k|tonumber), errors:($e|tonumber), asleep:$a, skills_failed:($sf|tonumber), degraded:$d, no_channel:$nc, loops:{created:($lc|tonumber), existing:($le|tonumber), errors:($lerr|tonumber), retry:$lr}, adopted:$ad, adopt_ambiguous:$aa, prefer_type:$pt, held:(if $hk == "" then null else {lead:$hl, kickoff:$hk, goals:($hg|tonumber)} end)} + (if $br == "" then {} else {browser:$br} end)' \
+    ok "" '{file:$f, created:($c|tonumber), started:($s|tonumber), skipped:($k|tonumber), errors:($e|tonumber), asleep:$a, skills_failed:($sf|tonumber), degraded:$d, no_ai:$na, no_channel:$nc, loops:{created:($lc|tonumber), existing:($le|tonumber), errors:($lerr|tonumber), retry:$lr}, adopted:$ad, adopt_ambiguous:$aa, prefer_type:$pt, held:(if $hk == "" then null else {lead:$hl, kickoff:$hk, goals:($hg|tonumber)} end)} + (if $br == "" then {} else {browser:$br} end)' \
       --arg br "$_COMPOSE_BROWSER" \
       --arg hk "$_COMPOSE_KICKOFF" --arg hl "$_hold_lead" --arg hg "$_held_goals" \
       --argjson ad "$(printf '%s\n' "${_adopted_names[@]+"${_adopted_names[@]}"}" | jq -R 'select(length>0)' | jq -sc \
@@ -2657,11 +2660,12 @@ HELP
       --argjson a "$(printf '%s\n' "${_asleep[@]+"${_asleep[@]}"}" | jq -R . | jq -sc 'map(select(length>0))')" \
       --arg sf "${#_degraded[@]}" \
       --argjson d "$(printf '%s\n' "${_degraded[@]+"${_degraded[@]}"}" | jq -R 'select(length>0) | split(" ") | {agent:.[0], skill:.[1], source:.[2]}' | jq -sc .)" \
+      --argjson na "$(printf '%s\n' "${_no_ai[@]+"${_no_ai[@]}"}" | jq -R . | jq -sc 'map(select(length>0))')" \
       --argjson nc "$(printf '%s\n' $_no_channel_names | jq -R . | jq -sc 'map(select(length>0))')" \
       --arg lc "$loops_created" --arg le "$loops_existing" --arg lerr "$loops_errors" \
       --argjson lr "$(printf '%s\n' "${_COMPOSE_LOOP_RETRY[@]+"${_COMPOSE_LOOP_RETRY[@]}"}" | jq -R . | jq -sc 'map(select(length>0))')"
   else
-    echo "OK — applied $file: created=$created started=$started skipped=$skipped errors=$errors asleep=${#_asleep[@]} skills_failed=${#_degraded[@]} loops=${loops_created}(+${loops_existing} already there)"
+    echo "OK — applied $file: created=$created started=$started skipped=$skipped errors=$errors asleep=${#_asleep[@]} skills_failed=${#_degraded[@]} no_ai=${#_no_ai[@]} loops=${loops_created}(+${loops_existing} already there)"
     # DIVE-5729: said FIRST, because it is the thing a person who just hired a
     # team most needs to know — the team is up and is not working yet, on purpose.
     if [[ -n "$_COMPOSE_KICKOFF" ]]; then
@@ -2676,6 +2680,11 @@ HELP
       echo "── one step left for the browser: run once, as root:"
       echo "     sudo 5dive browser setup"
       echo "   (it installs Chrome and what it needs; each agent's browser is already set up)"
+    fi
+    if (( ${#_no_ai[@]} > 0 )); then
+      echo ""
+      echo "── ${#_no_ai[@]} agent(s) have NO AI sign-in — created, but they cannot answer yet: ${_no_ai[*]}"
+      echo "     what each one needs:   sudo 5dive agent auth status --agent=<name>"
     fi
     if (( ${#_asleep[@]} > 0 )); then
       echo ""
@@ -2736,6 +2745,24 @@ HELP
     fi
   fi
   (( errors == 0 )) || return "$E_GENERIC"
+}
+
+# DIVE-11457: _compose_no_ai <agent>... — the ones with no AI sign-in, one per line. A
+# hired team whose members cannot answer ended `errors=0`, and the app read a success.
+# The launcher's own verdict, or, before it has given up waiting, an account that holds
+# no claude credential. Display only: not an error, an owner may sign them in later.
+_compose_no_ai() {
+  local n reg acct
+  reg=$(registry_read 2>/dev/null) || reg='{}'
+  lazy_need _agent_startup_credential_health auth_creds_present
+  for n in "$@"; do
+    if [[ "$(_agent_startup_credential_health "$n" 2>/dev/null)" == "degraded|"* ]]; then
+      printf '%s\n' "$n"; continue
+    fi
+    acct=$(jq -r --arg n "$n" '.agents[$n] | select(.type == "claude") | .authProfile // empty' <<<"$reg" 2>/dev/null) || acct=""
+    [[ -z "$acct" ]] || auth_creds_present claude "$acct" >/dev/null 2>&1 || printf '%s\n' "$n"
+  done
+  return 0
 }
 
 cmd_compose_down() {
@@ -3802,6 +3829,21 @@ _team_import_wants_job() {
 # its exit code. Nothing from the caller goes on the unit's command line or in its
 # environment (any user can read both): the environment and arguments sit in a
 # root-only script on /run that deletes itself as it starts.
+#
+# DIVE-11457: who asked is decided HERE, from the caller's own cgroup, because inside
+# the unit every caller looks the same. The answer is the unit's name: only an import
+# an agent did not start gets 5dive-owner-team-import-*, which _create_caller_is_agent
+# reads back from the cgroup. A flag, an environment variable or a team's name (the
+# <tag>, after the prefix) cannot produce it. Not known reads as an agent.
+_team_import_unit() {
+  lazy_need _create_caller_is_agent
+  if declare -F _create_caller_is_agent >/dev/null && ! _create_caller_is_agent; then
+    printf '5dive-owner-team-import-%s' "$1"
+  else
+    printf '5dive-team-import-%s' "$1"
+  fi
+}
+
 _team_import_job() {
   local ref="" a skip=0 stdin=0
   for a in "$@"; do
@@ -3814,14 +3856,19 @@ _team_import_job() {
     esac
   done
   local tag; tag=$(basename -- "${ref:-none}" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9\n' '-' | cut -c1-48)
-  local base="${FIVEDIVE_TEAM_IMPORT_DIR:-/run/5dive-team-import}" unit="5dive-team-import-$tag"
+  local base="${FIVEDIVE_TEAM_IMPORT_DIR:-/run/5dive-team-import}" unit="" running="" u
+  unit=$(_team_import_unit "$tag")
   local logdir="${STATE_DIR:-/var/lib/5dive}/team-import" dir="" log
   log="$logdir/$tag.log"
   { mkdir -p "$base" "$logdir" && chmod 700 "$base" "$logdir"; } 2>/dev/null \
     || { FIVEDIVE_TEAM_IMPORT_JOB=1 cmd_team import "$@"; return $?; }
   local lockfd; exec {lockfd}>"$base/$tag.lock"
   flock "$lockfd"
-  if systemctl is-active --quiet "$unit" 2>/dev/null && dir=$(cat "$base/$tag.current" 2>/dev/null) && [[ -d "$dir" ]]; then
+  for u in "5dive-owner-team-import-$tag" "5dive-team-import-$tag"; do
+    systemctl is-active --quiet "$u" 2>/dev/null && { running="$u"; break; }
+  done
+  if [[ -n "$running" ]] && dir=$(cat "$base/$tag.current" 2>/dev/null) && [[ -d "$dir" ]]; then
+    unit="$running"
     step "this team is already being set up on this server — waiting for that run"
   else
     find "$base" -mindepth 1 -maxdepth 1 -type d -name "$tag.*" -mmin +60 -exec rm -rf {} + 2>/dev/null || true

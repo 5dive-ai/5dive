@@ -3569,6 +3569,11 @@ _create_caller_is_agent() {
   _gate_is_root || return 1
   [[ -n "${SUDO_UID:-}" ]] || return 1
   _gate_cgroup_human_capable && return 1
+  # DIVE-11457: a team import runs in its own unit, where the owner's shelld or login
+  # session is out of sight. _team_import_unit (cmd_compose.sh) read it before the
+  # hand-over and gave an owner's import this unit name; an agent's has another. Only
+  # here, not in _gate_cgroup_human_capable: an import never answers the owner's gates.
+  [[ "$(_gate_caller_cgroup)" =~ ^/system\.slice/5dive-owner-team-import-[a-z0-9-]+\.service$ ]] && return 1
   return 0
 }
 
