@@ -473,6 +473,29 @@ X6=$(
 check "X6 an existing guard_requests gains target by ALTER; its old Turn-on row keeps target NULL" \
   '[[ "$X6" == "NULL:ip ident $_TASKS_SCHEMA_EPOCH" ]]' "$X6"
 
+# X7 — a store at 11404-1, the epoch main shipped before 11423-1: it has target
+# but no ident. Two arms, because deleting the title-fill marker forces a
+# migration by itself: only X7, which keeps the marker, tests the epoch.
+x7store() { # <dir> <extra sql>  -> "<ident before>><ident after> <title> <epoch>"
+  local TASKS_DIR="$TMP/$1" TASKS_DB="$TMP/$1/tasks.db" before; mkdir -p "$TASKS_DIR"
+  cp "$STATE_DIR/tasks/tasks.db" "$TASKS_DB"
+  sqlite3 "$TASKS_DB" "ALTER TABLE guard_requests DROP COLUMN ident;
+    INSERT OR IGNORE INTO task_prefs (key, value) VALUES ('team_titles_filled','x');
+    INSERT INTO agents_org (name, role, title) VALUES ('x7lead','Manager coordinator',NULL);
+    INSERT INTO team_members (team, agent) VALUES ('x7','x7lead');
+    UPDATE task_prefs SET value='11404-1' WHERE key='schema_epoch'; $2"
+  x7cols() { sqlite3 "$TASKS_DB" "SELECT COUNT(*) FROM pragma_table_info('guard_requests') WHERE name='ident';"; }
+  before=$(x7cols)
+  tasks_db_init >/dev/null 2>&1
+  printf '%s>%s %s' "$before" "$(x7cols)" "$(sqlite3 "$TASKS_DB" "SELECT COALESCE(title,'NULL') FROM agents_org WHERE name='x7lead'; SELECT value FROM task_prefs WHERE key='schema_epoch';" | paste -sd' ')"
+}
+X7=$(x7store x7 "")
+check "X7 a store at 11404-1 gains ident; its titles were already filled and are left alone" \
+  '[[ "$X7" == "0>1 NULL $_TASKS_SCHEMA_EPOCH" ]]' "$X7"
+X7B=$(x7store x7b "DELETE FROM task_prefs WHERE key='team_titles_filled';")
+check "X7b one that never had the 11404 title fill gets both" \
+  '[[ "$X7B" == "0>1 Manager $_TASKS_SCHEMA_EPOCH" ]]' "$X7B"
+
 # ================================================================ H — file (DIVE-11423)
 db "DELETE FROM guard_blocks; DELETE FROM guard_requests;" >/dev/null; : >"$NFTRULES"
 F="$TMP/files"; mkdir -p "$F/srv/shop" "$F/etc"; chmod 755 "$F" "$F/srv" "$F/srv/shop"

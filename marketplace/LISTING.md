@@ -24,7 +24,7 @@ server: shared tasks, always-on agents, a small composable bash core. MIT.
 
 Close your laptop. Your AI team keeps working.
 
-5dive turns this server into a team of AI agents that you own. Each agent has a
+5dive turns this server into a team of AI employees that you own. Each agent has a
 name and a job, runs around the clock, and works on the AI plan you already pay
 for: Claude Code, Codex, Grok and other agent apps. Agents share one task list,
 hand work to each other and check each other's results.

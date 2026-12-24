@@ -808,6 +808,50 @@ _sp_seat_readers_sync() {
 # The claude type is not here. Its token is in combined.env, and its
 # .claude.json is written 0600.
 
+# -------- the Antigravity login file (DIVE-11420) --------
+#
+# agy keeps a login in one of two files in ~/.gemini/antigravity-cli:
+#   antigravity-oauth-token           the older sign-in
+#   antigravity-oauth-token-unified   the newer "unified" Google sign-in
+# and reads exactly one. Measured on 1.6.1 and 1.6.3 (strace, both files
+# present): with antigravity-oauth-token-unified-session beside them it opens
+# only -unified, without it only the old name; the marker's content is ignored.
+# So a -unified token copied without its marker is a signed-out seat.
+#
+# _agy_cred_path <antigravity-cli dir> — the login file that counts there: the
+# newest non-empty one, so an old leftover never beats a fresh sign-in; on a tie
+# the marker decides. The old name when there is neither. `sudo -n` covers a
+# seat home the caller cannot enter. Twins that cannot source this file:
+# bin/5dive-agent-start (boot seed) and the python in cmd_agent.sh.
+_agy_cred_path() {
+  local old="$1/antigravity-oauth-token" uni="$1/antigravity-oauth-token-unified"
+  if _agy_test -s "$uni" \
+     && { ! _agy_test -s "$old" || _agy_test "$uni" -nt "$old" \
+          || { _agy_test -e "${uni}-session" && ! _agy_test "$old" -nt "$uni"; }; }; then
+    printf '%s\n' "$uni"
+  else
+    printf '%s\n' "$old"
+  fi
+}
+# Inside a dir we can enter, our own answer is the answer: no sudo.
+_agy_test() {
+  test "$@" 2>/dev/null && return 0
+  [[ $EUID -ne 0 && ! -x "$(dirname "${!#}")" ]] || return 1
+  sudo -n test "$@" 2>/dev/null
+}
+
+# _agy_cred_install <src> <seat antigravity-cli dir> <user> — copy a login into
+# a seat under the SAME name, and set or clear the marker so agy reads it.
+_agy_cred_install() {
+  local src="$1" dir="$2" user="$3" mark="$2/antigravity-oauth-token-unified-session"
+  install -o "$user" -g "$user" -m 600 "$src" "$dir/${src##*/}" || return 1
+  if [[ "$src" == *-unified ]]; then
+    install -o "$user" -g "$user" -m 600 /dev/null "$mark"
+  else
+    rm -f -- "$mark"
+  fi
+}
+
 SP_CRED_TYPES="codex grok hermes openclaw antigravity"
 SP_CANONICAL_CODEX_PROFILE=codex
 
@@ -821,7 +865,8 @@ _sp_cred_seeds() {
     codex)       printf '%s\n' auth.json ;;
     hermes)      printf '%s\n' auth.json config.yaml ;;
     grok)        printf '%s\n' .grok/auth.json ;;
-    antigravity) printf '%s\n' .gemini/antigravity-cli/antigravity-oauth-token ;;
+    antigravity) printf '%s\n' .gemini/antigravity-cli/antigravity-oauth-token \
+                   .gemini/antigravity-cli/antigravity-oauth-token-unified ;;
     openclaw)    printf '%s\n' "$oc/openclaw-agent.sqlite" "$oc/openclaw-agent.sqlite-wal" \
                    "$oc/openclaw-agent.sqlite-shm" "$oc/auth-profiles.json" .openclaw/openclaw.json ;;
   esac

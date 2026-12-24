@@ -1868,7 +1868,7 @@ _pack_usage() {
                                   # re-renders the system prompt, seeds memory, or adopts a
                                   # signing key. Run this BEFORE importing a third-party pack.
   5dive agent import <pack|slug> --as=<name> [--channels=none|telegram|discord|dashboard|buzz[,ch...]]
-                            [--telegram-token=<tok>] [--discord-token=<tok>]
+                            [--telegram-token=-] [--discord-token=-]
                             [--auth-profile=<name>] [--workdir=<path>] [--report-import] [--allow-hooks]
                             [--type=<type>] [--provider=<id> --api-key=<key|->] [--model=<slug>]
                                   # --provider/--api-key (DIVE-2676): provision the seat's
@@ -3998,7 +3998,7 @@ cmd_import() {
       || fail "$E_VALIDATION" "could not build a pack from persona '$from_persona' (is it a valid OpenAgent persona?)"
     pack="$persona_tmp"
   fi
-  [[ -n "$pack" ]] || fail "$E_USAGE" "usage: 5dive agent import <pack>|--from-persona=<file.persona.yaml>|--from-url=<https-url> --as=<name> [--type=claude] [--isolation=admin|standard|sandboxed] [--channels=...] [--telegram-token=...] [--discord-token=...] [--auth-profile=...] [--workdir=...] [--human=<id>]"
+  [[ -n "$pack" ]] || fail "$E_USAGE" "usage: 5dive agent import <pack>|--from-persona=<file.persona.yaml>|--from-url=<https-url> --as=<name> [--type=claude] [--isolation=admin|standard|sandboxed] [--channels=...] [--telegram-token=-] [--discord-token=-] [--auth-profile=...] [--workdir=...] [--human=<id>]"
 
   # DIVE-2565: a single-file AGENTS.md export is a pack too. Explode it back into
   # a v1 stage and re-tar, so EVERYTHING below — safe-extract, manifest

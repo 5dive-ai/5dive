@@ -13,7 +13,7 @@ set -uo pipefail
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib/grading_tree.sh" \
   || printf 'grading tree: UNRESOLVED (tests/lib/grading_tree.sh not reachable; no tree named)\n' >&2
-trap 'rc=$?; rm -rf "${TMP:-}"; echo "HARNESS-RC=$rc"' EXIT
+trap 'rc=$?; [[ -n "${CB_PID:-}" ]] && kill "$CB_PID" 2>/dev/null; rm -rf "${TMP:-}"; echo "HARNESS-RC=$rc"' EXIT
 cd "$(dirname "$0")/.."
 TMP="$(mktemp -d /tmp/tool-keys-unit.XXXXXX)"
 export FIVEDIVE_CONNECTOR_DIR="$TMP/connectors"
@@ -122,6 +122,80 @@ rc=0; printf 'owner@icloud.com\nMyAppleIdPassword1\n' | run set icloud-calendar 
 run rm icloud-calendar >/dev/null
 [[ -z "$(seen ICLOUD_LOGIN)" && -z "$(seen ICLOUD_APP_PASSWORD)" && "$(seen GH_TOKEN)" == ghp_SECOND12345678 ]] \
   && ok_t "T3f rm drops both iCloud values, github kept" || bad_t "T3f rm" "$(cat "$F")"
+
+# --- T3g (DIVE-11410): Cloudbeds: checked with the vendor before it is saved ----
+# A stub Cloudbeds on loopback answers by key; it logs the header it was sent.
+cat > "$TMP/cb.py" <<'PY'
+import http.server, json, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        k = self.headers.get("x-api-key", "")
+        code, body = 401, {"success": False, "message": "bad key " + k}
+        if k == "cbat_GOOD_fixture_1": code, body = 200, {"success": True, "data": [{"propertyID": "1", "propertyName": "Seaside <b>Inn</b>"}]}
+        if k == "cbat_SOFT_fixture_2": code, body = 200, {"success": False, "message": "no"}
+        if k == "cbat_SCOPE_fixture_3": code, body = 403, {"success": False}
+        if k == "cbat_DOWN_fixture_4": code, body = 500, {}
+        if k == "cbat_EMPTY_fixture_5": code, body = 200, {"success": True, "data": []}
+        b = json.dumps(body).encode()
+        self.send_response(code); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+s = http.server.HTTPServer(("127.0.0.1", 0), H)
+print(s.server_port, flush=True); s.serve_forever()
+PY
+python3 -I "$TMP/cb.py" > "$TMP/cb.port" & CB_PID=$!
+for _ in $(seq 1 50); do [[ -s "$TMP/cb.port" ]] && break; sleep 0.1; done
+export CLOUDBEDS_API_BASE="http://127.0.0.1:$(cat "$TMP/cb.port")"
+cat > "$TMP/self-stub" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$PLUGIN_LOG"
+[[ "$1 $2" == "tool _install_plugin" ]] && exit 0
+[[ "$1 $2" == "plugin add" && -e "$PLUGIN_LOG.missing" ]] && { rm -f "$PLUGIN_LOG.missing"; exit 4; }
+exit 0
+STUB
+chmod +x "$TMP/self-stub"
+export PLUGIN_LOG="$TMP/plugin.log" FIVE_TOOL_SKILLS_INLINE=1 FIVE_TOOL_SKILLS_SELF="$TMP/self-stub" FIVE_TOOL_PLUGIN_RETRY_S=0
+STATE_DIR="$TMP/state"; mkdir -p "$STATE_DIR"; : > "$PLUGIN_LOG"
+before=$(cat "$F"); bad=""
+while IFS='|' read -r k want; do
+  out=$(printf '%s\n' "$k" | run set cloudbeds); rc=$?
+  [[ $rc -ne 0 && "$out" == *"$want"* && "$out" != *"$k"* ]] || bad+="[$k rc=$rc $out] "
+done <<'CASES'
+cbat_WRONG_fixture_0|did not accept this key
+cbat_SOFT_fixture_2|did not accept this key
+cbat_SCOPE_fixture_3|may not read your hotel
+cbat_DOWN_fixture_4|could not check the key
+cbat_EMPTY_fixture_5|opens no hotel
+CASES
+[[ -z "$bad" && "$(cat "$F")" == "$before" && ! -s "$PLUGIN_LOG" ]] \
+  && ok_t "T3g five keys Cloudbeds turns down: each its own plain reason, none saved, no plugin installed, the key in no message" || bad_t "T3g refused keys" "$bad"
+out=$(printf 'cbat_GOOD_fixture_1\n' | CLOUDBEDS_API_BASE=http://127.0.0.1:1 run set cloudbeds); rc=$?
+[[ $rc -ne 0 && "$out" == *"could not reach Cloudbeds"* && "$(cat "$F")" == "$before" ]] \
+  && ok_t "T3g Cloudbeds unreachable: said so, nothing saved" || bad_t "T3g unreachable" "rc=$rc $out"
+out=$(printf 'cbat_"GOOD"_fixture\n' | run set cloudbeds); rc=$?
+[[ $rc -ne 0 && "$(cat "$F")" == "$before" ]] && ok_t "T3g a key with a quote in it never reaches curl" || bad_t "T3g quote" "rc=$rc $out"
+out=$(printf 'cbat_GOOD_fixture_1\n' | run set cloudbeds); rc=$?
+[[ $rc -eq 0 && "$(jq -r '.data.account' <<<"$out")" == "Seaside <b>Inn</b>" && "$(seen CLOUDBEDS_API_KEY)" == cbat_GOOD_fixture_1 ]] \
+  && ok_t "T3g a good key is saved and answers with the hotel's name" || bad_t "T3g good key" "rc=$rc $out"
+[[ "$(cat "$PLUGIN_LOG")" == "tool _install_plugin cloudbeds" ]] \
+  && ok_t "T3g the save starts the plugin install" || bad_t "T3g plugin start" "$(cat "$PLUGIN_LOG")"
+out=$(run ls)
+[[ "$(jq -c '.data.tools[] | select(.id=="cloudbeds") | [.connected, .account]' <<<"$out")" == '[true,"Seaside <b>Inn</b>"]' \
+   && "$(jq '[.data.tools[] | select(.kind=="key" and has("account"))] | length' <<<"$out")" == 1 && "$out" != *cbat_* ]] \
+  && ok_t "T3g ls shows the hotel's name for cloudbeds alone, never the key" || bad_t "T3g ls" "$out"
+: > "$PLUGIN_LOG"; touch "$PLUGIN_LOG.missing"
+run _install_plugin cloudbeds >/dev/null; rc=$?
+[[ $rc -eq 0 && "$(tr '\n' ';' < "$PLUGIN_LOG")" == "plugin add cloudbeds@5dive-plugins --yes --official-only;plugin marketplace upgrade 5dive-plugins;plugin add cloudbeds@5dive-plugins --yes --official-only;" ]] \
+  && ok_t "T3g a plugin list from before cloudbeds is refreshed and the install tried again" || bad_t "T3g plugin retry" "rc=$rc $(cat "$PLUGIN_LOG")"
+run _install_plugin github >/dev/null 2>&1 && bad_t "T3g no plugin for github" "accepted" || ok_t "T3g a tool with no plugin installs none"
+( _tool_put_var CLOUDBEDS_API_KEY cbat_OTHER_hotel_6 )
+[[ "$(run ls | jq -c '.data.tools[] | select(.id=="cloudbeds") | [.connected, has("account")]')" == '[true,false]' ]] \
+  && ok_t "T3g a key saved past the check drops the old hotel's name" || bad_t "T3g stale name" "$(run ls)"
+printf 'cbat_GOOD_fixture_1\n' | run set cloudbeds >/dev/null
+run rm cloudbeds >/dev/null
+! grep -q CLOUDBEDS_API_KEY "$F" && [[ "$(seen GH_TOKEN)" == ghp_SECOND12345678 && "$(jq -c . "$FIVEDIVE_CONNECTOR_DIR/tool-accounts.json")" == '{}' ]] \
+  && ok_t "T3g rm drops the key and the hotel's name, github kept" || bad_t "T3g rm" "$(cat "$F")"
+kill "$CB_PID" 2>/dev/null; wait "$CB_PID" 2>/dev/null
+unset CLOUDBEDS_API_BASE
 
 # --- T4: a value that could leave its quotes is refused, nothing written -------
 before=$(cat "$F")

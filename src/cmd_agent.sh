@@ -867,6 +867,21 @@ def openclaw_path(root, old_path):
         return new_path
     return None
 
+def agy_cred(root):
+    # DIVE-11420: same pick as _agy_cred_path (lib/validation.sh).
+    old = os.path.join(root, ".gemini/antigravity-cli/antigravity-oauth-token")
+    uni = old + "-unified"
+    def age(path):
+        try:
+            st = os.stat(path)
+            return st.st_mtime_ns if st.st_size else -1
+        except OSError:
+            return -1
+    old_age, uni_age = age(old), age(uni)
+    if uni_age > old_age or (uni_age == old_age != -1 and os.path.exists(uni + "-session")):
+        return uni
+    return old
+
 def auth_path(agent_type, profile):
     sentinel = type_auth.get(agent_type, "")
     path = sentinel.split(":", 1)[0]
@@ -875,7 +890,7 @@ def auth_path(agent_type, profile):
         paths = {
             "codex": os.path.join(root, "auth.json"),
             "hermes": os.path.join(root, "auth.json"),
-            "antigravity": os.path.join(root, ".gemini/antigravity-cli/antigravity-oauth-token"),
+            "antigravity": agy_cred(root),
             "grok": os.path.join(root, ".grok/auth.json"),
             "claude": os.path.join(root, ".credentials.json"),
         }
@@ -885,6 +900,8 @@ def auth_path(agent_type, profile):
         return paths.get(agent_type, path)
     if agent_type == "openclaw":
         return openclaw_path("/home/claude", path) or path
+    if agent_type == "antigravity":
+        return agy_cred("/home/claude")
     return path
 
 def present(agent_type, profile, path):
@@ -976,7 +993,7 @@ def auth_health(agent_type, profile, name=""):
     # own $HOME/.gemini/antigravity-cli/antigravity-oauth-token hourly while the
     # profile seed stays at initial login time. Read the seat file when readable.
     if agent_type == "antigravity" and name:
-        seat_raw = read_text(os.path.join(home_root, f"agent-{name}", ".gemini/antigravity-cli/antigravity-oauth-token"))
+        seat_raw = read_text(agy_cred(os.path.join(home_root, f"agent-{name}")))
         if seat_raw:
             try:
                 seat_obj = json.loads(seat_raw)

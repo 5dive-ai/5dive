@@ -821,15 +821,41 @@ _compose_premium_refresh_seat() {
     [[ -n "${COMPOSE_NAME_MAP:-}" ]] && { _compose_rename_persona_file "$name" "$(jq -r '.type // "claude"' <<<"$agent_spec")" "$COMPOSE_NAME_MAP" || true; }
   fi
   if [[ -n "$role" || -n "$mgr" ]]; then
-    local -a oargs=(org set "$name")
+    local -a oargs=(org set "$name") title
+    title=$(_compose_title_for "$name" "$role" "$mgr")
     [[ -n "$role" ]] && oargs+=("--role=$role")
     [[ -n "$mgr"  ]] && oargs+=("--manager=$mgr")
+    [[ -n "$title" ]] && oargs+=("--title=$title")
     bash "$self" "${oargs[@]}" </dev/null >/dev/null 2>&1 || { warn "[$name] org set failed"; bad=1; }
   fi
   if _compose_replace_role_md "$spec" "$name" "$spec_dir"; then
     _pending_restart_mark "$name" "premium team updated (DIVE-9116)" >/dev/null 2>&1 || true
   fi
   return "$bad"
+}
+
+# <role> <manager> -> the job title a team file's role reads as. A lead's role may end
+# in the routing tag _team_tag_root_coordinator adds (an exported file carries it):
+# that word is not part of the job. Prints nothing for text too long to be a title.
+_compose_role_title() {
+  local t="$1"
+  if [[ -z "$2" && "${t,,}" == ?*" coordinator" ]]; then t="${t:0:${#t}-12}"; fi
+  (( ${#t} > 60 )) || printf '%s' "$t"
+}
+
+# <name> <role> <manager> -> the title to save with that role, or nothing to leave it.
+# DIVE-11404: the apps show the title, else the character's own job from the shop, so a
+# team's Research read "Community Manager". A title someone typed is never overwritten:
+# only an empty one, or the one the seat's last role gave it.
+_compose_title_for() {
+  local want row
+  want=$(_compose_role_title "$2" "$3")
+  [[ -n "$want" ]] || return 0
+  row=$(db "SELECT COALESCE(title,'')||char(31)||COALESCE(role,'')||char(31)||COALESCE(reports_to,'') FROM agents_org WHERE name=$(sqlq "$1");" 2>/dev/null | head -1) || row=""
+  local title role mgr
+  IFS=$'\x1f' read -r title role mgr <<<"$row" || true
+  [[ -z "$title" || "$title" == "$(_compose_role_title "$role" "$mgr")" ]] || return 0
+  printf '%s' "$want"
 }
 
 # Apply the v2 role wiring for one freshly-created agent: model, effort, org
@@ -892,9 +918,11 @@ _compose_wire_role() {
 
   # Org edge + title. org set carries one manager; the Reporting block lists all.
   if [[ -n "$role" || -n "$primary_mgr" ]]; then
-    local -a oargs=(org set "$name")
+    local -a oargs=(org set "$name") title
+    title=$(_compose_title_for "$name" "$role" "$primary_mgr")
     [[ -n "$role"        ]] && oargs+=("--role=$role")
     [[ -n "$primary_mgr" ]] && oargs+=("--manager=$primary_mgr")
+    [[ -n "$title" ]] && oargs+=("--title=$title")
     bash "$self" "${oargs[@]}" >/dev/null 2>&1 || warn "[$name] org set failed"
   fi
 
@@ -3338,7 +3366,7 @@ _team_project_prefix() {
 # teams, because a project's team is derived from root_of(lead_agent)).
 _team_record_team() {
   local key="$1" lead="$2" ref="$3"
-  [[ -n "$key" ]] || { warn "could not derive a project key from '$ref' — the roster is up, but this team was not recorded. Record it yourself: 5dive project add <key> --lead-agent=<lead>"; return 0; }
+  [[ -n "$key" ]] || { warn "could not derive a project key from '$ref' — the roster is up, but this team was not recorded. Record it yourself: 5dive project add <project> --lead-agent=<lead>"; return 0; }
   [[ -n "$lead" ]] || { warn "this template has no single root (no agent without reports_to, or more than one) — the roster is up, but its team lead could not be derived, so no project row was written."; return 0; }
   declare -F db >/dev/null 2>&1 || return 0
   tasks_db_init 2>/dev/null || return 0

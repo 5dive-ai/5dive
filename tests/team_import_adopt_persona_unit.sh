@@ -192,8 +192,8 @@ eq_t 'E2 exactly one theo on the box, and no namespaced copy' \
 grep -qE '^agent (import|create) .*theo' "$FAKE_LOG" \
   && bad_t 'E3 theo is NOT re-provisioned' "$(grep -E 'theo' "$FAKE_LOG")" \
   || ok_t 'E3 theo is NOT re-provisioned (he keeps his home and memory)'
-grep -qx 'org set theo --role=CMO --manager=olivia' "$FAKE_LOG" \
-  && ok_t 'E4 the adopted theo is placed in the team: role CMO, reports to olivia' \
+grep -qx 'org set theo --role=CMO --manager=olivia --title=CMO' "$FAKE_LOG" \
+  && ok_t 'E4 the adopted theo is placed in the team: role and title CMO, reports to olivia' \
   || bad_t 'E4 adopted theo org edge' "$(grep 'org set' "$FAKE_LOG")"
 [[ "$(cat "$TMP/block.theo" 2>/dev/null)" == *"You report to **olivia**"* ]] \
   && ok_t 'E5 his instructions get the team role block' \

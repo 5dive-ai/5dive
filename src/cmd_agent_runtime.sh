@@ -5086,7 +5086,7 @@ cmd_clone() {
     shift
   done
   [[ -n "$src" && -n "$dst" ]] \
-    || fail "$E_USAGE" "usage: 5dive agent clone <src> <dst> [--channels=...] [--telegram-token=...] [--discord-token=...] [--workdir=...]"
+    || fail "$E_USAGE" "usage: 5dive agent clone <src> <dst> [--channels=...] [--telegram-token=-] [--discord-token=-] [--workdir=...]"
   ensure_state
   local reg
   reg=$(registry_read)

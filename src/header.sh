@@ -385,6 +385,8 @@ declare -A TYPE_AUTH=(
   # binary writes the token-blob file with this exact name — no .json
   # extension, just the bare filename. Agent users run without a DBus
   # session, so the file path is always the live sentinel.
+  # DIVE-11420: a newer sign-in lands in antigravity-oauth-token-unified beside
+  # it. Never test this path directly: _agy_cred_path (lib/validation.sh) picks.
   [antigravity]="/home/claude/.gemini/antigravity-cli/antigravity-oauth-token"
   # grok writes ~/.grok/auth.json on successful `grok login --device-auth`.
   # Verified empirically — auth.json.lock pre-exists the actual auth.json
@@ -1519,7 +1521,8 @@ resolve_canonical_provider_hermes() {
 # (fall back to sentinel-file presence). Args deliberately keep the prompt
 # short — we care about "did the API accept our creds", not the response.
 declare -A TYPE_PROBE=(
-  [claude]='/home/claude/.local/bin/claude --print ping'
+  # --strict-mcp-config with no config: a probe starts no plugin or connector servers (DIVE-11378).
+  [claude]='/home/claude/.local/bin/claude --print ping --strict-mcp-config'
   # hermes/openclaw used to probe via `--print ping` against Anthropic; with the
   # OpenAI OAuth flow that argument shape no longer maps to a quick health check
   # we can rely on, so fall back to file-presence (auth_status_one returns "ok"

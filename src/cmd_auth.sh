@@ -26,7 +26,7 @@ auth_creds_present() {
   # jq key (for OAuth json sentinels) is unchanged.
   # DIVE-3834: openclaw resolves through the layout ladder even with no profile
   # (the default-home seat is on the same upstream release as the scoped ones).
-  if [[ -n "$profile" || "$type" == openclaw ]]; then
+  if [[ -n "$profile" || "$type" == openclaw || "$type" == antigravity ]]; then
     local ppath
     ppath=$(profile_type_auth_path "$profile" "$type") || ppath=""
     [[ -n "$ppath" ]] && path="$ppath"
@@ -111,7 +111,8 @@ auth_probe_output() {
   [[ -n "$probe" ]] || return 2
   [[ "$run_as" =~ ^[a-z_][a-z0-9_-]*$ ]] || return 2
   [[ "$secs" =~ ^[0-9]+$ ]] && (( secs > 0 )) || secs=5
-  local env_src='' f
+  # DIVE-11378: claude's login umask is 0002, so what a probe writes would be group-writable.
+  local env_src='umask 022; ' f
   for f in /etc/5dive/connectors/anthropic.env /etc/5dive/connectors/openai.env; do
     env_src+="[ -r $f ] && set -a && . $f && set +a; "
   done
@@ -1237,6 +1238,7 @@ profile_type_auth_path() {
         _hit=$(_openclaw_cred_path "$_root" "$_def") && { echo "$_hit"; return; }
       fi
     fi
+    [[ "$type" == antigravity && -n "$_def" ]] && { _agy_cred_path "${_def%/*}"; return; }
     echo "$_def"
     return
   fi
@@ -1258,7 +1260,7 @@ profile_type_auth_path() {
       local _oc
       _oc=$(_openclaw_cred_path "$dir") && { echo "$_oc"; return; }
       echo "${dir}/.openclaw/agents/main/agent/openclaw-agent.sqlite" ;;
-    antigravity) echo "${dir}/.gemini/antigravity-cli/antigravity-oauth-token" ;;
+    antigravity) _agy_cred_path "${dir}/.gemini/antigravity-cli" ;;
     grok)        echo "${dir}/.grok/auth.json" ;;
     # claude detection in cmd_auth_poll is log-grep-based, not file-mtime —
     # this entry is here for completeness/symmetry.
@@ -1402,14 +1404,14 @@ agent_auth_health() {
   # readable; fall through to the profile seed otherwise.
   if [[ "$type" == antigravity && -n "$name" ]]; then
     local agy_seat_path agy_seat_blob
-    agy_seat_path="${AGENT_HOME_ROOT:-/home}/agent-${name}/.gemini/antigravity-cli/antigravity-oauth-token"
+    agy_seat_path=$(_agy_cred_path "${AGENT_HOME_ROOT:-/home}/agent-${name}/.gemini/antigravity-cli")
     agy_seat_blob=$(cat "$agy_seat_path" 2>/dev/null || sudo -n cat "$agy_seat_path" 2>/dev/null || true)
     [[ -n "$agy_seat_blob" ]] && { _auth_health_grade_blob "$agy_seat_blob"; return 0; }
   fi
   # Sentinels are "<path>" or "<path>:<key>"; only the path half is needed here
   # (auth_creds_present owns the key half).
   local path="${sentinel%%:*}"
-  if [[ -n "$profile" || "$type" == openclaw ]]; then   # DIVE-3834: see auth_creds_present
+  if [[ -n "$profile" || "$type" == openclaw || "$type" == antigravity ]]; then   # DIVE-3834: see auth_creds_present
     local ppath
     ppath=$(profile_type_auth_path "$profile" "$type" 2>/dev/null) || ppath=""
     [[ -n "$ppath" ]] && path="$ppath"
@@ -2958,6 +2960,41 @@ extract_antigravity_url() {
     | head -1
 }
 
+# DIVE-11420: after the code, Google can hold an agy sign-in on a screen only the
+# person can answer. _agy_pane_gate <pane> prints "verify" (Google wants the
+# account verified in a browser), "plan" (agy asks which plan to bill), or
+# nothing. Neither ever gets an Enter from us: the default there is a choice
+# about someone's account or money. Wording read out of the agy 1.6.3 binary.
+_agy_pane_gate() {
+  if grep -qiE 'verify your (account|identity|age)|verify account:|verification (is )?required|verification links? expire' "$1" 2>/dev/null; then
+    echo verify
+  elif grep -qiE '(select|choose) (a |an |your )?(billing )?plan|plan options|billing plan' "$1" 2>/dev/null; then
+    echo plan
+  fi
+  return 0
+}
+
+# The link on the verification screen: the first https URL from the verify line
+# on that is not the sign-in URL itself.
+extract_antigravity_verify_url() {
+  [[ -s "$1" ]] || return 1
+  sed 's/\x1b\[[0-9;]*[A-Za-z]//g; s/\r//g' "$1" \
+    | sed -nE '/[Vv]erify (your )?(account|identity|age)|[Vv]erification/,$p' \
+    | grep -oE 'https://[A-Za-z0-9._~:/?#=&%+@!,;-]+' \
+    | grep -vE '^https://accounts\.google\.com/o/oauth2/' \
+    | head -1
+}
+
+# agy's own verdict on the login just saved: `usage --json` exits 0 only when it
+# is signed in and the account is eligible. A saved -unified file is not proof
+# on its own: with no plan picked agy treats it as signed out.
+_agy_login_works() { # <profile>
+  local env_kv=""
+  [[ -z "$1" ]] || env_kv=$(profile_type_env "$1" antigravity) || return 1
+  sudo -u claude -H env ${env_kv:+"$env_kv"} timeout 10 \
+    "${TYPE_BIN[antigravity]}" --log-file /dev/null usage --json </dev/null >/dev/null 2>&1
+}
+
 # codex login --device-auth prints a static device URL plus a one-time code
 # like `06LC-O1CRK`. Both are wrapped in CSI color escapes, so strip those
 # first. The URL is currently hard-coded but we still parse it so a future
@@ -3333,45 +3370,69 @@ cmd_auth_poll() {
             #   (3) bound the wait: if onboarding never finalizes a usable token
             #       before the deadline (or the session dies), fail honestly
             #       instead of reporting a false ok.
-            local sentinel current baseline stable deadline now
+            #   (4) DIVE-11420: on a plan or account-verification screen press
+            #       nothing, put the link in .verifyUrl, and give the person
+            #       AGY_GATE_SECS instead of 240s. There, and for any -unified
+            #       login, ok needs agy's own yes (_agy_login_works), because
+            #       agy saves that file before the sign-in is complete.
+            local sentinel current baseline stable deadline now gate="" verify_url=""
             sentinel=$(profile_type_auth_path "$profile" "$type")
             baseline=$(jq -r '.authBaselineMtime // 0' "$meta")
             current=0
             [[ -f "$sentinel" ]] && current=$(stat -c %Y "$sentinel" 2>/dev/null || echo 0)
+            deadline=0; now=$(date +%s)
 
             if [[ "$state" == "submitted" ]]; then
               local pane="${dir}/pane.txt"
               sudo -u claude tmux -S "$sock" capture-pane -p -J -S -200 \
                 -t "$session" > "$pane" 2>/dev/null || true
+              gate=$(_agy_pane_gate "$pane")
               # Advance ONLY on an onboarding screen; never on the login-method
-              # menu or the "authorization code" entry prompt.
-              if ! grep -qiE 'authorization code|select login method' "$pane" \
-                 && grep -qiE 'colou?r|theme|select .*model|choose .*model|\[ *next *\]|press enter|get started|continue' "$pane"; then
+              # menu, the "authorization code" entry prompt, or a gate screen.
+              if [[ -z "$gate" ]] \
+                 && ! grep -qiE 'authorization code|select login method' "$pane" \
+                 && grep -qiE 'colou?r|theme|select .*model|choose .*model|\[ *next *\]|press enter|get started' "$pane"; then
                 sudo -u claude tmux -S "$sock" send-keys -t "$session" Enter 2>/dev/null || true
               fi
-              # Start the finalize deadline once, on first poll after submit.
+              [[ "$gate" != verify ]] || verify_url=$(extract_antigravity_verify_url "$pane" || true)
+              # The finalize deadline starts once, on first poll after submit,
+              # and is extended once, when a gate screen first shows.
               deadline=$(jq -r '.agyFinalizeDeadline // 0' "$meta")
-              now=$(date +%s)
-              if [[ "$deadline" == "0" ]]; then
-                deadline=$(( now + 240 ))
-                jq --argjson d "$deadline" '.agyFinalizeDeadline = $d' "$meta" \
-                  > "${meta}.tmp" && mv "${meta}.tmp" "$meta"
+              [[ "$deadline" != "0" ]] || deadline=$(( now + 240 ))
+              if [[ -n "$gate" && "$(jq -r '.agyGateSeen // false' "$meta")" != true ]]; then
+                deadline=$(( now + ${AGY_GATE_SECS:-900} ))
               fi
-            else
-              deadline=0; now=$(date +%s)
+              jq --argjson d "$deadline" --arg g "$gate" --arg v "$verify_url" \
+                '.agyFinalizeDeadline = $d | .agyGateSeen = ((.agyGateSeen // false) or $g != "")
+                 | .waitingOn = (if $g == "" then null else $g end)
+                 | .verifyUrl = (if $v == "" then null else $v end)' "$meta" \
+                > "${meta}.tmp" && mv "${meta}.tmp" "$meta"
             fi
 
             stable=$(jq -r '.agyTokenMtime // 0' "$meta")
-            if [[ -s "$sentinel" ]] && (( current > baseline )) && (( current == stable )); then
-              # Two consecutive polls saw the SAME non-empty token -> finalized.
+            local fresh=0 usable=0
+            [[ -s "$sentinel" ]] && (( current > baseline )) && fresh=1
+            if (( fresh )) && (( current == stable )); then
+              # Two consecutive polls saw the SAME non-empty token.
+              if [[ -z "$gate" && "$sentinel" != *-unified ]]; then
+                usable=1
+              elif _agy_login_works "$profile"; then
+                usable=1
+              elif [[ -z "$gate" && "$deadline" != "0" ]] && (( now > deadline )); then
+                # Nothing on screen asks for anything and agy only failed to
+                # answer (offline, no usage verb): keep the saved login.
+                usable=1
+              fi
+            fi
+            if (( usable )); then
               auth_teardown_session "$dir"
               state="ok"
               jq --arg s "$state" --arg ts "$(date -Iseconds)" \
-                '.state = $s | .updatedAt = $ts' "$meta" > "${meta}.tmp" \
+                '.state = $s | .waitingOn = null | .verifyUrl = null | .updatedAt = $ts' "$meta" > "${meta}.tmp" \
                 && mv "${meta}.tmp" "$meta"
               # DIVE-383: fresh creds only reach a running agent on restart.
               restart_profile_agents "$profile"
-            elif [[ -s "$sentinel" ]] && (( current > baseline )); then
+            elif (( fresh )) && (( current != stable )); then
               # First sighting of a non-empty token — record its mtime and wait
               # one more poll to confirm onboarding isn't still rewriting it.
               jq --argjson m "$current" --arg ts "$(date -Iseconds)" \
@@ -3384,9 +3445,14 @@ cmd_auth_poll() {
                  '.state = $s | .error = $e | .updatedAt = $ts' "$meta" > "${meta}.tmp" \
                 && mv "${meta}.tmp" "$meta"
             elif [[ "$deadline" != "0" ]] && (( now > deadline )); then
+              local why="antigravity onboarding did not finalize a usable token within 240s of code submit"
+              case "$gate" in
+                verify) why="Google still wants this account verified. Open the verification link, finish there, then sign in again" ;;
+                plan)   why="Antigravity is asking which plan to use for this Google account, and 5dive never picks one. Choose a plan in Antigravity with this account, then sign in again" ;;
+              esac
               auth_teardown_session "$dir"
               state="error"
-              jq --arg s "$state" --arg e "antigravity onboarding did not finalize a usable token within 240s of code submit" \
+              jq --arg s "$state" --arg e "$why" \
                  --arg ts "$(date -Iseconds)" \
                  '.state = $s | .error = $e | .updatedAt = $ts' "$meta" > "${meta}.tmp" \
                 && mv "${meta}.tmp" "$meta"
@@ -3489,6 +3555,7 @@ cmd_auth_poll() {
     # pane tail is the whole diagnosis — print it rather than making the
     # operator go find the private tmux socket.
     jq -r '"sessionId: \(.sessionId)\ntype:      \(.type)\nprofile:   \(.profile // "-")\nstate:     \(.state)\nurl:       \(.url // "-")\ncode:      \(.code // "-")\nerror:     \(.error // "-")\nupdatedAt: \(.updatedAt)"
+           + (if .verifyUrl then "\nverify:    \(.verifyUrl)" else "" end)
            + (if .paneTail then "\n--- last screen ---\n" + .paneTail else "" end)' "$meta"
   fi
 }
