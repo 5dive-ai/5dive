@@ -142,5 +142,15 @@ started; printf '%s' "$SEAT" >"$TMP/cgroup"
 eq_t 'B11 an agent asking for a team the owner is setting up joins that run' '1|same' \
   "$(grep -c . "$TMP/runs")|$(cmp -s "$TMP/o1" "$TMP/o2" && echo same)"
 
+echo '== the result names a member with no AI sign-in (DIVE-11457) =='
+no_ai() { (
+  registry_read() { echo '{"agents":{"ok":{"type":"claude","authProfile":"demo-ai"},"empty":{"type":"claude","authProfile":"empty"},"late":{"type":"codex","authProfile":"x"},"own":{"type":"claude"}}}'; }
+  _agent_startup_credential_health() { [[ "$1" == late ]] && echo 'degraded|no codex sign-in' || echo 'unknown|'; }
+  auth_creds_present() { [[ "$2" == demo-ai ]]; }
+  _compose_no_ai "$@" | paste -sd' '
+) }
+eq_t 'C1 the empty account and the launcher verdict, not the working seat' 'empty late' "$(no_ai ok empty late own)"
+eq_t 'C2 a team that all signed in, or made nobody: none' '|' "$(no_ai ok own)|$(no_ai)"
+
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" == 0 ]]

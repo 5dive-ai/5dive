@@ -2616,6 +2616,9 @@ HELP
   done
   # <<< DIVE-2347 degraded-skill derivation
 
+  local -a _no_ai=()
+  mapfile -t _no_ai < <(_compose_no_ai "${_brought_up_names[@]+"${_brought_up_names[@]}"}")
+
   # DIVE-3994: the roles whose optional bot token was unset, as reported by the
   # parser. Restricted to agents this run actually brought up — a re-run over an
   # already-imported company must not re-announce a channel it did not touch.
@@ -2641,7 +2644,7 @@ HELP
     # your box, she leads this team" instead of counting a new CEO. `seat` is the
     # template's name for the role; `agent` is who fills it. `adopt_ambiguous`:
     # seats whose persona is on the box more than once, so none was taken.
-    ok "" '{file:$f, created:($c|tonumber), started:($s|tonumber), skipped:($k|tonumber), errors:($e|tonumber), asleep:$a, skills_failed:($sf|tonumber), degraded:$d, no_channel:$nc, loops:{created:($lc|tonumber), existing:($le|tonumber), errors:($lerr|tonumber), retry:$lr}, adopted:$ad, adopt_ambiguous:$aa, prefer_type:$pt, held:(if $hk == "" then null else {lead:$hl, kickoff:$hk, goals:($hg|tonumber)} end)} + (if $br == "" then {} else {browser:$br} end)' \
+    ok "" '{file:$f, created:($c|tonumber), started:($s|tonumber), skipped:($k|tonumber), errors:($e|tonumber), asleep:$a, skills_failed:($sf|tonumber), degraded:$d, no_ai:$na, no_channel:$nc, loops:{created:($lc|tonumber), existing:($le|tonumber), errors:($lerr|tonumber), retry:$lr}, adopted:$ad, adopt_ambiguous:$aa, prefer_type:$pt, held:(if $hk == "" then null else {lead:$hl, kickoff:$hk, goals:($hg|tonumber)} end)} + (if $br == "" then {} else {browser:$br} end)' \
       --arg br "$_COMPOSE_BROWSER" \
       --arg hk "$_COMPOSE_KICKOFF" --arg hl "$_hold_lead" --arg hg "$_held_goals" \
       --argjson ad "$(printf '%s\n' "${_adopted_names[@]+"${_adopted_names[@]}"}" | jq -R 'select(length>0)' | jq -sc \
@@ -2657,11 +2660,12 @@ HELP
       --argjson a "$(printf '%s\n' "${_asleep[@]+"${_asleep[@]}"}" | jq -R . | jq -sc 'map(select(length>0))')" \
       --arg sf "${#_degraded[@]}" \
       --argjson d "$(printf '%s\n' "${_degraded[@]+"${_degraded[@]}"}" | jq -R 'select(length>0) | split(" ") | {agent:.[0], skill:.[1], source:.[2]}' | jq -sc .)" \
+      --argjson na "$(printf '%s\n' "${_no_ai[@]+"${_no_ai[@]}"}" | jq -R . | jq -sc 'map(select(length>0))')" \
       --argjson nc "$(printf '%s\n' $_no_channel_names | jq -R . | jq -sc 'map(select(length>0))')" \
       --arg lc "$loops_created" --arg le "$loops_existing" --arg lerr "$loops_errors" \
       --argjson lr "$(printf '%s\n' "${_COMPOSE_LOOP_RETRY[@]+"${_COMPOSE_LOOP_RETRY[@]}"}" | jq -R . | jq -sc 'map(select(length>0))')"
   else
-    echo "OK — applied $file: created=$created started=$started skipped=$skipped errors=$errors asleep=${#_asleep[@]} skills_failed=${#_degraded[@]} loops=${loops_created}(+${loops_existing} already there)"
+    echo "OK — applied $file: created=$created started=$started skipped=$skipped errors=$errors asleep=${#_asleep[@]} skills_failed=${#_degraded[@]} no_ai=${#_no_ai[@]} loops=${loops_created}(+${loops_existing} already there)"
     # DIVE-5729: said FIRST, because it is the thing a person who just hired a
     # team most needs to know — the team is up and is not working yet, on purpose.
     if [[ -n "$_COMPOSE_KICKOFF" ]]; then
@@ -2676,6 +2680,11 @@ HELP
       echo "── one step left for the browser: run once, as root:"
       echo "     sudo 5dive browser setup"
       echo "   (it installs Chrome and what it needs; each agent's browser is already set up)"
+    fi
+    if (( ${#_no_ai[@]} > 0 )); then
+      echo ""
+      echo "── ${#_no_ai[@]} agent(s) have NO AI sign-in — created, but they cannot answer yet: ${_no_ai[*]}"
+      echo "     what each one needs:   sudo 5dive agent auth status --agent=<name>"
     fi
     if (( ${#_asleep[@]} > 0 )); then
       echo ""
@@ -2736,6 +2745,24 @@ HELP
     fi
   fi
   (( errors == 0 )) || return "$E_GENERIC"
+}
+
+# DIVE-11457: _compose_no_ai <agent>... — the ones with no AI sign-in, one per line. A
+# hired team whose members cannot answer ended `errors=0`, and the app read a success.
+# The launcher's own verdict, or, before it has given up waiting, an account that holds
+# no claude credential. Display only: not an error, an owner may sign them in later.
+_compose_no_ai() {
+  local n reg acct
+  reg=$(registry_read 2>/dev/null) || reg='{}'
+  lazy_need _agent_startup_credential_health auth_creds_present
+  for n in "$@"; do
+    if [[ "$(_agent_startup_credential_health "$n" 2>/dev/null)" == "degraded|"* ]]; then
+      printf '%s\n' "$n"; continue
+    fi
+    acct=$(jq -r --arg n "$n" '.agents[$n] | select(.type == "claude") | .authProfile // empty' <<<"$reg" 2>/dev/null) || acct=""
+    [[ -z "$acct" ]] || auth_creds_present claude "$acct" >/dev/null 2>&1 || printf '%s\n' "$n"
+  done
+  return 0
 }
 
 cmd_compose_down() {
