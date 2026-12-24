@@ -3802,6 +3802,21 @@ _team_import_wants_job() {
 # its exit code. Nothing from the caller goes on the unit's command line or in its
 # environment (any user can read both): the environment and arguments sit in a
 # root-only script on /run that deletes itself as it starts.
+#
+# DIVE-11457: who asked is decided HERE, from the caller's own cgroup, because inside
+# the unit every caller looks the same. The answer is the unit's name: only an import
+# an agent did not start gets 5dive-owner-team-import-*, which _create_caller_is_agent
+# reads back from the cgroup. A flag, an environment variable or a team's name (the
+# <tag>, after the prefix) cannot produce it. Not known reads as an agent.
+_team_import_unit() {
+  lazy_need _create_caller_is_agent
+  if declare -F _create_caller_is_agent >/dev/null && ! _create_caller_is_agent; then
+    printf '5dive-owner-team-import-%s' "$1"
+  else
+    printf '5dive-team-import-%s' "$1"
+  fi
+}
+
 _team_import_job() {
   local ref="" a skip=0 stdin=0
   for a in "$@"; do
@@ -3814,14 +3829,19 @@ _team_import_job() {
     esac
   done
   local tag; tag=$(basename -- "${ref:-none}" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9\n' '-' | cut -c1-48)
-  local base="${FIVEDIVE_TEAM_IMPORT_DIR:-/run/5dive-team-import}" unit="5dive-team-import-$tag"
+  local base="${FIVEDIVE_TEAM_IMPORT_DIR:-/run/5dive-team-import}" unit="" running="" u
+  unit=$(_team_import_unit "$tag")
   local logdir="${STATE_DIR:-/var/lib/5dive}/team-import" dir="" log
   log="$logdir/$tag.log"
   { mkdir -p "$base" "$logdir" && chmod 700 "$base" "$logdir"; } 2>/dev/null \
     || { FIVEDIVE_TEAM_IMPORT_JOB=1 cmd_team import "$@"; return $?; }
   local lockfd; exec {lockfd}>"$base/$tag.lock"
   flock "$lockfd"
-  if systemctl is-active --quiet "$unit" 2>/dev/null && dir=$(cat "$base/$tag.current" 2>/dev/null) && [[ -d "$dir" ]]; then
+  for u in "5dive-owner-team-import-$tag" "5dive-team-import-$tag"; do
+    systemctl is-active --quiet "$u" 2>/dev/null && { running="$u"; break; }
+  done
+  if [[ -n "$running" ]] && dir=$(cat "$base/$tag.current" 2>/dev/null) && [[ -d "$dir" ]]; then
+    unit="$running"
     step "this team is already being set up on this server — waiting for that run"
   else
     find "$base" -mindepth 1 -maxdepth 1 -type d -name "$tag.*" -mmin +60 -exec rm -rf {} + 2>/dev/null || true
