@@ -22,6 +22,13 @@ arm() { # <name> <plugin?> <model>
 }
 ( arm bare-k3 no moonshot/kimi-k3 ) & ( arm bare-k26 no moonshot/kimi-k2.6 ) &
 ( arm plug-k3 yes moonshot/kimi-k3 ) & ( arm plug-k31pro yes moonshot/kimi-k3.1-pro ) & ( arm plug-k26 yes moonshot/kimi-k2.6 ) &
+# An older box: the version our table was first graded on, asked for the new id.
+( export HOME="$T/old"; mkdir -p "$HOME"; O="$T/po/bin/openclaw"
+  npm --loglevel=error --no-fund --no-audit install -g --prefix "$T/po" openclaw@2026.7.1-2 2>&1 | tail -3
+  echo "##### OLD 2026.7.1-2"; timeout 60 "$O" models list --provider moonshot --plain 2>&1 | tail
+  printf 'sk-fake-not-a-key-000000000000\n' | timeout 60 "$O" models auth --agent main paste-api-key --provider moonshot --profile-id moonshot:manual 2>&1 | tail -3
+  timeout 60 "$O" config set agents.defaults.model.primary moonshot/kimi-k3 2>&1 | tail -3
+  timeout 90 "$O" agent --local --agent main --session-id probe --message 'Reply OK' --json 2>&1 | tail -25 | cut -c1-600 ) >"$T/old.out" 2>&1 &
 ( export HOME="$T/ctl"; mkdir -p "$HOME"; for p in openai anthropic deepseek minimax; do echo "##### CTL $p"; timeout 60 "$OC" models list --provider "$p" --plain 2>&1 | tail -30; done >"$T/ctl.out" 2>&1 ) &
 wait
 cat "$T"/*.out
