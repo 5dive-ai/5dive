@@ -235,6 +235,19 @@ _board_neutralise_seat_config() {
   fi
 }
 
+# Root started through sudo (DIVE-11682). git lets root trust a folder owned by the
+# account that called sudo, which it reads from SUDO_UID, and then acts on that
+# folder's config. Without the variable git checks the owner as for any other root
+# process. Taken from git and gh only: the caller checks read SUDO_UID, and a nested
+# 5dive that lost it would take the caller for root itself.
+# A function does not reach `timeout N git`: write `timeout N env -u SUDO_UID git`
+# (tests/own_rights_unit.sh O8 fails on one that does not).
+_root_neutralise_caller_repo() {
+  [[ $EUID -eq 0 && "${SUDO_UID:-0}" != 0 ]] || return 0
+  git() { env -u SUDO_UID git "$@"; }
+  if type -P gh >/dev/null 2>&1; then gh() { env -u SUDO_UID gh "$@"; }; fi
+}
+
 # -------- DIVE-11187: a command the caller supplied runs with the caller's rights --------
 #
 # The board group is for the CLI's own code. A stored check, a --probe, a metric
@@ -409,6 +422,8 @@ if [[ "${BASH_SOURCE[0]-}" == "$0" ]]; then
     _board_hopped_enter "$@"
   elif (( EUID != 0 )) && [[ -d "$_BOARD_PROD_DIR" ]]; then
     _board_neutralise_seat_config
+  else
+    _root_neutralise_caller_repo
   fi
   if (( FIVE_BOARD_HOPPED == 0 )) && _board_hop_needed "$0" "$@"; then
     if _board_hop_reaps "$@"; then

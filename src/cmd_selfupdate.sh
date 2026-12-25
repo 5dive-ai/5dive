@@ -2176,7 +2176,7 @@ _published_cli_probe() {
   # Canary rung only (ref still empty): the newest unheld release tag.
   # Rung 1: git ls-remote — exact, no API rate limit.
   if [[ -z "$ref" ]] && command -v git >/dev/null 2>&1; then
-    tags=$(GIT_TERMINAL_PROMPT=0 timeout 10 git ls-remote --tags --refs \
+    tags=$(GIT_TERMINAL_PROMPT=0 timeout 10 env -u SUDO_UID git ls-remote --tags --refs \
       "https://github.com/$org/5dive" 'v*' 2>/dev/null | sed -n 's#.*refs/tags/##p') || tags=""
   fi
   # Rung 2: the tags atom feed — unauthenticated, not subject to the 60/hr

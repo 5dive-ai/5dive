@@ -62,7 +62,7 @@ done
 # makes "git is absent" a real condition rather than a simulated one — omitting
 # a stub while /usr/bin is on PATH would still find the host's git.
 TOOLS="$FIX/tools"; mkdir -p "$TOOLS"
-for t in bash mktemp sha256sum awk grep sed rm cp cat timeout sort head date tr tail cut jq dirname mkdir touch stat; do
+for t in bash mktemp sha256sum awk grep sed rm cp cat env timeout sort head date tr tail cut jq dirname mkdir touch stat; do
   p="$(command -v "$t")" && ln -sf "$p" "$TOOLS/$t"
 done
 

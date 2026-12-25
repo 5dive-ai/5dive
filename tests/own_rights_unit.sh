@@ -9,6 +9,8 @@
 #   O5     a stored check never gets rights its author lacks.
 #   O6     LINT: a new `bash -c "$var"` in src/ that skips the helper fails here.
 #   O7     the daily-cap files are root's to write.
+#   O8     root started through sudo: git and gh do not see SUDO_UID, everything
+#          else still does, and a new `timeout N git` that would is a LINT failure.
 # The same call sites through the REAL hop, as a real seat, are the R arm of
 # tests/board_cli_only_writer_unit.sh (root, disposable machine).
 #
@@ -166,6 +168,28 @@ lint() {  # <file...> -> offending lines
 mapfile -t SRCS < <(find src -name '*.sh')
 bad=$(lint "${SRCS[@]}")
 [[ -z "$bad" ]] && ok_t "O6 no caller-supplied command skips the helper" || bad_t "O6 use _own_rights_run (src/lib/board_hop.sh)" "$bad"
+# ── O8 root started through sudo ─────────────────────────────────────────────
+mkdir -p "$TMP/o8"; for x in git gh; do printf '#!/bin/sh\necho "SUDO_UID=${SUDO_UID-none} $*"\n' >"$TMP/o8/$x"; chmod +x "$TMP/o8/$x"; done
+# The shipped check is $EUID, which a harness cannot set: the copy graded here reads _BOARD_EUID.
+o8_fn="$(declare -f _root_neutralise_caller_repo)"; [[ "$o8_fn" == *'$EUID -eq 0'* ]] || bad_t "O8 the root check moved: these arms grade nothing"
+o8() { ( eval "${o8_fn/\$EUID/\$_BOARD_EUID}"; unset -f sudo git gh; PATH="$TMP/o8:$PATH"; export SUDO_UID="$2"; _BOARD_EUID="$1"; _root_neutralise_caller_repo; shift 2; "$@" ); }
+got="$(o8 0 1234 git status -s; o8 0 1234 gh pr view)"
+[[ "$got" == $'SUDO_UID=none status -s\nSUDO_UID=none pr view' ]] \
+  && ok_t "O8 root's git and gh do not see who called sudo" || bad_t "O8 root's git or gh still sees SUDO_UID" "$got"
+got="$(o8 0 1234 bash -c 'echo "$SUDO_UID"')"
+[[ "$got" == 1234 ]] && ok_t "O8 anything else root starts still does" || bad_t "O8 SUDO_UID was lost for everything" "$got"
+got="$(o8 1000 1234 git status; o8 0 0 git status)"
+[[ "$got" == $'SUDO_UID=1234 status\nSUDO_UID=0 status' ]] \
+  && ok_t "O8 below root, and for root itself, nothing changes" || bad_t "O8 wrapped where it should not" "$got"
+awk '/^if \[\[ "\$\{BASH_SOURCE\[0\]-\}" == "\$0" \]\]; then/{t=1} t&&/_root_neutralise_caller_repo/{f=1} END{exit !f}' src/lib/board_hop.sh \
+  && ok_t "O8 every run of the CLI sets it, before any verb" || bad_t "O8 the top level never calls it"
+# A line root can reach. _disk_as and the skill installers' scripts run as the agent.
+o8_lint() { grep -rnE 'timeout [^#|;&]*\b(git|gh) ' "$1" --include=*.sh | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#|-u SUDO_UID|_disk_as|https://github.com/\$SOURCE.git'; }
+got="$(o8_lint src)"
+[[ -z "$got" ]] && ok_t "O8 LINT: no \`timeout N git\` that keeps SUDO_UID" || bad_t "O8 LINT: write \`timeout N env -u SUDO_UID git\`" "$got"
+mkdir -p "$TMP/o8/src"; printf '  x=$(timeout 5 git ls-remote "$u")\n' >"$TMP/o8/src/new.sh"
+[[ -n "$(o8_lint "$TMP/o8/src")" ]] && ok_t "O8 LINT: a new one is caught" || bad_t "O8 LINT: a new one gets past"
+
 printf 'x() {\n  out=$(timeout 5 bash -c "$cmd" 2>&1)\n}\n' >"$TMP/new.sh"
 [[ -n "$(lint "$TMP/new.sh")" ]] && ok_t "O6 the lint catches a new one" || bad_t "O6 the lint is blind"
 
