@@ -692,6 +692,23 @@ _owner_app_linked() {
   OWNER_APP_API="${api%/}" OWNER_APP_TOKEN="$tok"
 }
 
+# DIVE-11666: an encrypted app chat refuses a message the box did not seal, and
+# only the seat's own chat plugin seals: hand it the text through its outbox,
+# written AS the seat (never root into a seat's folder). rc 1: no chat plugin.
+_owner_note_as() { runuser -u "agent-$1" -- "${@:2}"; }  # <agent name> <cmd…>
+_owner_note_seal() { # <agent name> <text>
+  local home; home=$(getent passwd "agent-$1" | cut -d: -f6)
+  [[ -n "$home" ]] || return 1
+  # shellcheck disable=SC2016
+  jq -nc --arg t "$2" '{source:"dashboard", chat_id:"dashboard", text:$t}' \
+    | _owner_note_as "$1" /bin/bash -c 'umask 077
+        d="$1/.codex/channels/dispatcher/outbox/dashboard"
+        if [[ ! -d "$d" ]]; then [[ -d "$1/.claude/channels/dashboard" ]] || exit 1; d="$1/.claude/channels/dashboard/notice-outbox"; fi
+        mkdir -p -- "$d" || exit 1
+        cat >"$d/.$2.tmp" || exit 1
+        mv -f -- "$d/.$2.tmp" "$d/$2"' _ "$home" "owner-note-$(date +%s%N)-$$.json"
+}
+
 # _owner_note_send <agent name> <text> [chat-only] — root. One message from <agent>
 # to the owner, by the first route that takes it. Prints where it went. chat-only
 # (DIVE-10009, a browser ask's note) fails rather than fall back to the box inbox.
@@ -705,7 +722,8 @@ _owner_note_send() {
     body=$(jq -nc --arg a "$name" --arg b "$text" '{agent:$a, body:$b, metadata:{}}')
     out=$( (_dash_relay_call POST "${OWNER_APP_API}/server/messages/event" "$body" "$OWNER_APP_TOKEN" 20) 2>/dev/null ) || out=""
     code="${out%%$'\n'*}"
-    if [[ "$code" =~ ^2[0-9][0-9]$ ]]; then
+    if [[ "$code" =~ ^2[0-9][0-9]$ ]] \
+       || { [[ "$code" == 409 && "$out" == *'"e2e_required"'* ]] && _owner_note_seal "$name" "$text" 2>/dev/null; }; then
       ok "sent to the owner in your 5dive app chat" '{sent:true, via:"app"}'
       return 0
     fi
