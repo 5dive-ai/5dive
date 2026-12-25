@@ -64,7 +64,7 @@ TMP="$(mktemp -d /tmp/hb-reclaim-loop.XXXXXX)"
 # shellcheck disable=SC1090
 for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh \
          lib/agent_setup.sh lib/state.sh lib/audit.sh lib/registry.sh \
-         lib/tasks_db.sh lib/actor.sh cmd_task.sh cmd_org.sh cmd_project.sh cmd_heartbeat.sh; do
+         lib/tasks_db.sh lib/actor.sh lib/git_read.sh cmd_task.sh cmd_org.sh cmd_project.sh cmd_heartbeat.sh; do
   # shellcheck source=/dev/null
   source "$SRC/$f"
 done
@@ -102,6 +102,7 @@ _hb_agent_idle()      { return 0; }  # confident idle by default
 # The workspace probe reads real checkouts under this root; point it at a
 # throwaway tree so the harness never depends on this host's projects dir.
 _HB_PROJECTS_ROOT="$TMP/projects"
+_HB_SEAT_HOME_ROOT="$TMP/homes"   # never this host's real seats (DIVE-11632)
 mkdir -p "$_HB_PROJECTS_ROOT"
 
 # Real (tiny) git checkouts, so arms 8/8b/8c grade `_hb_row_workspace_intact`
