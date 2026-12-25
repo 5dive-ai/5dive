@@ -2030,35 +2030,63 @@ _guard_at_lines() {
 # "<unit>\t<hash of the timer>\t<hash of the service it starts>". `systemctl cat`
 # is the unit file with its drop-ins. A timer started under 5 seconds ago is left
 # for the next look: 5dive's own one-second restarts are gone by then.
+# A read can fail while systemd reloads (a package upgrade), so what failed is
+# read once more after a second. "no file" is hashed only when systemd says so;
+# a unit it still cannot read is "#not\t<unit>", never a hash (DIVE-11645).
 # Self-contained: for an account's own manager it is sent to a shell run as them.
 _guard_timer_read() {  # --system | --user
-  local names u t c svc on up
+  local names u f t c svc on up try again hashes load path state
   names=$(systemctl "$1" list-units --type=timer --state=active --plain --no-legend --no-pager 2>/dev/null) || return 1
   names+=$'\n'$(systemctl "$1" list-unit-files --type=timer --state=enabled,enabled-runtime --plain --no-legend --no-pager 2>/dev/null) || :   # rc 1 = none
+  names=$(awk 'NF { print $1 }' <<<"$names" | sort -u)
   read -r up _ </proc/uptime; up=${up%.*}
-  while IFS= read -r u; do
-    [[ "$u" == *.timer && "$u" != *@.timer ]] || continue
-    svc="" on=0
-    while IFS='=' read -r t c; do
-      case "$t" in Unit) svc="$c" ;; ActiveEnterTimestampMonotonic) on="${c:-0}" ;; esac
-    done < <(systemctl "$1" show -p Unit -p ActiveEnterTimestampMonotonic -- "$u" 2>/dev/null)
-    (( on == 0 || up - on / 1000000 >= 5 )) || continue
-    t=$(systemctl "$1" cat -- "$u" 2>/dev/null) || t="no file"
-    c=$(systemctl "$1" cat -- "${svc:-${u%.timer}.service}" 2>/dev/null) || c="no file"
-    printf '%s\t%s\t%s\n' "$u" "$(sha256sum <<<"$t" | cut -c1-16)" "$(sha256sum <<<"$c" | cut -c1-16)"
-  done < <(awk 'NF { print $1 }' <<<"$names" | sort -u)
+  for try in 1 2; do
+    again=""
+    while IFS= read -r u; do
+      [[ "$u" == *.timer && "$u" != *@.timer ]] || continue
+      if ! t=$(systemctl "$1" show -p Unit -p ActiveEnterTimestampMonotonic -- "$u" 2>/dev/null); then
+        if (( try == 1 )); then again+="$u"$'\n'; else printf '#not\t%s\n' "$u"; fi
+        continue
+      fi
+      svc="" on=0
+      while IFS='=' read -r f c; do
+        case "$f" in Unit) svc="$c" ;; ActiveEnterTimestampMonotonic) on="${c:-0}" ;; esac
+      done <<<"$t"
+      (( on == 0 || up - on / 1000000 >= 5 )) || continue
+      hashes=""
+      for f in "$u" "${svc:-${u%.timer}.service}"; do
+        if ! t=$(systemctl "$1" cat -- "$f" 2>/dev/null); then
+          if (( try == 1 )); then again+="$u"$'\n'; continue 2; fi
+          load="" path="" state=""
+          while IFS='=' read -r t c; do
+            case "$t" in LoadState) load="$c" ;; FragmentPath) path="$c" ;; ActiveState) state="$c" ;; esac
+          done < <(systemctl "$1" show -p LoadState -p FragmentPath -p ActiveState -- "$f" 2>/dev/null)
+          [[ "$f" != "$u" || "$load" != not-found || "$state" != inactive ]] || continue 2   # the timer ended during the look
+          if [[ -z "$load" || ( -n "$path" && -e "$path" ) ]]; then printf '#not\t%s\n' "$u"; continue 2; fi
+          t="no file"
+        fi
+        hashes+=$'\t'$(sha256sum <<<"$t" | cut -c1-16)
+      done
+      printf '%s%s\n' "$u" "$hashes"
+    done <<<"$names"
+    [[ -n "$again" ]] || break
+    (( try == 2 )) || sleep 1
+    names="$again"
+  done
   return 0
 }
 
 # Every manager's timers: "timer <unit>\t<owner>\t<hash>\t<hash>\t", and
-# "#not <what>" for one that gave no answer. An account's own manager is asked as
-# that account, never as root, and its answer is only that account's word. No
-# manager running = none of its timers can fire; they show up when it starts.
+# "#not <what>" for a manager or a timer that gave no answer. An account's own
+# manager is asked as that account, never as root, and its answer is only that
+# account's word. No manager running = none of its timers can fire; they show up
+# when it starts.
 _guard_timer_lines() {
   local out d uid gid name home n
   if command -v systemctl >/dev/null 2>&1; then
     if out=$(_guard_timer_read --system); then
-      awk -F'\t' 'NF == 3 { printf "timer %s\troot\t%s\t%s\t\n", $1, $2, $3 }' <<<"$out"
+      awk -F'\t' '$1 == "#not" { printf "#not timer %s of root: systemd could not read it\n", $2 }
+                  NF == 3 { printf "timer %s\troot\t%s\t%s\t\n", $1, $2, $3 }' <<<"$out"
     else printf '#not systemd timers: systemd gave no answer\n'; fi
   fi
   for d in "$(_guard_run_user_dir)"/*; do
@@ -2067,10 +2095,12 @@ _guard_timer_lines() {
     out=$(_guard_as "$uid" "$gid" timeout -k 1 8 env -i PATH=/usr/bin:/bin HOME="$home" XDG_RUNTIME_DIR="$d" \
             bash -c "$(declare -f _guard_timer_read); _guard_timer_read --user" 2>/dev/null </dev/null | head -c 200000; exit "${PIPESTATUS[0]}") \
       || { printf '#not timers of %s: their systemd gave no answer\n' "$name"; continue; }
-    out=$(grep -aE $'^[A-Za-z0-9:_.@\\\\-]+\\.timer\t[0-9a-f]{16}\t[0-9a-f]{16}$' <<<"$out") || continue
+    out=$(grep -aE $'^(#not\t[A-Za-z0-9:_.@\\\\-]+\\.timer|[A-Za-z0-9:_.@\\\\-]+\\.timer\t[0-9a-f]{16}\t[0-9a-f]{16})$' <<<"$out") || continue
     n=$(wc -l <<<"$out")
     (( n <= 200 )) || printf '#not timers of %s: only 200 of %s are listed\n' "$name" "$n"
-    awk -F'\t' -v o="$name" 'NR <= 200 { printf "timer %s\t%s\t%s\t%s\t\n", $1, o, $2, $3 }' <<<"$out"
+    awk -F'\t' -v o="$name" 'NR > 200 { exit }
+      $1 == "#not" { printf "#not timer %s of %s: their systemd could not read it\n", $2, o; next }
+      { printf "timer %s\t%s\t%s\t%s\t\n", $1, o, $2, $3 }' <<<"$out"
   done
   return 0
 }

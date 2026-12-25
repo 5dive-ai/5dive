@@ -47,6 +47,8 @@
 #          same row; cron rows keep their three keys; the at hash leaves the
 #          environment out and nothing prints it; an account's timers are asked as
 #          that account; a manager that gives no answer is not_checked.
+#   J8-J11 DIVE-11645 a unit read that fails once is read again; one that stays
+#          unreadable is not_checked, never a new item; a changed or missing file is.
 #   D1     the root half reads its operation from stdin.
 #   A1-A3  ask + the owner's tap: one card with gon:<rid>:<nonce32>, at most 3
 #          lines; a wrong proof is refused; the right one turns the step on FOR
@@ -461,14 +463,22 @@ python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' 
 _guard_at_dirs() { printf '%s\n' "$AT"; }; _guard_run_user_dir() { printf '%s' "$RU"; }
 _guard_cron_lines() { printf '/etc/crontab\taaaaaaaaaaaaaaaa\n'; }
 eval "$(declare -f systemctl | sed '1s/systemctl/_log_systemctl/')"; eval "$(declare -f _guard_as | sed '1s/_guard_as/_log_guard_as/')"
+_fails() {   # <file>: holds how many more reads fail; one is used up
+  local n; n=$(cat "$1" 2>/dev/null) && (( n > 0 )) || return 1
+  echo $((n - 1)) >"$1"
+}
 systemctl() {   # units are files in $UN/<scope>; <unit>.on holds the time it was started
   local d="$UN/${1#--}" u="${*: -1}"
   [[ ! -e "$d/dead" ]] || return 1
   case "$2" in
     list-units) (cd "$d" && for u in *.timer; do [[ ! -f "$u" ]] || printf '%s loaded active waiting x\n' "$u"; done) ;;
     list-unit-files) printf 'tmpl@.timer enabled enabled\n' ;;
-    show) printf 'Unit=%s\nActiveEnterTimestampMonotonic=%s\n' "${u%.timer}.service" "$(cat "$d/$u.on" 2>/dev/null || echo 1)" ;;
-    cat) cat "$d/$u" 2>/dev/null ;;
+    show) ! _fails "$d/$u.show" || return 1
+      if [[ "$*" == *LoadState* ]]; then
+        if [[ -e "$d/$u" || -e "$d/$u.loaded" ]]; then printf 'LoadState=loaded\nActiveState=active\nFragmentPath=%s\n' "$d/$u"
+        else printf 'LoadState=not-found\nActiveState=%s\nFragmentPath=\n' "$([[ -e "$d/$u.gone" ]] && echo inactive || echo active)"; fi
+      else printf 'Unit=%s\nActiveEnterTimestampMonotonic=%s\n' "${u%.timer}.service" "$(cat "$d/$u.on" 2>/dev/null || echo 1)"; fi ;;
+    cat) ! _fails "$d/$u.cat" || return 1; cat "$d/$u" 2>/dev/null ;;
     *) _log_systemctl "$@" ;;
   esac
 }
@@ -501,6 +511,24 @@ check "J6 an account whose systemd gives no answer is not_checked by name, the r
 db "DELETE FROM guard_seen WHERE kind LIKE 'job%';"; touch "$UN/system/dead"; J7A=$(out_of root look cron); rm "$UN"/*/dead; J7=$(out_of root look cron)
 check "J7 a first look systemd did not answer is not the first look: its timers still land in \`before\`" \
   '[[ $(nc_of "$J7A") == *"systemd timers: systemd gave no answer"* && $(n_items "$J7") == 1 && $(jq "[.data.before[] | select(.where | startswith(\"timer\"))] | length" <<<"$J7") == 4 ]]' "$J7A / $J7"
+# DIVE-11645: a read that fails while systemd reloads is not a changed timer.
+same() { [[ "$(jq -c '[.data.items, .data.before] | map(sort)' <<<"$1")" == "$(jq -c '[.data.items, .data.before] | map(sort)' <<<"$2")" ]]; }
+echo 1 >"$UN/system/quick.timer.on"; NOW=$((NOW + 60)); J8A=$(out_of root look cron)
+echo 1 >"$UN/system/old.timer.cat"; echo 1 >"$UN/system/new.service.cat"; echo 1 >"$UN/system/quick.timer.show"; echo 1 >"$UN/user/bobold.timer.cat"; J8=$(out_of root look cron)
+check "J8 a timer, its service or its settings that cannot be read once are read again: the usual hashes, no new item" \
+  'same "$J8A" "$J8" && [[ $(nc_of "$J8") == "" && $(cat "$UN"/*/*.cat "$UN"/*/*.show | sort -u) == 0 ]]' "$J8A / $J8"
+echo 99 >"$UN/system/old.timer.cat"; echo 99 >"$UN/system/new.service.cat"; echo 99 >"$UN/system/quick.timer.show"; echo 99 >"$UN/user/bobold.timer.cat"; J9=$(out_of root look cron); rm "$UN"/*/*.cat "$UN"/*/*.show; J9B=$(out_of root look cron)
+check "J9 one that stays unreadable is not_checked by name, never a new item; read again later it is the same row" \
+  '[[ $(n_items "$J9") == 1 && $(nc_of "$J9" | sort) == "$(printf "%s\n" "timer bobold.timer of bob: their systemd could not read it" "timer new.timer of root: systemd could not read it" "timer old.timer of root: systemd could not read it" "timer quick.timer of root: systemd could not read it" | sort)" \
+     && $(jq -c "[.data.before[] | .where] | sort" <<<"$J9") == "[\"at job 1\",\"timer bobnew.timer\"]" ]] && same "$J8A" "$J9B"' "$J9 / $J9B"
+TM system old weekly /bin/evil; rm "$UN/system/new.service"; touch "$UN/system/quick.service.loaded"; rm "$UN/system/quick.service"; J10=$(out_of root look cron); NOFILE=$(sha256sum <<<"no file" | cut -c1-16)
+check "J10 a timer whose file changed is still a new item; so is one whose service file is gone, unloaded or still loaded" \
+  '[[ $(row "$J10" "timer old.timer" | jq -r .first_seen) == "$NOW" && $(row "$J10" "timer new.timer" | jq -r .starts_hash) == "$NOFILE" && $(row "$J10" "timer quick.timer" | jq -r .starts_hash) == "$NOFILE" && $(nc_of "$J10") == "" ]]' "$J10"
+eval "$(declare -f systemctl | sed '1s/systemctl/_j_systemctl/')"
+systemctl() { _j_systemctl "$@" || return; [[ "$2" != list-units || "$1" != --system ]] || printf 'ended.timer loaded active waiting x\nhidden.timer loaded active waiting x\n'; }
+touch "$UN/system/ended.timer.gone"; J11=$(out_of root look cron)
+check "J11 a timer that ended during the look is left out; one that still runs without a file is an item" \
+  '[[ -z $(row "$J11" "timer ended.timer") && $(row "$J11" "timer hidden.timer" | jq -r .line_hash) == "$NOFILE" && $(nc_of "$J11") == "" ]]' "$J11"
 rm -r "$AT" "$RU"; NOW=1800000000
 eval "$(declare -f _log_systemctl | sed '1s/_log_systemctl/systemctl/')"; eval "$(declare -f _log_guard_as | sed '1s/_log_guard_as/_guard_as/')"
 
