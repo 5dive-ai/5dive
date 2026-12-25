@@ -1056,6 +1056,15 @@ refresh_managed_files() {
     (( _retire_rc == 0 )) \
       || echo "warn: some codex seats on a model OpenAI is retiring were not moved; they move at the next update" >&2
   fi
+  # DIVE-11709: an openclaw seat on moonshot/kimi-k2.6, which Moonshot switches
+  # off at the end of December 2026, moves to moonshot/kimi-k3 in every place its
+  # boot reads the model from. No other model is touched.
+  if grep -q 'cmd_agent_retire_openclaw_models' "$BIN_DIR/5dive" 2>/dev/null; then
+    _ocretire_out=$("$BIN_DIR/5dive" agent _retire_openclaw_models 2>&1 >/dev/null) && _ocretire_rc=0 || _ocretire_rc=$?
+    grep -E '^(moved|kept): ' <<<"$_ocretire_out" >&2 || true
+    (( _ocretire_rc == 0 )) \
+      || echo "warn: some OpenClaw agents on a Kimi model Moonshot is retiring were not moved; they move at the next update" >&2
+  fi
   # DIVE-4667: mint stable ids for old seats and install the hook immediately;
   # no agent restart is needed because git reads hooksPath on every commit.
   if ! "$BIN_DIR/5dive" agent _reconcile_coauthors; then

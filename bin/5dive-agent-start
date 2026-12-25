@@ -2328,7 +2328,13 @@ except Exception:
     sys.exit(0)
 defaults = cfg.get("agents", {}).get("defaults")
 if isinstance(defaults, dict) and defaults.get("model"):
-    print(json.dumps({"agents": {"defaults": defaults}}))
+    out = {"agents": {"defaults": defaults}}
+    # DIVE-11709: the Moonshot models travel with a Moonshot default. openclaw
+    # 2026.11.x refuses the model without them.
+    kimi = ((cfg.get("models") or {}).get("providers") or {}).get("moonshot")
+    if isinstance(kimi, dict):
+        out["models"] = {"providers": {"moonshot": kimi}}
+    print(json.dumps(out))
 ' 2>/dev/null || true)"
     LOCAL_PRIMARY="$(python3 -c 'import json,sys
 try:
@@ -2867,7 +2873,7 @@ _claude_byo_table_window() { # <provider> <model> -> window, or nothing
     deepseek:deepseek-v4-pro)  echo 1024000 ;;
     deepseek:deepseek-v4-flash) echo 1048576 ;;
     moonshot:kimi-k2.5)        echo 262144 ;;
-    zai:glm-5.2)               echo 1048576 ;;
+    zai:glm-5.4|zai:glm-5.2)   echo 1048576 ;;
     zai:glm-5-turbo)           echo 202752 ;;
     zai:glm-4.5-air)           echo 131072 ;;
   esac

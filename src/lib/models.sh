@@ -125,6 +125,31 @@ codex_model_successor() {
   esac
 }
 
+# openclaw_model_successor <id> -> the openclaw id a seat moves to when its
+# vendor is switching the old one off; rc 1 for any other id (DIVE-11709).
+# Moonshot retires kimi-k2.6 at the end of December 2026
+# (platform.kimi.ai/docs/models). Moonshot's own provider only: the same model
+# through OpenRouter (openrouter/moonshotai/kimi-k2.6) is OpenRouter's to retire.
+# `agent _retire_openclaw_models` moves seats on a key here at each update.
+openclaw_model_successor() {
+  case "${1:-}" in
+    moonshot/kimi-k2.6) printf '%s' "moonshot/kimi-k3" ;;
+    *) return 1 ;;
+  esac
+}
+
+# openclaw_kimi_provider <openclaw.json> -> the models.providers.moonshot object that
+# lets openclaw run Kimi without the Moonshot plugin (OPENCLAW_MOONSHOT_MODELS,
+# header.sh). What the file already says wins: its endpoint (a .cn key), its other
+# settings and its own row for a model. A missing or empty file counts as {}.
+openclaw_kimi_provider() {
+  { cat "$1" 2>/dev/null || true; } | jq -cs --arg u "$OPENCLAW_MOONSHOT_URL" --argjson m "$OPENCLAW_MOONSHOT_MODELS" '
+    ((.[0].models.providers.moonshot? // {}) | if type == "object" then . else {} end) as $p
+    | ($p.models // []) as $own
+    | {baseUrl: $u, api: "openai-completions"} + $p
+      + {models: ($own + [$m[] | select(.id as $i | $own | any(.id == $i) | not)])}'
+}
+
 # codex_model_family_version <id> -> "<family> <version>" for a plain
 # gpt-<version>-<family> id (gpt-6.2-sol -> "sol 6.2"); rc 1 otherwise (a -pro,
 # a dated snapshot, a vendor slug, empty). The family is the price tier, so a
