@@ -42,6 +42,11 @@
 #          no log at all are not_checked, never a clean empty list; a short journal
 #          is filled in from the files without counting a line twice; the old stamp
 #          with no year; the 500-row cap says so.
+#   J1-J7  DIVE-11574 look cron lists at jobs and systemd timers: what is there on
+#          the first look is `before`, a later one is an item once and stays the
+#          same row; cron rows keep their three keys; the at hash leaves the
+#          environment out and nothing prints it; an account's timers are asked as
+#          that account; a manager that gives no answer is not_checked.
 #   D1     the root half reads its operation from stdin.
 #   A1-A3  ask + the owner's tap: one card with gon:<rid>:<nonce32>, at most 3
 #          lines; a wrong proof is refused; the right one turns the step on FOR
@@ -449,6 +454,55 @@ rm "$AD"/secure*; AL auth.log $((2*DAY)) "CRON[1]: x"; L7L=$(AL auth.log 90 "$(A
 L7=$(out_of root look logins)
 check "L7 more than 500 logins: the newest 500, and it says so" '[[ $(jq ".data.items | length" <<<"$L7") == 500 && $(nc_of "$L7") == "the full list: only 500 of 501 are shown (the newest)" ]]' "${L7: -300}"
 rm -r "$AD"; eval "$(declare -f _real_journalctl | sed '1s/_real_journalctl/journalctl/')"
+
+# ================================================================ J — at jobs and timers (look cron)
+AT="$TMP/at"; UN="$TMP/tunits"; RU="$TMP/run-user"; mkdir -p "$AT" "$UN/system" "$UN/user" "$RU/1002/systemd"
+python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$RU/1002/systemd/private"
+_guard_at_dirs() { printf '%s\n' "$AT"; }; _guard_run_user_dir() { printf '%s' "$RU"; }
+_guard_cron_lines() { printf '/etc/crontab\taaaaaaaaaaaaaaaa\n'; }
+eval "$(declare -f systemctl | sed '1s/systemctl/_log_systemctl/')"; eval "$(declare -f _guard_as | sed '1s/_guard_as/_log_guard_as/')"
+systemctl() {   # units are files in $UN/<scope>; <unit>.on holds the time it was started
+  local d="$UN/${1#--}" u="${*: -1}"
+  [[ ! -e "$d/dead" ]] || return 1
+  case "$2" in
+    list-units) (cd "$d" && for u in *.timer; do [[ ! -f "$u" ]] || printf '%s loaded active waiting x\n' "$u"; done) ;;
+    list-unit-files) printf 'tmpl@.timer enabled enabled\n' ;;
+    show) printf 'Unit=%s\nActiveEnterTimestampMonotonic=%s\n' "${u%.timer}.service" "$(cat "$d/$u.on" 2>/dev/null || echo 1)" ;;
+    cat) cat "$d/$u" 2>/dev/null ;;
+    *) _log_systemctl "$@" ;;
+  esac
+}
+_guard_as() { if [[ "${*: -1}" == *"_guard_timer_read --user"* ]]; then printf '%s:%s timers\n' "$1" "$2" >>"$ASLOG"; (eval "${*: -1}"); else _log_guard_as "$@"; fi; }
+ATJ() {   # <file> <env value> <command>: a job as `at` writes it
+  printf '#!/bin/sh\n# atrun uid=1002 gid=1002\numask 2\nAPI_KEY=%s; export API_KEY\ncd /tmp || {\n\t echo x >&2\n\t exit 1\n}\n%s\n' "$2" "$3" >"$AT/$1"; }
+TM() { printf '[Timer]\nOnCalendar=%s\n' "$3" >"$UN/$1/$2.timer"; printf '[Service]\nExecStart=%s\n' "$4" >"$UN/$1/$2.service"; }
+ATJ a0000101b77400 SECRETONE 'echo hi'; TM system old daily /bin/old; TM user bobold daily /bin/bobold; printf 'x' >"$AT/.SEQ"
+row() { jq -c --arg w "$2" '.data.items[] | select(.where == $w)' <<<"$1"; }; n_items() { jq '.data.items | length' <<<"$1"; }
+J1=$(out_of root look cron)
+check "J1 the first look: what is already there is \`before\`, no new item; a cron row keeps exactly its three keys" \
+  '[[ $(jq -c "[.data.items[] | keys]" <<<"$J1") == "[[\"first_seen\",\"line_hash\",\"where\"]]" && $(jq -c "[.data.before[] | [.where,.owner]] | sort" <<<"$J1") == "[[\"at job 1\",\"$(id -un)\"],[\"timer bobold.timer\",\"bob\"],[\"timer old.timer\",\"root\"]]" \
+     && $(jq -c .data.not_checked <<<"$J1") == "[]" ]]' "$J1"
+ATJ a0000201b77401 SECRETTWO 'echo hi'; TM system new daily /bin/new; TM user bobnew daily /bin/bobnew; NOW=$((NOW + 60)); J2=$(out_of root look cron)
+check "J2 a new at job, system timer and account timer are one item each, with owner and run time" \
+  '[[ $(n_items "$J2") == 4 && $(row "$J2" "at job 2" | jq -c "[.owner,.runs_at,.first_seen]") == "[\"$(id -un)\",$((16#01b77401 * 60)),$NOW]" \
+     && $(row "$J2" "timer new.timer" | jq -r .owner) == root && $(row "$J2" "timer bobnew.timer" | jq -r .owner) == bob ]]' "$J2"
+J3T=$(JSON_MODE=0; out_of root look cron)
+check "J3 the at hash leaves the environment out; no key, command or unit text is printed" \
+  '[[ $(row "$J2" "at job 2" | jq -r .line_hash) == $(jq -r ".data.before[] | select(.where == \"at job 1\") | .line_hash" <<<"$J2") && "$J2$J3T" != *SECRET* && "$J2$J3T" != *"echo hi"* && "$J2$J3T" != */bin/* && "$J3T" == *"THERE BEFORE THE FIRST LOOK: at job 1"* ]]' "$J2 / $J3T"
+mv "$AT/a0000201b77401" "$AT/=0000201b77401"; NOW=$((NOW + 60)); J4=$(out_of root look cron); rm "$AT/=0000201b77401"; J4B=$(out_of root look cron); J4C=$(out_of root look cron --since="$NOW")
+check "J4 the next look prints the same rows, also while the at job runs; gone, it leaves the list and nothing new appears" \
+  '[[ $(jq -c "[.data.items[]] | sort" <<<"$J4") == "$(jq -c "[.data.items[]] | sort" <<<"$J2")" && $(jq -c "[.data.items[]] | sort" <<<"$J4B") == "$(jq -c "[.data.items[] | select(.where != \"at job 2\")] | sort" <<<"$J2")" && $(jq -c "[.data.items, .data.before]" <<<"$J4C") == "[[],[]]" ]]' "$J4 / $J4B / $J4C"
+TM system old daily /bin/evil; TM system quick daily /bin/quick; read -r up _ </proc/uptime; printf '%s000000' "${up%.*}" >"$UN/system/quick.timer.on"; J5=$(out_of root look cron)
+check "J5 an old timer that starts something else is a new item; one started this second waits for the next look" \
+  '[[ $(row "$J5" "timer old.timer" | jq -r .first_seen) == "$NOW" && -z $(row "$J5" "timer quick.timer") && "$J5" != *tmpl@* ]]' "$J5"
+touch "$UN/user/dead"; J6=$(out_of root look cron)
+check "J6 an account whose systemd gives no answer is not_checked by name, the rest is still listed; it was asked as that account" \
+  '[[ $(nc_of "$J6") == "timers of bob: their systemd gave no answer" && -n $(row "$J6" "timer new.timer") ]] && grep -qx "1002:1002 timers" "$ASLOG"' "$J6"
+db "DELETE FROM guard_seen WHERE kind LIKE 'job%';"; touch "$UN/system/dead"; J7A=$(out_of root look cron); rm "$UN"/*/dead; J7=$(out_of root look cron)
+check "J7 a first look systemd did not answer is not the first look: its timers still land in \`before\`" \
+  '[[ $(nc_of "$J7A") == *"systemd timers: systemd gave no answer"* && $(n_items "$J7") == 1 && $(jq "[.data.before[] | select(.where | startswith(\"timer\"))] | length" <<<"$J7") == 4 ]]' "$J7A / $J7"
+rm -r "$AT" "$RU"; NOW=1800000000
+eval "$(declare -f _log_systemctl | sed '1s/_log_systemctl/systemctl/')"; eval "$(declare -f _log_guard_as | sed '1s/_log_guard_as/_guard_as/')"
 
 # ================================================================ D — the root half
 _people_caller_seat() { printf 'root'; }

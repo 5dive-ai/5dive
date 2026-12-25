@@ -156,6 +156,7 @@ roll=$(sh -c "$script" _ "$croot"
 ${runner[@]+"${runner[@]}"} bash -c "$setup_cmd"
     timeout 5 bash -lc "$q --version
     exec="/bin/sh -c $(_pack_app_exec_quote
+            bash -c "$(declare -f _guard_timer_read); _guard_timer_read --user" 2>/dev/null
 LINT
 lint() {  # <file...> -> offending lines
   grep -nHE '(^|[^[:alnum:]_-])(ba|da)?sh -l?c +"?\$' "$@" | grep -vE '^[^:]+:[0-9]+: *#' \
