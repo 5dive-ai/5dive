@@ -13,27 +13,24 @@ T=$(mktemp -d)
 echo "node $(node -v) openclaw pin $V"
 npm --loglevel=error --no-fund --no-audit install -g --prefix "$T/p" "openclaw@$V" 2>&1 | tail -3
 OC="$T/p/bin/openclaw"
-arm() { # <name> <plugin?> <model>
-  local n="$1" plug="$2" model="$3" h="$T/$1"; mkdir -p "$h"
-  export HOME="$h"
-  { echo "##### ARM $n plugin=$plug model=$model"
-    if [[ "$plug" == yes ]]; then timeout 90 "$OC" plugins install "@openclaw/moonshot-provider@$V" 2>&1 | tail -5; echo "plugin rc=${PIPESTATUS[0]}"; fi
-    for p in moonshot google; do echo "--- list $p"; timeout 60 "$OC" models list --provider "$p" --plain 2>&1 | tail -20; done
-    printf 'sk-fake-not-a-key-000000000000\n' | timeout 60 "$OC" models auth --agent main paste-api-key --provider moonshot --profile-id moonshot:manual 2>&1 | tail -4
-    timeout 60 "$OC" config set agents.defaults.model.primary "$model" 2>&1 | tail -3
-    echo "--- turn"; timeout 90 "$OC" agent --local --agent main --session-id probe --message 'Reply OK' --json 2>&1 | tail -25 | cut -c1-600
-    echo "turn rc=${PIPESTATUS[0]}"; } >"$T/$n.out" 2>&1
-}
-( arm bare-k3 no moonshot/kimi-k3 ) & ( arm bare-k26 no moonshot/kimi-k2.6 ) &
-( arm plug-k3 yes moonshot/kimi-k3 ) & ( arm plug-k31pro yes moonshot/kimi-k3.1-pro ) & ( arm plug-k26 yes moonshot/kimi-k2.6 ) &
-# An older box: the version our table was first graded on, asked for the new id.
-( export HOME="$T/old"; mkdir -p "$HOME"; O="$T/po/bin/openclaw"
-  npm --loglevel=error --no-fund --no-audit install -g --prefix "$T/po" openclaw@2026.7.1-2 2>&1 | tail -3
-  echo "##### OLD 2026.7.1-2"; timeout 60 "$O" models list --provider moonshot --plain 2>&1 | tail
-  printf 'sk-fake-not-a-key-000000000000\n' | timeout 60 "$O" models auth --agent main paste-api-key --provider moonshot --profile-id moonshot:manual 2>&1 | tail -3
-  timeout 60 "$O" config set agents.defaults.model.primary moonshot/kimi-k3 2>&1 | tail -3
-  timeout 90 "$O" agent --local --agent main --session-id probe --message 'Reply OK' --json 2>&1 | tail -25 | cut -c1-600 ) >"$T/old.out" 2>&1 &
-( export HOME="$T/ctl"; mkdir -p "$HOME"; for p in openai anthropic deepseek minimax; do echo "##### CTL $p"; timeout 60 "$OC" models list --provider "$p" --plain 2>&1 | tail -30; done >"$T/ctl.out" 2>&1 ) &
+KEY=sk-fake-not-a-key-000000000000
+key() { printf '%s\n' "$KEY" | timeout 45 "$OC" models auth --agent main paste-api-key --provider "$1" --profile-id "$1:manual" 2>&1 | tail -1; }
+turn() { echo "--- turn on $(jq -c '.agents.defaults.model' "$HOME/.openclaw/openclaw.json" 2>/dev/null)"
+  timeout 60 "$OC" agent --local --agent main --session-id probe --message 'Reply OK' --json 2>&1 | grep -iE 'error|fallback|message|provider|status' | tail -7 | cut -c1-420; }
+plug() { timeout 90 "$OC" plugins install "@openclaw/moonshot-provider@$V" 2>&1 | grep -E 'Installed|rror' | tail -2; }
+run() { local n="$1"; shift; ( mkdir -p "$T/$n"; export HOME="$T/$n"; echo "##### $n"; "$@"; ) >"$T/$n.out" 2>&1 & }
+own='{"models":{"mode":"merge","providers":{"moonshot":{"baseUrl":"https://api.moonshot.ai/v1","api":"openai-completions","models":[{"id":"kimi-k3","name":"Kimi K3","reasoning":true,"input":["text","image"],"contextWindow":1048576,"maxTokens":131072}]}}}}'
+g_set()    { key google; timeout 45 "$OC" config set agents.defaults.model.primary "google/$1" 2>&1 | tail -1; turn; }
+p_refresh(){ plug; key moonshot; timeout 60 "$OC" models list --refresh --provider moonshot --plain 2>&1 | tail -6
+             timeout 45 "$OC" config set agents.defaults.model.primary moonshot/kimi-k3 2>&1 | tail -1; turn; }
+p_mset()   { plug; key moonshot; timeout 45 "$OC" models set "moonshot/$1" 2>&1 | tail -2; turn; }
+p_patch()  { plug; key moonshot; echo '{"agents":{"defaults":{"model":{"primary":"moonshot/kimi-k3"}}}}' | timeout 45 "$OC" config patch --stdin 2>&1 | tail -1; turn; }
+o_decl()   { key moonshot; printf '%s' "$own" | timeout 45 "$OC" config patch --stdin 2>&1 | tail -2
+             timeout 45 "$OC" config set agents.defaults.model.primary moonshot/kimi-k3 2>&1 | tail -1; turn; }
+f_write()  { key moonshot; jq '.agents.defaults.model.primary="moonshot/kimi-k3"' "$HOME/.openclaw/openclaw.json" >"$HOME/n" && cat "$HOME/n" >"$HOME/.openclaw/openclaw.json"; turn; }
+run g38 g_set gemini-3.8-flash; run g35 g_set gemini-3.5-flash; run gbad g_set gemini-not-a-model
+run plugin-refresh-configset p_refresh; run plugin-modelsset-k3 p_mset kimi-k3; wait
+run plugin-modelsset-k31pro p_mset kimi-k3.1-pro; run plugin-patch p_patch; run declared-no-plugin o_decl; run file-write-no-plugin f_write
 wait
 cat "$T"/*.out
 echo "probe done: 0 passed, 1 failed (always red, so the lane prints this)"
