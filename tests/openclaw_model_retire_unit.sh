@@ -20,10 +20,10 @@ is()  { [[ "$2" == "$3" ]] && okt "$1" || no "$1 (got '$2', want '$3')"; }
 source "$ROOT/src/header.sh"; set +eu
 # shellcheck disable=SC1091
 source "$ROOT/src/lib/models.sh"
-for fn in cmd_agent_retire_openclaw_models _openclaw_model_in _openclaw_model_write; do
+for fn in cmd_agent_retire_openclaw_models _openclaw_model_in _openclaw_model_write _openclaw_kimi_declare _openclaw_file_swap; do
   sed -n "/^${fn}()/,/^}/p" "$ROOT/src/cmd_agent.sh"
 done >"$TMP/fn.sh"
-is "functions extracted" "$(grep -cE '^(cmd_agent_retire_openclaw_models|_openclaw_model_in|_openclaw_model_write)\(\)' "$TMP/fn.sh")" "3"
+is "functions extracted" "$(grep -cE '^(cmd_agent_retire_openclaw_models|_openclaw_model_in|_openclaw_model_write|_openclaw_kimi_declare|_openclaw_file_swap)\(\)' "$TMP/fn.sh")" "5"
 # shellcheck disable=SC1091
 source "$TMP/fn.sh"
 fail() { printf 'FAIL(%s) %s\n' "$1" "$2" >&2; return "${1:-1}"; }
@@ -36,6 +36,8 @@ openclaw_catalog_ids() { echo "$1" >>"$TMP/asked"; cat "$TMP/catalog"; }
 OLD=moonshot/kimi-k2.6 NEW=moonshot/kimi-k3
 cfg() { mkdir -p "$(dirname "$1")"; printf '%s\n' "$2" >"$1"; chmod 600 "$1"; }
 prim() { jq -r '.agents.defaults.model | if type == "object" then .primary else . end' "$1"; }
+kimi() { jq -r '[.models.providers.moonshot.models[]?.id] | join(" ")' "$1"; }
+ALL3="kimi-k3 kimi-k2.7-code kimi-k2.7-code-highspeed"
 seat() { printf '%s/agent-%s/.openclaw/openclaw.json' "$AGENT_HOME_ROOT" "$1"; }
 stamp() { printf '%s/agent-%s/.openclaw/.5dive-account-model' "$AGENT_HOME_ROOT" "$1"; }
 
@@ -113,7 +115,65 @@ setup; echo "$NEW" >"$TMP/catalog"; cfg "$SHARED" '{"agents":{"defaults":{"model
 cmd_agent_retire_openclaw_models 2>/dev/null; boot
 is "an account already on another model still wins" "$(prim "$(seat a)")" "openai/gpt-5.6"
 
-echo "== 5. wired =="
+is "a restart does not drop the Kimi models" "$(kimi "$(seat a)")" "$ALL3"
+
+echo "== 5. openclaw 2026.11.x knows no Moonshot model: every moved file names them =="
+setup; echo "$NEW" >"$TMP/catalog"
+# This seat's file is on another model; only its env file pins Kimi.
+cfg "$(seat pin)" '{"agents":{"defaults":{"model":{"primary":"openai/gpt-5.6"}}}}'
+cfg "$PROF" '{"agents":{"defaults":{"model":{"primary":"moonshot/kimi-k2.6"}}},"models":{"mode":"merge","providers":{"zai":{"baseUrl":"z"},"moonshot":{"baseUrl":"https://api.moonshot.cn/v1","models":[{"id":"kimi-k3","name":"mine"},{"id":"own","name":"own"}]}}}}'
+cmd_agent_retire_openclaw_models 2>/dev/null
+is "the box's own copy" "$(kimi "$SHARED")" "$ALL3"
+is "the seat's copy"    "$(kimi "$(seat a)")" "$ALL3"
+is "a seat pinned in its env file" "$(kimi "$(seat pin)") $(prim "$(seat pin)")" "$ALL3 openai/gpt-5.6"
+is "with the endpoint and the API" "$(jq -c '.models.providers.moonshot | [.baseUrl, .api]' "$(seat a)")" '["https://api.moonshot.ai/v1","openai-completions"]'
+is "the owner's endpoint, rows and other vendors win" \
+  "$(jq -c '.models | [.mode, .providers.zai.baseUrl, .providers.moonshot.baseUrl, (.providers.moonshot.models | map(.name))]' "$PROF")" \
+  '["merge","z","https://api.moonshot.cn/v1",["mine","own","Kimi K2.7 Code","Kimi K2.7 Code HighSpeed"]]'
+is "a seat that does not move gets nothing" "$(jq -c '.models // "none"' "$(seat code)")" '"none"'
+jq -e --arg m "${NEW#*/}" 'any(.id == $m)' <<<"$OPENCLAW_MOONSHOT_MODELS" >/dev/null \
+  && okt "the default Moonshot model is one we declare" || no "the default is not in OPENCLAW_MOONSHOT_MODELS"
+
+echo "== 6. a new seat on a Kimi key: the real create step, against an openclaw that refuses a model it does not know =="
+mkdir -p "$TMP/bin"; NODE="$TMP/bin/node"
+printf '#!/bin/bash\nexec "$@"\n' >"$NODE"
+cat >"$TMP/bin/openclaw" <<'S'
+#!/bin/bash
+cfg="$HOME/.openclaw/openclaw.json"; [[ -s "$cfg" ]] || echo '{}' >"$cfg"
+put() { jq "$@" "$cfg" >"$cfg.new" && mv "$cfg.new" "$cfg"; }
+case "$*" in
+  *paste-api-key*) cat >/dev/null ;;
+  *"--agent main list") echo moonshot:manual ;;
+  "config patch --stdin") p=$(cat); put --argjson p "$p" '. * $p' ;;
+  "config set agents.defaults.model.primary "*)
+    jq -e --arg m "${4#*/}" 'any(.models.providers.moonshot.models[]?; .id == $m)' "$cfg" >/dev/null \
+      || { echo "Unknown model: $4"; exit 1; }
+    put --arg m "$4" '.agents.defaults.model.primary = $m' ;;
+  *) exit 2 ;;
+esac
+S
+chmod +x "$NODE" "$TMP/bin/openclaw"
+{ sed -n '/^openclaw_normalize_model()/,/^}/p;/^_apply_byo_openclaw()/,/^}/p' src/cmd_agent_create.sh; } | sed "s|/home/claude/.local/bin/node|$NODE|" >"$TMP/create.sh"
+create() ( # <model>: runs the step in an empty account, prints the config it leaves
+  source "$TMP/create.sh"; TYPE_BIN[openclaw]="$TMP/bin/openclaw"; B="$TMP/acct"
+  profile_type_dir() { echo "$B"; }; install() { mkdir -p "${@: -1}" "$B/.openclaw"; }; step() { :; }
+  sudo() { shift 2; [[ "$1" != -H ]] || shift; "$@"; }
+  fail() { echo "REFUSED: $2" >&2; exit 1; }
+  _apply_byo_openclaw moonshot moonshot sk-x acct "$1" 2>"$TMP/err" || exit 1
+  jq -r '"\(.agents.defaults.model.primary) \([.models.providers.moonshot.models[].id] | length) \(.models.providers.moonshot.baseUrl)"' "$B/.openclaw/openclaw.json" )
+rm -rf "$TMP/acct"
+is "the default model" "$(create "")" "$NEW 3 https://api.moonshot.ai/v1"
+is "run again: no duplicate rows" "$(create "")" "$NEW 3 https://api.moonshot.ai/v1"
+is "K2.7 Code, asked for by name" "$(create kimi-k2.7-code)" "moonshot/kimi-k2.7-code 3 https://api.moonshot.ai/v1"
+jq '.models.providers.moonshot.baseUrl = "https://api.moonshot.cn/v1"' "$TMP/acct/.openclaw/openclaw.json" >"$TMP/cn" && cp "$TMP/cn" "$TMP/acct/.openclaw/openclaw.json"
+is "an account on the .cn endpoint stays on it" "$(create "")" "$NEW 3 https://api.moonshot.cn/v1"
+create kimi-nope >/dev/null; is "an unknown Kimi id is still refused" "$(grep -c '^REFUSED: openclaw model pin failed' "$TMP/err")" "1"
+
+echo "== 7. a restart carries the Kimi models with the account's model =="
+rm -rf "$AGENT_HOME_ROOT/agent-a"; cfg "$(seat a)" '{"channels":{}}'; cp "$TMP/acct/.openclaw/openclaw.json" "$SHARED"
+boot; is "a seat with neither gets both" "$(prim "$(seat a)") $(kimi "$(seat a)")" "$NEW $ALL3"
+
+echo "== 8. wired =="
 grep -qF '"$BIN_DIR/5dive" agent _retire_openclaw_models' install.sh && okt "install.sh runs it on every update" || no "install.sh does not run it"
 grep -qF 'with_registry_lock cmd_agent_retire_openclaw_models' src/main.sh && okt "the verb is dispatched" || no "verb not wired"
 

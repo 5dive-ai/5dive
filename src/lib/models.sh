@@ -138,6 +138,18 @@ openclaw_model_successor() {
   esac
 }
 
+# openclaw_kimi_provider <openclaw.json> -> the models.providers.moonshot object that
+# lets openclaw run Kimi without the Moonshot plugin (OPENCLAW_MOONSHOT_MODELS,
+# header.sh). What the file already says wins: its endpoint (a .cn key), its other
+# settings and its own row for a model. A missing or empty file counts as {}.
+openclaw_kimi_provider() {
+  { cat "$1" 2>/dev/null || true; } | jq -cs --arg u "$OPENCLAW_MOONSHOT_URL" --argjson m "$OPENCLAW_MOONSHOT_MODELS" '
+    ((.[0].models.providers.moonshot? // {}) | if type == "object" then . else {} end) as $p
+    | ($p.models // []) as $own
+    | {baseUrl: $u, api: "openai-completions"} + $p
+      + {models: ($own + [$m[] | select(.id as $i | $own | any(.id == $i) | not)])}'
+}
+
 # codex_model_family_version <id> -> "<family> <version>" for a plain
 # gpt-<version>-<family> id (gpt-6.2-sol -> "sol 6.2"); rc 1 otherwise (a -pro,
 # a dated snapshot, a vendor slug, empty). The family is the price tier, so a

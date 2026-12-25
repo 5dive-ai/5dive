@@ -1072,6 +1072,14 @@ declare -A OPENCLAW_PROVIDER_ID=(
 declare -A OPENCLAW_PROVIDER_URL=(
   [zai]="https://api.z.ai/api/coding/paas/v4"
 )
+# DIVE-11709: openclaw 2026.11.x has no Moonshot models of its own: they moved to a
+# separate plugin (@openclaw/moonshot-provider) that our install does not add, so
+# every moonshot/ id answered "Unknown model" at create. These are that plugin's own
+# rows at 2026.11.4 (openclaw.plugin.json, modelCatalog), written into the seat's
+# models.providers.moonshot by openclaw_kimi_provider (lib/models.sh). Re-read them
+# there when OPENCLAW_PIN_VERSION moves.
+OPENCLAW_MOONSHOT_URL="https://api.moonshot.ai/v1"
+OPENCLAW_MOONSHOT_MODELS='[{"id":"kimi-k3","name":"Kimi K3","reasoning":true,"thinkingLevelMap":{"off":null,"minimal":null,"low":"low","medium":null,"high":"high","xhigh":"max","max":"max"},"input":["text","image"],"contextWindow":1048576,"maxTokens":1048576,"cost":{"input":3,"output":15,"cacheRead":0.3,"cacheWrite":3},"compat":{"supportsReasoningEffort":true,"supportedReasoningEfforts":["low","high","max"],"codeMode":"preferred"}},{"id":"kimi-k2.7-code","name":"Kimi K2.7 Code","reasoning":true,"input":["text","image"],"contextWindow":262144,"maxTokens":262144,"cost":{"input":0.95,"output":4,"cacheRead":0.19,"cacheWrite":0}},{"id":"kimi-k2.7-code-highspeed","name":"Kimi K2.7 Code HighSpeed","reasoning":true,"input":["text","image"],"contextWindow":262144,"maxTokens":262144,"cost":{"input":1.9,"output":8,"cacheRead":0.38,"cacheWrite":0}}]'
 # Optional per-(type, canonical) default model. Missing entry => leave the
 # agent's own default selection logic alone. Conservative defaults: pick
 # the vendor's flagship general-purpose model that's likely to exist in

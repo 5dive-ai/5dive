@@ -2598,6 +2598,8 @@ cmd_agent_retire_codex_models() {
 # keeps the old id and says so: an id that build cannot resolve would stop the
 # seat today, not later. An EMPTY list says nothing either way (DIVE-3130), and
 # the old id is going, so the seat moves.
+# A moved openclaw.json also gets the Moonshot models (openclaw_kimi_provider):
+# without them openclaw 2026.11.x runs no moonshot/ id at all, the old one included.
 # No restart here: every update restarts openclaw seats (_agent_config_hashable).
 cmd_agent_retire_openclaw_models() {
   [[ $# -eq 0 ]] || fail "$E_USAGE" "usage: 5dive agent _retire_openclaw_models   # installer migration, root only"
@@ -2621,6 +2623,12 @@ cmd_agent_retire_openclaw_models() {
     if [[ -n "$listed" ]] && ! grep -qxF -- "$to" <<<"$listed"; then
       printf 'kept: %s on %s (the installed openclaw does not list %s)\n' "$f" "$cur" "$to" >&2
       kept=$((kept + 1)); continue
+    fi
+    # An env-file pin is applied to the seat's openclaw.json at boot, so the models
+    # have to be in that file, whatever model it names now.
+    if [[ "$f" == *.env ]]; then
+      name=$(basename "$f" .env)
+      _openclaw_kimi_declare "$root/agent-${name}/.openclaw/openclaw.json" || { failed=$((failed + 1)); continue; }
     fi
     if _openclaw_model_write "$f" "$cur" "$to"; then
       audit_log "agent model-move" ok 0 -- "$f" "from=$cur" "to=$to"
@@ -2650,19 +2658,38 @@ _openclaw_model_in() {
 # _openclaw_model_write <file> <old> <new> — replace that one value, keeping
 # everything else, the owner and the mode.
 _openclaw_model_write() {
-  local f="$1" old="$2" new="$3" tmp rc=0
+  local f="$1" old="$2" new="$3" tmp rc=0 kimi=""
+  [[ "$f" != *.json ]] || kimi=$(openclaw_kimi_provider "$f") || return 1
   tmp=$(mktemp -p "$(dirname "$f")" .model.XXXXXX) || return 1
   case "$f" in
-    *.json) jq --arg n "$new" '
+    *.json) jq --arg n "$new" --argjson p "$kimi" '.models.providers.moonshot = $p |
               if (.agents.defaults.model | type) == "object" then .agents.defaults.model.primary = $n
               else .agents.defaults.model = $n end' "$f" >"$tmp" 2>/dev/null || rc=1 ;;
     *.env)  awk -v o="AGENT_MODEL=$old" -v n="AGENT_MODEL=$new" '$0 == o { print n; next } { print }' "$f" >"$tmp" || rc=1 ;;
     *)      printf '%s\n' "$new" >"$tmp" || rc=1 ;;
   esac
   if [[ "$rc" != 0 || ! -s "$tmp" ]]; then rm -f "$tmp"; return 1; fi
-  chown --reference="$f" "$tmp" 2>/dev/null || true
-  if chmod --reference="$f" "$tmp" && mv -f "$tmp" "$f"; then return 0; fi
-  rm -f "$tmp"; return 1
+  _openclaw_file_swap "$tmp" "$f"
+}
+
+# _openclaw_kimi_declare <openclaw.json> — add the Moonshot models, nothing else.
+# A seat with no config file yet gets them from its account on its first start.
+_openclaw_kimi_declare() {
+  local f="$1" tmp kimi
+  [[ -f "$f" && ! -L "$f" ]] || return 0
+  kimi=$(openclaw_kimi_provider "$f") || return 1
+  tmp=$(mktemp -p "$(dirname "$f")" .model.XXXXXX) || return 1
+  if ! jq --argjson p "$kimi" '.models.providers.moonshot = $p' "$f" >"$tmp" 2>/dev/null || [[ ! -s "$tmp" ]]; then
+    rm -f "$tmp"; return 1
+  fi
+  _openclaw_file_swap "$tmp" "$f"
+}
+
+# _openclaw_file_swap <tmp> <file> — put tmp in place, keeping the owner and mode.
+_openclaw_file_swap() {
+  chown --reference="$2" "$1" 2>/dev/null || true
+  if chmod --reference="$2" "$1" && mv -f "$1" "$2"; then return 0; fi
+  rm -f "$1"; return 1
 }
 
 # _codex_model_probe <seat> <model> [auth-profile] -> rc 0 when ONE `codex exec
