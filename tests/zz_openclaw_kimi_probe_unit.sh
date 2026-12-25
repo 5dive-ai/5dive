@@ -3,6 +3,9 @@
 # pinned openclaw resolves, with and without the external Moonshot plugin.
 # No real key: the key below is a fake, so a routed turn ends in a 401.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/grading_tree.sh" || echo 'grading tree: UNRESOLVED' >&2
+# CI only: it installs openclaw (276 MB), which the agents' host has no room for.
+[[ "${GITHUB_ACTIONS:-}" == true ]] || { echo "skipped outside CI: 0 passed, 0 failed"; exit 0; }
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 V=$(sed -n 's/^OPENCLAW_PIN_VERSION=//p' "$ROOT/src/header.sh")
 T=$(mktemp -d)
