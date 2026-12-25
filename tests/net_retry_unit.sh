@@ -9,6 +9,7 @@
 #   R4  green on attempt 1: one run, nothing added
 #   W1  every image build and apt step on the 2026-11-10 red list goes through
 #       scripts/net-retry.sh (a step dropped from the wrapper turns this red)
+#   W2  every curl in the install-contract job (its step and its script) retries (DIVE-11704)
 #   P1  every "Fetch 5dive-plugins" step in the workflows, run as written against a
 #       stub git: one 403 then clean passes, a 403 every time still fails (DIVE-11474)
 #   H1  the Hermes recipe's own curl flags survive one 429 from a local server
@@ -93,6 +94,15 @@ for f in install-smoke docker-image init-smoke harness-smoke apt-repo offline-up
 done
 if [[ -z "$w1_bad" ]]; then ok_t "W1 every image build and apt step on the red list goes through net-retry"
 else bad_t "W1 unwrapped fetch steps" "$w1_bad"; fi
+
+# W2 — the install-contract job reads the published registries. Its workflow fetch goes
+# through net-retry; the script runs inside the container, so its curls carry --retry.
+w2_all="$(grep -nE '(^|[^-[:alnum:]])curl -' .github/workflows/install-smoke.yml scripts/install-contract.sh \
+  | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#')"
+w2_bad="$(grep -vE 'net-retry\.sh curl|curl [^"]*--retry [1-9]' <<<"$w2_all" || true)"
+w2_n="$(grep -c . <<<"$w2_all")"
+if (( w2_n >= 4 )) && [[ -z "$w2_bad" ]]; then ok_t "W2 all $w2_n registry fetches of the install-contract job retry"
+else bad_t "W2 registry fetches without a retry ($w2_n found, want at least 4)" "$w2_bad"; fi
 
 # P1 — the plugins fetch runs BEFORE actions/checkout, so it cannot use net-retry.sh
 # and carries its own loop. Each step's script is lifted out of the workflow and run.

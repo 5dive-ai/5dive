@@ -384,8 +384,9 @@ jobs:
       # non-empty here and the contract FAILS (never skips) on an unreadable
       # team index, so an outage reports as itself rather than as clean.
       - name: Plugins install, templates resolve, verbs answer --help
+        # DIVE-11704: retried only on a download error; one 503 here turned main red.
         run: |
-          curl -fsSL \
+          scripts/net-retry.sh curl -fsSL \
             "https://raw.githubusercontent.com/${GITHUB_REPOSITORY%%/*}/5dive-plugins/main/.claude-plugin/marketplace.json" \
             -o "$PWD/registry-marketplace.json"
           jq -e '.plugins | length > 0' "$PWD/registry-marketplace.json" >/dev/null \
