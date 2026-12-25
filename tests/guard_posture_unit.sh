@@ -20,6 +20,10 @@
 #       file a root cron writes to); a real database dump is a finding.
 #   P6  what root runs: a root service whose script any account can write, a
 #       group-writable folder in root's PATH.
+#   P9  DIVE-11604: root's own crontab (no account column) gets the same tests as the
+#       system files: a group-writable script is high, the same script at 755 is not,
+#       a writable folder above it is; an unreadable crontab is NOT CHECKED by name;
+#       a command line, which can hold a key, never prints.
 #   N1  negative control: a clean box gives zero findings, a non-empty CHECKED
 #       list and a NOT CHECKED list.
 #   N2  the positive control failing (the probe account can read /etc/shadow)
@@ -112,7 +116,9 @@ _guard_pid_owner() { case "$1" in 50) printf 'root' ;; *) printf 'agent-a' ;; es
 _gp_proc_name() { case "$1" in 50) printf 'python3' ;; 60) printf 'redis-server' ;; 70) printf 'postgres' ;; *) printf 'node' ;; esac; }
 _gp_cli_has_route_mode_fix() { [[ "${ROUTE_FIXED:-0}" == 1 ]]; }
 _gp_secure_path() { printf '%s' "$R/bin"; }
-_gp_root_cron() { :; }
+CRON_FILES=""; UNREAD=""   # "system|own\t<file>" lines; the one file whose read fails
+_gp_cron_files() { [[ -z "$CRON_FILES" ]] || printf '%s\n' "$CRON_FILES"; }
+_gp_read_file() { [[ "$1" != "$UNREAD" ]] && cat -- "$1"; }
 _gp_etc_world_writable() { :; }
 SERVICES=""; _gp_root_services() { [[ -n "$SERVICES" ]] && printf '%s\n' "$SERVICES"; return 0; }
 UFW=""; NFT=""; IPT=""
@@ -245,12 +251,40 @@ printf 'SECRET_DROP_BASE_URL=https://drop.example.com/v1\n' >"$R/home/owner/app/
 printf 'BOT_TOKEN=1234567890:FAKEFAKEFAKEFAKEFAKE\n' >"$R/etc/5dive/connectors/bot.env"; chmod 640 "$R/etc/5dive/connectors/bot.env"; chgrp "$(id -gn)" "$R/etc/5dive/connectors/bot.env"
 printf 'const token = getTokenFromSomewhereElse();\n' >"$R/home/owner/app/x.bak"; chmod 644 "$R/home/owner/app/x.bak"
 printf 'log\n' >"$R/opt/job/out.log"; chmod 666 "$R/opt/job/out.log"
-_gp_root_cron() { printf '%s\t%s\n' "/etc/cron.d/x:3" " /usr/bin/true >> $R/opt/job/out.log 2>&1"; }
+printf '* * * * * root /usr/bin/true >> %s 2>&1\n' "$R/opt/job/out.log" >"$TMP/cron-x"; CRON_FILES="system	$TMP/cron-x"
 OUT=$(_guard_look_posture 2>/dev/null)
-_gp_root_cron() { :; }
+CRON_FILES=""
 check "P7 not findings: a migration in a git checkout, a URL-only .env, code in a .bak, 5dive's own group key file, a log a root cron appends to; a real dump is" \
   '[[ $(jq -r "[.data.items[].where | split(\" \")[0]] | join(\" \")" <<<"$OUT") == "$R/home/owner/shop-backup.sql" ]]' "$(jq -c '.data.items | map(.where)' <<<"$OUT")"
 rm -rf "$R/home/owner/repo" "$R/home/owner/shop-backup.sql" "$R/etc/5dive" "$R/home/owner/app/"*
+
+# P9 — root's own crontab (DIVE-11604)
+clean_box; J="$R/opt/job/run.sh"; C="$TMP/crontab-root"; chmod 755 "$R" "$R/opt" "$R/opt/job"   # whatever this seat's umask made them
+said() { jq -r ".data.$1 | join(\"\n\")" <<<"$OUT"; }
+printf '#!/bin/sh\n' >"$J"; chmod 775 "$J"
+printf '# a comment\nMAILTO=a b c d e f g\n*/2 * * * * API_KEY=SEKRETCRON %s >/dev/null 2>&1\n' "$J" >"$C"; CRON_FILES="own	$C"
+OUT=$(_guard_look_posture 2>/dev/null)
+check "P9 a script the group can write, in root's own crontab, is high and names the line; the command line never prints" \
+  '[[ $(item root-runs-writable | jq -r "map(.where + \" \" + .sev + \" \" + .who) | join(\"|\")") == "$J (root cron job at $C:3) high group $(id -gn)" \
+     && $(said checked) == *"root'"'"'s own crontab: 1 lines"* && "$OUT" != *SEKRETCRON* ]]' "$OUT"
+chmod 755 "$J"; OUT=$(_guard_look_posture 2>/dev/null)
+check "P9b the same script at 755 is no finding, and the line still counts as checked" \
+  '[[ $(jq ".data.items | length" <<<"$OUT") == 0 && $(said checked) == *"root'"'"'s own crontab: 1 lines"* ]]' "$OUT"
+chmod 775 "$J"; UNREAD="$C"; OUT=$(_guard_look_posture 2>/dev/null); UNREAD=""; chmod 755 "$J"
+check "P9c a crontab that cannot be read is NOT CHECKED by name and is not in CHECKED" \
+  '[[ $(said not_checked) == *"root'"'"'s scheduled jobs in $C: the file could not be read"* && $(said checked) != *"own crontab"* ]]' "$OUT"
+chmod 777 "$R/opt"; OUT=$(_guard_look_posture 2>/dev/null); chmod 1777 "$R/opt"; OUT2=$(_guard_look_posture 2>/dev/null); chmod 755 "$R/opt"
+check "P9d a folder above it that any account can write is high, and its fix leaves that folder's owner alone; a sticky one is not a finding" \
+  '[[ $(item root-runs-writable | jq -r ".[0] | .where + \" \" + .who") == "$J (root cron job at $C:3, through the folder $R/opt) every account" \
+     && $(item root-runs-writable | jq -r ".[0].fix") == install* && $(jq ".data.items | length" <<<"$OUT2") == 0 ]]' "$OUT / $OUT2"
+chmod 775 "$J"; printf '@reboot %s\n0 1 * * * bash -c "%s;true"\n0 2 * * * cd /srv && ./job.sh\n' "$J" "$J" >"$C"
+printf '@daily root %s\n0 1 * * * owner %s\n' "$J" "$J" >"$TMP/cron-x"; CRON_FILES="own	$C"$'\n'"system	$TMP/cron-x"
+OUT=$(_guard_look_posture 2>/dev/null); OUT2=$(set -euo pipefail; _guard_look_posture 2>/dev/null); RC=$?; CRON_FILES=""
+check "P9f strict mode, as the CLI runs it: the same answer, rc 0" '[[ $RC == 0 && "$OUT2" == "$OUT" ]]' "rc=$RC $OUT2"
+check "P9e @reboot, a quoted path and a system @daily line are read; another account's line is not; a relative script is NOT CHECKED" \
+  '[[ $(item root-runs-writable | jq -r "map(.where | split(\" at \")[1]) | sort | join(\" \")") == "$(printf "%s\n" "$C:1)" "$C:2)" "$TMP/cron-x:1)" | LC_ALL=C sort | paste -sd" ")" \
+     && $(said not_checked) == *"root cron job at $C:3 names without its full path"* ]]' "$OUT"
+rm -f "$J"
 
 # ================================================================ N — controls
 clean_box
