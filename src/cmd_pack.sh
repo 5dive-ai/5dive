@@ -240,7 +240,7 @@ _marketplace_tree_git() {
   local d out rc=0
   command -v git >/dev/null 2>&1 || return 1
   d=$(mktemp -d) || return 1
-  out=$(GIT_TERMINAL_PROMPT=0 timeout 60 git clone -q --bare --depth 1 --single-branch --branch main --filter=blob:none \
+  out=$(GIT_TERMINAL_PROMPT=0 timeout 60 env -u SUDO_UID git clone -q --bare --depth 1 --single-branch --branch main --filter=blob:none \
           "https://github.com/$(_marketplace_slug).git" "$d/r" >/dev/null 2>&1 </dev/null \
         && git -C "$d/r" -c core.quotePath=false ls-tree -r main 2>/dev/null) || rc=1
   rm -rf "$d"

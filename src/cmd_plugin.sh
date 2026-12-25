@@ -731,10 +731,10 @@ _plugin_register_registry() {
       *)   return 0 ;;
     esac
     if [[ -n "$ref" ]]; then
-      timeout 30 git clone --quiet --depth 1 --branch "$ref" "$url" "$dest" 2>/dev/null \
+      timeout 30 env -u SUDO_UID git clone --quiet --depth 1 --branch "$ref" "$url" "$dest" 2>/dev/null \
         || { rm -rf "$dest"; return 0; }
     else
-      timeout 30 git clone --quiet --depth 1 "$url" "$dest" 2>/dev/null \
+      timeout 30 env -u SUDO_UID git clone --quiet --depth 1 "$url" "$dest" 2>/dev/null \
         || { rm -rf "$dest"; return 0; }
     fi
   fi
