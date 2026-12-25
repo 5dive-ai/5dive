@@ -207,9 +207,21 @@ _owner_ask_route() {
 # A bot whose seat is stopped is passed over too: nobody is polling it, so the
 # buttons would sit there dead.
 _owner_ask_bot_up() { systemctl is-active --quiet "5dive-agent@$1.service" 2>/dev/null; }
+# DIVE-11691: and so is a bot whose seat cannot carry the tap. A seat's own bot hands
+# the owner's tap to `sudo 5dive owner-ask tap`, which a standard seat does not hold
+# (it must not: it reads its own bot, so it could tap for the owner). Buttons there
+# answer nothing. A send-only seat is polled by the root team-bot listener, which can.
+_owner_ask_bot_relays() { # <bot seat>
+  local u="agent-$1"; [[ "$1" == claude ]] && u=claude
+  grep -q '^TELEGRAM_SEND_ONLY=1' "${CONNECTORS_DIR}/telegram-$1.env" 2>/dev/null && return 0
+  sudo -n -l -U "$u" /usr/local/bin/5dive owner-ask tap x >/dev/null 2>&1
+}
 _owner_ask_route_up() { # <agent name>
   local name="$1" why c
-  _owner_ask_route "$name" && return 0
+  if _owner_ask_route "$name"; then
+    _owner_ask_bot_relays "$name" && return 0
+    OA_ROUTE_WHY="seat ${name}'s own bot cannot carry the owner's tap on a browser ask (standard access), and no manager's bot reaches them"
+  fi
   why="$OA_ROUTE_WHY"
   local -a chain=()
   mapfile -t chain < <(_task_escalation_chain "$name")
@@ -218,7 +230,7 @@ _owner_ask_route_up() { # <agent name>
   local TELEGRAM_BOT_TOKEN=""
   for c in "${chain[@]}"; do
     [[ -n "$c" ]] || continue
-    _owner_ask_route "$name" "$c" && _owner_ask_bot_up "$c" && return 0
+    _owner_ask_route "$name" "$c" && _owner_ask_bot_up "$c" && _owner_ask_bot_relays "$c" && return 0
   done
   OA_ROUTE_WHY="$why" OA_OWNER_HID="" OA_OWNER_TG=""
   TASK_CH_TOKEN="" TASK_CH_ACCESS="" TASK_CH_TYPE="" TASK_CH_AGENT=""
@@ -301,13 +313,86 @@ _owner_ask_screenshot() { # <request json>
   rm -f -- "$tmp"
 }
 
-# A seat's own run of `owner-ask browser` re-runs itself as root through the seat's
-# sudo grant. 1 when the seat has none (a standard seat): the ask then stays on the shell.
+# A seat's own run of `owner-ask browser` re-runs itself as root: through its full
+# sudo grant, else (a standard seat, DIVE-11691) through the one `_owner_ask` line.
+# 1 when the seat has neither: the ask then stays on the shell.
 _owner_ask_escalate() { # <abs request file>
   local -a j=()
   (( JSON_MODE )) && j=(--json)
-  sudo -n -l 5dive owner-ask browser "$1" >/dev/null 2>&1 || return 1
-  exec sudo -n 5dive "${j[@]}" owner-ask browser "$1"
+  if sudo -n -l 5dive owner-ask browser "$1" >/dev/null 2>&1; then
+    exec sudo -n 5dive "${j[@]}" owner-ask browser "$1"
+  fi
+  _owner_ask_seat_grant || return 1
+  local id="${1##*/}" out=text rc=0
+  (( JSON_MODE )) && out=json
+  _owner_ask_cross send "${id%.json}" "$out" || rc=$?
+  (( rc == 0 )) || mark_reported
+  exit "$rc"
+}
+
+# DIVE-11691 — A STANDARD SEAT SENDS ITS OWN ASK. Its sudoers held neither
+# `owner-ask browser` nor `task need`, so its ask never reached the owner by either
+# route (box report 4803). It now holds one exact line, `5dive _owner_ask`: no
+# arguments, the request on stdin, the seat from SUDO_UID. Two operations:
+#   send  <ask id> <text|json>    owner-ask browser, for this seat's own ask
+#   bind  <ident> <ask id>        put that ask on an open approval gate it filed
+# Neither approves anything, and neither prints the proof: `owner-ask tap` and
+# `browser approve` are not reachable from here.
+_owner_ask_seat_grant() {
+  _owner_ask_is_root && return 1
+  sudo -n -l /usr/local/bin/5dive _owner_ask >/dev/null 2>&1
+}
+_owner_ask_cross() { # <operation> <argument>… — one per line
+  printf '%s\n' "$@" | sudo -n /usr/local/bin/5dive _owner_ask
+}
+cmd_owner_ask_delegated() {
+  _gate_is_root || fail "$E_PERMISSION" "_owner_ask is a privileged internal primitive (reachable only through the exact-path NOPASSWD grant)."
+  [[ $# -eq 0 ]] || fail "$E_USAGE" "_owner_ask takes no arguments (the request is read from stdin, the seat from the sudo caller)."
+  local ruid="${SUDO_UID:-}" seat op="" a="" b="" ask d
+  [[ "$ruid" =~ ^[0-9]+$ && "$ruid" != 0 ]] || fail "$E_AUTH_REQUIRED" "_owner_ask requires sudo from an agent seat."
+  seat=$(_gate_uid_to_agent "$ruid")
+  [[ -n "$seat" ]] || fail "$E_AUTH_REQUIRED" "_owner_ask caller uid ${ruid} is not an agent seat."
+  IFS= read -r op || true
+  IFS= read -r a || true
+  IFS= read -r b || true
+  case "$op" in
+    send) ask="$a"; [[ "$b" == json ]] && JSON_MODE=1 ;;
+    bind) ask="$b"; [[ "$a" =~ ^[A-Za-z]+-[0-9]+$ ]] || fail "$E_VALIDATION" "_owner_ask: expected a task ident on stdin." ;;
+    *) fail "$E_VALIDATION" "_owner_ask allows only send or bind." ;;
+  esac
+  [[ "$ask" =~ ^[a-z_][a-z0-9._-]*-[0-9a-f]{12}$ ]] || fail "$E_VALIDATION" "_owner_ask: expected a browser ask id on stdin."
+  if [[ "${ask%-*}" != "agent-${seat}" ]]; then
+    _task_store_audit_log "owner ask $op" refused 1 -- "ask=$ask" "seat=$seat" "detail=another seat's ask" || true
+    fail "$E_PERMISSION" "${seat} cannot use ${ask%-*}'s browser ask: $(_owner_ask_own_hint "$ask")"
+  fi
+  if [[ "$op" == send ]]; then
+    d=$(_owner_ask_dir_of "agent-${seat}") || fail "$E_NOT_FOUND" "no seat agent-${seat} on this box"
+    _task_store_audit_log "owner ask send" ok 0 -- "ask=$ask" "seat=$seat" || true
+    _owner_ask_browser "$d/$ask.json"
+    return 0
+  fi
+  tasks_db_init
+  local ident="${a^^}" row id open type filer
+  row=$(db "SELECT id||x'1f'||
+                   CASE WHEN need_type IS NOT NULL AND need_answered_at IS NULL
+                          AND status NOT IN ('done','cancelled') THEN 1 ELSE 0 END||x'1f'||
+                   COALESCE(need_type,'')||x'1f'||COALESCE(gate_filed_by,'')
+            FROM tasks WHERE ident=$(sqlq "$ident") LIMIT 1;" 2>/dev/null) || row=""
+  [[ -n "$row" ]] || fail "$E_NOT_FOUND" "no task $ident."
+  IFS=$'\x1f' read -r id open type filer <<<"$row"
+  [[ "$open" == 1 ]] || fail "$E_CONFLICT" "$ident has no open gate to put a browser ask on."
+  [[ "$type" == approval ]] || fail "$E_VALIDATION" "$ident's gate is a ${type} gate: a browser ask goes on an approval gate."
+  if [[ "$filer" != "$seat" ]]; then
+    _task_store_audit_log "owner ask bind" refused 1 -- "task=$ident" "ask=$ask" "seat=$seat" "detail=gate filed by ${filer:-nobody on record}" || true
+    fail "$E_PERMISSION" "$ident's gate was filed by ${filer:-nobody on record}, not ${seat}."
+  fi
+  _owner_ask_gate_bind "$id" "$ident" "$ask"
+  _task_store_audit_log "owner ask bind" ok 0 -- "task=$ident" "ask=$ask" "seat=$seat" || true
+}
+
+# An ask belongs to the seat whose browser stopped, on purpose. What does work:
+_owner_ask_own_hint() { # <ask id>
+  printf 'only %s can. It files it itself: 5dive task need <its row> --type=approval --browser-ask=%s --ask="<what it will send or pay, and to whom>?"' "${1%-*}" "$1"
 }
 
 _owner_ask_not_sent() { # <reason>
@@ -380,13 +465,13 @@ _owner_ask_browser() {
   if ! _owner_ask_is_root; then
     local abs; abs=$(realpath -e -- "$f" 2>/dev/null) || fail "$E_NOT_FOUND" "no such request file: $f"
     _owner_ask_escalate "$abs" \
-      || _owner_ask_not_sent "the owner's proof is written as root and this seat has no sudo grant for owner-ask; the ask stays on the shell (sudo 5dive browser approve <id>)"
+      || _owner_ask_not_sent "the owner's proof is written as root and this seat has no sudo grant for owner-ask (an update of the 5dive CLI adds it); the ask stays on the shell (sudo 5dive browser approve <id>)"
     return 0
   fi
   _owner_ask_load "$f"
   # A seat asks for itself. sudo stamps SUDO_USER truthfully at EUID 0.
   if _owner_ask_other_seat "$OA_SEAT"; then
-    fail "$E_PERMISSION" "$SUDO_USER cannot send ${OA_SEAT}'s ask"
+    fail "$E_PERMISSION" "$SUDO_USER cannot send ${OA_SEAT}'s ask: $(_owner_ask_own_hint "$OA_ID")"
   fi
   local name="${OA_SEAT#agent-}"
   # DIVE-7558: on a local-only box the ask is shown in that agent's office-chat
@@ -542,14 +627,23 @@ _owner_gate_dir() { printf '%s/owner-ask-gates' "${STATE_DIR:-/var/lib/5dive}"; 
 # _owner_ask_gate_needs <browser ask id> — checked before the gate is written:
 # the ask is live and the caller's own. Prints the capability the gate declares.
 _owner_ask_gate_needs() {
-  local ask="$1" d cls
-  _owner_ask_is_root || fail "$E_PERMISSION" "--browser-ask needs root (sudo 5dive task need …)"
+  local ask="$1" d cls me=""
+  # DIVE-11691: a seat without root checks its own ask as itself and binds it through
+  # the `_owner_ask` line. No line: refused here, before any gate is written.
+  if ! _owner_ask_is_root; then
+    me=$(_gate_uid_to_agent "$(_gate_caller_uid)")
+    [[ -n "$me" ]] || fail "$E_PERMISSION" "--browser-ask needs root (sudo 5dive task need …)"
+    _owner_ask_seat_grant || fail "$E_PERMISSION" "--browser-ask: this seat has no sudo grant to put a browser ask on a gate (an update of the 5dive CLI adds it). No gate was filed. The owner can approve it on the server: sudo 5dive browser approve ${ask}"
+  fi
   # DIVE-10009: the lead seat `claude` (claude-<12 hex>) too; _owner_ask_load checks it is a seat.
   [[ "$ask" =~ ^([a-z_][a-z0-9._-]*)-([0-9a-f]{12})$ ]] \
     || fail "$E_VALIDATION" "--browser-ask takes the id a browser stop printed (<seat>-<12 hex>), not '$ask'"
   local seat="${BASH_REMATCH[1]}"
+  if [[ -n "$me" && "$seat" != "agent-$me" ]]; then
+    fail "$E_PERMISSION" "agent-$me cannot put ${seat}'s browser ask on a gate: $(_owner_ask_own_hint "$ask")"
+  fi
   if _owner_ask_other_seat "$seat"; then
-    fail "$E_PERMISSION" "$SUDO_USER cannot put ${seat}'s browser ask on a gate"
+    fail "$E_PERMISSION" "$SUDO_USER cannot put ${seat}'s browser ask on a gate: $(_owner_ask_own_hint "$ask")"
   fi
   d=$(_owner_ask_dir_of "$seat") || fail "$E_NOT_FOUND" "no seat ${seat} on this box"
   ( _owner_ask_load "$d/$ask.json" ) >/dev/null || fail "$E_NOT_FOUND" "no pending browser ask $ask (it was already answered, or never asked)"
@@ -558,16 +652,17 @@ _owner_ask_gate_needs() {
 }
 
 # _owner_ask_gate_bind <task id> <ident> <browser ask id> — run by `task need` as
-# root, after the gate is written. Prints one line for the filer.
+# root, after the gate is written, or by a seat through its `_owner_ask` line.
+# Prints one line for the filer.
 _owner_ask_gate_bind() {
   local id="$1" ident="$2" ask="$3" dir nonce hash
-  _owner_ask_is_root || fail "$E_PERMISSION" "--browser-ask needs root (sudo 5dive task need …)"
+  _owner_ask_is_root || { _owner_ask_cross bind "$ident" "$ask"; return; }
   [[ "$ask" =~ ^([a-z_][a-z0-9._-]*)-([0-9a-f]{12})$ ]] \
     || fail "$E_VALIDATION" "--browser-ask takes the id a browser stop printed (<seat>-<12 hex>), not '$ask'"
   local seat="${BASH_REMATCH[1]}"
   # A seat binds only its own ask: sudo stamps SUDO_USER truthfully at EUID 0.
   if _owner_ask_other_seat "$seat"; then
-    fail "$E_PERMISSION" "$SUDO_USER cannot put ${seat}'s browser ask on a gate"
+    fail "$E_PERMISSION" "$SUDO_USER cannot put ${seat}'s browser ask on a gate: $(_owner_ask_own_hint "$ask")"
   fi
   local d; d=$(_owner_ask_dir_of "$seat") || fail "$E_NOT_FOUND" "no seat $seat on this box"
   _owner_ask_load "$d/$ask.json"

@@ -1465,6 +1465,13 @@ main() {
       # per card. Never advertised.
       cmd_gate_card_retire_delegated "$@"
       exit $? ;;
+    _owner_ask)
+      # DIVE-11691: hidden root half of a standard seat's browser ask: send it to
+      # the owner, or bind it to an approval gate the seat filed. The operation
+      # comes on stdin, the seat from SUDO_UID (src/cmd_owner_ask.sh). Audited
+      # root-side. It approves nothing. Never advertised.
+      cmd_owner_ask_delegated "$@"
+      exit $? ;;
     _lead_account)
       # DIVE-7118: hidden root half of `agent recover`. The caller is re-derived
       # from SUDO_UID and must be an admin seat (src/cmd_account.sh). Not audited

@@ -644,6 +644,7 @@ classify_sudo_grant() {
         "/usr/local/bin/5dive _route_do"|"/usr/local/bin/5dive _pkg_do"|\
         "/usr/local/bin/5dive _secret_link_notify"|\
         "/usr/local/bin/5dive _gate_card_retire"|\
+        "/usr/local/bin/5dive _owner_ask"|\
         "/usr/local/bin/5dive agent _peek *"|"/usr/local/bin/5dive agent _skill_give *"|\
         "/usr/local/bin/5dive heartbeat _self on"|"/usr/local/bin/5dive heartbeat _self off"|\
         "/usr/local/bin/5dive helpers _do *"|\
@@ -908,6 +909,12 @@ ${user} ALL=(root) NOPASSWD: /usr/local/bin/5dive _secret_link_notify
 # derived from SUDO_UID. Root refuses while the gate is still open unless this
 # seat filed it, and edits only the messages the gate itself recorded.
 ${user} ALL=(root) NOPASSWD: /usr/local/bin/5dive _gate_card_retire
+# DIVE-11691: let this seat send its own browser ask to its owner, and put it on
+# an approval gate it filed. EXACT path, NO args, NO wildcard: the operation
+# (send or bind) travels on stdin and the seat is derived from SUDO_UID. Root
+# refuses another seat's ask and a gate this seat did not file, never prints the
+# owner's proof, and approves nothing: only the owner's own answer does.
+${user} ALL=(root) NOPASSWD: /usr/local/bin/5dive _owner_ask
 # DIVE-5396: every hired agent can publish its own app and install a system
 # package, without holding root. EXACT paths, NO args, NO wildcard: the
 # operation travels on stdin and the caller is derived from SUDO_UID. The route
