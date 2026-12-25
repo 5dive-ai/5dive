@@ -125,6 +125,19 @@ codex_model_successor() {
   esac
 }
 
+# openclaw_model_successor <id> -> the openclaw id a seat moves to when its
+# vendor is switching the old one off; rc 1 for any other id (DIVE-11709).
+# Moonshot retires kimi-k2.6 at the end of December 2026
+# (platform.kimi.ai/docs/models). Moonshot's own provider only: the same model
+# through OpenRouter (openrouter/moonshotai/kimi-k2.6) is OpenRouter's to retire.
+# `agent _retire_openclaw_models` moves seats on a key here at each update.
+openclaw_model_successor() {
+  case "${1:-}" in
+    moonshot/kimi-k2.6) printf '%s' "moonshot/kimi-k3" ;;
+    *) return 1 ;;
+  esac
+}
+
 # codex_model_family_version <id> -> "<family> <version>" for a plain
 # gpt-<version>-<family> id (gpt-6.2-sol -> "sol 6.2"); rc 1 otherwise (a -pro,
 # a dated snapshot, a vendor slug, empty). The family is the price tier, so a

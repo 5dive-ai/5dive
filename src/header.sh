@@ -1101,7 +1101,10 @@ declare -A HERMES_PROVIDER_MODEL=(
   # [anthropic] is set in src/lib/models.sh from model_latest sonnet (DIVE-6788):
   # hermes resolves it against Anthropic's LIVE list, so the current id is
   # always there, and a literal here is one more copy of a release to forget.
-  [google]="gemini-3.5-flash"
+  # DIVE-11709: 3.8-flash, not 3.5-flash. The pinned hermes' static gemini list
+  # no longer carries 3.5-flash and carries 3.8-flash; models.dev (the live list)
+  # marks 3.5-flash deprecated and 3.8-flash current (both read 2026-12-25).
+  [google]="gemini-3.8-flash"
   [deepseek]="deepseek-chat"
   # DIVE-10645: kimi-k3, not kimi-k2-turbo-preview. Moonshot lists k2-turbo as
   # deprecated and api.moonshot.ai answers it 404; kimi-k3 is on Moonshot's
@@ -1159,9 +1162,15 @@ declare -A OPENCLAW_PROVIDER_MODEL=(
   # [anthropic] is "anthropic/<model_latest sonnet>", set in src/lib/models.sh
   # (DIVE-6788). openclaw spells Anthropic ids with dashes, not OpenRouter's
   # dots: anthropic/claude-sonnet-5-5 is in 2026.10.6's catalogue.
-  [google]="google/gemini-3.5-flash"
+  [google]="google/gemini-3.8-flash"
   [deepseek]="deepseek/deepseek-chat"
-  [moonshot]="moonshot/kimi-k2.6"
+  # DIVE-11709: kimi-k3, not kimi-k2.6. Moonshot closed k2.6 to accounts made
+  # after 2026-11-01 and retires it at the end of December 2026. Moonshot's
+  # catalogue is an external plugin at the pinned openclaw, not part of core:
+  # @openclaw/moonshot-provider@2026.11.4 lists kimi-k3, kimi-k2.7-code and
+  # kimi-k2.7-code-highspeed, so neither k2.6 nor the newer kimi-k3.1-pro. A seat
+  # already on k2.6 is moved by `agent _retire_openclaw_models`.
+  [moonshot]="moonshot/kimi-k3"
   [minimax]="minimax/MiniMax-M2.7"
   # openrouter: a concrete model, not the openrouter/auto router (DIVE-5127).
   # auto picks a model per request, so neither the price nor the tool-calling
@@ -1391,6 +1400,12 @@ valid_base_url() {
 # haiku id 404s every background turn while the agent looks fine. Both ids
 # answered a live call to api.moonshot.ai/anthropic on an international account
 # (teal-fox box report 2026-12-12); k2.5 and k2-turbo-preview returned 404.
+# DIVE-11709 (2026-12-25): zai opus moved glm-5.2 -> glm-5.4. This endpoint is the
+# GLM Coding Plan's, the key create asks for, and its FAQ says "Only the following
+# three models can be called: GLM-5.4, GLM-5.3, GLM-5.3-Flash"
+# (docs.z.ai/devpack/faq). Z.ai's own API price is the same for both ($1.4/$4.4
+# per million). Read from the docs: a keyless call is refused before the model is
+# looked at, so no live answer backs it.
 declare -A CLAUDE_PROVIDER_BASEURL=(
   [deepseek]="https://api.deepseek.com/anthropic"
   [moonshot]="https://api.moonshot.ai/anthropic"
@@ -1403,7 +1418,7 @@ declare -A CLAUDE_PROVIDER_OPUS_MODEL=(
   [moonshot]="kimi-k3.1-pro"
   [openrouter]="deepseek/deepseek-v4.1-flash"
   [qwen]="qwen4-max-preview"
-  [zai]="glm-5.2"
+  [zai]="glm-5.4"
 )
 declare -A CLAUDE_PROVIDER_SONNET_MODEL=(
   [deepseek]="deepseek-v4-pro"

@@ -2867,7 +2867,7 @@ _claude_byo_table_window() { # <provider> <model> -> window, or nothing
     deepseek:deepseek-v4-pro)  echo 1024000 ;;
     deepseek:deepseek-v4-flash) echo 1048576 ;;
     moonshot:kimi-k2.5)        echo 262144 ;;
-    zai:glm-5.2)               echo 1048576 ;;
+    zai:glm-5.4|zai:glm-5.2)   echo 1048576 ;;
     zai:glm-5-turbo)           echo 202752 ;;
     zai:glm-4.5-air)           echo 131072 ;;
   esac

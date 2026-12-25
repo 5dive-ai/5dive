@@ -134,7 +134,12 @@ eq_t "T3 the smallest window among the seat's models wins"   131072 \
   "$(seen claude "${OR_SEAT[@]}" ANTHROPIC_DEFAULT_HAIKU_MODEL=z-ai/glm-4.5-air)"
 reset; seed_cache
 eq_t "T3b a direct provider: smallest of its tiers"          202752 \
-  "$(seen claude ANTHROPIC_BASE_URL=https://api.z.ai/api/anthropic ANTHROPIC_DEFAULT_OPUS_MODEL=glm-5.2 ANTHROPIC_DEFAULT_SONNET_MODEL=glm-5-turbo ANTHROPIC_DEFAULT_HAIKU_MODEL=glm-5-turbo)"
+  "$(seen claude ANTHROPIC_BASE_URL=https://api.z.ai/api/anthropic ANTHROPIC_DEFAULT_OPUS_MODEL=glm-5.4 ANTHROPIC_DEFAULT_SONNET_MODEL=glm-5-turbo ANTHROPIC_DEFAULT_HAIKU_MODEL=glm-5-turbo)"
+for m in glm-5.4 glm-5.2; do   # the pin, and the one a seat made before DIVE-11709 holds
+  reset; seed_cache
+  eq_t "T3c Z.ai's $m has its own window"                     1048576 \
+    "$(seen claude ANTHROPIC_BASE_URL=https://api.z.ai/api/anthropic ANTHROPIC_DEFAULT_OPUS_MODEL=$m)"
+done
 reset; seed_cache
 eq_t "T4 the routed provider's smaller figure wins"          1024000 \
   "$(seen claude ANTHROPIC_BASE_URL=$OR ANTHROPIC_DEFAULT_OPUS_MODEL=deepseek/deepseek-v4-pro)"
