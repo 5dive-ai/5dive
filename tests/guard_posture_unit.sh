@@ -28,6 +28,9 @@
 #       list and a NOT CHECKED list.
 #   N2  the positive control failing (the probe account can read /etc/shadow)
 #       says file reach was NOT checked instead of reporting clean.
+#   N3  DIVE-11637: a file nobody else can reach is never opened (that was the slow part).
+#   N4  a batched read that stops part way is NOT CHECKED, never "nobody can read it".
+#   G5  each member of a group is asked once for all its files.
 #   W1  web: a source refused 20 times is listed; a 200 on /.htaccess and on
 #       ?rest_route=/wp/v2/users are leaks; an ordinary 200 is not.
 #   W2  web: query values are masked (a token in a query never prints).
@@ -110,6 +113,10 @@ _gp_as_account() {  # <account> test -r <path>: the group bits of the file, and 
   d=$(dirname -- "$p")
   while [[ "$d" == "$R"/* ]]; do m=$(stat -c %a -- "$d"); (( 8#$m & 8#001 )) || return 1; d=$(dirname -- "$d"); done
 }
+# the two batched reads, over the stubs above; NOBODY_STOPS_AT=<n> cuts the first one short after n paths
+NOBODY_STOPS_AT=""
+_gp_nobody_reads() { local p i=0; while IFS= read -r p; do [[ "$NOBODY_STOPS_AT" != "$i" ]] || { cat >/dev/null; return 1; }; i=$((i+1)); ! _gp_as_nobody test -r "$p" || printf '%s\n' "$p"; done; return 0; }
+_gp_account_reads() { local p; echo "$1" >>"$TMP/account-asks"; while IFS= read -r p; do ! _gp_as_account "$1" test -r "$p" || printf '%s\n' "$p"; done; return 0; }
 _gp_sshd_files() { printf '%s\n' "$R/etc/ssh/sshd_config"; }
 _guard_sshd_ports() { printf '22\n'; }
 _guard_pid_owner() { case "$1" in 50) printf 'root' ;; *) printf 'agent-a' ;; esac; }
@@ -297,6 +304,20 @@ plant; SHADOW_READABLE=1; OUT=$(_guard_look_posture 2>/dev/null); SHADOW_READABL
 check "N2 a failed positive control: no secret-file findings AND a NOT CHECKED line says why" \
   '[[ $(item secret-file | jq length) == 0 && $(jq -r ".data.not_checked | join(\" \")" <<<"$OUT") == *"control failed"* ]]' "$OUT"
 
+clean_box; plant; noise
+rm -f "$R/home/owner/app/.env"   # P7's leftover: clean_box keeps dotfiles
+eval "$(declare -f _gp_secret_lines | sed '1s/_gp_secret_lines/_real_secret_lines/')"
+_gp_secret_lines() { echo "$1" >>"$TMP/opened"; _real_secret_lines "$@"; }
+: >"$TMP/opened"; OUT=$(_guard_look_posture 2>/dev/null)
+eval "$(declare -f _real_secret_lines | sed '1s/_real_secret_lines/_gp_secret_lines/')"
+check "N3 DIVE-11637: a file nobody else can reach is never opened, and still counts as a candidate" \
+  '! grep -qF "$R/srv/blog/.env" "$TMP/opened" && grep -qF "$R/srv/shop/.env" "$TMP/opened" \
+     && [[ $(jq -r ".data.checked | join(\" \")" <<<"$OUT") == *"secret files: 5 candidates"*", 2 reachable"* ]]' "$(cat "$TMP/opened") $(jq -c .data.checked <<<"$OUT")"
+NOBODY_STOPS_AT=2; OUT=$(_guard_look_posture 2>/dev/null); NOBODY_STOPS_AT=""
+check "N4 an answer that stops part way is NOT CHECKED, never a count of reachable files" \
+  '[[ $(jq -r ".data.not_checked | join(\" \")" <<<"$OUT") == *"stopped part way, so file reach was not checked"* \
+     && $(jq -r ".data.checked | join(\" \")" <<<"$OUT") != *"secret files:"* && $(item ssh-passwords | jq length) == 1 ]]' "$OUT"
+
 # ================================================================ W — web
 LOGF="$TMP/access.log"; : >"$LOGF"
 for i in $(seq 1 20); do
@@ -357,8 +378,8 @@ mkdir -p "$R/srv/closed" "$R/srv/open"
 for d in closed open; do printf 'API_KEY=sk_live_GROUPGROUPGROUP12345\n' >"$R/srv/$d/.env"; chmod 640 "$R/srv/$d/.env"; done
 chmod 700 "$R/srv/closed"; chmod 755 "$R/srv/open"
 # the group is whatever this seat's files carry; the finding needs owner != group, so name the group here
-# `function stat`, not `stat()`: the epipe census reads every `name()` as a shell function and would count src/lib/devteam.sh's real stat
-function stat { if [[ "$*" == "-c %G -- $R/srv/"* ]]; then printf 'team\n'; else command stat "$@"; fi; }
+eval "$(declare -f _gp_secret_candidates | sed '1s/_gp_secret_candidates/_real_candidates/')"
+_gp_secret_candidates() { _real_candidates "$@" | awk -F'\t' -v OFS='\t' -v r="$R/srv/" 'index($4, r) == 1 { $3 = "team" } 1'; }
 eval "$(declare -f _guard_group_lines | sed '1s/_guard_group_lines/_real_group_lines/')"
 _guard_group_lines() { _real_group_lines; printf 'team:x:991:agent-a,agent-b,root,%s\n' "$(id -un)"; }
 OUT=$(_guard_look_posture 2>/dev/null)
@@ -366,18 +387,24 @@ check "G1 group-readable: the file in the 700 folder is not listed, the same fil
   '[[ $(item secret-file | jq -r "map(.where | split(\" \")[0]) | join(\" \")") == "$R/srv/open/.env" \
      && $(item secret-file | jq -r ".[0].who") == "group team: agent-a,agent-b" && $(item secret-file | jq -r ".[0].sev") == medium \
      && $(jq -r ".data.not_checked | join(\" \")" <<<"$OUT") != *"could not be tried"* ]]' "$(item secret-file)"
+mkdir -p "$R/srv/open2"; chmod 755 "$R/srv/open2"; printf 'API_KEY=sk_live_GROUPGROUPGROUP12345\n' >"$R/srv/open2/.env"; chmod 640 "$R/srv/open2/.env"
+: >"$TMP/account-asks"; OUT=$(_guard_look_posture 2>/dev/null); rm -rf "$R/srv/open2"
+check "G5 DIVE-11637: three group files are asked as each member once, not once per file, and both open ones are found" \
+  '[[ $(paste -sd" " "$TMP/account-asks") == "agent-a agent-b" \
+     && $(item secret-file | jq -r "map(.who) | unique | join(\"|\")") == "group team: agent-a,agent-b" && $(item secret-file | jq length) == 2 ]]' "$(cat "$TMP/account-asks") $OUT"
 BROKEN_ACCOUNTS="agent-b"; OUT=$(_guard_look_posture 2>/dev/null); BROKEN_ACCOUNTS=""
 check "G2 a member the probe cannot run as: named in NOT CHECKED, not in who" \
   '[[ $(item secret-file | jq -r ".[0].who") == "group team: agent-a" \
      && $(jq -r ".data.not_checked | join(\" \")" <<<"$OUT") == *"could not be tried as agent-b"* ]]' "$OUT"
 STUBS=$(declare -f)   # sourcing again puts the real seams back; this restores the stubs after it
 lazy_source() { source "$SRC/guard_posture.sh"; }
-OUT=$(set -euo pipefail; unset _GP_PROBE; lazy_source; eval "$STUBS"; BROKEN_ACCOUNTS="agent-b"; _guard_look_posture 2>"$TMP/g4.err"; echo "RC=$?")
+OUT=$(set -euo pipefail; unset _GP_READERS; lazy_source; eval "$STUBS"; BROKEN_ACCOUNTS="agent-b"; _guard_look_posture 2>"$TMP/g4.err"; echo "RC=$?")
 G4RC=${OUT##*$'\n'}; OUT=${OUT%$'\n'*}
 check "G4 sourced inside a function (the lazy loader), strict mode: hyphenated members are probed one by one, rc 0" \
   '[[ "$G4RC" == RC=0 && $(item secret-file | jq -r ".[0].who") == "group team: agent-a" \
      && $(jq -r ".data.not_checked | join(\" \")" <<<"$OUT") == *"could not be tried as agent-b"* ]]' "$G4RC $(cat "$TMP/g4.err")"
-unset -f stat _guard_group_lines lazy_source
+unset -f _gp_secret_candidates _guard_group_lines lazy_source
+eval "$(declare -f _real_candidates | sed '1s/_real_candidates/_gp_secret_candidates/')"
 eval "$(declare -f _real_group_lines | sed '1s/_real_group_lines/_guard_group_lines/')"
 rm -rf "$R/srv/closed" "$R/srv/open"
 
@@ -388,8 +415,11 @@ if "${AS_ROOT[@]}" true 2>/dev/null; then
     d=$(mktemp -d /tmp/guard-posture-real.XXXXXX); trap "rm -rf \"$d\"" EXIT; chmod 755 "$d"; mkdir -m 755 "$d/open"; mkdir -m 700 "$d/closed"
     g=$(id -gn nobody)
     for x in open closed; do echo x >"$d/$x/f"; chgrp "$g" "$d/$x/f"; chmod 640 "$d/$x/f"; _gp_as_account nobody test -r "$d/$x/f" && echo "$x"; done
-    _gp_as_account nobody test -r /etc/shadow && echo shadow; true' _ "$PWD/$SRC" 2>/dev/null)
-  check "G3 the real probe reads the file in the 755 folder and not in the 700 one" '[[ "$G3" == open ]]' "$G3"
+    _gp_as_account nobody test -r /etc/shadow && echo shadow
+    printf "%s\n" "$d/open/f" "$d/closed/f" /etc/shadow /etc/passwd | _gp_account_reads nobody | sed "s#^$d/##"
+    printf "%s\n" "$d/open/f" /etc/shadow /etc/passwd | _gp_nobody_reads | sed "s#^$d/##"; true' _ "$PWD/$SRC" 2>/dev/null)
+  check "G3 the real probe reads the file in the 755 folder and not in the 700 one, asked one by one and all at once" \
+    '[[ "$G3" == $'"'"'open\nopen/f\n/etc/passwd\nopen/f\n/etc/passwd'"'"' ]]' "$G3"
 else
   echo "skip - G3 needs root (no passwordless sudo on this seat)"
 fi

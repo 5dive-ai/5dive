@@ -30,6 +30,23 @@ GP_ROOT_GROUP=root           # the one group allowed to write what root runs (a 
 _gp_roots() { printf '%s\n' /etc /srv /opt /var/www /var/backups /home /root /tmp /usr/local/etc; }
 _gp_as_nobody() { runuser -u nobody -- "$@" 2>/dev/null; }      # test -r / test -w as an account with no rights
 _gp_as_account() { runuser -u "$1" -- "${@:2}" 2>/dev/null; }   # the same, as one named account with its own groups
+# Paths on stdin -> the ones that account can read, asked in ONE process. This shell holds the whole
+# CLI, so every process it starts is slow: about ten per file took 4 minutes on a busy server
+# (DIVE-11637). bash -p: no BASH_ENV of the caller's.
+_GP_READS='while IFS= read -r p; do [[ ! -r "$p" ]] || printf "%s\n" "$p"; done'
+_gp_nobody_reads() { _gp_as_nobody bash -pc "$_GP_READS"; }
+_gp_account_reads() { _gp_as_account "$1" bash -pc "$_GP_READS"; }
+_gp_secret_candidates() {  # <folder>... -> "<mode>\t<owner>\t<group>\t<file>" per file whose name says it may hold a secret
+  find "$@" -xdev -maxdepth 7 \
+             \( -name node_modules -o -name .git -o -name .cache -o -path /etc/ssl/certs -o -path '/proc' \) -prune -o \
+             -type f \( -name '.env' -o -name '.env.*' -o -name '*.env' -o -name '.htpasswd' -o -name '*.htpasswd' \
+               -o -name '*.pem' -o -name '*.key' -o -name 'id_rsa' -o -name 'id_dsa' -o -name 'id_ecdsa' -o -name 'id_ed25519' \
+               -o -name '*.sql' -o -name '*.sql.gz' -o -name '*.dump' -o -name '*.p12' -o -name '*.pfx' -o -name '*.kdbx' \
+               -o -name 'credentials.json' -o -name '*.tfstate' -o -name 'wp-config.php' -o -name '.pgpass' -o -name '.my.cnf' \
+               -o -name '.netrc' -o -name '.git-credentials' -o -name 'Caddyfile' -o -name '*.caddy' -o -name '*.caddyfile' \
+               -o -name '*.bak' -o -name '*backup*.tar.gz' -o -name '*backup*.tgz' -o -name '*backup*.zip' -o -name '*dump*.gz' \
+               -o -path '/etc/nginx/*.conf' \) -printf '%m\t%u\t%g\t%p\n' 2>/dev/null | head -n "$GP_FIND_CAP" || true
+}
 _gp_sshd_T() { sshd -T 2>/dev/null; }
 _gp_sshd_files() { printf '%s\n' /etc/ssh/sshd_config; ls -1 /etc/ssh/sshd_config.d/*.conf 2>/dev/null; return 0; }
 _gp_listen_addrs() {  # "<proto>\t<addr>\t<port>\t<pid>"
@@ -132,21 +149,32 @@ _gp_group_members() {  # <group> — the accounts in it (supplementary and prima
 }
 
 # Which accounts in a file's group really read it, besides its owner and root:
-# the read is tried as each of them, so a closed parent folder counts. Sets
-# _GP_READERS (comma separated). An account that cannot even read /etc/passwd
-# was not probed at all: it lands in _GP_UNPROBED, never in "cannot read".
-declare -gA _GP_PROBE=()   # -g: the CLI sources this module inside a function
-_gp_group_readers() {  # <file> <owner> <group>
-  local a; local -a all=()
-  _GP_READERS=""
-  IFS=, read -ra all <<<"$(_gp_group_members "$3")"
+# the read is tried as each of them, so a closed parent folder counts. Takes
+# "<owner>\t<group>\t<file>" lines, fills _GP_READERS[<file>] (comma separated).
+# Each account is asked once, for all its files, with /etc/passwd as the last
+# path: an account that does not answer that one was not probed to the end, so it
+# lands in _GP_UNPROBED, never in "cannot read".
+declare -gA _GP_READERS=()   # -g: the CLI sources this module inside a function
+_gp_group_readers() {  # <lines>
+  local own grp f a got; local -a all=(); local -A members=() asks=() asked=()
+  _GP_READERS=(); _GP_UNPROBED=""
+  while IFS=$'\t' read -r own grp f; do
+    [[ -n "$f" ]] || continue
+    [[ -n "${members[$grp]+x}" ]] || members[$grp]=$(_gp_group_members "$grp")
+    IFS=, read -ra all <<<"${members[$grp]}"
+    for a in "${all[@]}"; do
+      [[ -n "$a" && "$a" != "$own" && "$a" != root ]] || continue
+      asks[$a]+="$f"$'\n'; asked[$a:$f]=1
+    done
+  done <<<"$1"
+  (( ${#asks[@]} )) || return 0
+  mapfile -t all < <(printf '%s\n' "${!asks[@]}" | sort)
   for a in "${all[@]}"; do
-    [[ -n "$a" && "$a" != "$2" && "$a" != root ]] || continue
-    if [[ -z "${_GP_PROBE[$a]:-}" ]]; then
-      if _gp_as_account "$a" test -r /etc/passwd; then _GP_PROBE[$a]=ok; else _GP_PROBE[$a]=failed; _GP_UNPROBED+="${_GP_UNPROBED:+,}$a"; fi
-    fi
-    [[ "${_GP_PROBE[$a]}" == ok ]] || continue
-    if _gp_as_account "$a" test -r "$1"; then _GP_READERS+="${_GP_READERS:+,}$a"; fi
+    got=$(printf '%s/etc/passwd\n' "${asks[$a]}" | _gp_account_reads "$a") || got=""
+    if [[ "${got##*$'\n'}" != /etc/passwd ]]; then _GP_UNPROBED+="${_GP_UNPROBED:+,}$a"; continue; fi
+    while IFS= read -r f; do
+      [[ -z "${asked[$a:$f]:-}" ]] || _GP_READERS[$f]+="${_GP_READERS[$f]:+,}$a"
+    done <<<"$got"
   done
 }
 
@@ -198,16 +226,33 @@ _gp_is_dump() {  # <file> — a database dump, not a migration or a query file
 }
 
 _gp_posture_secrets() {
-  local f n=0 hit=0 own5=0 lines kind mode own grp who sev fix accounts
-  _GP_PROBE=(); _GP_UNPROBED=""
+  local f n=0 hit=0 own5=0 lines kind mode own grp who sev fix accounts list paths got group=""
+  local -A open=()
   accounts=$(_gp_accounts)
   local -a roots=(); mapfile -t roots < <(_gp_roots)
   local -a ex=()
   for f in "${roots[@]}"; do [[ -d "$f" ]] && ex+=("$f"); done
   (( ${#ex[@]} )) || { _gp_not "secret files: none of the searched folders exist"; return 0; }
-  while IFS= read -r f; do
+  # Who can reach a file is asked first, for all of them at once; only a file somebody
+  # else reaches is then opened and searched, which starts several processes per file.
+  list=$(_gp_secret_candidates "${ex[@]}")
+  paths=$(cut -f4- <<<"$list")
+  got=$(printf '%s\n/etc/passwd\n' "$paths" | _gp_nobody_reads) || got=""
+  # the control again, as the last path: without it the answer above is cut short
+  if [[ "${got##*$'\n'}" != /etc/passwd ]]; then
+    _gp_not "secret files: asking what an ordinary account can read stopped part way, so file reach was not checked"; return 0
+  fi
+  while IFS= read -r f; do [[ -z "$f" ]] || open[$f]=1; done <<<"$got"
+  while IFS=$'\t' read -r mode own grp f; do
+    [[ -n "$f" && -z "${open[$f]:-}" && "$f" != */etc/5dive/* ]] || continue
+    (( (8#$mode & 8#040) )) && [[ "$grp" != "$own" && "$grp" != root ]] || continue
+    group+="${own}"$'\t'"${grp}"$'\t'"${f}"$'\n'
+  done <<<"$list"
+  _gp_group_readers "$group"
+  while IFS=$'\t' read -r mode own grp f; do
     [[ -n "$f" && -f "$f" && ! -L "$f" ]] || continue
     n=$((n + 1))
+    [[ -n "${open[$f]:-}" || -n "${_GP_READERS[$f]:-}" || "$f" == */etc/5dive/* ]] || continue
     lines=""; kind=""
     case "${f##*/}" in
       *.example|*.sample|*.template|*.dist|*.pub) continue ;;
@@ -223,19 +268,12 @@ _gp_posture_secrets() {
       *backup*) kind="backup" ;;
       *) lines=$(_gp_secret_lines "$f" env); [[ -n "$lines" ]] || continue; kind="secrets file" ;;
     esac
-    mode=$(stat -c %a -- "$f" 2>/dev/null) || continue
-    own=$(stat -c %U -- "$f" 2>/dev/null); grp=$(stat -c %G -- "$f" 2>/dev/null)
-    who=""; sev=""
-    if _gp_as_nobody test -r "$f"; then
+    if [[ -n "${open[$f]:-}" ]]; then
       who="every account on this server (${accounts} accounts, every agent included)"; sev=high
     elif [[ "$f" == */etc/5dive/* ]]; then
       own5=$((own5 + 1)); continue   # 5dive shares its own key files with its agents' group by design
-    elif (( (8#$mode & 8#040) )) && [[ "$grp" != "$own" && "$grp" != root ]]; then
-      _gp_group_readers "$f" "$own" "$grp"
-      [[ -n "$_GP_READERS" ]] || continue
-      who="group ${grp}: ${_GP_READERS}"; sev=medium
     else
-      continue
+      who="group ${grp}: ${_GP_READERS[$f]}"; sev=medium
     fi
     hit=$((hit + 1))
     case "$f" in
@@ -251,15 +289,7 @@ _gp_posture_secrets() {
     _gp_find "$sev" "secret-file" "${f}${lines:+ lines $lines} (mode $mode $own:$grp)" "$who" \
       "${kind}: anyone in that list can copy it; a hash cracks offline, a key or password is used as is" \
       "$fix" "$(_gp_rebreak_of "$f")"
-  done < <(find "${ex[@]}" -xdev -maxdepth 7 \
-             \( -name node_modules -o -name .git -o -name .cache -o -path /etc/ssl/certs -o -path '/proc' \) -prune -o \
-             -type f \( -name '.env' -o -name '.env.*' -o -name '*.env' -o -name '.htpasswd' -o -name '*.htpasswd' \
-               -o -name '*.pem' -o -name '*.key' -o -name 'id_rsa' -o -name 'id_dsa' -o -name 'id_ecdsa' -o -name 'id_ed25519' \
-               -o -name '*.sql' -o -name '*.sql.gz' -o -name '*.dump' -o -name '*.p12' -o -name '*.pfx' -o -name '*.kdbx' \
-               -o -name 'credentials.json' -o -name '*.tfstate' -o -name 'wp-config.php' -o -name '.pgpass' -o -name '.my.cnf' \
-               -o -name '.netrc' -o -name '.git-credentials' -o -name 'Caddyfile' -o -name '*.caddy' -o -name '*.caddyfile' \
-               -o -name '*.bak' -o -name '*backup*.tar.gz' -o -name '*backup*.tgz' -o -name '*backup*.zip' -o -name '*dump*.gz' \
-               -o -path '/etc/nginx/*.conf' \) -print 2>/dev/null | head -n "$GP_FIND_CAP")
+  done <<<"$list"
   local by5=""; (( own5 )) && by5="; ${own5} of 5dive's own key files are shared with its agents' group by design, not findings"
   _gp_checked "secret files: ${n} candidates in $(printf '%s ' "${ex[@]}")(name and mode, contents never printed), ${hit} reachable${by5}"
   [[ -z "$_GP_UNPROBED" ]] || _gp_not "secret files shared through a group: the read could not be tried as ${_GP_UNPROBED}"
