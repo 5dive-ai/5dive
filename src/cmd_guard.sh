@@ -762,7 +762,15 @@ _guard_fix_apply() {  # <caller> <rid> <proof> <by>
   fi
   _guard_block_do "$rseat" "$rstep" "$rtarget" "$rwhy" "" '[]' 0 "$by"
   db "UPDATE guard_requests SET status='applied', answered_at=$(_guard_now), answered_by=$(sqlq "$by") WHERE id=$rid AND status='pending';" >/dev/null
-  _guard_tell_seat "$rseat" "The owner tapped Apply on fix #$rid ($rstep $rtarget). Check that the hole is closed, then record the fix so you notice if it comes undone."
+  _guard_tell_seat "$rseat" "The owner tapped Apply on fix #$rid ($rstep $rtarget). Check that the hole is closed, then record the fix so you notice if it comes undone.$(_guard_answer_words "$rseat")"
+}
+
+# DIVE-11666: a seat with no Telegram of its own wrote «it holds» into its own
+# session, where the owner never reads. Say how its answer reaches the app chat.
+_guard_answer_words() {  # <seat>
+  _task_agent_channel "$1" 2>/dev/null && return 0
+  _guard_app_reaches "$1" || return 0
+  printf ' Then tell the owner in one or two short sentences whether it holds, with: 5dive agent send owner "<your message>". It lands in your chat in the 5dive app; what you only write here never reaches them.'
 }
 
 # The seat learns that its fix ran; nothing else told it. In the background: a busy

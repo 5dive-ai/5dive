@@ -843,6 +843,10 @@ V7C=$(out_of "" cards --seat=root)
 check "V7 the app's tap applies it; the card moves to in force with Undo; the agent is told once" \
   '[[ $(jq -r ".data.blocks[] | select(.id == $VB) | .words + \"|\" + (.undo_at|tostring)" <<<"$V7C") == "blocked port 4501/tcp|null" \
      && $(jq -r ".data.requests | map(.id) | index($VR)" <<<"$V7C") == null && $(grep -c "^root|The owner tapped Apply on fix #$VR " "$TOLD") == 1 ]] && grep -q "dport 4501 " "$NFTRULES"' "$V7 / $V7C / $(cat "$TOLD")"
+check "V7b DIVE-11666: with no Telegram of its own the agent is told how its answer reaches the app chat" \
+  'grep -q "comes undone\. Then tell the owner .*5dive agent send owner .*never reaches them\.$" "$TOLD"' "$(cat "$TOLD")"
+V7D=$(_task_agent_channel() { return 0; }; _guard_answer_words root); V7E=$(CHAT_ONLY=0 _guard_answer_words root)
+check "V7c ...with its own Telegram, or with no app chat to the owner, it is told nothing more" '[[ -z "$V7D$V7E" ]]' "$V7D / $V7E"
 check "V8 the app's Undo lifts it" '[[ $(out_of "" undo "$VB" --by=app | jq -r .data.status) == undone ]] && ! grep -q "dport 4501 " "$NFTRULES"'
 db "INSERT INTO guard_requests (seat, step, why, target, nonce_hash, created_at) VALUES ('root','port','old offer','25/tcp','x',$NOW);" >/dev/null
 check "V9 5dive's own mail port is never offered, though its process says MainThread; an old offer of it is not drawn; an app the owner runs and a look-alike user unit are still closable" \

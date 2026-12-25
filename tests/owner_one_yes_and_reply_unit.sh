@@ -315,6 +315,15 @@ APP_CODE=502
 out=$(_owner_note_send clip "Second note." 2>&1)
 [[ "$out" == *"waits in their inbox"* && "$(wc -l < "$TMP/owner-inbox.jsonl")" == $((n0 + 1)) ]] \
   && ok_t "M7 the app refusing it: the reply falls back to the inbox, never dropped" || bad_t "M7 fallback" "out=$out"
+# DIVE-11666: an encrypted chat takes only what the seat's own plugin seals.
+APP_CODE=409; n1=$(wc -l < "$TMP/owner-inbox.jsonl"); SH="$TMP/sealhome"; mkdir -p "$SH/.claude/channels/dashboard"
+m8=$( _dash_relay_curl() { printf '{"error":"x","reason":"e2e_required"}' > "$4"; printf 409; }
+  getent() { printf 'agent-clip:x:1:1::%s:/bin/bash\n' "$SH"; }; _owner_note_as() { shift; "$@"; }
+  _owner_note_send clip "It holds." 2>&1 )
+[[ "$m8" == *"app chat"* && "$(cat "$SH"/.claude/channels/dashboard/notice-outbox/owner-note-*.json | jq -r '.source+"|"+.chat_id+"|"+.text')" == "dashboard|dashboard|It holds." && "$(wc -l < "$TMP/owner-inbox.jsonl")" == "$n1" ]] \
+  && ok_t "M7b an encrypted app chat: the reply goes to clip's own chat plugin to seal, not the box inbox" || bad_t "M7b sealed" "out=$m8 $(ls -lA "$SH/.claude/channels/dashboard" 2>&1)"
+out=$(_owner_note_send clip "Other conflict." 2>&1)
+[[ "$out" == *"waits in their inbox"* ]] && ok_t "M7c any other 409 still falls back to the inbox" || bad_t "M7c 409" "out=$out"
 rm -f "$FIVEDIVE_CONNECTORD_ENV" "$FIVEDIVE_CHAT_ONLY_MARK"
 
 # The send verbs: `owner` is the owner unless a seat is really called that.
