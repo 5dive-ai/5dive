@@ -31,10 +31,10 @@ https.createServer({key:fs.readFileSync(d+'/k.pem'),cert:fs.readFileSync(d+'/c.p
 JS
 sudo "$(command -v node)" "$T/srv.cjs" "$T" & sleep 1
 export NODE_EXTRA_CA_CERTS="$T/c.pem"
-ROWS='[{"id":"kimi-k3","name":"Kimi K3","reasoning":true,"thinkingLevelMap":{"off":null,"minimal":null,"low":"low","medium":null,"high":"high","xhigh":"max","max":"max"},"input":["text","image"],"contextWindow":1048576,"maxTokens":1048576,"cost":{"input":3,"output":15,"cacheRead":0.3,"cacheWrite":3},"compat":{"supportsReasoningEffort":true,"supportedReasoningEfforts":["low","high","max"],"codeMode":"preferred"}},{"id":"kimi-k2.7-code","name":"Kimi K2.7 Code","reasoning":true,"input":["text","image"],"contextWindow":262144,"maxTokens":262144,"cost":{"input":0.95,"output":4,"cacheRead":0.19,"cacheWrite":0}},{"id":"kimi-k2.7-code-highspeed","name":"Kimi K2.7 Code HighSpeed","reasoning":true,"input":["text","image"],"contextWindow":262144,"maxTokens":262144,"cost":{"input":1.9,"output":8,"cacheRead":0.38,"cacheWrite":0}}]'
+ROWS='[{"id":"kimi-k3","name":"Kimi K3","reasoning":true,"thinkingLevelMap":{"off":null,"minimal":null,"low":"low","medium":null,"high":"high","xhigh":"max","max":"max"},"input":["text","image"],"contextWindow":1048576,"maxTokens":1048576,"cost":{"input":3,"output":15,"cacheRead":0.3,"cacheWrite":3},"compat":{"supportsReasoningEffort":true,"supportedReasoningEfforts":["low","high","max"]}},{"id":"kimi-k2.7-code","name":"Kimi K2.7 Code","reasoning":true,"input":["text","image"],"contextWindow":262144,"maxTokens":262144,"cost":{"input":0.95,"output":4,"cacheRead":0.19,"cacheWrite":0}},{"id":"kimi-k2.7-code-highspeed","name":"Kimi K2.7 Code HighSpeed","reasoning":true,"input":["text","image"],"contextWindow":262144,"maxTokens":262144,"cost":{"input":1.9,"output":8,"cacheRead":0.38,"cacheWrite":0}}]'
 LAN='{"models":{"providers":{"moonshot":{"baseUrl":"https://api.moonshot.ai/v1","request":{"allowPrivateNetwork":true}}}}}'
 decl() { jq -cn --argjson m "$1" '{models:{mode:"merge",providers:{moonshot:{baseUrl:"https://api.moonshot.ai/v1",api:"openai-completions",models:$m}}}}'; }
-patch() { timeout 45 "$OC" config patch --stdin 2>&1 | tail -2 | cut -c1-400; }
+patch() { timeout 45 "$OC" config patch --stdin 2>&1 | tail -8 | cut -c1-400; }
 PIDS=()
 arm() { # <name> <version> <setup>
   ( export HOME="$T/$1"; mkdir -p "$HOME"; OC="$T/p-$2/bin/openclaw"; echo "##### $1 ($2)"
@@ -51,7 +51,7 @@ arm() { # <name> <version> <setup>
     timeout 75 "$OC" agent --local --agent main --session-id probe --message 'Reply OK' --json 2>&1 | grep -E 'STANDIN-OK|rror' | sort -u | head -5 | cut -c1-300
   ) >"$T/$1.out" 2>&1 & PIDS+=($!)
 }
-arm plugin "$V" plugin; arm full "$V" full; arm plain "$V" plain; arm oldfull "$W" full
+arm full "$V" full; arm oldfull "$W" full; arm oldnone "$W" none
 wait "${PIDS[@]}"
 cat "$T"/*.out; echo "##### WIRE"; sort -s -k1,1 "$T/log" | cut -c1-900
 echo "probe done: 0 passed, 1 failed (always red, so the lane prints this)"
