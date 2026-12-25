@@ -3109,7 +3109,9 @@ _teams_registry_base() { _marketplace_raw_base; }
 # seam that has nothing to do with what they grade.
 _teams_get() {
   local url="$1" out="$2" http rc
-  if http=$(curl -sSL --max-time 20 -o "$out" -w '%{http_code}' "$url" 2>/dev/null); then
+  # DIVE-11704: one 503 from GitHub is asked again. A 404 is not, and no new try
+  # starts after 30s, so an unreachable registry still answers in under a minute.
+  if http=$(curl -sSL --retry 3 --retry-max-time 30 --max-time 20 -o "$out" -w '%{http_code}' "$url" 2>/dev/null); then
     case "$http" in 2??) return 0 ;; 404) return 1 ;; *) return 2 ;; esac
   else
     rc=$?; (( rc == 28 )) && return 3; return 4

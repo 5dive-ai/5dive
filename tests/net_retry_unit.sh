@@ -9,11 +9,14 @@
 #   R4  green on attempt 1: one run, nothing added
 #   W1  every image build and apt step on the 2026-11-10 red list goes through
 #       scripts/net-retry.sh (a step dropped from the wrapper turns this red)
+#   W2  every curl in the install-contract job (its step and its script) retries (DIVE-11704)
 #   P1  every "Fetch 5dive-plugins" step in the workflows, run as written against a
 #       stub git: one 403 then clean passes, a 403 every time still fails (DIVE-11474)
 #   H1  the Hermes recipe's own curl flags survive one 429 from a local server
 #   H2  MUTATION: the same flags without --retry fail on that same single 429, so
 #       H1 is green because of the flag, not because the server healed
+#   H3  the CLI's own team template fetch (_teams_get) survives one bad answer, and
+#       H4 the same function without --retry reports it as an HTTP error (DIVE-11704)
 #
 # No root, no docker, no outside network: stub commands and a loopback server.
 set -uo pipefail
@@ -94,6 +97,15 @@ done
 if [[ -z "$w1_bad" ]]; then ok_t "W1 every image build and apt step on the red list goes through net-retry"
 else bad_t "W1 unwrapped fetch steps" "$w1_bad"; fi
 
+# W2 — the install-contract job reads the published registries. Its workflow fetch goes
+# through net-retry; the script runs inside the container, so its curls carry --retry.
+w2_all="$(grep -nE '(^|[^-[:alnum:]])curl -' .github/workflows/install-smoke.yml scripts/install-contract.sh \
+  | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#')"
+w2_bad="$(grep -vE 'net-retry\.sh curl|curl [^"]*--retry [1-9]' <<<"$w2_all" || true)"
+w2_n="$(grep -c . <<<"$w2_all")"
+if (( w2_n >= 4 )) && [[ -z "$w2_bad" ]]; then ok_t "W2 all $w2_n registry fetches of the install-contract job retry"
+else bad_t "W2 registry fetches without a retry ($w2_n found, want at least 4)" "$w2_bad"; fi
+
 # P1 — the plugins fetch runs BEFORE actions/checkout, so it cannot use net-retry.sh
 # and carries its own loop. Each step's script is lifted out of the workflow and run.
 mkdir -p "$TMP/bin" "$TMP/p1"
@@ -165,6 +177,18 @@ PY
   # shellcheck disable=SC2086
   if ! curl $bare "$url" >/dev/null 2>&1; then ok_t "H2 mutation: without --retry the same 429 fails"
   else bad_t "H2 mutation: without --retry the 429 did not fail — H1 proves nothing" ""; fi
+
+  # H3/H4 — the shipped function, lifted out of the source and run.
+  fn="$(sed -n '/^_teams_get() {/,/^}/p' src/cmd_compose.sh)"
+  rm -f "$TMP/hits"
+  ( eval "$fn"; _teams_get "$url" "$TMP/h3.out" ); rc=$?
+  if (( rc == 0 )) && [[ "$(cat "$TMP/h3.out")" == "echo installer" && "$(cat "$TMP/hits")" == 2 ]]; then
+    ok_t "H3 team template fetch survives one bad answer"
+  else bad_t "H3 team template fetch vs one bad answer" "rc=$rc hits=$(cat "$TMP/hits" 2>/dev/null)"; fi
+  rm -f "$TMP/hits"
+  ( eval "$(sed -E 's/--retry [0-9]+ //' <<<"$fn")"; _teams_get "$url" "$TMP/h4.out" ); rc=$?
+  if (( rc == 2 )); then ok_t "H4 mutation: without --retry the same answer is an HTTP error"
+  else bad_t "H4 mutation: without --retry" "rc=$rc, want 2 — H3 proves nothing"; fi
 fi
 
 echo "---"
