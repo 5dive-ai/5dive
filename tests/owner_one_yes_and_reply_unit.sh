@@ -216,6 +216,64 @@ cmd_task_need DIVE-7 --type=approval --browser-ask="$A7" --ask="Send the order c
 [[ "$(db "SELECT COALESCE(needs_capability,'') FROM tasks WHERE ident='DIVE-7';")" == human_tap ]] \
   && ok_t "Y16 a non-pay ask declares human_tap" || bad_t "Y16 human_tap" "$(db "SELECT needs_capability FROM tasks WHERE ident='DIVE-7';")"
 
+# ── S (DIVE-11691): a standard seat, with no root, puts its own ask on its gate ──
+# Its sudo holds one line for this, `_owner_ask`; the root side runs in a subshell.
+as_seat() {
+  as_agent; unset SUDO_UID SUDO_USER
+  _owner_ask_is_root() { (( ${INNER:-0} )); }
+  sudo() {
+    printf '%s\n' "$*" >> "$TMP/sudo.log"
+    case "$*" in
+      "-n -l /usr/local/bin/5dive _owner_ask") (( ${GRANT:-1} )) ;;
+      "-n /usr/local/bin/5dive _owner_ask") ( INNER=1; export SUDO_UID="$AGENT_UID" SUDO_USER=agent-fixture; cmd_owner_ask_delegated ) ;;
+      *) return 1 ;;
+    esac
+  }
+}
+sneed() { ( as_seat; cmd_task_need "$1" --type=approval --browser-ask="$2" --ask="$ASK" --from=fixture ) 2>&1; }
+prim() { ( as_seat; INNER=1; export SUDO_UID="$AGENT_UID" SUDO_USER=agent-fixture; cmd_owner_ask_delegated "$@" ) 2>&1; }
+needtype() { db "SELECT COALESCE(need_type,'') FROM tasks WHERE ident='$1';"; }
+: > "$TMP/sudo.log"
+seed_task DIVE-60; A60=$(mkreq agent-fixture 6060606060a0 pay)
+out=$(sneed DIVE-60 "$A60"); rc=$?
+B60="$TMP/owner-ask-gates/$(idof DIVE-60).json"; n60=$(jq -r '.nonce // ""' "$B60" 2>/dev/null)
+[[ $rc -eq 0 && "$(answered DIVE-60) $(needtype DIVE-60)" == "open approval" && "$out" == *"is on this gate"* && -n "$n60" \
+   && "$(jq -r .nonce_hash "$(reqf "$A60")")" == "$(_human_nonce_sha "$n60")" && "$(stat -c %a "$B60")" == 600 ]] \
+  && ok_t "S1 a standard seat files the gate with no root, and its own ask is bound to it" || bad_t "S1 seat files" "rc=$rc out=$out"
+[[ -n "$n60" && "$out$(cat "$TMP/sudo.log" "$(reqf "$A60")")" != *"$n60"* ]] \
+  && ok_t "S2 the proof is not in the output, the sudo command line or the request" || bad_t "S2 nonce leaked" "$out"
+as_root_login; : > "$RUNLOG"; cmd_task_answer DIVE-60 --value=yes --human >/dev/null 2>&1
+[[ "$(grep '^browser approve' "$RUNLOG")" == "browser approve $A60 --human-proof=$n60" ]] && grep -q "^agent send fixture --message=.*--approved=$A60" "$RUNLOG" \
+  && ok_t "S3 the owner's yes approves the ask and wakes the seat" || bad_t "S3 yes" "$(cat "$RUNLOG")"
+seed_task DIVE-61; A61=$(mkreq agent-fixture 6060606060a1 send); sneed DIVE-61 "$A61" >/dev/null
+as_root_login; : > "$RUNLOG"; cmd_task_answer DIVE-61 --value=no --human >/dev/null 2>&1
+[[ "$(grep '^browser approve' "$RUNLOG")" == "browser approve $A61 --human-proof="*" --deny" ]] \
+  && ok_t "S4 the owner's no declines it" || bad_t "S4 no" "$(cat "$RUNLOG")"
+seed_task DIVE-62; A62=$(mkreq agent-fixture 6060606060a2 pay)
+out=$(GRANT=0 sneed DIVE-62 "$A62"); rc=$?
+[[ $rc -eq "$E_PERMISSION" && -z "$(needtype DIVE-62)" && "$out" == *"No gate was filed"* ]] \
+  && ok_t "S5 a seat without the line yet is refused before any gate is written" || bad_t "S5 no line" "rc=$rc type=$(needtype DIVE-62) out=$out"
+AF=$(mkreq agent-other 6060606060a3 pay)
+out=$(sneed DIVE-62 "$AF"); rc=$?
+[[ $rc -eq "$E_PERMISSION" && -z "$(needtype DIVE-62)" && "$out" == *"only agent-other can"* ]] \
+  && ok_t "S6 another seat's ask: refused, nothing filed, and it says who files it" || bad_t "S6 foreign" "rc=$rc out=$out"
+
+# The root side called directly.
+refused() { # <label> <want text> <ident> <ask>: refused for that reason, and no proof written
+  local o r; o=$(printf 'bind\n%s\n%s\n' "$3" "$4" | prim); r=$?
+  [[ $r -ne 0 && "$o" == *"$2"* && "$(jq -r '.nonce_hash // "none"' "$(reqf "$4")")" == none ]] && ok_t "$1" || bad_t "$1" "rc=$r out=$o"
+}
+refused "S7 bind refuses another seat's ask" "only agent-other can" DIVE-62 "$AF"
+refused "S8 bind refuses a row with no gate" "no open gate" DIVE-62 "$A62"
+refused "S9 bind refuses a gate that was answered" "no open gate" DIVE-61 "$A62"
+db "UPDATE tasks SET need_type='approval', status='blocked', gate_filed_by='other' WHERE ident='DIVE-62';"
+refused "S10 bind refuses a gate another seat filed" "filed by other, not fixture" DIVE-62 "$A62"
+db "UPDATE tasks SET need_type='decision', gate_filed_by='fixture' WHERE ident='DIVE-62';"
+refused "S11 bind refuses a gate that is not an approval" "goes on an approval gate" DIVE-62 "$A62"
+db "UPDATE tasks SET need_type='approval' WHERE ident='DIVE-62';"
+out=$(printf 'bind\nDIVE-62\n%s\n' "$A62" | prim); rc=$?
+[[ $rc -eq 0 && -f "$TMP/owner-ask-gates/$(idof DIVE-62).json" ]] && ok_t "S12 control: the same row, its own open approval gate, binds" || bad_t "S12 control" "rc=$rc out=$out"
+
 # ── C (DIVE-8643, box report 1096): an answer that cannot approve the ask still
 # reaches the owner. Their typed «да», cited by the seat, cleared the gate and left
 # the ask open with nothing to tap: the row sat out the 30-minute page-read window.
@@ -224,6 +282,7 @@ CARDLOG="$TMP/card.log"
 with_route() { # the seat has a paired owner on Telegram; every send is confirmed
   local_only_on() { return 1; }
   _owner_ask_route() { OA_OWNER_HID="" OA_OWNER_TG=111; return 0; }
+  _owner_ask_bot_relays() { return 0; }
   _task_send_gate_owner() { printf 'TEXT %s\nMARKUP %s\n' "$1" "$2" >> "$CARDLOG"; TASK_SEND_DELIVERED=1; TASK_SEND_TARGETS=111; }
   _owner_ask_screenshot() { :; }
 }

@@ -23,7 +23,8 @@
 # accepted, another seat's are still refused, and with no app link it still says
 # not sent; (u) DIVE-11554: a seat with no bot is asked for on its manager's or lead's
 # bot, only where that seat's owner is paired, and the tap resolves the same way; (w) the
-# ask says why when only a page read stopped it; CI control: no sudo, no /usr/local/bin/5dive; LIVE: a request
+# ask says why when only a page read stopped it; (s) DIVE-11691: a standard seat sends
+# its own ask through the one `_owner_ask` line, on a bot that can carry the tap; CI control: no sudo, no /usr/local/bin/5dive; LIVE: a request
 # the real browser plugin wrote on this box resolves through the real passwd.
 #
 # Run: bash tests/owner_ask_browser_unit.sh (no root, no network).
@@ -91,6 +92,7 @@ seams() {
   }
   _owner_ask_is_root() { (( AS_ROOT )); }
   _owner_ask_bot_up() { [[ " ${BOTS_DOWN:-} " != *" $1 "* ]]; }
+  _owner_ask_bot_relays() { [[ " ${BOTS_STANDARD:-} " != *" $1 "* ]]; }
   _owner_ask_granter_uid() { printf '%s' "$GRANTER"; }
   _owner_ask_post_photo() { cp -- "$5" "$TMP/photo.$2"; printf '%s %s\n' "$2" "$4" >> "$TMP/photos"; }
   # Emulates the CLI the tap runs: 5dive-browser's approve (--deny removes the ask,
@@ -490,9 +492,90 @@ AS_ROOT=0
 H9=1b1b1b1b1b1b; R9=$(mkreq "$SEAT" "$H9")
 out=$(browser "$R9"); rc=$?
 [[ $rc == 0 && "$(jq -r '.data.sent' <<<"$out")" == false && "$(jq -r '.data.reason' <<<"$out")" == *"no sudo grant"* \
-   && "$(cat "$TMP/sudo.log")" == "-n -l 5dive owner-ask browser $R9" ]] \
-  && ok_t "x2 a seat with no sudo grant: probed once, nothing sent, it says why (rc 0)" || bad_t "x2 no sudo" "rc=$rc $out sudo=$(cat "$TMP/sudo.log")"
+   && "$(cat "$TMP/sudo.log")" == "-n -l 5dive owner-ask browser $R9"$'\n'"-n -l /usr/local/bin/5dive _owner_ask" ]] \
+  && ok_t "x2 a seat with neither sudo grant: each probed once, nothing sent, it says why (rc 0)" || bad_t "x2 no sudo" "rc=$rc $out sudo=$(cat "$TMP/sudo.log")"
 AS_ROOT=1
+
+echo "# (s) DIVE-11691: a standard seat holds one line, _owner_ask, and no other"
+_gate_uid_to_agent() { case "$1" in 2001) printf dev ;; 2002) printf mallory ;; esac; }
+_gate_is_root() { (( AS_ROOT )); }
+_task_store_audit_log() { printf '%s\n' "$*" >> "$TMP/store.log"; }
+sudo_orig=$(declare -f sudo)
+sudo() { # a standard seat's sudo: that line only, run as root with the caller stamped
+  printf '%s\n' "$*" >> "$TMP/sudo.log"
+  [[ "$*" == "-n -l /usr/local/bin/5dive _owner_ask" ]] && return 0
+  [[ "$*" == "-n /usr/local/bin/5dive _owner_ask" ]] || return 1
+  ( AS_ROOT=1 JSON_MODE=0 SUDO_UID=2001 SUDO_USER="$OTHER"; cmd_owner_ask_delegated )
+}
+prim() { ( export SUDO_UID="${PUID-2001}"; JSON_MODE=0; cmd_owner_ask_delegated "$@" ) 2>&1; }
+sask() { : > "$SENDS"; : > "$TMP/sudo.log"; SR=$(mkreq "$OTHER" "$1"); AS_ROOT=0; SO=$(browser "$SR"); SRC_RC=$?; AS_ROOT=1; }
+rm -f "$FIVEDIVE_CONNECTORD_ENV" "$FIVEDIVE_CHAT_ONLY_MARK"
+db "INSERT INTO agents_org (name, reports_to) VALUES ('dev','boss'),('boss',NULL);"
+bot boss "[\"$OWNER\"]"
+sask 5a5a5a5a5a01; SN=$(cb 0); SN="${SN##*:}"
+[[ $SRC_RC == 0 && "$(jq -r '.data.sent' <<<"$SO")" == true && "$SN" =~ ^[0-9a-f]{32}$ && "$(cb 1)" == "bdn:5a5a5a5a5a01:$SN" \
+   && "$(jq -r .nonce_hash "$SR")" == "$(_human_nonce_sha "$SN")" ]] \
+  && ok_t "s1 no bot, a lead's bot: the owner gets Approve / Decline" || bad_t "s1 sent" "rc=$SRC_RC $SO err=$(cat "$TMP/err")"
+[[ "$SO$(cat "$TMP/err" "$TMP/sudo.log" "$TMP/store.log" "$SR")" != *"$SN"* ]] \
+  && ok_t "s2 the proof is in nothing the seat can read (output, stderr, argv, audit, request)" || bad_t "s2 nonce leaked"
+bot dev "[\"$OWNER\"]"; bot boss "[\"$OWNER\"]"
+BOTS_STANDARD=dev
+_mirror_send_orig=$(declare -f _mirror_send)
+_mirror_send() { printf '%s\n' "$1" >> "$TMP/tokens"; jq -cn --arg chat "$2" --arg text "$4" --arg mk "${5:-}" '{chat:$chat, text:$text, markup:$mk}' >> "$SENDS"; printf '%s' '{"ok":true,"result":{"message_id":77}}'; }
+: > "$TMP/tokens"; sask 5a5a5a5a5a02
+[[ "$(jq -r '.data.sent' <<<"$SO")" == true && "$(sort -u "$TMP/tokens")" == 9:boss ]] \
+  && ok_t "s3 its own bot cannot carry the tap: the buttons go out on the lead's bot, where they work" || bad_t "s3 lead's bot" "$SO $(cat "$TMP/tokens")"
+SN=$(cb 0); : > "$TMP/run.log"; out=$(tap "$SN" "$OWNER"); rc=$?
+[[ $rc == 0 && "$(approves)" == "browser approve $OTHER-5a5a5a5a5a02 --human-proof=${SN##*:}" && "$(wakes)" == "agent send dev "* ]] \
+  && ok_t "s4 the owner's tap there approves it and wakes the seat" || bad_t "s4 tap" "rc=$rc $out $(cat "$TMP/run.log")"
+BOTS_STANDARD="dev boss"; sask 5a5a5a5a5a03
+[[ $SRC_RC == 0 && "$(jq -r '.data.sent' <<<"$SO")" == false && "$(jq -r '.data.reason' <<<"$SO")" == *"own bot cannot carry the owner's tap"* \
+   && ! -s "$SENDS" && "$(jq -r '.nonce_hash // "none"' "$SR")" == none ]] \
+  && ok_t "s5 no bot that can carry it: no dead buttons, it says why (the browser then prints the gate command)" || bad_t "s5 dead buttons" "$SO $(cat "$SENDS")"
+printf 'CONNECTORD_TOKEN=tok-fixture\n' > "$FIVEDIVE_CONNECTORD_ENV"; printf 'API=https://api.example.test\n' > "$FIVEDIVE_CHAT_ONLY_MARK"
+sask 5a5a5a5a5a04
+[[ "$(jq -r '.data.via' <<<"$SO")" == app && ! -s "$SENDS" ]] && ok_t "s6 ...or the app note, on a box linked to the app" || bad_t "s6 app note" "$SO"
+rm -f "$FIVEDIVE_CONNECTORD_ENV" "$FIVEDIVE_CHAT_ONLY_MARK"; BOTS_STANDARD=""
+eval "$_mirror_send_orig"
+# The real relay check: what the bot's seat may run, or the root listener for a send-only one.
+out=$( unset -f _owner_ask_bot_relays; eval "$(sed -n '/^_owner_ask_bot_relays() {/,/^}/p' "$SRC/cmd_owner_ask.sh")"
+  sudo() { [[ "$*" == "-n -l -U agent-boss /usr/local/bin/5dive owner-ask tap x" || "$*" == "-n -l -U claude /usr/local/bin/5dive owner-ask tap x" ]]; }
+  printf 'TELEGRAM_SEND_ONLY=1\n' > "$CONNECTORS_DIR/telegram-quiet.env"
+  for n in boss claude quiet dev; do _owner_ask_bot_relays "$n" && printf '%s ' "$n"; done )
+[[ "$out" == "boss claude quiet " ]] && ok_t "s7 a bot carries the tap when its seat may run owner-ask tap, or is send-only; a standard seat's does not" || bad_t "s7 relays" "$out"
+
+SF=$(mkreq "$SEAT" 5a5a5a5a5a05); before=$(cat "$SF"); : > "$SENDS"
+out=$(printf 'send\n%s\ntext\n' "$SEAT-5a5a5a5a5a05" | prim); rc=$?
+[[ $rc == "$E_PERMISSION" && "$out" == *"only $SEAT can"*"--browser-ask=$SEAT-5a5a5a5a5a05"* && "$(cat "$SF")" == "$before" && ! -s "$SENDS" ]] \
+  && ok_t "s8 another seat's ask is refused, and the refusal says what works" || bad_t "s8 foreign ask" "rc=$rc $out"
+SM="$OTHER-5a5a5a5a5a03"
+out=$(printf 'send\n%s\n' "$SM" | prim send "$SM"); r1=$?
+printf 'send\n%s\n' "$SM" | PUID="" prim >/dev/null; r2=$?
+printf 'send\n%s\n' "$SM" | PUID=0 prim >/dev/null; r3=$?
+printf 'send\n%s\n' "$SM" | PUID=4040 prim >/dev/null; r4=$?
+printf 'send\n%s\n' "$SM" | AS_ROOT=0 prim >/dev/null; r5=$?
+[[ "$r1 $r2 $r3 $r4 $r5" == "$E_USAGE $E_AUTH_REQUIRED $E_AUTH_REQUIRED $E_AUTH_REQUIRED $E_PERMISSION" && ! -s "$SENDS" ]] \
+  && ok_t "s9 refused: any argument, no sudo caller, root itself, a uid that is no seat, a call without root" || bad_t "s9 callers" "$r1 $r2 $r3 $r4 $r5 $out"
+bad=""; : > "$TMP/run.log"
+for op in tap approve browser "" "send x"; do out=$(printf '%s\n%s\n' "$op" "$SM" | prim) && bad+="[$op] "; done
+for id in "../../etc/passwd" "$OTHER-xyz" "$OTHER-5a5a5a5a5a03.json" "" "$OTHER-ffffffffffff"; do printf 'send\n%s\n' "$id" | prim >/dev/null && bad+="[$id] "; done
+[[ -z "$bad" && ! -s "$TMP/run.log" && ! -s "$SENDS" ]] && ok_t "s10 only send and bind exist, for a well-formed waiting ask: tap and approve are not reachable" || bad_t "s10 ops" "$bad$(cat "$TMP/run.log")"
+
+# The line itself: rendered once, valid, still cli-scoped, and an old seat gets it on update.
+( source "$SRC/cmd_agent_create.sh"
+  SUDOERS_D="$TMP/sudoers.d"; mkdir -p "$SUDOERS_D"; f="$SUDOERS_D/agent-dev"
+  write_standard_sudoers() { render_standard_sudoers "$1" "${2:-0}" "${3:-0}" > "$SUDOERS_D/$1"; }
+  L='agent-dev ALL=(root) NOPASSWD: /usr/local/bin/5dive _owner_ask'
+  render_standard_sudoers agent-dev 0 0 > "$TMP/new"
+  printf '%s ' "$(grep -cxF "$L" "$TMP/new")" "$(classify_sudo_grant < "$TMP/new")"
+  if command -v visudo >/dev/null; then visudo -cf "$TMP/new" >/dev/null 2>&1 && printf 'valid ' || printf 'INVALID '; else printf 'valid '; fi
+  grep -vxF "$L" "$TMP/new" > "$f"; printf '%s ' "$(grep -cxF "$L" "$f")" "$(_reconcile_standard_sudoers_one agent-dev)" "$(grep -cxF "$L" "$f")"
+) > "$TMP/line" 2>&1
+[[ "$(cat "$TMP/line")" == "1 cli-scoped|root|0 valid 0 updated 1 " ]] \
+  && ok_t "s11 the sudoers line: once, valid, still cli-scoped, and an existing seat gets it on update" || bad_t "s11 sudoers" "$(cat "$TMP/line")"
+grep -q 'agent _reconcile_sudoers' install.sh && ok_t "s12 the update runs that pass (install.sh)" || bad_t "s12 install.sh"
+db "DELETE FROM agents_org;"; rm -rf "$TMP/chan/agent-dev" "$TMP/chan/agent-boss"; rm -f "$CONNECTORS_DIR"/telegram-{dev,boss,quiet}.env
+eval "$sudo_orig"
 
 echo "# LIVE: a request the real browser plugin wrote on this box, through the real passwd"
 me=$(id -un)
