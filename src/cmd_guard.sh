@@ -84,7 +84,9 @@ _guard_usage() {
                                              blocks in force (the app's buttons read this)
   5dive guard look auth-fails|logins|ports|users|keys|cron [--since=<unix time>] [--json]
                                              auth-fails and logins read the rotated logs too, and
-                                             say so when the log starts later than --since
+                                             say so when the log starts later than --since;
+                                             cron lists at jobs and systemd timers too, and keeps
+                                             the ones there on its first look apart, as `before`
   5dive guard look posture [--json]          what only root sees: who can read each secret file,
                                              sshd's real settings, ports against the firewall,
                                              sudoers, root's PATH, what root runs (DIVE-11132)
@@ -1636,7 +1638,7 @@ _guard_look() {
     web)     _guard_look_web "$since"; return ;;
     skills)  _guard_look_skills; return ;;    # src/guard_skills.sh (DIVE-11330)
   esac
-  local items auth="" from="" notc='[]' total=0
+  local items auth="" from="" notc='[]' total=0 before='[]'
   case "$view" in
     auth-fails)
       [[ -n "$since" ]] || since=$((now - 3600))
@@ -1681,7 +1683,13 @@ _guard_look() {
       items=$(_guard_cron_lines | while IFS=$'\t' read -r where h; do
                 [[ -n "$h" ]] || continue
                 printf '%s\t%s\t%s\n' "$where" "$h" "$(_guard_seen cron "$where:$h" "$now")"
-              done | jq -Rcs 'split("\n") | map(select(length>0) | split("\t") | {where:.[0], line_hash:.[1], first_seen:(.[2]|tonumber)})') || items="[]" ;;
+              done | jq -Rcs 'split("\n") | map(select(length>0) | split("\t") | {where:.[0], line_hash:.[1], first_seen:(.[2]|tonumber)})') || items="[]"
+      # The cron rows above keep exactly these three keys: the watcher compares
+      # whole rows, so one more key would make every old line look new.
+      local jobs; jobs=$(_guard_jobs "$now")
+      before=$(jq -c --arg s "$since" '.before | map(select($s == "" or .first_seen >= ($s|tonumber)))' <<<"$jobs") || before='[]'
+      notc=$(jq -c '.not_checked' <<<"$jobs") || notc='["at jobs and timers: the list could not be built"]'
+      items=$(jq -c --argjson j "$jobs" '. + $j.items' <<<"$items") || items="[]" ;;
     *) fail "$E_USAGE" "usage: 5dive guard look auth-fails|logins|ports|users|keys|cron|posture|web|skills [--since=<unix time>] [--json]" ;;
   esac
   [[ -n "$items" ]] || items="[]"
@@ -1701,11 +1709,13 @@ _guard_look() {
     } | jq -Rcs 'split("\n") | map(select(length>0))') || notc='[]'
   fi
   if (( JSON_MODE )); then
-    printf '%s' "$items" | jq -c --arg v "$view" --arg s "$since" --arg f "$from" --argjson nc "$notc" \
+    printf '%s' "$items" | jq -c --arg v "$view" --arg s "$since" --arg f "$from" --argjson nc "$notc" --argjson b "${before:-[]}" \
       '{ok:true, data:({view:$v, since:(if $s=="" then null else ($s|tonumber) end), items:.}
-        + (if $v == "logins" or $v == "auth-fails" then {log_from:(if $f=="" then null else ($f|tonumber) end), not_checked:$nc} else {} end))}'
+        + (if $v == "logins" or $v == "auth-fails" then {log_from:(if $f=="" then null else ($f|tonumber) end), not_checked:$nc} else {} end)
+        + (if $v == "cron" then {before:$b, not_checked:$nc} else {} end))}'
   else
     jq -r '.[] | [.[] | if type=="array" then join(",") else tostring end] | join("\t")' <<<"$items"
+    jq -r '.[] | "THERE BEFORE THE FIRST LOOK: " + ([.[] | tostring] | join("\t"))' <<<"${before:-[]}"
     jq -r '.[] | "NOT CHECKED: \(.)"' <<<"$notc"
   fi
 }
@@ -1982,4 +1992,115 @@ _guard_cron_lines() {
     done <"$f"
   done
   return 0
+}
+
+# ---------------------------------------------------------------------------
+# at jobs and systemd timers, for `look cron` (DIVE-11574)
+# ---------------------------------------------------------------------------
+
+_guard_at_dirs()      { printf '%s\n' /var/spool/cron/atjobs /var/spool/at; }
+_guard_run_user_dir() { printf '/run/user'; }
+
+# An at job without its header: `at` writes the caller's whole environment there,
+# keys included, and it differs per caller. The job starts after the lone "}" that
+# closes the header's cd (a value in the header cannot make such a line: `at`
+# quotes its newlines). An unknown layout is hashed whole. rc 1 = the job is gone.
+_guard_at_hash() {  # <file>
+  local raw body
+  { raw=$(cat -- "$1"); } 2>/dev/null || return 1
+  body=$(awk 'on { gsub(/marcinDELIMITER[0-9a-f]+/, "marcinDELIMITER"); print } $0 == "}" { on=1 }' <<<"$raw")
+  printf '%s' "${body:-$raw}" | sha256sum | cut -c1-16
+}
+
+# Waiting at jobs: "at job <n>\t<owner>\t<hash>\t\t<runs at, unix time>".
+_guard_at_lines() {
+  local d f b o h
+  while IFS= read -r d; do
+    for f in "$d"/*; do
+      b=${f##*/}   # <queue><job number, 5 hex><minutes since 1970, 8 hex>
+      [[ "$b" =~ ^.([0-9a-f]{5})([0-9a-f]{8})$ && -f "$f" && ! -L "$f" ]] || continue
+      o=$(stat -c %U -- "$f" 2>/dev/null) && h=$(_guard_at_hash "$f") || continue
+      printf 'at job %d\t%s\t%s\t\t%d\n' "$((16#${b:1:5}))" "$o" "$h" "$((16#${b:6:8} * 60))"
+    done
+  done < <(_guard_at_dirs)
+  return 0
+}
+
+# One systemd manager's timers that run or will run after a restart:
+# "<unit>\t<hash of the timer>\t<hash of the service it starts>". `systemctl cat`
+# is the unit file with its drop-ins. A timer started under 5 seconds ago is left
+# for the next look: 5dive's own one-second restarts are gone by then.
+# Self-contained: for an account's own manager it is sent to a shell run as them.
+_guard_timer_read() {  # --system | --user
+  local names u t c svc on up
+  names=$(systemctl "$1" list-units --type=timer --state=active --plain --no-legend --no-pager 2>/dev/null) || return 1
+  names+=$'\n'$(systemctl "$1" list-unit-files --type=timer --state=enabled,enabled-runtime --plain --no-legend --no-pager 2>/dev/null) || :   # rc 1 = none
+  read -r up _ </proc/uptime; up=${up%.*}
+  while IFS= read -r u; do
+    [[ "$u" == *.timer && "$u" != *@.timer ]] || continue
+    svc="" on=0
+    while IFS='=' read -r t c; do
+      case "$t" in Unit) svc="$c" ;; ActiveEnterTimestampMonotonic) on="${c:-0}" ;; esac
+    done < <(systemctl "$1" show -p Unit -p ActiveEnterTimestampMonotonic -- "$u" 2>/dev/null)
+    (( on == 0 || up - on / 1000000 >= 5 )) || continue
+    t=$(systemctl "$1" cat -- "$u" 2>/dev/null) || t="no file"
+    c=$(systemctl "$1" cat -- "${svc:-${u%.timer}.service}" 2>/dev/null) || c="no file"
+    printf '%s\t%s\t%s\n' "$u" "$(sha256sum <<<"$t" | cut -c1-16)" "$(sha256sum <<<"$c" | cut -c1-16)"
+  done < <(awk 'NF { print $1 }' <<<"$names" | sort -u)
+  return 0
+}
+
+# Every manager's timers: "timer <unit>\t<owner>\t<hash>\t<hash>\t", and
+# "#not <what>" for one that gave no answer. An account's own manager is asked as
+# that account, never as root, and its answer is only that account's word. No
+# manager running = none of its timers can fire; they show up when it starts.
+_guard_timer_lines() {
+  local out d uid gid name home n
+  if command -v systemctl >/dev/null 2>&1; then
+    if out=$(_guard_timer_read --system); then
+      awk -F'\t' 'NF == 3 { printf "timer %s\troot\t%s\t%s\t\n", $1, $2, $3 }' <<<"$out"
+    else printf '#not systemd timers: systemd gave no answer\n'; fi
+  fi
+  for d in "$(_guard_run_user_dir)"/*; do
+    uid=${d##*/}; [[ "$uid" =~ ^[0-9]+$ && -S "$d/systemd/private" ]] || continue
+    IFS=: read -r name _ _ gid _ home _ < <(_guard_passwd_lines | awk -F: -v u="$uid" '$3 == u { print; exit }') || continue
+    out=$(_guard_as "$uid" "$gid" timeout -k 1 8 env -i PATH=/usr/bin:/bin HOME="$home" XDG_RUNTIME_DIR="$d" \
+            bash -c "$(declare -f _guard_timer_read); _guard_timer_read --user" 2>/dev/null </dev/null | head -c 200000; exit "${PIPESTATUS[0]}") \
+      || { printf '#not timers of %s: their systemd gave no answer\n' "$name"; continue; }
+    out=$(grep -aE $'^[A-Za-z0-9:_.@\\\\-]+\\.timer\t[0-9a-f]{16}\t[0-9a-f]{16}$' <<<"$out") || continue
+    n=$(wc -l <<<"$out")
+    (( n <= 200 )) || printf '#not timers of %s: only 200 of %s are listed\n' "$name" "$n"
+    awk -F'\t' -v o="$name" 'NR <= 200 { printf "timer %s\t%s\t%s\t%s\t\n", $1, o, $2, $3 }' <<<"$out"
+  done
+  return 0
+}
+
+# {items, before, not_checked}. What a source holds on its first look goes to
+# `before` for good, so a box that updates raises no burst of signs; what comes
+# later is an item. A source that gave no answer has not had its first look.
+_guard_jobs() {  # <now>
+  local now="$1" src all="" notc="" lines rows sql n where owner h c at key
+  for src in at timer; do
+    lines=$("_guard_${src}_lines")
+    notc+=$(grep '^#not ' <<<"$lines" || :)$'\n'
+    rows=$(grep -v -e '^#not ' -e '^$' <<<"$lines" | sort -u) || rows=""
+    sql="" n=0
+    while IFS=$'\x1f' read -r where owner h c at; do
+      [[ -n "$where" ]] || continue
+      key=$(sqlq "$where|$owner|$h|$c|$at")
+      sql+="INSERT OR IGNORE INTO guard_seen (kind, item, first_seen)
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM guard_seen WHERE kind='job-first-look' AND item='$src') THEN 'job' ELSE 'job-before' END, $key, $now
+        WHERE NOT EXISTS (SELECT 1 FROM guard_seen WHERE kind IN ('job','job-before') AND item=$key);
+        SELECT kind, item, first_seen FROM guard_seen WHERE kind IN ('job','job-before') AND item=$key;"
+      n=$((n + 1)); (( n % 100 )) || { all+=$(db "$sql")$'\n'; sql=""; }
+    done < <(tr '\t' '\037' <<<"$rows")   # a tab IFS would swallow the empty fields
+    [[ -z "$sql" ]] || all+=$(db "$sql")$'\n'
+    [[ "$lines" == *"#not systemd timers:"* ]] \
+      || db "INSERT OR IGNORE INTO guard_seen (kind, item, first_seen) VALUES ('job-first-look', '$src', $now);"
+  done
+  jq -Rcs --arg nc "$notc" '
+    [ split("\n")[] | select(length > 0) | split("|") | {k:.[0], row:({where:.[1], owner:.[2], line_hash:.[3], first_seen:(.[6]|tonumber)}
+        + (if .[4] != "" then {starts_hash:.[4]} else {} end) + (if .[5] != "" then {runs_at:(.[5]|tonumber)} else {} end))} ]
+    | {items:[.[] | select(.k == "job") | .row], before:[.[] | select(.k == "job-before") | .row],
+       not_checked:[$nc | split("\n")[] | select(length > 0) | ltrimstr("#not ")]}' <<<"$all"
 }
