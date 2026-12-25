@@ -811,6 +811,26 @@ _gate_floor_axis() {
   printf 'none'
 }
 
+# DIVE-11674: is this the board's OWN "Keep going, or drop it?" — the question
+# `task reject` files when a loop hits its iteration cap?
+#
+# That ask is composed from the row's TITLE, so the category floor was reading the
+# subject of the work as the request: 14 of the 117 filed 2026-11-25..12-24 went to
+# the paired human on a word like `publish` (inside a customer's name) or `delete`
+# (a browser that never deletes its files). Its only two answers are "another pass"
+# and "stop", so no word in it can spend, publish or delete anything.
+#
+# WHO WROTE IT IS THE TEST, NOT WHAT IT SAYS. An agent can type the same sentence
+# with the same two options, and that one keeps the floor. So this keys on a plain
+# shell variable only `cmd_task_reject` sets; one that arrives in the ENVIRONMENT is
+# anyone's claim and is ignored (the DIVE-7120 rule for _TASK_MERGE_TICK_ACTOR).
+_gate_is_loop_stop_ask() { # <type> <ask> <options>
+  [[ -n "${_TASK_LOOP_STOP_ASK:-}" && -n "${_ESCALATION_OPTIONS:-}" ]] || return 1
+  ! printenv _TASK_LOOP_STOP_ASK >/dev/null 2>&1 || return 1
+  [[ "${1-}" == "decision" && "${2-}" == "$_TASK_LOOP_STOP_ASK" \
+     && "${3-}" == "$_ESCALATION_OPTIONS" ]]
+}
+
 # DIVE-1359: the ENG-SHIP gate class. An eng ship / merge / diff / deploy
 # approval is NOT a human call — it is the org lead's (Marcus) to clear. But a
 # builder can file one as a hard-human gate (default, or explicit --tier=2),
@@ -3054,6 +3074,12 @@ cmd_task_need() {
           _floor_term=$(_gate_tier2_floor_term "$ttl_title" 2>/dev/null) || _floor_term="" ;;
       esac
       _floor_prov="axis=${_floor_axis}${_floor_term:+;term=${_floor_term}}"
+      # DIVE-11674: the board's own stopped-loop question stays with the lead. The
+      # word that would have floored it is still recorded, so this stays countable.
+      if [[ "$_floor_axis" != "none" ]] && _gate_is_loop_stop_ask "$type" "$ask" "$options"; then
+        _floor_prov="axis=loop-stop${_floor_term:+;term=${_floor_term}}"
+        _floor_axis=none; _floor_term=""
+      fi
       # DIVE-4175 arm C: THE KEYWORD FLOOR NO LONGER PROMOTES THE TIER ON
       # `type=approval` — AND STILL DOES ON EVERY OTHER TYPE.
       #

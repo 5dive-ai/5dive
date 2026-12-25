@@ -3514,9 +3514,15 @@ cmd_task_reject() {
     # DIVE-4346/4365) and renders the two options below as the two taps. The human
     # is reached only when the chart resolves nobody above the verifier, which is
     # the fallback, not the destination.
+    #
+    # DIVE-11674: the ask is held in a variable so `task need` can recognise it as
+    # the board's own question (see _gate_is_loop_stop_ask in src/task/need.sh).
+    # The words in it are the row's title, so they say nothing about the request.
+    local _TASK_LOOP_STOP_ASK=""
+    _TASK_LOOP_STOP_ASK=$(_task_escalation_ask "$id" "$iter" "$fb_txt")
     cmd_task_need "$id" --type=decision --from="${vfier:-verifier}" \
       --options="$_ESCALATION_OPTIONS" --recommend="$_ESCALATION_RECOMMEND" \
-      --ask="$(_task_escalation_ask "$id" "$iter" "$fb_txt")"
+      --ask="$_TASK_LOOP_STOP_ASK"
     return
   fi
   # Otherwise bounce back to the maker for another pass.
