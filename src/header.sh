@@ -1410,12 +1410,14 @@ valid_base_url() {
 # haiku id 404s every background turn while the agent looks fine. Both ids
 # answered a live call to api.moonshot.ai/anthropic on an international account
 # (teal-fox box report 2026-12-12); k2.5 and k2-turbo-preview returned 404.
-# DIVE-11709 (2026-12-25): zai opus moved glm-5.2 -> glm-5.4. This endpoint is the
-# GLM Coding Plan's, the key create asks for, and its FAQ says "Only the following
-# three models can be called: GLM-5.4, GLM-5.3, GLM-5.3-Flash"
-# (docs.z.ai/devpack/faq). Z.ai's own API price is the same for both ($1.4/$4.4
-# per million). Read from the docs: a keyless call is refused before the model is
-# looked at, so no live answer backs it.
+# DIVE-11709 (2026-12-25): all three zai tiers moved: opus glm-5.2 -> glm-5.4,
+# sonnet glm-5-turbo -> glm-5.4, haiku glm-4.5-air -> glm-5.3-flash. This endpoint
+# is the GLM Coding Plan's, the key create asks for, and its FAQ says "Only the
+# following three models can be called: GLM-5.4, GLM-5.3, GLM-5.3-Flash"
+# (docs.z.ai/devpack/faq), so none of the old ids is on the list. The tier split is
+# the manual setup in Z.ai's Claude Code guide (docs.z.ai/devpack/tool/claude).
+# Read from the docs: a keyless call is refused before the model is looked at, so
+# no live answer backs it. Existing seats keep the ids they were written with.
 declare -A CLAUDE_PROVIDER_BASEURL=(
   [deepseek]="https://api.deepseek.com/anthropic"
   [moonshot]="https://api.moonshot.ai/anthropic"
@@ -1435,14 +1437,14 @@ declare -A CLAUDE_PROVIDER_SONNET_MODEL=(
   [moonshot]="kimi-k3.1-pro"
   [openrouter]="deepseek/deepseek-v4.1-flash"
   [qwen]="qwen4-max-preview"
-  [zai]="glm-5-turbo"
+  [zai]="glm-5.4"
 )
 declare -A CLAUDE_PROVIDER_HAIKU_MODEL=(
   [deepseek]="deepseek-v4-flash"
   [moonshot]="kimi-k3"
   [openrouter]="deepseek/deepseek-v4.1-flash"
   [qwen]="qwen3.6-flash"
-  [zai]="glm-4.5-air"
+  [zai]="glm-5.3-flash"
 )
 
 # DIVE-5255: the output cap a claude profile on OpenRouter is written with (see

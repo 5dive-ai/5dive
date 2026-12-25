@@ -10,6 +10,7 @@
 #
 #   T1-T2   a qwen seat and an OpenRouter seat get the window; the ceiling stays.
 #   T3      the SMALLEST window among the seat's models is the one exported.
+#   T3d-T3e every tier a new Z.ai seat gets is callable, and has a window.
 #   T4      OpenRouter: the routed provider's own smaller figure wins; a ":x"
 #           variant falls back to its base slug.
 #   T5-T8   the owner's value wins: unit env, user / project / managed settings.
@@ -132,14 +133,31 @@ grep -q -- "--proto =https https://openrouter.ai/api/v1/models" "$CURL_LOG" \
 reset; seed_cache
 eq_t "T3 the smallest window among the seat's models wins"   131072 \
   "$(seen claude "${OR_SEAT[@]}" ANTHROPIC_DEFAULT_HAIKU_MODEL=z-ai/glm-4.5-air)"
-reset; seed_cache
-eq_t "T3b a direct provider: smallest of its tiers"          202752 \
-  "$(seen claude ANTHROPIC_BASE_URL=https://api.z.ai/api/anthropic ANTHROPIC_DEFAULT_OPUS_MODEL=glm-5.4 ANTHROPIC_DEFAULT_SONNET_MODEL=glm-5-turbo ANTHROPIC_DEFAULT_HAIKU_MODEL=glm-5-turbo)"
-for m in glm-5.4 glm-5.2; do   # the pin, and the one a seat made before DIVE-11709 holds
-  reset; seed_cache
-  eq_t "T3c Z.ai's $m has its own window"                     1048576 \
-    "$(seen claude ANTHROPIC_BASE_URL=https://api.z.ai/api/anthropic ANTHROPIC_DEFAULT_OPUS_MODEL=$m)"
+ZAI=https://api.z.ai/api/anthropic
+reset
+eq_t "T3b a direct provider: smallest of its tiers (a Z.ai seat made before DIVE-11709)" 131072 \
+  "$(seen claude ANTHROPIC_BASE_URL=$ZAI ANTHROPIC_DEFAULT_OPUS_MODEL=glm-5.2 ANTHROPIC_DEFAULT_SONNET_MODEL=glm-5-turbo ANTHROPIC_DEFAULT_HAIKU_MODEL=glm-4.5-air)"
+for row in glm-5.4:1000000 glm-5.3-flash:1000000 glm-5.2:1048576 glm-5-turbo:202752 glm-4.5-air:131072; do
+  reset
+  eq_t "T3c Z.ai's ${row%:*} has its own window"              "${row#*:}" \
+    "$(seen claude ANTHROPIC_BASE_URL=$ZAI ANTHROPIC_DEFAULT_OPUS_MODEL=${row%:*})"
 done
+# DIVE-11709: the ids a new Z.ai seat is written with, read off the shipped tables.
+# The Coding Plan answers only three ids (docs.z.ai/devpack/faq); a tier outside
+# them is refused while the seat's other turns look fine.
+ZAI_TIERS=()
+for tier in OPUS SONNET HAIKU; do
+  id=$(eval "$(awk -v t="$tier" '$0=="declare -A CLAUDE_PROVIDER_" t "_MODEL=("{f=1} f{print} f&&/^\)/{exit}' "${HEADER_SRC:-src/header.sh}")"
+       declare -n tab="CLAUDE_PROVIDER_${tier}_MODEL"; printf '%s' "${tab[zai]:-}")
+  case "$id" in
+    glm-5.4|glm-5.3|glm-5.3-flash) ok_t "T3d Z.ai's $tier pin is callable on the Coding Plan ($id)" ;;
+    *) bad_t "T3d Z.ai's $tier pin is not one the Coding Plan can call" "got [$id]" ;;
+  esac
+  ZAI_TIERS+=("ANTHROPIC_DEFAULT_${tier}_MODEL=$id")
+done
+reset
+eq_t "T3e a new Z.ai seat launches with its window"          1000000 \
+  "$(seen claude ANTHROPIC_BASE_URL=$ZAI "${ZAI_TIERS[@]}")"
 reset; seed_cache
 eq_t "T4 the routed provider's smaller figure wins"          1024000 \
   "$(seen claude ANTHROPIC_BASE_URL=$OR ANTHROPIC_DEFAULT_OPUS_MODEL=deepseek/deepseek-v4-pro)"
