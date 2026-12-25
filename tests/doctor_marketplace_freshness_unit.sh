@@ -27,6 +27,7 @@ source src/lib/error_codes.sh
 # shellcheck disable=SC1091
 source src/lib/output.sh
 # shellcheck disable=SC1091
+source src/lib/state.sh
 source src/cmd_doctor.sh
 set +e
 
@@ -193,6 +194,10 @@ unset -f git local_only_on
 # on PATH that fails the three read verbs unless the caller scoped a
 # safe.directory to that clone on the command line, and is the real git
 # otherwise.
+#
+# DIVE-11632: scoping safe.directory cured the reading and opened a hole: root then
+# loaded a config the seat writes, and config names programs. The check now reads
+# the clone as data, so the double also LOGS every git aimed at the clone (S3).
 STRICT_BIN="$TMP/strict-bin"; mkdir -p "$STRICT_BIN"
 STRICT_REAL_GIT="$(command -v git)"; export STRICT_REAL_GIT
 cat >"$STRICT_BIN/git" <<'STRICTGIT'
@@ -210,6 +215,7 @@ for a in "$@"; do
   [[ "$prev" == "-c" && "$a" == "safe.directory=$guard" ]] && scoped=1
   prev="$a"
 done
+(( targeted )) && [[ -n "${STRICT_LOG:-}" ]] && printf '%s\n' "$*" >> "$STRICT_LOG"
 if (( targeted )) && [[ -n "$verb" ]] && (( ! scoped )); then
   printf "fatal: detected dubious ownership in repository at '%s'\n" "$guard" >&2
   exit 128
@@ -254,29 +260,19 @@ export STRICT_CLONE="$HOMES/s-stale/$REL"
 assert_row "S2: a stale seat-owned clone is graded with its distance (cat-file + rev-list are scoped too)" \
   "$NEW_SHA" warn "behind: s-stale:${OLD_SHA:0:7} \\(behind by 1\\)"
 
-# S3. MUTANT — strip the scoping and the whole fleet goes back to unreadable.
-#     BEFORE/AFTER on purpose: "the scoping is gone" is also true of a sed that
-#     matched nothing, which would make the arm below pass against any tree.
-MP_ORIG="$(declare -f doctor_check_marketplace_clones)"
-MP_MUT="$(printf '%s\n' "$MP_ORIG" | sed 's/ -c "safe\.directory=\$clone"//g')"
-[[ "$(grep -c 'safe\.directory=\$clone' <<<"$MP_ORIG")" == "3" ]] \
-  && ok_t "S3a: BEFORE — all three read verbs carry the scoped safe.directory" \
-  || bad_t "S3a: all three reads are scoped" "found $(grep -c 'safe\.directory=\$clone' <<<"$MP_ORIG") of 3; the mutant below is weaker than it looks"
-{ [[ "$MP_MUT" != "$MP_ORIG" ]] && ! grep -q 'safe\.directory' <<<"$MP_MUT"; } \
-  && ok_t "S3b: AFTER — the mutation really removed it (the sed matched)" \
-  || bad_t "S3b: the mutation took" "the sed did not match; the mutant is not mutated"
-
-eval "$MP_MUT"
-export STRICT_CLONE="$HOMES/s-current/$REL"
-assert_row "S3c: MUTANT — an unscoped read files a readable current clone as unreadable-clone (S1 is red on it)" \
-  "$NEW_SHA" warn "UNKNOWN:.*s-current:unreadable-clone"
-export STRICT_CLONE="$HOMES/s-stale/$REL"
-assert_row "S3d: MUTANT — and the stale clone's distance is unmeasurable too (S2 is red on it)" \
-  "$NEW_SHA" warn "UNKNOWN:.*s-stale:unreadable-clone"
-
-eval "$MP_ORIG"
-export STRICT_CLONE="$HOMES/s-current/$REL"
-assert_read "S3e: RESTORE took — the shipped check reads the seat-owned clone again"
+# S3. Root never runs git IN the seat's clone, scoped or not. S3a is the control:
+#     the double does log such a call, so an empty log below means none was made.
+export STRICT_LOG="$TMP/strict.log"; : > "$STRICT_LOG"
+git -C "$STRICT_CLONE" -c "safe.directory=$STRICT_CLONE" rev-parse HEAD >/dev/null 2>&1
+[[ -s "$STRICT_LOG" ]] \
+  && ok_t "S3a: [control] a git aimed at the seat's clone is logged" \
+  || bad_t "S3a: the log sees a git aimed at the clone" "S3b would be vacuous"
+: > "$STRICT_LOG"
+run_check "$NEW_SHA" >/dev/null
+[[ ! -s "$STRICT_LOG" ]] \
+  && ok_t "S3b: the check runs no git in the seat's clone" \
+  || bad_t "S3b: the check runs no git in the seat's clone" "$(cat "$STRICT_LOG")"
+unset STRICT_LOG
 
 unset STRICT_CLONE
 PATH="$SAVED_PATH"; HOMES="$SAVED_HOMES"

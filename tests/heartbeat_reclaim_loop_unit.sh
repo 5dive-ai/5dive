@@ -102,6 +102,7 @@ _hb_agent_idle()      { return 0; }  # confident idle by default
 # The workspace probe reads real checkouts under this root; point it at a
 # throwaway tree so the harness never depends on this host's projects dir.
 _HB_PROJECTS_ROOT="$TMP/projects"
+_HB_SEAT_HOME_ROOT="$TMP/homes"   # never this host's real seats (DIVE-11632)
 mkdir -p "$_HB_PROJECTS_ROOT"
 
 # Real (tiny) git checkouts, so arms 8/8b/8c grade `_hb_row_workspace_intact`

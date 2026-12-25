@@ -5138,42 +5138,13 @@ _HB_CARRYOVER_MSG_MAX=700
 # be pointable at a throwaway tree instead of stubbed out — a stub of the thing
 # under test grades nothing.
 _HB_SEAT_HOME_ROOT="${FIVE_SEAT_HOME_ROOT:-/home}"
-# Does any LIVE worktree of the clone reachable from `$1` have branch `$2`
-# checked out? Parses `worktree list --porcelain` records (blank-line
-# separated: `worktree <path>`, `HEAD <sha>`, then `branch refs/heads/<x>` or
-# `detached`, plus optional `locked`/`prunable` annotations). A record only
-# counts when the branch matches, git has not marked it prunable, and the
-# directory is still there.
-_hb_worktree_holds_branch() {
-  local d="$1" branch="$2" line wt="" br=""
-  # `-d "$wt"` is the whole liveness test, and it is the one the harness can
-  # grade. git's own `prunable` annotation is not read here because it is not
-  # independent evidence: measured on git 2.43, the annotation appears exactly
-  # when the directory the admin record names is gone, which is the condition
-  # below — a checkout whose directory survives is never marked prunable, so a
-  # `prunable` arm would be a line no fixture can reach.
-  #
-  # DIVE-4213: on a match the CHECKOUT DIRECTORY is echoed, not just a 0 exit.
-  # The resume carryover has to name the path attempt N was working in, and this
-  # loop is the only place that already knows it; re-deriving it from the branch
-  # a second time would be a second scan of ~700 checkouts that could disagree
-  # with the one the hold arm read. The sole caller captures the echo.
-  #
-  # The trailing `echo` terminates the LAST record: git emits a blank line
-  # after every record today, but a stream whose final record is only closed
-  # by EOF would silently drop the newest worktree, and that is the one a
-  # just-restarted seat is most likely to be sitting in.
-  while IFS= read -r line; do
-    case "$line" in
-      "worktree "*)          wt="${line#worktree }"; br="" ;;
-      "branch refs/heads/"*) br="${line#branch refs/heads/}" ;;
-      "")                    [[ "$br" == "$branch" && -d "$wt" ]] \
-                               && { printf '%s' "$wt"; return 0; }
-                             wt=""; br="" ;;
-    esac
-  done < <( { git -C "$d" worktree list --porcelain 2>/dev/null; echo; } )
-  return 1
-}
+# Does any LIVE worktree of the clone whose common dir is `$1` have branch `$2`
+# checked out? Echoes the CHECKOUT DIRECTORY (DIVE-4213: the resume carryover
+# names the path attempt N was working in). `-d` on that directory is the whole
+# liveness test: a record whose directory is gone is not a workspace.
+# DIVE-11632: read from files, never by running git in the clone. This runs as
+# root every minute and any seat can write the clones it scans.
+_hb_worktree_holds_branch() { git_ro_worktree_of "$1" "$2"; }
 
 # `_hb_row_workspace_intact <task_id> [with-path]` — echoes the branch of the
 # row's last pushed ship_event when some local checkout still holds it. With a
@@ -5187,20 +5158,18 @@ _hb_row_workspace_intact() {
                   AND branch IS NOT NULL AND branch<>''
                 ORDER BY id DESC LIMIT 1;" 2>/dev/null) || return 1
   [[ -n "$branch" ]] || return 1
-  [[ -d "$_HB_PROJECTS_ROOT" ]] || return 1
-  for d in "$_HB_PROJECTS_ROOT"/*; do
+  # The shared projects root, then each seat's own clones (~/repos/*): a seat with
+  # sudo works in private clones, and its rows need the same hold (DIVE-11632).
+  for d in "$_HB_PROJECTS_ROOT"/* "$_HB_SEAT_HOME_ROOT"/agent-*/repos/*; do
     [[ -e "$d/.git" ]] || continue
     scanned=$((scanned + 1))
     (( scanned > _HB_WORKSPACE_SCAN_MAX )) && return 1
-    # One `worktree list` per CLONE, not per checkout: --git-common-dir is the
-    # shared `.git` every worktree of a clone points at, so this collapses the
+    # One probe per CLONE, not per checkout: the common dir is the shared `.git` every worktree of a clone points at, so this collapses the
     # ~343 sibling checkouts of one repo into a single probe.
-    cdir=$(git -C "$d" rev-parse --git-common-dir 2>/dev/null) || continue
-    [[ -n "$cdir" ]] || continue
-    case "$cdir" in /*) ;; *) cdir="${d}/${cdir#./}" ;; esac
+    cdir=$(git_ro_common_dir "$d") || continue
     [[ "$seen" == *" ${cdir} "* ]] && continue
     seen="${seen}${cdir} "
-    if _wtpath=$(_hb_worktree_holds_branch "$d" "$branch"); then
+    if _wtpath=$(_hb_worktree_holds_branch "$cdir" "$branch"); then
       if [[ -n "$want_path" ]]; then printf '%s|%s' "$branch" "$_wtpath"
       else printf '%s' "$branch"; fi
       return 0
@@ -8434,9 +8403,12 @@ _hb_gate_renag_sweep_locked() {
 # hit, nothing otherwise. Digit-boundary match so DIVE-114 doesn't match
 # DIVE-1140. Best-effort: a missing repo/ref is silently skipped.
 _hb_repo_grep_ident() {  # <repo-stem> <ident>
-  local repo="$1" ident="$2" dir="${_HB_REPO_BASE}/$1" line
-  [[ -d "$dir/.git" || -f "$dir/.git" ]] || return 1
-  line=$(git -C "$dir" log "$_HB_GATE_SHIPPED_REF" -E \
+  local repo="$1" ident="$2" g sha line
+  # DIVE-11632: root reads this clone every tick and any seat can write it, so it
+  # is read as data (lib/state.sh). `git -C` here ran whatever its config named.
+  g=$(git_ro_common_dir "${_HB_REPO_BASE}/$1") || return 1
+  sha=$(git_ro_rev "$g" "$_HB_GATE_SHIPPED_REF") || return 1
+  line=$(git_ro_log "$g" log "$sha" -E \
            --grep="${ident}([^0-9]|\$)" --format='%h %ct %s' -1 2>/dev/null) || return 1
   [[ -n "$line" ]] || return 1
   printf '%s %s\n' "$repo" "$line"
