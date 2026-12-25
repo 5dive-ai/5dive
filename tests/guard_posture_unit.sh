@@ -364,6 +364,10 @@ clean_box; SSHD_T=${SSHD_T/passwordauthentication no/passwordauthentication yes}
 OUT=$(strict _guard_look_posture)
 check "W5c strict mode, sshd -T says passwords yes but no file line matches: named without a file:line, rc 0" \
   '[[ "$OUT" == *"RC=0" && $(sed "\$d" <<<"$OUT" | jq -r "[.data.items[] | select(.check == \"ssh-passwords\")][0].where") == "sshd PasswordAuthentication yes, port 22" ]]' "$OUT"
+clean_box; plant; OUT=$(_gp_sshd_T() { return 255; }; strict _guard_look_posture)
+check "W5e strict mode, sshd -T fails (DIVE-11637): SSH is NOT CHECKED, the rest of the view still prints, rc 0" \
+  '[[ "$OUT" == *"RC=0" && $(sed "\$d" <<<"$OUT" | jq -r ".data.not_checked | join(\" \")") == *"sshd -T printed nothing"* \
+     && $(sed "\$d" <<<"$OUT" | jq "[.data.items[] | select(.check == \"secret-file\")] | length") == 2 ]]' "$OUT"
 for box in clean planted; do
   clean_box; [[ "$box" == planted ]] && { plant; noise; }
   LAX=$(_guard_look_posture 2>/dev/null); OUT=$(strict _guard_look_posture)

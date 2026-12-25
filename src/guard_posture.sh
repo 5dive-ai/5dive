@@ -297,7 +297,7 @@ _gp_posture_secrets() {
 
 _gp_posture_ssh() {
   local t pa kbd prl pep port setat
-  t=$(_gp_sshd_T)
+  t=$(_gp_sshd_T) || t=""   # it fails where /run/sshd is missing (no SSH login since the start): said below, never the end of the whole view
   if [[ -z "$t" ]]; then _gp_not "SSH: sshd -T printed nothing (sshd missing or its config does not parse)"; return 0; fi
   pa=$(awk '$1=="passwordauthentication"{print $2}' <<<"$t"); kbd=$(awk '$1=="kbdinteractiveauthentication"{print $2}' <<<"$t")
   prl=$(awk '$1=="permitrootlogin"{print $2}' <<<"$t"); pep=$(awk '$1=="permitemptypasswords"{print $2}' <<<"$t")
