@@ -150,6 +150,32 @@ openclaw_kimi_provider() {
       + {models: ($own + [$m[] | select(.id as $i | $own | any(.id == $i) | not)])}'
 }
 
+# The node the openclaw shim is executed under. A VARIABLE and not a literal,
+# and that is a fix, not a refactor: with the path hardcoded, the runtime guard
+# below is a THIRD live seam the offline harness could not stub, so on any box
+# without openclaw installed the check emitted one warn and returned at its
+# first line. Every arm of tests/openclaw_pin_regrade_unit.sh then observed an
+# empty tree — including the two arms that assert a verdict is ABSENT, which
+# passed on that emptiness and reported the suppression working. An
+# absence-assertion arm passes on empty output; the seam it depends on has to
+# be injectable or the positive control cannot be written.
+OPENCLAW_PIN_NODE_BIN="${OPENCLAW_PIN_NODE_BIN:-/home/claude/.local/bin/node}"
+
+# openclaw_catalog_ids <native> [home] — the provider's `--plain` id list on stdout,
+# read with that home's openclaw.json (default: the box's own).
+# rc 1 when the runtime is missing (caller must not read that as an empty
+# catalog). "No models found." is filtered out here rather than at the call
+# sites: it is prose on stdout at exit 0, and leaving it in makes an empty
+# catalog look like a one-id catalog.
+openclaw_catalog_ids() {
+  local native="$1"
+  local node="$OPENCLAW_PIN_NODE_BIN" bin="${TYPE_BIN[openclaw]:-}"
+  [[ -n "$bin" && -x "$node" && -x "$bin" ]] || return 1
+  sudo -u claude -H env HOME="${2:-/home/claude}" PATH=/home/claude/.local/bin:/usr/bin:/bin \
+    timeout 90 "$node" "$bin" models list --provider "$native" --plain 2>/dev/null \
+    | grep -vxF 'No models found.' | grep . || true
+}
+
 # codex_model_family_version <id> -> "<family> <version>" for a plain
 # gpt-<version>-<family> id (gpt-6.2-sol -> "sol 6.2"); rc 1 otherwise (a -pro,
 # a dated snapshot, a vendor slug, empty). The family is the price tier, so a
