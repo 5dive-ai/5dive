@@ -2594,17 +2594,17 @@ cmd_agent_retire_codex_models() {
 #   - the seat's stamp of its account's last model: left on the old id, a moved
 #     seat would read as pinned by hand and stop following its account;
 #   - AGENT_MODEL in the seat's env file (`agent config set model=`).
-# A box whose installed openclaw lists the vendor's models but not the new one
-# keeps the old id and says so: an id that build cannot resolve would stop the
-# seat today, not later. An EMPTY list says nothing either way (DIVE-3130), and
-# the old id is going, so the seat moves.
+# An update never replaces an installed openclaw, so most seats still on the old id
+# run a version whose own list has no K3. That is not a no: with the Moonshot models
+# written in, it runs K3 (_openclaw_takes_kimi asks). Only a box whose openclaw
+# refuses them keeps the old id and says so.
 # A moved openclaw.json also gets the Moonshot models (openclaw_kimi_provider):
 # without them openclaw 2026.11.x runs no moonshot/ id at all, the old one included.
 # No restart here: every update restarts openclaw seats (_agent_config_hashable).
 cmd_agent_retire_openclaw_models() {
   [[ $# -eq 0 ]] || fail "$E_USAGE" "usage: 5dive agent _retire_openclaw_models   # installer migration, root only"
   require_root
-  local root="${AGENT_HOME_ROOT:-/home}" f cur to name listed="" asked=0 moved=0 kept=0 failed=0
+  local root="${AGENT_HOME_ROOT:-/home}" f cur to name takes="" moved=0 kept=0 failed=0
   local -a files=()
   for f in "$root/claude/.openclaw/openclaw.json" \
            "${AUTH_PROFILES_DIR}"/*/openclaw/.openclaw/openclaw.json \
@@ -2618,10 +2618,10 @@ cmd_agent_retire_openclaw_models() {
   for f in "${files[@]+"${files[@]}"}"; do
     cur=$(_openclaw_model_in "$f")
     to=$(openclaw_model_successor "$cur") || continue
-    # One catalogue read per run, and only on a box that has something to move.
-    if (( asked == 0 )); then listed=$(openclaw_catalog_ids "${to%%/*}") || listed=""; asked=1; fi
-    if [[ -n "$listed" ]] && ! grep -qxF -- "$to" <<<"$listed"; then
-      printf 'kept: %s on %s (the installed openclaw does not list %s)\n' "$f" "$cur" "$to" >&2
+    # Asked once per run, and only on a box that has something to move.
+    if [[ -z "$takes" ]]; then _openclaw_takes_kimi "$to" && takes=yes || takes=no; fi
+    if [[ "$takes" == no ]]; then
+      printf 'kept: %s on %s (the installed openclaw does not accept %s)\n' "$f" "$cur" "$to" >&2
       kept=$((kept + 1)); continue
     fi
     # An env-file pin is applied to the seat's openclaw.json at boot, so the models
@@ -2641,6 +2641,24 @@ cmd_agent_retire_openclaw_models() {
   (( failed == 0 )) || { warn "model move failed for $failed openclaw file(s) on a retiring model"; return 1; }
   ok "moved $moved openclaw model setting(s) off a retiring model; $kept kept" \
     '{moved:($m|tonumber), kept:($k|tonumber)}' --arg m "$moved" --arg k "$kept"
+}
+
+# _openclaw_takes_kimi <id> — rc 0 unless the installed openclaw refuses that id with
+# the Moonshot models written into its config. Read against a throwaway home, so no
+# seat's file is touched. No list at all, there or with the box's own config, means
+# openclaw could not be asked: that is not a no, and the old id is going anyway.
+_openclaw_takes_kimi() {
+  local home ids="" own=""
+  home=$(sudo -u claude mktemp -d) && [[ -n "$home" ]] || return 0
+  if sudo -u claude mkdir "$home/.openclaw" \
+     && openclaw_kimi_provider /dev/null | jq -c '{models: {providers: {moonshot: .}}}' \
+        | sudo -u claude tee "$home/.openclaw/openclaw.json" >/dev/null; then
+    ids=$(openclaw_catalog_ids "${1%%/*}" "$home") || ids=""
+  fi
+  sudo -u claude rm -rf -- "$home" || true
+  if grep -qxF -- "$1" <<<"$ids"; then return 0; fi
+  [[ -n "$ids" ]] || own=$(openclaw_catalog_ids "${1%%/*}") || own=""
+  [[ -z "$ids$own" ]]
 }
 
 # _openclaw_model_in <file> -> the model an openclaw.json, account stamp or seat

@@ -1699,7 +1699,8 @@ OPENCLAW_PIN_CONTROL_ABSENT="openai/gpt-4o"
 # be injectable or the positive control cannot be written.
 OPENCLAW_PIN_NODE_BIN="${OPENCLAW_PIN_NODE_BIN:-/home/claude/.local/bin/node}"
 
-# openclaw_catalog_ids <native> — the provider's `--plain` id list on stdout.
+# openclaw_catalog_ids <native> [home] — the provider's `--plain` id list on stdout,
+# read with that home's openclaw.json (default: the box's own).
 # rc 1 when the runtime is missing (caller must not read that as an empty
 # catalog). "No models found." is filtered out here rather than at the call
 # sites: it is prose on stdout at exit 0, and leaving it in makes an empty
@@ -1708,8 +1709,8 @@ openclaw_catalog_ids() {
   local native="$1"
   local node="$OPENCLAW_PIN_NODE_BIN" bin="${TYPE_BIN[openclaw]:-}"
   [[ -n "$bin" && -x "$node" && -x "$bin" ]] || return 1
-  sudo -u claude -H env HOME=/home/claude PATH=/home/claude/.local/bin:/usr/bin:/bin \
-    "$node" "$bin" models list --provider "$native" --plain 2>/dev/null \
+  sudo -u claude -H env HOME="${2:-/home/claude}" PATH=/home/claude/.local/bin:/usr/bin:/bin \
+    timeout 90 "$node" "$bin" models list --provider "$native" --plain 2>/dev/null \
     | grep -vxF 'No models found.' | grep . || true
 }
 
