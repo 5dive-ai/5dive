@@ -99,12 +99,14 @@ else bad_t "W1 unwrapped fetch steps" "$w1_bad"; fi
 
 # W2 — the install-contract job reads the published registries. Its workflow fetch goes
 # through net-retry; the script runs inside the container, so its curls carry --retry.
+# At least 8 of them: curl's backoff doubles from 1s, so 5 gives up after 31s, and one
+# file on raw.githubusercontent.com stayed down longer than that (DIVE-11741).
 w2_all="$(grep -nE '(^|[^-[:alnum:]])curl -' .github/workflows/install-smoke.yml scripts/install-contract.sh \
   | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#')"
-w2_bad="$(grep -vE 'net-retry\.sh curl|curl [^"]*--retry [1-9]' <<<"$w2_all" || true)"
+w2_bad="$(grep -vE 'net-retry\.sh curl|curl [^"]*--retry ([89]|[1-9][0-9]) ' <<<"$w2_all" || true)"
 w2_n="$(grep -c . <<<"$w2_all")"
 if (( w2_n >= 4 )) && [[ -z "$w2_bad" ]]; then ok_t "W2 all $w2_n registry fetches of the install-contract job retry"
-else bad_t "W2 registry fetches without a retry ($w2_n found, want at least 4)" "$w2_bad"; fi
+else bad_t "W2 registry fetches without a long enough retry ($w2_n found, want at least 4)" "$w2_bad"; fi
 
 # P1 — the plugins fetch runs BEFORE actions/checkout, so it cannot use net-retry.sh
 # and carries its own loop. Each step's script is lifted out of the workflow and run.
