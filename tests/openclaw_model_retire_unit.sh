@@ -134,6 +134,8 @@ is "a seat that does not move gets nothing" "$(jq -c '.models // "none"' "$(seat
 jq -e --arg m "${NEW#*/}" 'any(.id == $m)' <<<"$OPENCLAW_MOONSHOT_MODELS" >/dev/null \
   && okt "the default Moonshot model is one we declare" || no "the default is not in OPENCLAW_MOONSHOT_MODELS"
 
+is "no codeMode: an older openclaw rejects the whole config over it" "$(jq '[.. | objects | select(has("codeMode"))] | length' <<<"$OPENCLAW_MOONSHOT_MODELS")" "0"
+
 echo "== 6. a new seat on a Kimi key: the real create step, against an openclaw that refuses a model it does not know =="
 mkdir -p "$TMP/bin"; NODE="$TMP/bin/node"
 printf '#!/bin/bash\nexec "$@"\n' >"$NODE"
