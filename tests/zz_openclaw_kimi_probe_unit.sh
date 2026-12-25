@@ -9,9 +9,8 @@ trap 'rc=$?; echo "HARNESS-RC=$rc"' EXIT
 [[ "${GITHUB_ACTIONS:-}" == true ]] || { echo "skipped outside CI: 0 passed, 0 failed"; exit 0; }
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 V=$(sed -n 's/^OPENCLAW_PIN_VERSION=//p' "$ROOT/src/header.sh")
-T=$(mktemp -d); W=2026.7.1-2
-echo "node $(node -v) openclaw pin $V, old $W"
-for v in "$V" "$W"; do npm --loglevel=error --no-fund --no-audit install -g --prefix "$T/p-$v" "openclaw@$v" 2>&1 | tail -1 & done; wait
+T=$(mktemp -d); chmod 755 "$T"; VS=(2026.5.2 2026.7.1-2 2026.9.1 2026.10.6 "$V")
+for v in "${VS[@]}"; do npm --loglevel=error --no-fund --no-audit install -g --prefix "$T/p-$v" "openclaw@$v" 2>&1 | tail -1 & done; wait
 # A stand-in for api.moonshot.ai on this runner only: it logs what openclaw sends.
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -keyout "$T/k.pem" -out "$T/c.pem" -subj /CN=api.moonshot.ai \
   -addext 'subjectAltName=DNS:api.moonshot.ai' -addext 'basicConstraints=critical,CA:TRUE' 2>/dev/null
@@ -31,28 +30,30 @@ https.createServer({key:fs.readFileSync(d+'/k.pem'),cert:fs.readFileSync(d+'/c.p
 JS
 sudo "$(command -v node)" "$T/srv.cjs" "$T" & sleep 1
 export NODE_EXTRA_CA_CERTS="$T/c.pem"
-ROWS='[{"id":"kimi-k3","name":"Kimi K3","reasoning":true,"thinkingLevelMap":{"off":null,"minimal":null,"low":"low","medium":null,"high":"high","xhigh":"max","max":"max"},"input":["text","image"],"contextWindow":1048576,"maxTokens":1048576,"cost":{"input":3,"output":15,"cacheRead":0.3,"cacheWrite":3},"compat":{"supportsReasoningEffort":true,"supportedReasoningEfforts":["low","high","max"]}},{"id":"kimi-k2.7-code","name":"Kimi K2.7 Code","reasoning":true,"input":["text","image"],"contextWindow":262144,"maxTokens":262144,"cost":{"input":0.95,"output":4,"cacheRead":0.19,"cacheWrite":0}},{"id":"kimi-k2.7-code-highspeed","name":"Kimi K2.7 Code HighSpeed","reasoning":true,"input":["text","image"],"contextWindow":262144,"maxTokens":262144,"cost":{"input":1.9,"output":8,"cacheRead":0.38,"cacheWrite":0}}]'
-LAN='{"models":{"providers":{"moonshot":{"baseUrl":"https://api.moonshot.ai/v1","request":{"allowPrivateNetwork":true}}}}}'
-decl() { jq -cn --argjson m "$1" '{models:{mode:"merge",providers:{moonshot:{baseUrl:"https://api.moonshot.ai/v1",api:"openai-completions",models:$m}}}}'; }
-patch() { timeout 45 "$OC" config patch --stdin 2>&1 | tail -8 | cut -c1-400; }
-PIDS=()
-arm() { # <name> <version> <setup>
-  ( export HOME="$T/$1"; mkdir -p "$HOME"; OC="$T/p-$2/bin/openclaw"; echo "##### $1 ($2)"
-    printf 'sk-fake-%s\n' "$1" | timeout 45 "$OC" models auth --agent main paste-api-key --provider moonshot --profile-id moonshot:manual 2>&1 | tail -1
-    case "$3" in
-      plugin) timeout 90 "$OC" plugins install "@openclaw/moonshot-provider@$V" 2>&1 | grep -E 'Installed|rror' | tail -2
-              timeout 45 "$OC" models set moonshot/kimi-k3 2>&1 | tail -1 ;;
-      full)   decl "$ROWS" | patch ;;
-      plain)  decl '[{"id":"kimi-k3","name":"Kimi K3","reasoning":true,"input":["text","image"],"contextWindow":1048576,"maxTokens":131072}]' | patch ;;
-    esac
-    [[ "$3" == plugin ]] || timeout 45 "$OC" config set agents.defaults.model.primary moonshot/kimi-k3 2>&1 | tail -1 | cut -c1-300
-    "$OC" models list --provider moonshot --plain 2>/dev/null | sed 's/^/listed: /'
-    printf '%s' "$LAN" | patch
-    timeout 75 "$OC" agent --local --agent main --session-id probe --message 'Reply OK' --json 2>&1 | grep -E 'STANDIN-OK|rror' | sort -u | head -5 | cut -c1-300
-  ) >"$T/$1.out" 2>&1 & PIDS+=($!)
-}
-arm full "$V" full; arm oldfull "$W" full; arm oldnone "$W" none
+LAN='{"models":{"providers":{"moonshot":{"request":{"allowPrivateNetwork":true}}}}}'
+N=$(command -v node); command sudo mkdir -p -m 777 /home/claude; command sudo chmod 777 /home/claude
+arm() ( # <version>: the SHIPPED mover against the real openclaw of that version
+  set +eu; source "$ROOT/src/header.sh"; set +eu; source "$ROOT/src/lib/models.sh"
+  for f in cmd_agent_retire_openclaw_models _openclaw_model_in _openclaw_model_write _openclaw_kimi_declare _openclaw_file_swap _openclaw_takes_kimi; do
+    sed -n "/^${f}()/,/^}/p" "$ROOT/src/cmd_agent.sh"; done >"$T/fn-$1"
+  sed -n '/^openclaw_catalog_ids()/,/^}/p' "$ROOT/src/cmd_doctor.sh" >>"$T/fn-$1"; source "$T/fn-$1"
+  sudo() { shift 2; [[ "$1" != -H ]] || shift; "$@"; }
+  require_root() { :; }; warn() { echo "warn: $*"; }; ok() { echo "ok: $1"; }; audit_log() { :; }; registry_read() { echo '{}'; }
+  OPENCLAW_PIN_NODE_BIN="$N"; OC="$T/p-$1/bin/openclaw"; TYPE_BIN[openclaw]="$OC"
+  AGENT_HOME_ROOT="$T/h-$1"; AUTH_PROFILES_DIR="$T/none"; ENV_DIR="$T/none"
+  H="$AGENT_HOME_ROOT/agent-x"; C="$H/.openclaw/openclaw.json"; mkdir -p "$H/.openclaw"; echo "##### $1"
+  echo '{"agents":{"defaults":{"model":{"primary":"moonshot/kimi-k2.6"}}}}' >"$C"
+  s=$SECONDS; cmd_agent_retire_openclaw_models 2>&1 | cut -c1-250; echo "mover took $((SECONDS-s))s"
+  # Control: a config this version must refuse. Its list has to come back without K3.
+  mkdir -p "$T/bad-$1/.openclaw"; echo '{"models":{"providers":{"moonshot":{"baseUrl":"https://x/v1","api":"openai-completions","models":[{"id":"kimi-k3","name":"k","notAKey":1}]}}}}' >"$T/bad-$1/.openclaw/openclaw.json"
+  echo "refused-config list: [$(openclaw_catalog_ids moonshot "$T/bad-$1" | tr '\n' ' ')]"
+  export HOME="$H"
+  printf 'sk-fake-%s\n' "$1" | timeout 45 "$OC" models auth --agent main paste-api-key --provider moonshot --profile-id moonshot:manual 2>&1 | tail -1
+  jq --argjson l "$LAN" '. * $l' "$C" >"$C.n" && mv "$C.n" "$C"
+  timeout 75 "$OC" agent --local --agent main --session-id probe --message 'Reply OK' --json 2>&1 | grep -E 'STANDIN-OK|rror|nvalid' | sort -u | head -5 | cut -c1-300
+)
+PIDS=(); for v in "${VS[@]}"; do arm "$v" >"$T/$v.out" 2>&1 & PIDS+=($!); done
 wait "${PIDS[@]}"
-cat "$T"/*.out; echo "##### WIRE"; sort -s -k1,1 "$T/log" | cut -c1-900
+cat "$T"/*.out; echo "##### WIRE"; sort -s -k1,1 "$T/log" | cut -c1-500
 echo "probe done: 0 passed, 1 failed (always red, so the lane prints this)"
 exit 1
