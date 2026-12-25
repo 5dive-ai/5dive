@@ -15,6 +15,8 @@
 #   H1  the Hermes recipe's own curl flags survive one 429 from a local server
 #   H2  MUTATION: the same flags without --retry fail on that same single 429, so
 #       H1 is green because of the flag, not because the server healed
+#   H3  the CLI's own team template fetch (_teams_get) survives one bad answer, and
+#       H4 the same function without --retry reports it as an HTTP error (DIVE-11704)
 #
 # No root, no docker, no outside network: stub commands and a loopback server.
 set -uo pipefail
@@ -175,6 +177,18 @@ PY
   # shellcheck disable=SC2086
   if ! curl $bare "$url" >/dev/null 2>&1; then ok_t "H2 mutation: without --retry the same 429 fails"
   else bad_t "H2 mutation: without --retry the 429 did not fail — H1 proves nothing" ""; fi
+
+  # H3/H4 — the shipped function, lifted out of the source and run.
+  fn="$(sed -n '/^_teams_get() {/,/^}/p' src/cmd_compose.sh)"
+  rm -f "$TMP/hits"
+  ( eval "$fn"; _teams_get "$url" "$TMP/h3.out" ); rc=$?
+  if (( rc == 0 )) && [[ "$(cat "$TMP/h3.out")" == "echo installer" && "$(cat "$TMP/hits")" == 2 ]]; then
+    ok_t "H3 team template fetch survives one bad answer"
+  else bad_t "H3 team template fetch vs one bad answer" "rc=$rc hits=$(cat "$TMP/hits" 2>/dev/null)"; fi
+  rm -f "$TMP/hits"
+  ( eval "$(sed -E 's/--retry [0-9]+ //' <<<"$fn")"; _teams_get "$url" "$TMP/h4.out" ); rc=$?
+  if (( rc == 2 )); then ok_t "H4 mutation: without --retry the same answer is an HTTP error"
+  else bad_t "H4 mutation: without --retry" "rc=$rc, want 2 — H3 proves nothing"; fi
 fi
 
 echo "---"
