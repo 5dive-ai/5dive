@@ -235,7 +235,7 @@ _gate_route_reviewer() { printf ''; }
 # Sections A-D grade the composer. This grades that `task reject` at the cap
 # actually calls it, with these flags — the seam a later edit is most likely to
 # break silently, because nothing else reads it.
-CALL=$(grep -A3 'cmd_task_need "\$id" --type=decision --from=' "$SRC/task/status.sh")
+CALL=$(grep -B1 -A3 'cmd_task_need "\$id" --type=decision --from=' "$SRC/task/status.sh")
 has_t "E1: the iteration-cap escalation files a DECISION" "$CALL" '--type=decision'
 has_t "E2: ... with the two options this harness graded" "$CALL" '--options="$_ESCALATION_OPTIONS"'
 has_t "E3: ... and the recommendation" "$CALL" '--recommend="$_ESCALATION_RECOMMEND"'
@@ -305,6 +305,73 @@ has_t "G4: ... the finding half still survives the cut" "$ESC_ASK" "(the relay n
 # A phrase cut mid-clause must not end on a dangling function word.
 eq_t "G5: 'but' dangles like every other function word and is trimmed" \
      "$(_task_escalation_phrase 'the tile renders but the relay never lands' 4)" "the tile renders"
+
+# ============ H. THE TITLE'S WORDS DO NOT SEND IT TO THE OWNER (DIVE-11674) ===
+# 14 of the 117 stops filed 2026-11-25..12-24 reached the paired human because the
+# category floor read the row's TITLE, quoted in the ask, as the request. These arms
+# go through the real `cmd_task_reject`: the exemption belongs to the caller, so a
+# gate filed by hand here is the CONTROL, not the case.
+_gate_route_reviewer() { printf 'main'; }
+_task_pref_get() { [[ "${1:-}" == "track_record" || "${1:-}" == "precedent_autoclear" ]] && printf 'off'; return 0; }
+_real_task_actor=$(declare -f task_actor)
+task_actor() { printf 'quinn'; }
+seed_capped() { # <ident> <title>
+  db "INSERT INTO tasks (ident, title, priority, assignee, created_by, kind, status,
+                         maker_agent, verifier, iteration, max_iterations, handoff_ack_at)
+      VALUES ('$1', $(sqlq "$2"), 'medium', 'quinn', 'main', 'standard', 'todo',
+              'dev', 'quinn', 2, 2, datetime('now'));"
+}
+stop_loop() { ( cmd_task_reject "$(rowid "$1")" --feedback="${2:-$FB}" ) >/dev/null 2>&1; }
+where() { printf '%s/%s' "$(field "$1" tier)" "$(field "$1" routed_reviewer)"; }
+
+T_PUB="Publish button on the team page does nothing"
+T_DEL="Browser never deletes its read and screenshot files"
+T_PAY="Limit alerts show one row per AI subscription"
+seed_capped ESC-H-PUB "$T_PUB"; stop_loop ESC-H-PUB
+seed_capped ESC-H-DEL "$T_DEL"; stop_loop ESC-H-DEL
+seed_capped ESC-H-PAY "$T_PAY"; stop_loop ESC-H-PAY
+has_t "H0: PRECONDITION — the ask really carries the word" "$(field ESC-H-PUB ask)" "Publish button"
+eq_t "H1: a stopped row with 'publish' in its title asks the LEAD" "$(where ESC-H-PUB)" "1/main"
+eq_t "H2: ... so does one with 'delete'"                           "$(where ESC-H-DEL)" "1/main"
+eq_t "H3: ... and one with 'subscription'"                         "$(where ESC-H-PAY)" "1/main"
+has_t "H4: ... and the word it skipped stays on the row, so this is countable" \
+      "$(field ESC-H-PUB floor_provenance)" "axis=loop-stop;term=publish"
+# The verifier's clause is quoted in the ask too ("the it2 wipe only half").
+seed_capped ESC-H-FIND "Switching between chats in the app is instant"
+stop_loop ESC-H-FIND 'FINDING: the second wipe only half ran / FIX: run it to the end'
+has_t "H5: PRECONDITION — the word is in the quoted finding" "$(field ESC-H-FIND ask)" "wipe"
+eq_t  "H6: a word from the finding does not send it to the owner either" "$(where ESC-H-FIND)" "1/main"
+# A row with no such word is filed exactly as before.
+seed_capped ESC-H-PLAIN "Wizard tile ships broken on every box"; stop_loop ESC-H-PLAIN
+eq_t "H7: CONTROL — an ordinary stop is unchanged" \
+     "$(where ESC-H-PLAIN) $(field ESC-H-PLAIN floor_provenance)" "1/main axis=none"
+
+# THE SAFETY HALF: every question an AGENT writes keeps the word check.
+for _w in "Publish the new pricing page to customers today?|publish" \
+          "Delete the old customer backups from the server?|delete"; do
+  seed "ESC-H-OWN-${_w#*|}" "a plain internal row"
+  ( cmd_task_need "$(rowid "ESC-H-OWN-${_w#*|}")" --type=decision --from=quinn \
+      --options="yes, do it now|no, leave it as it is" --recommend="yes, do it now" \
+      --ask="${_w%|*}" ) >/dev/null 2>&1
+  eq_t "H8: an agent's own question with '${_w#*|}' still goes to the owner" \
+       "$(where "ESC-H-OWN-${_w#*|}")" "2/∅"
+done
+# The same sentence and the same two options, typed by an agent, is not the board's.
+seed ESC-H-FORGE "$T_PUB"; file_escalation ESC-H-FORGE 2 "$FB"
+eq_t "H9: an agent copying the board's question word for word still goes to the owner" \
+     "$(where ESC-H-FORGE)" "2/∅"
+# ... nor does naming the marker in the environment make it so.
+seed ESC-H-ENV "$T_PUB"
+export _TASK_LOOP_STOP_ASK; _TASK_LOOP_STOP_ASK=$(_task_escalation_ask "$(rowid ESC-H-ENV)" 2 "$FB")
+file_escalation ESC-H-ENV 2 "$FB"
+unset _TASK_LOOP_STOP_ASK
+eq_t "H10: ... and neither does setting the marker from the environment" "$(where ESC-H-ENV)" "2/∅"
+# The marker dies with the reject: the next gate in the same process is not exempt.
+seed_capped ESC-H-LEAK "$T_PUB"
+( cmd_task_reject "$(rowid ESC-H-LEAK)" --feedback="$FB" >/dev/null 2>&1; [[ -z "${_TASK_LOOP_STOP_ASK+x}" ]] )
+eq_t "H11: the marker does not outlive the reject that set it" "$?" "0"
+eval "$_real_task_actor"
+_gate_route_reviewer() { printf ''; }
 
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" == "0" ]] || exit 1
