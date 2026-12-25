@@ -27,7 +27,7 @@ source src/lib/error_codes.sh
 # shellcheck disable=SC1091
 source src/lib/output.sh
 # shellcheck disable=SC1091
-source src/lib/git_read.sh
+source src/lib/state.sh
 source src/cmd_doctor.sh
 set +e
 

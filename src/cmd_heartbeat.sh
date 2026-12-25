@@ -8403,16 +8403,11 @@ _hb_gate_renag_sweep_locked() {
 # hit, nothing otherwise. Digit-boundary match so DIVE-114 doesn't match
 # DIVE-1140. Best-effort: a missing repo/ref is silently skipped.
 _hb_repo_grep_ident() {  # <repo-stem> <ident>
-  local repo="$1" ident="$2" g ref sha line
+  local repo="$1" ident="$2" g sha line
   # DIVE-11632: root reads this clone every tick and any seat can write it, so it
-  # is read as data (lib/git_read.sh). `git -C` here ran whatever its config named.
+  # is read as data (lib/state.sh). `git -C` here ran whatever its config named.
   g=$(git_ro_common_dir "${_HB_REPO_BASE}/$1") || return 1
-  case "$_HB_GATE_SHIPPED_REF" in
-    refs/*) ref="$_HB_GATE_SHIPPED_REF" ;;
-    */*)    ref="refs/remotes/$_HB_GATE_SHIPPED_REF" ;;
-    *)      ref="refs/heads/$_HB_GATE_SHIPPED_REF" ;;
-  esac
-  sha=$(git_ro_ref "$g" "$ref") || return 1
+  sha=$(git_ro_rev "$g" "$_HB_GATE_SHIPPED_REF") || return 1
   line=$(git_ro_log "$g" log "$sha" -E \
            --grep="${ident}([^0-9]|\$)" --format='%h %ct %s' -1 2>/dev/null) || return 1
   [[ -n "$line" ]] || return 1
