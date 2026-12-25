@@ -227,15 +227,20 @@ else
   # is expected is read from the publisher, like T1d's tier, never from the name
   # — so this arm grades refusal today and install the day the manifest ships
   # the verb, with no edit here. A manifest it cannot read is a FAIL, not a skip.
+  #
+  # DIVE-11741: every fetch below waits up to ~4 minutes (--retry 8 backs off
+  # 1+2+4+...+128s). GitHub's raw host can fail ONE file while its neighbours load at
+  # once: on 2026-12-25 that outlasted --retry 5 (31s) and turned main red. A 404 is
+  # still not retried, so a missing manifest fails at once.
   PUB_RAW="${FIVE_PLUGIN_MANIFEST_BASE:-https://raw.githubusercontent.com/${FIVE_GH_ORG:-5dive-ai}/5dive-plugins/main}"
   for p in "${CHANNEL_MEMBERS[@]}"; do
     csrc=$(jq -r --arg p "$p" '.plugins[] | select(.name==$p) | .source // ""' "$MARKET" 2>/dev/null)
     csrc="${csrc#./}"; [[ -n "$csrc" ]] || csrc="plugins/$p"
     cpj=$(mktemp)
-    if ! curl -fsSL --retry 5 --max-time 30 "$PUB_RAW/$csrc/.claude-plugin/plugin.json" -o "$cpj" 2>/dev/null \
+    if ! cerr=$(curl -fsSL --retry 8 --max-time 30 "$PUB_RAW/$csrc/.claude-plugin/plugin.json" -o "$cpj" 2>&1) \
        || ! jq -e . "$cpj" >/dev/null 2>&1; then
       bad_t "T1c $p: read the publisher's own manifest for whether it ships a box verb" \
-        "could not fetch or parse $PUB_RAW/$csrc/.claude-plugin/plugin.json — NOT a skip: without it this arm cannot say whether 'plugin add $p' should refuse or install"
+        "could not fetch or parse $PUB_RAW/$csrc/.claude-plugin/plugin.json (${cerr:-it loaded, but is not JSON}) — NOT a skip: without it this arm cannot say whether 'plugin add $p' should refuse or install"
       rm -f "$cpj"; continue
     fi
     if jq -e '(.fivedive.capabilities // []) | index("verb")' "$cpj" >/dev/null 2>&1; then
@@ -315,7 +320,7 @@ else
   OFFICIAL=(); UNREVIEWED=(); UNKNOWN_TIER=()
   for p in "${INSTALLABLE[@]}"; do
     pj=$(mktemp); purl="$PUB_RAW/$(_psrc "$p")/.claude-plugin/plugin.json"
-    if curl -fsSL --retry 5 --max-time 30 "$purl" -o "$pj" 2>/dev/null && jq -e . "$pj" >/dev/null 2>&1; then
+    if cerr=$(curl -fsSL --retry 8 --max-time 30 "$purl" -o "$pj" 2>&1) && jq -e . "$pj" >/dev/null 2>&1; then
       # DIVE-4955: whether a plugin installs is now decided by the STANDARD (a
       # non-empty fivedive block), not by the tier — the tier comes from the
       # source and only labels it. The bucket names are kept for history.
@@ -325,7 +330,7 @@ else
     else
       UNKNOWN_TIER+=("$p")
       bad_t "T1d $p: read the publisher's own manifest for its review tier" \
-        "could not fetch or parse $purl — NOT a skip: without the tier this harness cannot say what 'plugin add $p' is supposed to do, and assuming one is how the catalogue/allowlist coincidence came back"
+        "could not fetch or parse $purl (${cerr:-it loaded, but is not JSON}) — NOT a skip: without the tier this harness cannot say what 'plugin add $p' is supposed to do, and assuming one is how the catalogue/allowlist coincidence came back"
     fi
     rm -f "$pj"
   done
@@ -453,7 +458,7 @@ fi
 # TEAM_REGISTRY_INDEX is overridable so a fork or a test can point it elsewhere.
 TEAM_REGISTRY_INDEX="${TEAM_REGISTRY_INDEX:-https://raw.githubusercontent.com/${FIVE_GH_ORG:-5dive-ai}/5dive-marketplace/main/teams/index.json}"
 INDEX="$(mktemp)"
-if ! curl -fsSL --retry 5 --max-time 30 "$TEAM_REGISTRY_INDEX" -o "$INDEX" \
+if ! curl -fsSL --retry 8 --max-time 30 "$TEAM_REGISTRY_INDEX" -o "$INDEX" \
    || ! jq -e '.companies | type == "array" and length > 0' "$INDEX" >/dev/null 2>&1; then
   rm -f "$INDEX"; INDEX="/nonexistent-registry-index"
 fi
