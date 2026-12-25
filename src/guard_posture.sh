@@ -59,12 +59,29 @@ _gp_root_services() {  # "<unit>\t<exec path and argv, space separated>" for run
     /^$/ { flush() } END { flush() }'
   return 0
 }
-_gp_root_cron() {  # "<file>:<line>\t<command>" for system cron lines run as root (the command never leaves this box's view)
-  local f
-  for f in /etc/crontab /etc/cron.d/*; do
-    [[ -f "$f" ]] || continue
-    awk -v f="$f" '!/^[[:space:]]*(#|$)/ && NF >= 7 && $6 == "root" { c=""; for (i=7;i<=NF;i++) c=c " " $i; printf "%s:%d\t%s\n", f, NR, c }' "$f"
+_gp_cron_files() {  # "system|own\t<file>": the system files carry an account column, root's own crontab does not
+  local f d
+  for f in /etc/crontab /etc/cron.d/*; do [[ -f "$f" ]] && printf 'system\t%s\n' "$f"; done
+  for d in /var/spool/cron/crontabs /var/spool/cron; do   # Debian, then the RHEL layout
+    [[ -d "$d" ]] || continue
+    # a folder that will not open hides whether root has a crontab: name the file, the read then says it
+    if [[ -f "$d/root" || ! -r "$d" || ! -x "$d" ]]; then printf 'own\t%s\n' "$d/root"; return 0; fi
   done
+  return 0
+}
+_gp_read_file() { cat -- "$1" 2>/dev/null; }
+_gp_root_cron() {  # "<system|own>\t<file>:<line>\t<command>" per cron line run as root, "unread-<system|own>\t<file>\t" for a file that could not be read (the command never leaves this box's view)
+  local kind f text files; files=$(_gp_cron_files) || files=""
+  while IFS=$'\t' read -r kind f; do
+    [[ -n "$f" ]] || continue
+    text=$(_gp_read_file "$f") || { printf 'unread-%s\t%s\t\n' "$kind" "$f"; continue; }
+    awk -v f="$f" -v k="$kind" '
+      /^[[:space:]]*(#|$)/ || /^[[:space:]]*["\047]?[A-Za-z_][A-Za-z0-9_]*["\047]?[[:space:]]*=/ { next }   # a comment, a NAME=value line
+      { n = ($1 ~ /^@/) ? 2 : 6                                                                        # @reboot and friends are one field
+        if (k == "system") { if ($n != "root") next; n++ }
+        if (NF < n) next
+        c=""; for (i=n;i<=NF;i++) c=c " " $i; printf "%s\t%s:%d\t%s\n", k, f, NR, c }' <<<"$text"
+  done <<<"$files"
   return 0
 }
 _gp_full_sudo() {  # <account> — it may already run anything as root with no password (the box's own account does)
@@ -369,6 +386,30 @@ _gp_writable_by_others() {  # <path> -> who, empty if only root can write it
   return 0
 }
 
+# The same for a file AND every folder above it: whoever can write a folder can
+# swap what is in it. A symlink is followed too. Sets _GP_WHO (empty if only
+# root can) and _GP_AT, the path that lets them in. Folders are asked once each.
+declare -gA _GP_DIR_WHO=()
+_gp_path_writable_by_others() {  # <file>
+  local p d m real; _GP_AT="$1"
+  _GP_WHO=$(_gp_writable_by_others "$1"); [[ -z "$_GP_WHO" ]] || return 0
+  real=$(readlink -f -- "$1" 2>/dev/null) || real="$1"
+  for p in "$1" "$real"; do
+    d=$(dirname -- "$p")
+    while :; do
+      if [[ -z "${_GP_DIR_WHO[$d]+x}" ]]; then
+        _GP_DIR_WHO[$d]=$(_gp_writable_by_others "$d"); m=$(stat -L -c %a -- "$d" 2>/dev/null) || m=0
+        # sticky (/tmp): others may add files there, not replace this one; its owner still can
+        (( 8#$m & 8#1000 )) && [[ "${_GP_DIR_WHO[$d]}" != account* ]] && _GP_DIR_WHO[$d]=""
+      fi
+      [[ -z "${_GP_DIR_WHO[$d]}" ]] || { _GP_WHO="${_GP_DIR_WHO[$d]}"; _GP_AT="$d"; return 0; }
+      [[ "$d" != / && "$d" != . ]] || break
+      d=$(dirname -- "$d")
+    done
+  done
+  return 0
+}
+
 _gp_runnable() {  # <token> — an absolute path root would execute: an executable or a script, not a log or data file
   local a="${1%%[;|&]*}"
   [[ "$a" == /* && -f "$a" && "$a" != /proc/* && "$a" != /dev/* ]] || return 1
@@ -420,19 +461,29 @@ _gp_posture_root_runs() {
       break
     done
   done <<<"$svcs"
-  local nc=0 crons=""; crons=$(_gp_root_cron) || crons=""
-  while IFS=$'\t' read -r where cmd; do
-    [[ -n "$where" ]] || continue; nc=$((nc + 1))
+  local nc=0 no=0 kind rel fix unread="" ownread=1 crons=""; crons=$(_gp_root_cron) || crons=""
+  _GP_DIR_WHO=()
+  while IFS=$'\t' read -r kind where cmd; do
+    [[ -n "$where" ]] || continue
+    case "$kind" in unread-*) unread+="${unread:+, }$where"; [[ "$kind" == unread-system ]] || ownread=0; continue ;; own) no=$((no + 1)) ;; *) nc=$((nc + 1)) ;; esac
+    rel=0
     for a in $cmd; do
+      a="${a#[\"\'(]}"; a="${a%%[;|&<>\"\')]*}"   # the shell's own punctuation around a path
+      case "$a" in /*) ;; ./*|../*|*.sh|*.bash|*.py|*.js|*.mjs|*.cjs|*.pl|*.rb|*.php) rel=1 ;; esac
       _gp_runnable "$a" || continue
-      who=$(_gp_writable_by_others "$a"); [[ -n "$who" ]] || continue
-      _gp_find high "root-runs-writable" "$a (root cron job at $where)" "$who" \
-        "whoever can change it runs code as root at the next cron run" "chown root:root $(_gp_q "$a") && chmod go-w $(_gp_q "$a")" \
+      _gp_path_writable_by_others "$a"; [[ -n "$_GP_WHO" ]] || continue
+      if [[ "$_GP_AT" == "$a" ]]; then fix="chown root:root $(_gp_q "$a") && chmod go-w $(_gp_q "$a")"
+      else fix="install -o root -g root -m 755 $(_gp_q "$a") /usr/local/sbin/   (then point the cron line at that copy; the folder $(_gp_q "$_GP_AT") may belong to that account, so leave its owner alone)"; fi
+      _gp_find high "root-runs-writable" "$a (root cron job at $where$([[ "$_GP_AT" == "$a" ]] || printf ', through the folder %s' "$_GP_AT"))" "$_GP_WHO" \
+        "whoever can change it runs code as root at the next cron run" "$fix" \
         "A deploy that writes this file as its own user puts the owner back."
       break
     done
+    (( ! rel )) || _gp_not "a script that the root cron job at ${where} names without its full path: which file runs is not known from here"
   done <<<"$crons"
   _gp_checked "what root runs: ${n} running services, ${nc} system cron lines (each file they execute, and its folder)"
+  (( ! ownread )) || _gp_checked "root's own crontab: ${no} lines (each file they name by its full path, and the folders above it)"
+  [[ -z "$unread" ]] || _gp_not "root's scheduled jobs in ${unread}: the file could not be read"
   [[ -z "$eq" ]] || _gp_checked "run by root and owned by an account that already has full control of this server, so no new way in: ${eq//,/, }"
   # world-writable files where the system reads its own config
   while IFS= read -r f; do
