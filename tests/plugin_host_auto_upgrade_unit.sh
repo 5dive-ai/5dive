@@ -44,6 +44,8 @@ source src/lib/output.sh
 # shellcheck source=/dev/null
 source src/header.sh
 # shellcheck source=/dev/null
+source src/lib/offline_update.sh
+# shellcheck source=/dev/null
 source src/cmd_plugin.sh
 # shellcheck source=/dev/null
 source src/cmd_selfupdate.sh
@@ -311,6 +313,23 @@ t  "T8c [D] signed: the 5dive-plugins plugin stays at the signed file's version"
 tc "T8d [D] ...and says why" "left regplug@5dive-plugins at 1.0.0 (signed update" "$ERR"
 t  "T8e [D] ...and the 5dive-plugins clone was not fetched from main" "1.0.0" \
   "$(jq -r .version "$STATE_DIR/plugins/marketplaces/5dive-plugins/regplug/.claude-plugin/plugin.json")"
+# DIVE-11666: the file's own plugins reach the server's store (hosted sat at
+# 0.7.1 there while the CLI and every agent had the file's 0.7.2). The file says
+# 1.0.5 and main says 1.1.0, so the version tells which source was read.
+SP="$TMP/stage/plugins"; mkdir -p "$SP/plugins" "$SP/.claude-plugin"
+cp -a "$STATE_DIR/plugins/marketplaces/5dive-plugins/regplug" "$SP/plugins/regplug"
+mkdir -p "$STATE_DIR/plugins/marketplaces/5dive-plugins/plugins"   # the real repo keeps every plugin under plugins/
+jq '.version="1.0.5"' "$SP/plugins/regplug/.claude-plugin/plugin.json" >"$TMP/x" && mv "$TMP/x" "$SP/plugins/regplug/.claude-plugin/plugin.json"
+jq '(.plugins[] | select(.name=="regplug") | .source) = "./plugins/regplug"' \
+  "$STATE_DIR/plugins/marketplaces/5dive-plugins/.claude-plugin/marketplace.json" >"$SP/.claude-plugin/marketplace.json"
+plugin_seat_request() { echo "$1" >>"$TMP/seat-walks"; }
+FIVEDIVE_SIGNED_PLUGINS_DIR="$TMP/nowhere" FIVEDIVE_SIGNED_UPDATE=1 run cmd_plugin_auto_upgrade
+t  "T8i [D] signed, the file's plugins unreadable: nothing moves, and it says so" "1.0.0|yes" \
+  "$(ver regplug@5dive-plugins)|$([[ "$ERR" == *"could not read 5dive-plugins from the signed update file"* ]] && echo yes || echo no)"
+FIVEDIVE_SIGNED_PLUGINS_DIR="$SP" FIVEDIVE_SIGNED_UPDATE=1 run cmd_plugin_auto_upgrade
+t  "T8j [D] signed: the 5dive-plugins plugin moves to the FILE's version, not main's" "1.0.5" "$(ver regplug@5dive-plugins)"
+t  "T8k [D] ...and its enabled link points there" "1.0.5" "$(basename "$(readlink "$STATE_DIR/plugins/enabled/regplug@5dive-plugins")")"
+t  "T8l [D] ...with no walk over the agents (that would fetch main into them)" "none" "$(cat "$TMP/seat-walks" 2>/dev/null || echo none)"
 run cmd_plugin_auto_upgrade
 t  "T8f [C] a plain (unsigned) pass moves it as before" "1.1.0" "$(ver regplug@5dive-plugins)"
 # The installer block under a signed update: it runs, from the fresh CLI.
@@ -320,6 +339,15 @@ stub "$TMP/b-signed" 1 0
   export FIVEDIVE_SIGNED_UPDATE=1; runblock "$TMP/b-signed" >/dev/null )
 t  "T8g [D] install.sh --upgrade runs 'plugin auto-upgrade' under a signed update" "yes" \
   "$(grep -qx 'plugin auto-upgrade' "$TMP/b-signed/calls" 2>/dev/null && echo yes || echo no)"
+# DIVE-11666: ...and is told where the verified plugins are, from REPO alone, so
+# the update run by an older self-update names them too.
+sigdir() { # <FIVEDIVE_SIGNED_UPDATE> <REPO>
+  stub "$TMP/b-dir" 1 0; sed -i "2i echo \"\${FIVEDIVE_SIGNED_PLUGINS_DIR:-none}\" >> '$TMP/b-dir/dir'" "$TMP/b-dir/5dive"; rm -f "$TMP/b-dir/dir"
+  ( offline_update() { false; }; signed_update() { [[ "${FIVEDIVE_SIGNED_UPDATE:-0}" == 1 ]]; }
+    export FIVEDIVE_SIGNED_UPDATE="$1" REPO="$2"; runblock "$TMP/b-dir" >/dev/null ); tail -1 "$TMP/b-dir/dir"
+}
+t  "T8m [D] signed: install.sh names the stage's plugins; a plain upgrade names none" "/s/update-stage.x/plugins|none" \
+  "$(sigdir 1 file:///s/update-stage.x/cli)|$(sigdir 0 https://raw.example.test/x)"
 stub "$TMP/b-offline" 1 0
 ( offline_update() { [[ "${FIVEDIVE_OFFLINE_UPDATE:-0}" == 1 ]]; }
   signed_update() { [[ "${FIVEDIVE_SIGNED_UPDATE:-0}" == 1 ]]; }

@@ -76,6 +76,8 @@ rec_asst()  { jq -cn '{type:"assistant",message:{role:"assistant",content:"worki
 rec_meta()  { jq -cn --arg t "$1" '{type:"user",isMeta:true,message:{role:"user",content:$t}}'; }
 # The shape measured on the box (and on this host's own transcripts).
 rec_snap()  { jq -cn --argjson u "$1" '{type:"file-history-snapshot",messageId:"84742189-0000",snapshot:{messageId:"84742189-0000",trackedFileBackups:{},timestamp:"2026-12-01T15:11:29.393Z"},isSnapshotUpdate:$u}'; }
+# What a mid-turn submit writes instead of a user record (DIVE-11666, the box).
+rec_queue() { jq -cn --arg o "$1" --arg t "$2" '{type:"queue-operation",operation:$o,timestamp:"2026-12-26T08:15:56.707Z",sessionId:"d1565db3",content:$t}'; }
 reset_store() { rm -rf "$ROOT"; mkdir -p "$PROJ"; { rec_user 'an earlier, unrelated turn'; rec_asst; } >"$OLD"; }
 
 # What the seat writes after the SECOND Enter (the submit the pane misread).
@@ -94,6 +96,9 @@ land() {
     nothing)     : ;;
     noise)       { rec_asst; rec_tool "grep hit: $PAYLOAD"; } >>"$OLD" ;;
     snap-update) rec_snap true >>"$OLD" ;;
+    queued)      rec_queue enqueue "$PAYLOAD" >>"$OLD" ;;
+    queued-other) rec_queue enqueue 'another sender: please also check the cron' >>"$OLD" ;;
+    queue-quoted) rec_tool "$(rec_queue enqueue "$PAYLOAD")" >>"$OLD" ;;
     meta)        rec_meta 'hook output' >>"$OLD" ;;
   esac
 }
@@ -169,6 +174,18 @@ done
 # From here the polls are instant: the arms below test the VERDICT, and the
 # timing arms set their own knobs.
 _HB_LANDED_WAIT_SEC=0; _HB_LANDED_POLL_SEC=0
+
+# ---- Q (DIVE-11666): the seat was mid-turn, so the message was QUEUED
+for site in send deliver; do
+  k=$(key "$site")
+  run "$site" queued
+  is "Q $site [queued mid-turn]: exits 0, receipt $k:true" "0 true" "$RC $(jq -r ".data.$k" <<<"$OUT")"
+  is "Q $site [queued mid-turn]: the composer clear (its Up would recall the message) did not run" no "$([[ -f "$CLEARED" ]] && echo yes || echo no)"
+  for lm in queued-other queue-quoted; do
+    run "$site" "$lm"
+    is "Q $site [$lm]: another message, or a quoted record, is not a receipt" 12 "$RC"
+  done
+done
 
 # ---- W2 (accept 3) / W3: a submit was witnessed, this payload's record never came
 for site in send deliver; do

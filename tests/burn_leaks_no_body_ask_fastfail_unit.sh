@@ -114,6 +114,13 @@ t1=$(date +%s)
 (( t1 - t0 < 30 )) && ok_t "fast-fail returns well before the 60s timeout ($((t1-t0))s)" \
   || bad_t "fast-fail took too long" "$((t1-t0))s"
 
+# DIVE-11666: a question the seat's transcript showed landing is never called
+# undelivered because the pane scrolled past it (the caller would ask twice).
+err=$(_AGENT_SEND_LANDED="x.jsonl gained a user record" cmd_ask ada "ping" --from=dev --timeout=4 --deliver-secs=1 --idle-secs=1 --poll-secs=1 2>&1 >/dev/null)
+[[ "$err" != *"delivery failure"* && "$err" == *"no idle reply"* ]] \
+  && ok_t "a question known to have landed is waited for, not fast-failed" \
+  || bad_t "a landed question must not fast-fail" "[${err:0:160}]"
+
 # --deliver-secs=0 restores the old wait-to-timeout behaviour (no fast-fail).
 err=$(cmd_ask ada "ping" --from=dev --timeout=3 --deliver-secs=0 --idle-secs=1 --poll-secs=1 2>&1 >/dev/null)
 rc=$?
