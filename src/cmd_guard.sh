@@ -85,8 +85,9 @@ _guard_usage() {
   5dive guard look auth-fails|logins|ports|users|keys|cron [--since=<unix time>] [--json]
                                              auth-fails and logins read the rotated logs too, and
                                              say so when the log starts later than --since;
-                                             cron lists at jobs and systemd timers too, and keeps
-                                             the ones there on its first look apart, as `before`
+                                             cron lists at jobs and systemd timers too, and users
+                                             the system accounts; both keep the ones there on the
+                                             first look apart, as `before`
   5dive guard look posture [--json]          what only root sees: who can read each secret file,
                                              sshd's real settings, ports against the firewall,
                                              sudoers, root's PATH, what root runs (DIVE-11132)
@@ -1680,7 +1681,11 @@ _guard_look() {
                 [[ -n "$name" ]] || continue
                 printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$uid" "$(_guard_groups_of "$name")" "$shell" "$(_guard_seen user "$name" "$now")"
               done <<<"$u" | jq -Rcs 'split("\n") | map(select(length>0) | split("\t")
-                | {name:.[0], uid:(.[1]|tonumber), groups:(.[2]|split(",")|map(select(length>0))), shell:.[3], first_seen:(.[4]|tonumber)})') || items="[]" ;;
+                | {name:.[0], uid:(.[1]|tonumber), groups:(.[2]|split(",")|map(select(length>0))), shell:.[3], first_seen:(.[4]|tonumber)})') || items="[]"
+      # a failure is said, never an empty list: the watcher reads that as clean
+      local sys; sys=$(_guard_system_users "$now") || fail "$E_GENERIC" "The system accounts could not be listed."
+      before=$(jq -c --arg s "$since" '.before | map(select($s == "" or .first_seen >= ($s|tonumber)))' <<<"$sys") || before='[]'
+      items=$(jq -c --argjson j "$sys" '. + $j.items' <<<"$items") || items="[]" ;;
     keys)
       items=$(_guard_key_lines | while IFS=$'\t' read -r acct file fp comment; do
                 [[ -n "$fp" ]] || continue
@@ -1720,6 +1725,7 @@ _guard_look() {
     printf '%s' "$items" | jq -c --arg v "$view" --arg s "$since" --arg f "$from" --argjson nc "$notc" --argjson b "${before:-[]}" \
       '{ok:true, data:({view:$v, since:(if $s=="" then null else ($s|tonumber) end), items:.}
         + (if $v == "logins" or $v == "auth-fails" then {log_from:(if $f=="" then null else ($f|tonumber) end), not_checked:$nc} else {} end)
+        + (if $v == "users" then {before:$b} else {} end)
         + (if $v == "cron" then {before:$b, not_checked:$nc} else {} end))}'
   else
     jq -r '.[] | [.[] | if type=="array" then join(",") else tostring end] | join("\t")' <<<"$items"
@@ -2111,6 +2117,32 @@ _guard_timer_lines() {
       { printf "timer %s\t%s\t%s\t%s\t\n", $1, o, $2, $3 }' <<<"$out"
   done
   return 0
+}
+
+# The system accounts (uid 1-999 and 65534), as {items, before} (DIVE-11776).
+# The ones there on the first look go to `before` for good, so an update raises
+# no sign for each. A row is the account with its uid, shell and groups: an old
+# account that gets a shell or a group is a new item. 5dive's own accounts are
+# not left out: anyone with root can pick such a name.
+_guard_system_users() {  # <now>
+  local now="$1" rows all="" sql="" n=0 name uid shell key
+  rows=$(_guard_passwd_lines | tr '\001-\011\013-\037\177' '?' \
+    | awk -F: '$3 ~ /^[0-9]+$/ && $3 != 0 && ($3 < 1000 || $3 == 65534) { print $1 "\037" $3 "\037" $7 }') || return 1
+  while IFS=$'\x1f' read -r name uid shell; do
+    [[ -n "$name" ]] || continue
+    key=$(sqlq "$name"$'\x1f'"$uid"$'\x1f'"$shell"$'\x1f'"$(_guard_groups_of "$name")")
+    sql+="INSERT OR IGNORE INTO guard_seen (kind, item, first_seen)
+      SELECT CASE WHEN EXISTS (SELECT 1 FROM guard_seen WHERE kind='sysuser-first-look') THEN 'sysuser' ELSE 'sysuser-before' END, $key, $now
+      WHERE NOT EXISTS (SELECT 1 FROM guard_seen WHERE kind IN ('sysuser','sysuser-before') AND item=$key);
+      SELECT kind || x'1f' || first_seen || x'1f' || item FROM guard_seen WHERE kind IN ('sysuser','sysuser-before') AND item=$key;"
+    n=$((n + 1)); (( n % 100 )) || { all+=$(db "$sql")$'\n' || return 1; sql=""; }
+  done <<<"$rows"
+  # no account at all = the file was not read: that is not a first look
+  (( n > 0 )) || return 1
+  all+=$(db "${sql}INSERT OR IGNORE INTO guard_seen (kind, item, first_seen) VALUES ('sysuser-first-look', 'passwd', $now);") || return 1
+  jq -Rcs '[ split("\n")[] | select(length > 0) | split("\u001f")
+      | {k:.[0], row:{name:.[2], uid:(.[3]|tonumber), groups:(.[5]|split(",")|map(select(length>0))), shell:.[4], first_seen:(.[1]|tonumber)}} ]
+    | {items:[.[] | select(.k == "sysuser") | .row], before:[.[] | select(.k == "sysuser-before") | .row]}' <<<"$all"
 }
 
 # {items, before, not_checked}. What a source holds on its first look goes to

@@ -42,6 +42,9 @@
 #          no log at all are not_checked, never a clean empty list; a short journal
 #          is filled in from the files without counting a line twice; the old stamp
 #          with no year; the 500-row cap says so.
+#   Y1-Y5  DIVE-11776 look users lists the system accounts: the ones there on the
+#          first look are `before`; a new one, or an old one that gets a shell, is
+#          an item; an unread passwd is an error, never a clean list.
 #   J1-J7  DIVE-11574 look cron lists at jobs and systemd timers: what is there on
 #          the first look is `before`, a later one is an item once and stays the
 #          same row; cron rows keep their three keys; the at hash leaves the
@@ -456,6 +459,26 @@ rm "$AD"/secure*; AL auth.log $((2*DAY)) "CRON[1]: x"; L7L=$(AL auth.log 90 "$(A
 L7=$(out_of root look logins)
 check "L7 more than 500 logins: the newest 500, and it says so" '[[ $(jq ".data.items | length" <<<"$L7") == 500 && $(nc_of "$L7") == "the full list: only 500 of 501 are shown (the newest)" ]]' "${L7: -300}"
 rm -r "$AD"; eval "$(declare -f _real_journalctl | sed '1s/_real_journalctl/journalctl/')"
+
+# ================================================================ Y — system accounts (look users)
+Y1=$(out_of root look users)
+check "Y1 the first look: the system accounts there are \`before\` with shell and groups; items hold none" \
+  '[[ $(jq -c "[.data.before[] | [.name, .uid, .shell, .groups]]" <<<"$Y1") == "[[\"daemon\",1,\"/usr/sbin/nologin\",[]]]" \
+     && $(jq -c "[.data.items[].uid | select(. > 0 and . < 1000)]" <<<"$Y1") == "[]" && $(jq "[.data.items[].name] | contains([\"root\", \"bob\"])" <<<"$Y1") == true ]]' "$Y1"
+cp "$PASSWD" "$TMP/passwd.keep"
+printf 'svc-new:x:988:981::/nonexistent:/bin/bash\nnobody2:x:65534:65534::/:/bin/sh\n' >>"$PASSWD"; NOW=$((NOW + 60)); Y2=$(out_of root look users)
+check "Y2 a new account under 1000 (and one on 65534) is a new item, seen now; the old one is not" \
+  '[[ $(jq -c "[.data.items[] | select(.uid > 0 and (.uid < 1000 or .uid == 65534)) | [.name, .uid, .shell, .first_seen]]" <<<"$Y2") == "[[\"svc-new\",988,\"/bin/bash\",$NOW],[\"nobody2\",65534,\"/bin/sh\",$NOW]]" \
+     && $(jq -c "[.data.before[].name]" <<<"$Y2") == "[\"daemon\"]" ]]' "$Y2"
+Y3T=$NOW; NOW=$((NOW + 60)); Y3=$(out_of root look users); Y3S=$(out_of root look users --since="$NOW")
+check "Y3 the next look prints the same rows; --since leaves out what was seen before it" \
+  '[[ $(jq -cS .data.items <<<"$Y3") == "$(jq -cS .data.items <<<"$Y2")" && $(jq -c "[.data.items, .data.before]" <<<"$Y3S") == "[[],[]]" && $Y3T -lt $NOW ]]' "$Y3S"
+sed -i 's|^daemon:.*|daemon:x:1:1::/usr/sbin:/bin/bash|' "$PASSWD"; Y4=$(out_of root look users)
+check "Y4 an old system account that gets a login shell is a new item" \
+  '[[ $(jq -c "[.data.items[] | select(.name == \"daemon\") | [.shell, .first_seen]]" <<<"$Y4") == "[[\"/bin/bash\",$NOW]]" ]]' "$Y4"
+db "DELETE FROM guard_seen WHERE kind LIKE 'sysuser%';"; : >"$PASSWD"; Y5=$(rc_of root look users); cp "$TMP/passwd.keep" "$PASSWD"; Y5B=$(out_of root look users)
+check "Y5 an unread passwd is an error, not a clean list, and not the first look" \
+  '[[ $Y5 != 0 && $(jq -c "[.data.before[].name]" <<<"$Y5B") == "[\"daemon\"]" ]]' "$Y5 $Y5B"
 
 # ================================================================ J — at jobs and timers (look cron)
 AT="$TMP/at"; UN="$TMP/tunits"; RU="$TMP/run-user"; mkdir -p "$AT" "$UN/system" "$UN/user" "$RU/1002/systemd"
