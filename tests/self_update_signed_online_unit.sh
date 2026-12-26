@@ -138,7 +138,7 @@ grep -q 'could not be downloaded' <<<"$body" && grep -q 'fail "\$E_GENERIC"' <<<
 # tests/plugin_host_auto_upgrade_unit.sh T8 grades behaviourally.
 grep -q '^signed_update() { \[\[ "\${FIVEDIVE_SIGNED_UPDATE:-0}" == 1 \]\]; }' install.sh \
   && grep -q 'if ! offline_update && \[\[ "\$_hp_help" == \*"plugin auto-upgrade"\* \]\]; then' install.sh \
-  && grep -A1 'if \[\[ "\${FIVEDIVE_SIGNED_UPDATE:-0}" == 1 \]\]; then' src/cmd_plugin.sh | grep -q 'signed_skip=5dive-plugins' \
+  && grep -q 'signed_skip=5dive-plugins' <<<"$(grep -A1 'if \[\[ "\${FIVEDIVE_SIGNED_UPDATE:-0}" == 1 \]\]; then' src/cmd_plugin.sh)" \
   && ok_t "static: install.sh runs the box plugin auto-upgrade under a signed update, and the verb skips 5dive-plugins there" \
   || bad_t "static: signed update does not run auto-upgrade, or the verb does not skip 5dive-plugins under it"
 
