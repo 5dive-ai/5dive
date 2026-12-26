@@ -13,6 +13,7 @@ cmd_task_add() {
   tasks_db_init
   local body="" priority="medium" assignee="" parent="" from="" recurring="" fresh="" project="dive"
   local on_overlap="" overlap_bound=""   # DIVE-2272: per-template overlap policy
+  local via_assistant=0 assistant_label=""   # DIVE-11714: filed by the owner's AI assistant
   local sched_tz=""   # DIVE-5913: the zone a template's cron is read in
   local accept="" verify_cmd="" max_iters="" verifier="" task_budget="" no_verify="" branch=""
   local force_verify=""   # DIVE-4251: bare --verify, the row's demand for a grade
@@ -52,6 +53,7 @@ cmd_task_add() {
       --parent=*)    parent="${1#*=}" ;;
       --project=*)   project="${1#*=}" ;;
       --from=*)      from="${1#*=}" ;;
+      --assistant=*) via_assistant=1; assistant_label="${1#*=}" ;;   # DIVE-11714
       --recurring=*) recurring="${1#*=}" ;;
       --schedule=*)  recurring="${1#*=}" ;;
       --tz=*)        sched_tz="${1#*=}" ;;
@@ -870,6 +872,7 @@ REFUSED TITLE (recorded in policy_refusals, not lost): ${title}"
   [[ "$_rm_asked" == "rubric" && "$review_mode" == "temp" ]] && review_mode="rubric"
   task_actor_claim "$from"
   local creator="${from:-$ACTOR_BOARD}"
+  (( via_assistant )) && creator=$(_task_assistant_creator "$assistant_label")
   # DIVE-6804: a recurring template filed with no --assignee belongs to the seat
   # that filed it. That is the agent that promised the reminder, and stamping it
   # here makes `task ls --recurring` show an owner. A filer that is not a seat

@@ -2186,6 +2186,32 @@ _task_require_assistant_ungraded() {
   fail "$E_VALIDATION" "${ident} has a grader (${v}), and the owner's AI assistant answers without one. File the question as its own task for it instead, with --assignee=assistant and what the answer must contain."
 }
 
+# DIVE-11714: the assistant ALSO writes on the board (a note, a new task), named
+# by its key with no record needed. Seats took those for the owner's own words.
+# _task_assistant_label <raw> — the client's name made safe for one line of prose.
+_task_assistant_label() {
+  local s="${1//[[:cntrl:]]/ }"
+  s=$(tr -s ' ' <<<"$s"); s="${s# }"; s="${s% }"
+  printf '%s' "${s:0:40}"
+}
+
+# _task_assistant_who <raw label> — how a seat is told who wrote.
+_task_assistant_who() {
+  local l; l=$(_task_assistant_label "$1")
+  printf '%s' "${l:+${l}, }your owner's AI assistant"
+}
+
+# _task_assistant_creator <raw label> — the created_by: always `<slug>-assistant`,
+# so it can never be a seat called `claude`, and `task orphans` knows the shape.
+_task_assistant_creator() {
+  local s; s=$(_task_assistant_label "$1" | LC_ALL=C tr 'A-Z' 'a-z' | LC_ALL=C tr -cs 'a-z0-9' '-')
+  s="${s#-}"; s="${s:0:22}"; s="${s%-}"
+  [[ "$s" =~ ^[a-z] ]] || s="owner"
+  [[ "$s" == *-assistant ]] || s+="-assistant"
+  _task_roster_has "$s" && s="owners-ai-assistant"
+  printf '%s' "$s"
+}
+
 cmd_task_assistant() {
   tasks_db_init
   local sub="${1:-show}"; [[ $# -gt 0 ]] && shift
