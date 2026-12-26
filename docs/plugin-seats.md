@@ -11,7 +11,7 @@
 
 Each agent costs one `claude plugin` process. Measured 2026-12-26 with Claude Code 2.1.358 on 12 throwaway agent homes, held to 2 CPUs (the smallest server we sell has 2 CPUs and 4 GB, the largest 16 and 32 GB):
 
-| at once | 12 agents | peak memory (sum of RSS) |
+| at once | time for all 12 | peak memory (sum of RSS) |
 |---|---|---|
 | 1 (before; not held to 2 CPUs) | 28 s | not sampled as RSS |
 | 2 | 13.4 s | 303 MB |
