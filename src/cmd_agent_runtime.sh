@@ -5004,7 +5004,10 @@ cmd_ask() {
     # by lodar 2026-08-14: three 180s waits, two of them delivery failures). The
     # SCOPED path is exempt: _capture returns only the post-marker reply window, so
     # the question marker is not observable there. deliver_grace=0 disables this.
-    if (( ! use_scoped )) && (( deliver_grace > 0 )) && (( now - start >= deliver_grace )) \
+    # DIVE-11666: nor when the seat's transcript already showed the question
+    # landed: on a busy seat it can scroll off before the first poll, and "the
+    # seat did not receive it" would make the caller ask a second time.
+    if (( ! use_scoped )) && [[ -z "${_AGENT_SEND_LANDED:-}" ]] && (( deliver_grace > 0 )) && (( now - start >= deliver_grace )) \
        && ! grep -qF "id=${msg_id}" "$acc_file" 2>/dev/null; then
       fail "$E_TIMEOUT" "delivery failure: the injected question never appeared in agent '$name''s pane within ${deliver_grace}s (msg_id=${msg_id}) — the seat did not receive it, so waiting the full ${timeout}s would buy nothing. Check the agent is up and at an input prompt (5dive agent info ${name}), then retry. (--deliver-secs=0 disables this fast-fail)"
     fi

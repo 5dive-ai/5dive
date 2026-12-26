@@ -2771,8 +2771,21 @@ cmd_plugin_auto_upgrade() {
   # moves, and before the seats: the seat refresh fetches those from GitHub
   # (5dive-refresh-plugins.sh skips only 5dive-plugins), and a root copy left
   # behind them is what the privileged half of a seat's verb runs.
-  local signed_skip=""
-  [[ "${FIVEDIVE_SIGNED_UPDATE:-0}" == 1 ]] && signed_skip=5dive-plugins
+  # DIVE-11666: "came from the signed file" was true of the seats only. Nothing
+  # fed the file's plugins into THIS store, so a server on signed updates kept
+  # hosted 0.7.1 under a CLI and seats that carried 0.7.2. install.sh now names
+  # the verified file's plugin tree and the store's copy is brought to it; its
+  # plugins then move like any other. Still never fetched from main.
+  local signed_skip="" signed_mkt="" sp_rc
+  if [[ "${FIVEDIVE_SIGNED_UPDATE:-0}" == 1 ]]; then
+    signed_skip=5dive-plugins
+    if [[ -n "${FIVEDIVE_SIGNED_PLUGINS_DIR:-}" && -d "$(_plugin_mkt_dir)/5dive-plugins" ]]; then
+      sp_rc=0; _ou_refresh_checkout "$FIVEDIVE_SIGNED_PLUGINS_DIR" "$(_plugin_mkt_dir)/5dive-plugins" || sp_rc=$?
+      # 3 = replaced, and nothing in it differed.
+      if (( sp_rc == 0 || sp_rc == 3 )); then signed_mkt=5dive-plugins; step "refreshed 5dive-plugins from the signed update file"
+      else warn "could not read 5dive-plugins from the signed update file; its plugins stay as they are until the next update"; fi
+    fi
+  fi
 
   # Each source once, before any plugin is compared against it.
   local m mj mkts; mj=$(cat "$(_plugin_mkt_json)")
@@ -2792,7 +2805,7 @@ cmd_plugin_auto_upgrade() {
   errf=$(mktemp)
   while IFS=$'\t' read -r key plugin mkt had enabled; do
     [[ -n "$key" && -n "$mkt" ]] || continue
-    if [[ "$mkt" == "$signed_skip" ]]; then
+    if [[ "$mkt" == "$signed_skip" && "$mkt" != "$signed_mkt" ]]; then
       step "left $key at $had (signed update: its plugins came from the update file)"
       continue
     fi
@@ -2808,7 +2821,15 @@ cmd_plugin_auto_upgrade() {
         '. + [{plugin:$k, installed:$f, offered:$t, tier:$r}]' <<<"$behind")
       continue
     fi
-    rc=0; ( JSON_MODE=0; cmd_plugin_upgrade "$key" ) >/dev/null 2>"$errf" || rc=$?
+    rc=0
+    (
+      JSON_MODE=0
+      # The agents' walk runs `claude plugin marketplace update`, which fetches
+      # main. After a signed update self-update feeds their checkouts from the
+      # same file and re-pins them, so the walk is not asked for here.
+      [[ "$mkt" != "$signed_mkt" ]] || plugin_seat_request() { return 0; }
+      cmd_plugin_upgrade "$key"
+    ) >/dev/null 2>"$errf" || rc=$?
     now=$(jq -r --arg k "$key" '.[$k].version // ""' "$reg" 2>/dev/null)
     if [[ "$now" != "$_PH_OFFERED" ]]; then
       warn "could not upgrade $key $had -> $_PH_OFFERED (exit $rc): $(tail -n 3 "$errf" | tr '\n' ' ')"

@@ -2385,11 +2385,17 @@ if [[ "${1:-}" == "--upgrade" ]]; then
   # DIVE-11166: a signed update runs it too. DIVE-10953 skipped it there to keep
   # 5dive-plugins main off the box, which also froze every OTHER box plugin while
   # the seats' refresh still moved theirs: root ran browser 1.118.2 under seats on
-  # 1.118.3. The verb itself leaves 5dive-plugins alone under FIVEDIVE_SIGNED_UPDATE.
+  # 1.118.3. Under FIVEDIVE_SIGNED_UPDATE the verb never fetches 5dive-plugins: it
+  # takes those plugins from the verified file (DIVE-11666).
   _hp_help="$("$BIN_DIR/5dive" plugin --help 2>/dev/null || true)"
   if ! offline_update && [[ "$_hp_help" == *"plugin auto-upgrade"* ]]; then
     say "Upgrading box plugins"
-    "$BIN_DIR/5dive" plugin auto-upgrade 2>&1 | sed 's/^/  /' \
+    # DIVE-11666: a signed update's REPO is file://<stage>/cli, and the plugins
+    # it verified sit beside it. Derived here, not passed by self-update, so the
+    # first update INTO this version (run by the older CLI) moves them too.
+    _hp_signed=""
+    if signed_update && [[ "${REPO:-}" == file://*/cli ]]; then _hp_signed="${REPO#file://}"; _hp_signed="${_hp_signed%/cli}/plugins"; fi
+    FIVEDIVE_SIGNED_PLUGINS_DIR="$_hp_signed" "$BIN_DIR/5dive" plugin auto-upgrade 2>&1 | sed 's/^/  /' \
       || echo "warn: box plugins: some did not upgrade (the reason is on the lines above); the CLI upgrade went ahead" >&2
   fi
   # <<< DIVE-6618 host plugins

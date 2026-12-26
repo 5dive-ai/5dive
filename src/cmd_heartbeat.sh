@@ -3414,6 +3414,12 @@ _hb_transcript_globs() { # <agent> — the two globs, for a `ls -1t` in the seat
 # `custom_tool_call_output`/`function_call_output` record with no role, so it can
 # never read as the seat receiving text it merely quoted back.
 _HB_USER_RECORD_RE='"type"[[:space:]]*:[[:space:]]*"user"|"role"[[:space:]]*:[[:space:]]*"user"'
+# DIVE-11666: a message submitted while the seat is MID-TURN never becomes a
+# user record. Claude Code writes `queue-operation`/`enqueue` with its text at
+# the submit and hands it to the running turn. Measured 2026-12-26: enqueue at
+# 08:15:56, `agent ask` gave up on it at 08:16:05, the seat answered at 08:17:25.
+# Quotes inside a tool result are escaped, so quoted text cannot match this.
+_HB_QUEUED_RECORD_RE='"type"[[:space:]]*:[[:space:]]*"queue-operation"[[:space:]]*,[[:space:]]*"operation"[[:space:]]*:[[:space:]]*"enqueue"'
 _hb_transcript_newest() {
   local name="$1"
   sudo -n -u "agent-${name}" bash -c "ls -1t $(_hb_transcript_globs "$name") 2>/dev/null | head -1" 2>/dev/null
@@ -3524,7 +3530,7 @@ _hb_landed_check() {
       # seat receiving it.
       tail_rc=0
       sudo -n -u "agent-${name}" tail -c "+$(( _HB_LANDED_SIZE + 1 ))" "$_HB_LANDED_FILE" 2>/dev/null \
-        | grep -aE "$_HB_USER_RECORD_RE" \
+        | grep -aE "$_HB_USER_RECORD_RE|$_HB_QUEUED_RECORD_RE" \
         | grep -av -e '"type"[[:space:]]*:[[:space:]]*"tool_result"' -e '"tool_use_id"' \
         | grep -aqF -- "$needle" || tail_rc=1
       if (( tail_rc == 0 )); then
