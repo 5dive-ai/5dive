@@ -19,4 +19,12 @@ Each agent costs one `claude plugin` process. Measured 2026-12-26 with Claude Co
 | 4 | 8.3 s | 591 MB |
 | 6 | 6.3 s | 870 MB |
 
-Three is about 11% of a 4 GB server and 1.4% of a 32 GB one; more buys little on 2 CPUs. The number is the same on every size. While under 1 GB is available, agents go one at a time. `FIVEDIVE_PLUGIN_SEAT_JOBS` overrides it.
+The same day, on a real server with 2 CPUs and 4 GB, twelve stopped agents that were not signed in, three at a time, started by `systemd-run` as root:
+
+| add-on | answer | all set up | peak memory (sum of RSS) |
+|---|---|---|---|
+| phone (first one, includes each agent's first copy of the list) | 3.7 s | 33.2 s | 559 MB |
+| browser | 1.4 s | 19.1 s | 554 MB |
+| cloudbeds | 1.4 s | 18.3 s | 557 MB |
+
+Plan with these, not the table above: that one only compares the numbers with each other. Three is about 15% of a 4 GB server and under 2% of a 32 GB one; more buys little on 2 CPUs. The number is the same on every size. While under 1 GB is available, agents go one at a time. `FIVEDIVE_PLUGIN_SEAT_JOBS` overrides it.
