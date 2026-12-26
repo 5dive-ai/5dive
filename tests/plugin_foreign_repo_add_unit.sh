@@ -9,6 +9,7 @@ cd "$(dirname "$0")/.."
 source src/lib/error_codes.sh
 source src/lib/output.sh
 source src/header.sh
+source src/lib/plugin_seats.sh
 source src/cmd_plugin.sh
 set +e -o pipefail
 require_root(){ :; }

@@ -46,6 +46,9 @@
 # Upgrade:   curl -fsSL https://install.5dive.ai | sudo bash -s -- --upgrade
 # Uninstall: curl -fsSL https://install.5dive.ai | sudo bash -s -- --uninstall
 set -euo pipefail
+# DIVE-11761: `plugin add` answers before the agents are set up. An install or
+# update waits for them, so its log is true when it ends. Older CLIs ignore it.
+export FIVEDIVE_PLUGIN_SEATS_WAIT=1
 
 # GitHub org our repos live under: 5dive-ai, hard-coded (DIVE-7973). The
 # 2026-06 rename from 5dive-com is long done, and the old probe-then-fall-back

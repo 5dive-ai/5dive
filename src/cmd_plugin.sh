@@ -75,6 +75,36 @@ _plugin_publish_json() {
   chmod 644 "$dest"
 }
 
+# _plugin_installed_update <jq args…> <filter> — the only way installed.json
+# changes. Read, changed and replaced under one lock, so two adds at the same
+# moment both land: each used to write back a copy it had read before the other
+# finished, and the later one dropped the earlier plugin (DIVE-11761).
+_plugin_installed_update() {
+  local f tmp fd="" rc=0; f="$(_plugin_installed_json)"
+  if command -v flock >/dev/null 2>&1 && { exec {fd}>"$(_plugin_root)/.installed.lock"; } 2>/dev/null; then
+    flock -w 60 "$fd" || { exec {fd}>&-; fail "$E_GENERIC" "another plugin change is still writing — try again in a minute"; }
+  fi
+  # Beside the file, so the replace is one rename: a cut-off write leaves the old list.
+  tmp=$(mktemp "$(_plugin_root)/.installed.XXXXXX") || rc=1
+  if (( rc == 0 )) && jq "$@" "$f" > "$tmp"; then _plugin_publish_json "$tmp" "$f" || rc=1; else rc=1; fi
+  (( rc == 0 )) || rm -f "$tmp"
+  [[ -z "$fd" ]] || exec {fd}>&-
+  (( rc == 0 )) || fail "$E_GENERIC" "could not update the list of installed plugins ($f)"
+}
+
+# _plugin_copy_version <srcdir> <dest> — the copy appears whole or not at all.
+# The version dir existing is what `add` reads as "already installed", so a
+# half-made one would be kept forever.
+_plugin_copy_version() {
+  local dest="$2" tmp
+  mkdir -p "$(dirname "$dest")"
+  tmp=$(mktemp -d "$(dirname "$dest")/.new.XXXXXX") || return 1
+  if cp -a "$1" "$tmp/v" && { mv -T "$tmp/v" "$dest" 2>/dev/null || [[ -d "$dest" ]]; }; then
+    rm -rf "$tmp"; return 0
+  fi
+  rm -rf "$tmp"; return 1
+}
+
 # The capability and grant enums are contract §1. They are declared here as the
 # single source of truth because THREE places need them to agree: validation
 # (refuse an unknown value), the consent screen (render a grant in English), and
@@ -200,6 +230,7 @@ _plugin_usage() {
   5dive plugin upgrade <plugin>[@<marketplace>]
   5dive plugin enable|disable <plugin>[@<marketplace>]    # a flag flip; the code stays on disk
   5dive plugin rollback <plugin>[@<marketplace>] [<version>]
+  5dive plugin seats [<plugin>] [--wait] [--json]         # is every AI employee set up with it yet, and who failed
   5dive plugin setup <plugin>[@<marketplace>] [--yes]     # run the publisher's one-time host setup
   5dive plugin auto-upgrade                       # what self-update runs: official plugins to the newest
                                                   # version, community ones reported, never moved
@@ -229,7 +260,10 @@ _plugin_usage() {
   agent on the box at `add` time, and with every agent created afterwards —
   claude seats through their own `claude plugin install`, other harnesses
   through the plugin's AGENTS.md section in the file that harness actually
-  reads. `remove` reverses both. `5dive doctor` lists any seat that is missing
+  reads. `add`, `upgrade` and `enable` answer as soon as the server has the
+  plugin; the agents are set up behind the answer, a few at a time (`plugin
+  seats` shows how far it is). --wait answers when they are done instead.
+  `remove` reverses both. `5dive doctor` lists any seat that is missing
   one. If you register a seat by hand, do it in a NON-LOGIN shell:
   /etc/profile.d/5dive-shared-configs.sh exports CLAUDE_CONFIG_DIR for every
   login shell, so `sudo -u agent-x bash -lc 'claude plugin install ...'` reads
@@ -1303,6 +1337,7 @@ cmd_plugin_add() {
       # consent screen, so it must not be able to install anything the consent
       # screen exists to warn about.
       --official-only) official_only=1 ;;
+      --wait)   local -x FIVEDIVE_PLUGIN_SEATS_WAIT=1 ;;
       --as=*)   as_name="${a#--as=}" ;;
       -h|--help) _plugin_usage; return 0 ;;
       --*)      fail "$E_USAGE" "unknown flag: $a" ;;
@@ -1399,7 +1434,8 @@ cmd_plugin_add() {
   # sees "OK", and never wonders why the fix is not running. So this path is
   # loud. It is not an error (re-running add is not a mistake), it is a sentence
   # that names the cause.
-  if [[ -d "$dest" ]]; then
+  # On disk but not in the list is an add a restart cut off: finish it.
+  if [[ -d "$dest" ]] && jq -e --arg k "$key" 'has($k)' "$(_plugin_installed_json)" >/dev/null 2>&1; then
     echo "  $key is already installed at version $version — nothing was fetched." >&2
     echo "  The install path is keyed on the version, so a change that did not bump" >&2
     echo "  'version' in plugin.json cannot arrive. Bump it and run 'plugin upgrade $key'." >&2
@@ -1410,17 +1446,18 @@ cmd_plugin_add() {
     # DIVE-4751: nothing was fetched, but the packages can still be missing —
     # this is the branch a second `add` lands on after the first one told you.
     _plugin_node_deps_notice "$key" "$dest" "$(jq -r '.fivedive.setup.command // ""' <<<"$j")"
-    ok "$key already at $version" '{plugin:$p, marketplace:$m, version:$v, changed:false}' \
-       --arg p "$plugin" --arg m "$mkt" --arg v "$version"
+    ok "$key already at $version$(_plugin_seat_answer "$key")" \
+       '{plugin:$p, marketplace:$m, version:$v, changed:false, agents:$s}' \
+       --arg p "$plugin" --arg m "$mkt" --arg v "$version" --argjson s "$(plugin_seat_progress "$key")"
     return 0
   fi
 
   _plugin_consent "$plugin" "$version" "$publisher" "$review" "$grants" "$assume_yes" "$mkt"
 
-  mkdir -p "$(dirname "$dest")"
   # §3: install is a COPY of the whole directory, node_modules and all. Not a
   # symlink into the marketplace — see _plugin_mkt_add for why.
-  cp -a "$srcdir" "$dest" || fail "$E_GENERIC" "could not copy $srcdir to $dest"
+  [[ -d "$dest" ]] || _plugin_copy_version "$srcdir" "$dest" \
+    || fail "$E_GENERIC" "could not copy $srcdir to $dest"
 
   # §3: enable/disable is a POINTER, not a re-copy. That is what makes rollback
   # after an upgrade a flip rather than a reinstall, and it is why the old
@@ -1430,8 +1467,7 @@ cmd_plugin_add() {
   # §2: what gets recorded is what was DECLARED. Registration reads this record,
   # never the directory, so a surface the manifest did not name cannot be
   # activated later by something walking the files.
-  local tmp; tmp=$(mktemp)
-  jq --arg k "$key" --arg p "$plugin" --arg m "$mkt" --arg v "$version" \
+  _plugin_installed_update --arg k "$key" --arg p "$plugin" --arg m "$mkt" --arg v "$version" \
      --arg r "$review" --arg pub "$publisher" --arg t "$(date -u +%FT%TZ)" \
      --argjson caps "$(jq -c '(.fivedive.capabilities // [])' <<<"$j")" \
      --argjson grants "$(jq -c '(.fivedive.grants // [])' <<<"$j")" \
@@ -1440,8 +1476,7 @@ cmd_plugin_add() {
      '.[$k] = {plugin:$p, marketplace:$m, version:$v, enabled:true, review:$r,
                publisher:$pub, capabilities:$caps, grants:$grants, verbs:$verbs,
                installed_at:$t}
-      | (if $setup == null then . else .[$k].setup = $setup end)' \
-     "$(_plugin_installed_json)" > "$tmp" && _plugin_publish_json "$tmp" "$(_plugin_installed_json)"
+      | (if $setup == null then . else .[$k].setup = $setup end)'
 
   if [[ -z "$caps" ]]; then
     echo "  Note: $plugin declares no 5dive capabilities, so it registers no surfaces." >&2
@@ -1495,14 +1530,12 @@ cmd_plugin_add() {
   # skills/connect-site. The walk is per seat and reports per seat, because the
   # failure it replaces was a silent one — the old `plugin add` printed
   # "registers: skill" while registering the skill with nobody.
-  if plugin_seat_is_seat_facing "$caps"; then
-    echo >&2
-    echo "  Registering $key with existing agents:" >&2
-    plugin_seat_apply "$plugin" "$mkt" "$caps" register "$dest" || true
-  fi
+  # DIVE-11761: the walk runs behind the answer, several seats at a time.
+  plugin_seat_request "$key" "$caps" || true
 
-  ok "$key $version installed${caps:+ — registers: $caps}" \
-     '{plugin:$p, marketplace:$m, version:$v, review:$r, capabilities:$c, changed:true}' \
+  ok "$key $version installed${caps:+ — registers: $caps}$(_plugin_seat_answer "$key")" \
+     '{plugin:$p, marketplace:$m, version:$v, review:$r, capabilities:$c, changed:true, agents:$s}' \
+     --argjson s "$(plugin_seat_progress "$key")" \
      --arg p "$plugin" --arg m "$mkt" --arg v "$version" --arg r "$review" \
      --argjson c "$(jq -c '(.fivedive.capabilities // [])' <<<"$j")"
 }
@@ -1545,7 +1578,61 @@ _plugin_seat_reregister() { # <key> <plugin> <marketplace> <caps> <dir>
   echo >&2
   echo "  Re-registering $key with existing agents (nothing was fetched, and the" >&2
   echo "  box's enabled/$key directory is untouched):" >&2
-  plugin_seat_apply "$plugin" "$mkt" "$caps" register "$dir" || true
+  plugin_seat_request "$key" "$caps" || true
+  return 0
+}
+
+# What the answer's last words say about the agents; empty when nothing is owed.
+_plugin_seat_answer() { # <key>
+  local p; p=$(plugin_seat_progress "$1")
+  jq -r 'if .state == "working" then " — still setting it up for \(.pending) AI employee(s)"
+         elif .failed > 0 then " — NOT set up for: \(.failures | map(.agent) | join(", "))"
+         else "" end' <<<"$p"
+}
+
+# `5dive plugin seats [<plugin>] [--wait] [--timeout=<secs>]` — is every agent set
+# up yet, and which one failed. `--run` is the background worker itself.
+cmd_plugin_seats() {
+  local ref="" wait=0 timeout=1800 a
+  for a in "$@"; do
+    case "$a" in
+      --run)       require_root; plugin_seat_drain; return ;;
+      --wait)      wait=1 ;;
+      --timeout=*) timeout="${a#--timeout=}"; [[ "$timeout" =~ ^[0-9]+$ ]] || fail "$E_USAGE" "--timeout takes seconds" ;;
+      -*)          fail "$E_USAGE" "unknown flag: $a" ;;
+      *)           [[ -z "$ref" ]] && ref="$a" || fail "$E_USAGE" "one plugin at a time" ;;
+    esac
+  done
+  _plugin_ensure_store
+  local j keys k p all='{}' end=$((SECONDS+timeout)); j=$(cat "$(_plugin_installed_json)")
+  if [[ -n "$ref" ]]; then _plugin_resolve_installed_key "$ref" "$j"; keys="$_PL_KEY"
+  else keys=$(jq -r 'to_entries[] | select(.value.enabled) | .key' <<<"$j"); fi
+  # Work a restart cut off is picked up here too, not only by the next tick.
+  plugin_seat_resume
+  while :; do
+    all='{}'
+    while IFS= read -r k; do
+      [[ -n "$k" ]] || continue
+      p=$(plugin_seat_progress "$k")
+      all=$(jq -c --arg k "$k" --argjson p "$p" '.[$k] = $p' <<<"$all")
+    done <<<"$keys"
+    (( wait )) && jq -e 'any(.[]; .state == "working")' <<<"$all" >/dev/null || break
+    (( SECONDS < end )) || break
+    sleep 1
+  done
+  if (( JSON_MODE )); then ok "" '$p' --argjson p "$all"; else
+    while IFS= read -r k; do
+      [[ -n "$k" ]] || continue
+      p=$(jq -c --arg k "$k" '.[$k]' <<<"$all")
+      [[ -z "$ref" && "$(jq -r .state <<<"$p")" == none ]] && continue
+      echo "  $k: $(plugin_seat_progress_words "$p")"
+      jq -r '.failures[] | "    \(.agent) FAILED: \(.reason)"' <<<"$p"
+      if [[ "$(jq -r '.state == "done" and .failed > 0' <<<"$p")" == true ]]; then
+        echo "    Try those again: sudo 5dive plugin add $k --yes"
+      fi
+    done <<<"$keys"
+  fi
+  if (( wait )); then jq -e 'all(.[]; .state != "working" and .failed == 0)' <<<"$all" >/dev/null || return "$E_GENERIC"; fi
   return 0
 }
 
@@ -1566,6 +1653,12 @@ _plugin_installed_redecided() {  # <installed-json> -> the same json, tiers re-d
 cmd_plugin_list() {
   _plugin_ensure_store
   local j; j=$(_plugin_installed_redecided "$(cat "$(_plugin_installed_json)")")
+  # Who has it, beside what is installed: `agents` is plugin_seat_progress.
+  local k
+  while IFS= read -r k; do
+    [[ -n "$k" ]] || continue
+    j=$(jq -c --arg k "$k" --argjson p "$(plugin_seat_progress "$k")" '.[$k].agents = $p' <<<"$j")
+  done < <(jq -r 'keys[]' <<<"$j")
   if (( JSON_MODE )); then ok "" '$p' --argjson p "$j"; return; fi
   if [[ "$j" == "{}" ]]; then
     echo "No plugins installed."
@@ -1573,10 +1666,13 @@ cmd_plugin_list() {
     echo "Install: 5dive plugin add <plugin>"
     return
   fi
-  { printf 'PLUGIN\tVERSION\tTIER\tENABLED\tREGISTERS\n'
+  { printf 'PLUGIN\tVERSION\tTIER\tENABLED\tREGISTERS\tEMPLOYEES\n'
     jq -r 'to_entries[] | [ .key, .value.version, .value.review,
              (if .value.enabled then "yes" else "no" end),
-             ((.value.capabilities // []) | if length==0 then "(nothing)" else join(",") end) ] | @tsv' <<<"$j"
+             ((.value.capabilities // []) | if length==0 then "(nothing)" else join(",") end),
+             (.value.agents | if .state == "none" then "-"
+                else "\(.ok)/\(.total)" + (if .state == "working" then " (setting up)" else "" end)
+                     + (if .failed > 0 then ", failed: \(.failures | map(.agent) | join(","))" else "" end) end) ] | @tsv' <<<"$j"
   } | column -t -s $'\t' | sed 's/^/  /'
 }
 
@@ -1603,8 +1699,9 @@ cmd_plugin_remove() {
     || fail "$E_GENERIC" "refusing to remove: '$key' has no plugin/marketplace recorded"
   rm -f  "$(_plugin_enabled_dir)/$key"
   rm -rf "$(_plugin_cache_dir)/$mkt/$plugin"
-  local tmp; tmp=$(mktemp)
-  jq --arg k "$key" 'del(.[$k])' <<<"$j" > "$tmp" && _plugin_publish_json "$tmp" "$(_plugin_installed_json)"
+  _plugin_installed_update --arg k "$key" 'del(.[$k])'
+  # A set-up still running reads the list again before each seat, so it stops here.
+  rm -rf "${STATE_DIR:?}/plugins/seats/$key"
   # DIVE-4522, the reverse of the walk in `add`. §3 says uninstall is TOTAL, and
   # a seat still carrying the plugin in its own ~/.claude (or still carrying its
   # instructions section) is code the user believes they removed — the exact
@@ -1684,7 +1781,16 @@ _plugin_prune_versions() {
   return 0
 }
 
+# --wait, for the verbs that take one ref: the rest lands in _PL_ARGS.
+_plugin_take_wait() {
+  local a; _PL_ARGS=()
+  for a in "$@"; do
+    if [[ "$a" == --wait ]]; then export FIVEDIVE_PLUGIN_SEATS_WAIT=1; else _PL_ARGS+=("$a"); fi
+  done
+}
+
 cmd_plugin_upgrade() {
+  _plugin_take_wait "$@"; set -- "${_PL_ARGS[@]}"
   local ref="${1:-}"
   [[ -n "$ref" ]] || fail "$E_USAGE" "usage: 5dive plugin upgrade <plugin>[@<marketplace>]"
   _plugin_ensure_store
@@ -1722,7 +1828,8 @@ cmd_plugin_upgrade() {
     # DIVE-6650: also here, so a box that already holds a pile of versions
     # reclaims on its next nightly run even when no new release arrived.
     _plugin_prune_versions "$key" "$plugin" "$mkt"
-    ok "$key already at $cur" '{plugin:$k, version:$v, changed:false}' --arg k "$key" --arg v "$cur"
+    ok "$key already at $cur$(_plugin_seat_answer "$key")" '{plugin:$k, version:$v, changed:false, agents:$s}' \
+       --arg k "$key" --arg v "$cur" --argjson s "$(plugin_seat_progress "$key")"
     return 0
   fi
 
@@ -1758,20 +1865,17 @@ cmd_plugin_upgrade() {
 
   local dest; dest="$(_plugin_cache_dir)/$mkt/$plugin/$new"
   if [[ ! -d "$dest" ]]; then
-    mkdir -p "$(dirname "$dest")"
-    cp -a "$srcdir" "$dest" || fail "$E_GENERIC" "could not copy $srcdir to $dest"
+    _plugin_copy_version "$srcdir" "$dest" || fail "$E_GENERIC" "could not copy $srcdir to $dest"
   fi
   # §4: install ALONGSIDE, then flip the pointer. The old version dir stays, so
   # rollback is a flip and not a re-fetch from a marketplace that may since have
   # moved on. Only the newest $PLUGIN_KEEP_VERSIONS stay (DIVE-6650, below).
   ln -sfn "$dest" "$(_plugin_enabled_dir)/$key"
-  local tmp; tmp=$(mktemp)
-  jq --arg k "$key" --arg v "$new" --arg t "$(date -u +%FT%TZ)" \
+  _plugin_installed_update --arg k "$key" --arg v "$new" --arg t "$(date -u +%FT%TZ)" \
      --argjson caps "$(jq -c '(.fivedive.capabilities // [])' <<<"$nj")" \
      --argjson grants "$(jq -c '(.fivedive.grants // [])' <<<"$nj")" --arg r "$review" \
      --argjson verbs "$(jq -c '(.fivedive.verbs // [])' <<<"$nj")" \
-     '.[$k].version = $v | .[$k].capabilities = $caps | .[$k].grants = $grants | .[$k].verbs = $verbs | .[$k].review = $r | .[$k].upgraded_at = $t' \
-     <<<"$j" > "$tmp" && _plugin_publish_json "$tmp" "$(_plugin_installed_json)"
+     '.[$k].version = $v | .[$k].capabilities = $caps | .[$k].grants = $grants | .[$k].verbs = $verbs | .[$k].review = $r | .[$k].upgraded_at = $t'
   if [[ " $(jq -r '((.fivedive.capabilities // []) | join(" "))' <<<"$nj") " == *" verb "* ]]; then
     local _v
     while IFS= read -r _v; do
@@ -1787,10 +1891,7 @@ cmd_plugin_upgrade() {
   # forever without this. Registration is idempotent, so this is also the repair
   # path for a box upgraded past the version that first shipped the walk.
   local _up_caps; _up_caps=$(jq -r '((.fivedive.capabilities // []) | join(" "))' <<<"$nj")
-  if plugin_seat_is_seat_facing "$_up_caps"; then
-    echo "  Re-registering $key with existing agents:" >&2
-    plugin_seat_apply "$plugin" "$mkt" "$_up_caps" register "$dest" || true
-  fi
+  plugin_seat_request "$key" "$_up_caps" || true
 
   # DIVE-4751, and upgrade needs it MORE than add: the new version is a fresh
   # copy of the tree, so an upgrade DELETES a node_modules the converge had
@@ -1802,8 +1903,8 @@ cmd_plugin_upgrade() {
   # pins its old version and that version is spared.
   _plugin_prune_versions "$key" "$plugin" "$mkt"
 
-  ok "$key upgraded $cur -> $new (roll back: 5dive plugin rollback $key)" \
-     '{plugin:$k, from:$f, to:$t, changed:true}' --arg k "$key" --arg f "$cur" --arg t "$new"
+  ok "$key upgraded $cur -> $new (roll back: 5dive plugin rollback $key)$(_plugin_seat_answer "$key")" \
+     '{plugin:$k, from:$f, to:$t, changed:true, agents:$s}' --argjson s "$(plugin_seat_progress "$key")" --arg k "$key" --arg f "$cur" --arg t "$new"
 }
 
 # §3: "Enable/disable is a config FLAG, not a re-copy."
@@ -1848,18 +1949,19 @@ _plugin_set_enabled() {
     rm -f "$(_plugin_enabled_dir)/$key"
   fi
 
-  local tmp; tmp=$(mktemp)
-  jq --arg k "$key" --argjson e "$want" '.[$k].enabled = $e' <<<"$j" > "$tmp" \
-    && _plugin_publish_json "$tmp" "$(_plugin_installed_json)"
+  _plugin_installed_update --arg k "$key" --argjson e "$want" '.[$k].enabled = $e'
   if [[ "$want" == true ]]; then
-    ok "$key enabled ($version)" '{plugin:$k, enabled:true, changed:true}' --arg k "$key"
+    # An agent created while it was off was never given it.
+    plugin_seat_request "$key" "$(jq -r --arg k "$key" '(.[$k].capabilities // []) | join(" ")' <<<"$j")" || true
+    ok "$key enabled ($version)$(_plugin_seat_answer "$key")" '{plugin:$k, enabled:true, changed:true, agents:$s}' \
+       --arg k "$key" --argjson s "$(plugin_seat_progress "$key")"
   else
     ok "$key disabled — its code is still on disk at version $version, so 'plugin enable $key' is a flip, not a reinstall" \
        '{plugin:$k, enabled:false, changed:true}' --arg k "$key"
   fi
 }
 
-cmd_plugin_enable()  { [[ -n "${1:-}" ]] || fail "$E_USAGE" "usage: 5dive plugin enable <plugin>[@<marketplace>]";  _plugin_set_enabled "$1" true; }
+cmd_plugin_enable()  { _plugin_take_wait "$@"; set -- "${_PL_ARGS[@]}"; [[ -n "${1:-}" ]] || fail "$E_USAGE" "usage: 5dive plugin enable <plugin>[@<marketplace>]";  _plugin_set_enabled "$1" true; }
 cmd_plugin_disable() { [[ -n "${1:-}" ]] || fail "$E_USAGE" "usage: 5dive plugin disable <plugin>[@<marketplace>]"; _plugin_set_enabled "$1" false; }
 
 # Rollback is the other half of §4's "install alongside, then flip". Without it
@@ -1908,10 +2010,8 @@ cmd_plugin_rollback() {
   if _rb_mf=$(_plugin_manifest_path "$base/$want"); then
     _rb_verbs=$(jq -c '(.fivedive.verbs // [])' "$_rb_mf" 2>/dev/null) || _rb_verbs=""
   fi
-  local tmp; tmp=$(mktemp)
-  jq --arg k "$key" --arg v "$want" --arg verbs "$_rb_verbs" \
-     '.[$k].version = $v | (if $verbs == "" then . else .[$k].verbs = ($verbs | fromjson) end)' \
-     <<<"$j" > "$tmp" && _plugin_publish_json "$tmp" "$(_plugin_installed_json)"
+  _plugin_installed_update --arg k "$key" --arg v "$want" --arg verbs "$_rb_verbs" \
+     '.[$k].version = $v | (if $verbs == "" then . else .[$k].verbs = ($verbs | fromjson) end)'
   ok "$key rolled back $cur -> $want" '{plugin:$k, from:$f, to:$t}' --arg k "$key" --arg f "$cur" --arg t "$want"
 }
 
@@ -2513,12 +2613,10 @@ cmd_plugin_setup() {
   # the publisher's own `sudo` re-derives the seat instead of inheriting `root`.
   ${runner[@]+"${runner[@]}"} bash -c "$setup_cmd" >&2 || rc=$?
 
-  local tmp; tmp=$(mktemp)
-  jq --arg k "$key" --arg c "$setup_cmd" --arg t "$(date -u +%FT%TZ)" \
+  _plugin_installed_update --arg k "$key" --arg c "$setup_cmd" --arg t "$(date -u +%FT%TZ)" \
      --arg s "$started" --arg by "$caller" --argjson rc "$rc" \
      '.[$k].setup = ((.[$k].setup // {})
-                     + {command:$c, started_at:$s, ran_at:$t, by:$by, rc:$rc, ok:($rc==0)})' \
-     "$(_plugin_installed_json)" > "$tmp" && _plugin_publish_json "$tmp" "$(_plugin_installed_json)"
+                     + {command:$c, started_at:$s, ran_at:$t, by:$by, rc:$rc, ok:($rc==0)})'
 
   (( rc == 0 )) \
     || fail "$E_GENERIC" "$key setup exited $rc — the command above is the publisher's; read its output, fix what it named, then run 'sudo 5dive plugin setup $key --yes' again"
@@ -2656,6 +2754,10 @@ _plugin_setup_refresh_cmd() {
 cmd_plugin_auto_upgrade() {
   [[ $# -eq 0 ]] || fail "$E_USAGE" "usage: 5dive plugin auto-upgrade   (no arguments; self-update runs it)"
   _plugin_ensure_store
+  # The nightly's log says what is true when it ends, and the per-agent plugin
+  # refresh runs right after it: every agent is set up before this returns.
+  local -x FIVEDIVE_PLUGIN_SEATS_WAIT=1
+  if _plugin_seat_owed; then plugin_seat_drain >&2 || true; fi
   local reg; reg="$(_plugin_installed_json)"
   if [[ "$(jq -r 'length' "$reg" 2>/dev/null)" == 0 ]]; then
     ok "no host plugins installed — nothing to upgrade" \
@@ -2715,6 +2817,9 @@ cmd_plugin_auto_upgrade() {
       continue
     fi
     step "upgraded $key $had -> $now"
+    local sp; sp=$(plugin_seat_progress "$key")
+    [[ "$(jq -r .failed <<<"$sp")" == 0 ]] \
+      || warn "$key $now is on the server, but these agents did not take it: $(jq -r '.failures | map(.agent) | join(", ")' <<<"$sp") — sudo 5dive plugin add $key --yes tries them again"
     up=$(jq -c --arg k "$key" --arg f "$had" --arg t "$now" '. + [{plugin:$k, from:$f, to:$t}]' <<<"$up")
 
     scmd=$(jq -r '.fivedive.setup.command // ""' <<<"$_PH_MANIFEST")
@@ -2995,6 +3100,7 @@ cmd_plugin() {
     enable)          cmd_plugin_enable "$@" ;;
     disable)         cmd_plugin_disable "$@" ;;
     rollback)        cmd_plugin_rollback "$@" ;;
+    seats)           cmd_plugin_seats "$@" ;;
     setup)           cmd_plugin_setup "$@" ;;
     auto-upgrade)    cmd_plugin_auto_upgrade "$@" ;;
     auto-voice)      cmd_plugin_auto_voice "$@" ;;

@@ -334,9 +334,9 @@ STUB_MODE=install
 add_src=$(declare -f cmd_plugin_add)
 rm_src=$(declare -f cmd_plugin_remove)
 up_src=$(declare -f cmd_plugin_upgrade)
-tc "T13a cmd_plugin_add walks the seats"      "plugin_seat_apply" "$add_src"
+tc "T13a cmd_plugin_add walks the seats"      "plugin_seat_request" "$add_src"
 tc "T13b cmd_plugin_remove reverses the walk" "plugin_seat_apply" "$rm_src"
-tc "T13c cmd_plugin_upgrade re-pins the seats" "plugin_seat_apply" "$up_src"
+tc "T13c cmd_plugin_upgrade re-pins the seats" "plugin_seat_request" "$up_src"
 tc "T13d agent create backfills a new seat"   "plugin_seat_backfill" \
    "$(grep -c 'plugin_seat_backfill' src/cmd_agent_create.sh >/dev/null && grep -h 'plugin_seat_backfill' src/cmd_agent_create.sh || echo NONE)"
 tc "T13e doctor reports the gap"              "plugin_seat_unregistered_rows" \
@@ -537,9 +537,9 @@ t "M2a the mutation landed" "0" "$(grep -c '^unset CLAUDE_CONFIG_DIR$' <<<"$m2")
   || { FAIL=$((FAIL+1)); printf 'FAIL: M2b cutting the unset did NOT red the trap arm — T4b is vacuous\n'; }
 
 # M3: remove the walker call from cmd_plugin_add. T13a must then fail.
-m3=$(declare -f cmd_plugin_add | sed 's/plugin_seat_apply/: NOTCALLED/')
-t "M3a the mutation landed" "0" "$(grep -c 'plugin_seat_apply' <<<"$m3")"
-if [[ "$m3" == *"plugin_seat_apply"* ]]; then
+m3=$(declare -f cmd_plugin_add | sed 's/plugin_seat_request/: NOTCALLED/')
+t "M3a the mutation landed" "0" "$(grep -c 'plugin_seat_request' <<<"$m3")"
+if [[ "$m3" == *"plugin_seat_request"* ]]; then
   FAIL=$((FAIL+1)); printf 'FAIL: M3b the call-site arm cannot distinguish a walker call from its absence\n'
 else
   PASS=$((PASS+1))
@@ -607,6 +607,7 @@ m8=$(declare -f _plugin_seat_reregister | sed 's/if \[\[ "$enabled" != true \]\]
 t "M8a the mutation landed (the enabled guard is gone)" "0" \
   "$(grep -c '"\$enabled" != true' <<<"$m8")"
 m8ran=$( eval "$m8"
+         _plugin_seat_key_enabled() { :; }   # DIVE-11761: the worker asks a second time
          : > "$SEAT_SCRIPTS"
          cmd_plugin_add off@5dive-plugins --yes >/dev/null 2>&1
          [[ -s "$SEAT_SCRIPTS" ]] && echo yes || echo no )

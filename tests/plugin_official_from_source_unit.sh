@@ -41,6 +41,7 @@ source src/lib/output.sh
 # shellcheck source=/dev/null
 source src/header.sh
 # shellcheck source=/dev/null
+source src/lib/plugin_seats.sh
 source src/cmd_plugin.sh
 set +e -o pipefail   # header.sh turns errexit on; run() below needs it off
 
