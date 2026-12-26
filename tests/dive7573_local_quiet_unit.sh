@@ -144,7 +144,7 @@ n=$(grep -c 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 CL
 [[ $n == 1 ]] && ok_ 'Q2 plugin registration passes the quiet env as the seat' \
   || bad_ 'Q2 seat runs' "matched $n of 1: $(cat "$LOG")"
 off; : >"$LOG"; plugin_seat_run_as agent-x PLUGIN=p </dev/null
-! grep -q 'DISABLE_' "$LOG" && grep -q 'SUDO -u agent-x -H env PLUGIN=p bash -s' "$LOG" \
+! grep -q 'DISABLE_' "$LOG" && grep -q 'SUDO -u agent-x -H env PLUGIN=p timeout -k 10 300 bash -s' "$LOG" \
   && ok_ 'Q3 control: switch off adds nothing (online behaviour byte for byte)' \
   || bad_ 'Q3 off' "$(cat "$LOG")"
 on; [[ -n "${LOCAL_ONLY_CLAUDE_ENV[*]:-}" && "$(local_only_claude_env | paste -sd' ')" == "${LOCAL_ONLY_CLAUDE_ENV[*]}" ]]; a=$?

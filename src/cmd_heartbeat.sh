@@ -12006,6 +12006,9 @@ cmd_heartbeat_tick() {
   # the seats on it, so the next hire and the next refresh both find a live one.
   local _hb_cls; _hb_cls=$(codex_login_sync 2>&1) || true
   [[ -z "$_hb_cls" ]] || _hb_log "[codex-login-sync] $(tr '\n' ';' <<<"$_hb_cls")"
+  # DIVE-11761: a restart cut off setting a plugin up for the agents. Two globs
+  # when nothing is owed; the work itself runs in its own unit, not in this tick.
+  if declare -F plugin_seat_resume >/dev/null 2>&1; then plugin_seat_resume || _hb_log "[plugin-seats] resume errored (non-fatal)"; fi
   _hb_account_poll_sweep "$now" || _hb_log "[account-poll] pass errored (non-fatal)"
   _hb_quota_snapshot_sweep "$now" || _hb_log "[quota-snapshot] pass errored (non-fatal)"
   (( ${_HB_QSNAP_RAN:-0} || ${_HB_QSNAP_FAILED:-0} )) \

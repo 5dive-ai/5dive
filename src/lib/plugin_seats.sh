@@ -136,8 +136,11 @@ plugin_seat_run_as() { # plugin_seat_run_as <user> [VAR=VAL ...]  (script on std
   # DIVE-7573 (D2): every Claude Code run on a local-only box gets the quiet env.
   local -a quiet_env=()
   declare -F local_only_claude_env >/dev/null && mapfile -t quiet_env < <(local_only_claude_env)
-  sudo -u "$user" -H env "${quiet_env[@]}" "$@" bash -s
+  # The limit is per seat, so one stuck seat reads "failed" instead of holding
+  # up every seat behind it (DIVE-11761).
+  sudo -u "$user" -H env "${quiet_env[@]}" "$@" timeout -k 10 "$PLUGIN_SEAT_TIMEOUT" bash -s
 }
+PLUGIN_SEAT_TIMEOUT="${FIVEDIVE_PLUGIN_SEAT_TIMEOUT:-300}"
 
 # Register one plugin with one CLAUDE seat, AT the box's version. Idempotent.
 #   0 = registered, pinned at >= <want> (or no <want> given)
@@ -189,8 +192,10 @@ else
 MKT_DIR="$HOME/.claude/plugins/marketplaces/$MARKETPLACE"
 if [ ! -d "$MKT_DIR/.git" ]; then
   mkdir -p "$HOME/.claude/plugins/marketplaces"
-  rm -rf "$MKT_DIR"
-  git clone -q --depth 1 "$MKT_REPO" "$MKT_DIR" || true
+  # Cloned beside it and moved in whole: a clone cut off half-way (a restart)
+  # leaves a .git the check above would take for a finished one (DIVE-11761).
+  rm -rf "$MKT_DIR" "$MKT_DIR".5dive-new
+  git clone -q --depth 1 "$MKT_REPO" "$MKT_DIR".5dive-new && mv -T "$MKT_DIR".5dive-new "$MKT_DIR" || true
 fi
 MKT_SLUG=$(printf '%s' "$MKT_REPO" | sed -e 's#^https://github.com/##' -e 's#\.git$##')
 KM_FILE="$HOME/.claude/plugins/known_marketplaces.json" \
@@ -208,7 +213,9 @@ d.setdefault(os.environ["MKT_NAME"], {
     "installLocation": os.environ["MKT_DIR"],
     "lastUpdated": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
 })
-json.dump(d, open(km, "w"), indent=2)
+with open(km + ".5dive-new", "w") as f:
+    json.dump(d, f, indent=2)
+os.replace(km + ".5dive-new", km)
 PREREG
 
 "$CLAUDE" plugin marketplace update "$MARKETPLACE" >/dev/null 2>&1 \
@@ -589,60 +596,299 @@ _plugin_seat_take_other() {
 plugin_seat_apply() {
   local plugin="${1:-}" mkt="${2:-}" caps="${3:-}" action="${4:-register}" dir="${5:-}"
   plugin_seat_is_seat_facing "$caps" || return 0
-  local key="${plugin}@${mkt}" name type n_ok=0 n_skip=0 n_fail=0 want
+  local key="${plugin}@${mkt}" name type want out busy=0
   [[ -n "$dir" ]] || dir="$(_plugin_enabled_dir)/$key"
   want=$(_plugin_seat_box_version "$key")
-  PLUGIN_SEAT_RESTART=""
+  out=$(mktemp -d) || return 1
 
   while IFS=$'\t' read -r name type; do
     [[ -n "$name" ]] || continue
-    plugin_seat_home_exists "$name" || { n_skip=$((n_skip+1)); continue; }
-    case "$type" in
-      claude)
-        if [[ "$action" == register ]]; then
-          if _plugin_seat_register_claude_report "$name" "$plugin" "$mkt" "$want" "$name (claude)"; then
-            n_ok=$((n_ok+1))
-          else
-            n_fail=$((n_fail+1))
-          fi
-        else
-          if plugin_seat_unregister_claude "$name" "$plugin" "$mkt"; then
-            echo "  $name (claude): $key unregistered" >&2; n_ok=$((n_ok+1))
-          else
-            echo "  $name (claude): $key could NOT be unregistered" >&2; n_fail=$((n_fail+1))
-          fi
-        fi ;;
-      *)
-        # No Claude plugin system on this harness: it gets the AGENTS.md
-        # section and the plugin's skills (DIVE-9631), and a plugin that ships
-        # neither gets skipped rather than warned about.
-        if [[ "$action" == register ]]; then
-          _plugin_seat_give_other "$name" "$type" "$plugin" "$dir"
-          case $? in
-            0) n_ok=$((n_ok+1)) ;;
-            1) n_skip=$((n_skip+1)) ;;
-            *) n_fail=$((n_fail+1)) ;;
-          esac
-        else
-          if _plugin_seat_take_other "$name" "$type" "$plugin"; then
-            n_ok=$((n_ok+1))
-          else
-            n_skip=$((n_skip+1))
-          fi
-        fi ;;
-    esac
+    plugin_seat_home_exists "$name" || { echo skip > "$out/$name.rc"; continue; }
+    # A resumed walk (DIVE-11761) does not redo a seat it already finished.
+    [[ -n "${PLUGIN_SEAT_STATUS_DIR:-}" ]] \
+      && [[ "$(cut -f1 "$PLUGIN_SEAT_STATUS_DIR/$name" 2>/dev/null)" == ok ]] && { echo ok > "$out/$name.rc"; continue; }
+    while (( busy > 0 )) && { (( busy >= PLUGIN_SEAT_JOBS )) || ! _plugin_seat_mem_ok; }; do
+      wait -n 2>/dev/null || true; busy=$((busy-1))
+    done
+    _plugin_seat_apply_one "$name" "$type" </dev/null &
+    busy=$((busy+1))
   done < <(plugin_seat_rows)
+  while (( busy > 0 )); do wait -n 2>/dev/null || true; busy=$((busy-1)); done
 
+  local n_ok n_skip n_fail
+  n_ok=$(cat "$out"/*.rc 2>/dev/null | grep -c '^ok$') || true
+  n_skip=$(cat "$out"/*.rc 2>/dev/null | grep -c '^skip$') || true
+  n_fail=$(cat "$out"/*.rc 2>/dev/null | grep -c '^fail$') || true
   if (( n_ok || n_fail )); then
     echo "  seats: $n_ok ok, $n_fail failed, $n_skip skipped" >&2
   fi
   # Not restarted from here: a restart drops the seat's in-flight turn
   # (DIVE-3172). Named instead, with the one command that loads the new pin.
   local r
-  for r in $PLUGIN_SEAT_RESTART; do
+  for r in "$out"/*.restart; do
+    [[ -e "$r" ]] || continue
+    r="${r##*/}"; r="${r%.restart}"
     echo "  $r still runs the old $key until it restarts: sudo 5dive agent restart $r" >&2
   done
+  rm -rf "$out"
   (( n_fail == 0 ))
+}
+
+# DIVE-11761: how many seats are set up at once. Each one is a `claude plugin`
+# process; the figures behind the 3 are in docs/plugin-seats.md. It drops to one
+# at a time while the box has under PLUGIN_SEAT_MIN_FREE_MB available.
+PLUGIN_SEAT_JOBS="${FIVEDIVE_PLUGIN_SEAT_JOBS:-3}"
+[[ "$PLUGIN_SEAT_JOBS" =~ ^[1-9][0-9]?$ ]] || PLUGIN_SEAT_JOBS=3
+PLUGIN_SEAT_MIN_FREE_MB=1024
+_plugin_seat_mem_ok() {
+  local kb; kb=$(awk '/^MemAvailable:/{print $2; exit}' "${PLUGIN_SEAT_MEMINFO:-/proc/meminfo}" 2>/dev/null) || kb=""
+  [[ -z "$kb" ]] || (( kb >= PLUGIN_SEAT_MIN_FREE_MB * 1024 ))
+}
+
+# One seat of the walk, run as a background job of plugin_seat_apply and reading
+# its locals. Its lines are held and printed together, so two seats finishing at
+# once do not mix. Result: $out/<name>.rc, plus <name>.restart when its running
+# session still has the old version.
+_plugin_seat_apply_one() { # <name> <type>
+  local name="$1" type="$2" rc=0 log="$out/$1.log"
+  set +e
+  trap - EXIT
+  _plugin_seat_status "$name" running
+  _plugin_seat_locked "$name" _plugin_seat_do_one "$name" "$type" 2>"$log"; rc=$?
+  case "$rc" in
+    0) echo ok > "$out/$name.rc" ;;
+    1) echo skip > "$out/$name.rc" ;;
+    *) echo fail > "$out/$name.rc"; rc=2 ;;
+  esac
+  local -a word=(ok skipped failed)
+  _plugin_seat_status "$name" "${word[$rc]}" "$(sed 's/^ *//' "$log" | tr '\n\t' '  ' | tail -c 400)"
+  [[ ! -s "$log" ]] || printf '%s\n' "$(cat "$log")" >&2
+}
+
+# 0 = done;  1 = nothing to do for this seat;  2 = failed
+_plugin_seat_do_one() { # <name> <type>
+  local name="$1" type="$2"
+  # Asked again under the seat's lock: a `remove` or `disable` may have landed
+  # while this seat was waiting its turn, and it must not be put back.
+  if [[ -n "${PLUGIN_SEAT_STATUS_DIR:-}" ]] && ! _plugin_seat_key_enabled "$key"; then return 1; fi
+  if [[ "$type" == claude ]]; then
+    if [[ "$action" == register ]]; then
+      PLUGIN_SEAT_RESTART=""
+      _plugin_seat_register_claude_report "$name" "$plugin" "$mkt" "$want" "$name (claude)" || return 2
+      [[ -z "$PLUGIN_SEAT_RESTART" ]] || : > "$out/$name.restart"
+      return 0
+    fi
+    if plugin_seat_unregister_claude "$name" "$plugin" "$mkt"; then
+      echo "  $name (claude): $key unregistered" >&2; return 0
+    fi
+    echo "  $name (claude): $key could NOT be unregistered" >&2; return 2
+  fi
+  # No Claude plugin system on this harness: it gets the AGENTS.md section and
+  # the plugin's skills (DIVE-9631), and a plugin that ships neither gets
+  # skipped rather than warned about.
+  if [[ "$action" == register ]]; then
+    _plugin_seat_give_other "$name" "$type" "$plugin" "$dir"
+  else
+    _plugin_seat_take_other "$name" "$type" "$plugin"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# DIVE-11761 — the seats are set up BEHIND the answer
+# ---------------------------------------------------------------------------
+# `add`, `upgrade` and `enable` finish the box half, leave a request here and
+# answer. One worker at a time works the requests off:
+#   seats/<key>/request   asked for, not started (a repeat ask just rewrites it)
+#   seats/<key>/running   taken by the worker; holds how often it was started.
+#                         With no live worker it is a walk a restart cut off,
+#                         and the next worker finishes it.
+#   seats/<key>/status/<seat>   "<running|ok|skipped|failed>\t<last words>"
+# The heartbeat's tick starts a worker when work is owed and none is running, so
+# a server restart costs about a minute, not the seats.
+_plugin_seat_q_dir() { echo "$(_plugin_root)/seats"; }
+
+_plugin_seat_key_enabled() {
+  jq -e --arg k "${1:-}" '.[$k].enabled == true' "$(_plugin_installed_json)" >/dev/null 2>&1
+}
+
+_plugin_seat_status() { # <seat> <state> [last words]; a no-op outside a queued walk
+  local d="${PLUGIN_SEAT_STATUS_DIR:-}"
+  [[ -n "$d" && -d "$d" ]] || return 0
+  { printf '%s\t%s\n' "$2" "${3:-}" > "$d/.$1.new" && mv -f "$d/.$1.new" "$d/$1"; } 2>/dev/null || true
+}
+
+# _plugin_seat_locked <seat> <cmd…> — one writer per seat. A seat's Claude files
+# are read-changed-written whole, so a create's backfill, a remove and the worker
+# on the same seat would each drop what the other wrote.
+_plugin_seat_locked() {
+  local seat="$1" fd rc=0 l; shift
+  l="$(_plugin_seat_q_dir)/.locks"
+  if ! command -v flock >/dev/null 2>&1 || ! mkdir -p "$l" 2>/dev/null \
+     || ! { exec {fd}>"$l/$seat"; } 2>/dev/null; then "$@"; return; fi
+  if ! flock -w $(( PLUGIN_SEAT_TIMEOUT + 60 )) "$fd"; then
+    echo "  $seat: another plugin change on this agent did not finish in time" >&2
+    exec {fd}>&-; return 2
+  fi
+  "$@" || rc=$?
+  exec {fd}>&-
+  return "$rc"
+}
+
+_plugin_seat_owed() { # 0 when a request is waiting or was cut off
+  local f
+  for f in "$(_plugin_seat_q_dir)"/*/request "$(_plugin_seat_q_dir)"/*/running; do
+    [[ -e "$f" ]] && return 0
+  done
+  return 1
+}
+
+_plugin_seat_worker_live() { # 0 when a worker holds the queue
+  local fd rc=0 l; l="$(_plugin_seat_q_dir)/.worker"
+  [[ -e "$l" ]] && command -v flock >/dev/null 2>&1 || return 1
+  { exec {fd}<"$l"; } 2>/dev/null || return 1
+  flock -n "$fd" || rc=$?
+  exec {fd}<&-
+  (( rc != 0 ))
+}
+
+# plugin_seat_request <key> <caps> — ask for every existing seat to be given
+# this plugin, and start it. It waits for the end when told to (--wait, or
+# FIVEDIVE_PLUGIN_SEATS_WAIT=1 from the nightly) or when nothing can be started
+# behind the answer.
+plugin_seat_request() {
+  local key="${1:-}" caps="${2:-}" d n
+  plugin_seat_is_seat_facing "$caps" || return 0
+  n=$(plugin_seat_graded_rows | grep -c .) || true
+  (( n > 0 )) || return 0
+  d="$(_plugin_seat_q_dir)/$key"
+  mkdir -p "$d/status" && : > "$d/request" \
+    || { warn "could not queue $key for the agents on this server — run 'sudo 5dive doctor'"; return 0; }
+  chmod 755 "$(_plugin_seat_q_dir)" "$d" "$d/status" 2>/dev/null || true
+  if [[ "${FIVEDIVE_PLUGIN_SEATS_WAIT:-0}" != 1 ]] && _plugin_seat_spawn; then
+    echo "  Setting up $key for $n AI employee(s) in the background. Progress: sudo 5dive plugin seats $key" >&2
+    return 0
+  fi
+  echo "  Registering $key with existing agents:" >&2
+  plugin_seat_drain
+}
+
+# Start a worker outside this command's own process tree, so it outlives the
+# call (and the app's request) that asked for it.
+_plugin_seat_spawn() {
+  local cli="${FIVEDIVE_PLUGIN_SEATS_CLI:-}" log
+  # This file IS the CLI when it runs from the built bundle. Sourced on its own
+  # there is no command to start, and the caller does the work itself.
+  [[ -n "$cli" || "${BASH_SOURCE[0]}" != "$0" ]] || cli=$(realpath "$0" 2>/dev/null) || cli=""
+  [[ -n "$cli" && -x "$cli" ]] || return 1
+  if command -v systemd-run >/dev/null 2>&1 && [[ -d /run/systemd/system ]] \
+     && systemd-run --quiet --collect --unit="5dive-plugin-seats-$(date +%s)-$$" \
+          --setenv=HOME=/root --setenv=STATE_DIR="$STATE_DIR" \
+          -p RuntimeMaxSec=7200 -p OOMScoreAdjust=500 \
+          "$cli" plugin seats --run >/dev/null 2>&1; then
+    return 0
+  fi
+  command -v setsid >/dev/null 2>&1 || return 1
+  log="$(_plugin_seat_q_dir)/worker.log"
+  setsid nohup "$cli" plugin seats --run >"$log" 2>&1 </dev/null &
+  return 0
+}
+
+# From the heartbeat's tick: a restart (or a killed worker) left work behind.
+plugin_seat_resume() {
+  _plugin_seat_owed || return 0
+  _plugin_seat_worker_live && return 0
+  _plugin_seat_spawn || true
+}
+
+# Work off every request, one plugin at a time, then return. A second caller
+# waits here for the first and then finds its own request done or does it.
+PLUGIN_SEAT_MAX_STARTS=3
+plugin_seat_drain() {
+  local q fd d key starts caps
+  q="$(_plugin_seat_q_dir)"; mkdir -p "$q" || return 1
+  exec {fd}>"$q/.worker" || return 1
+  if command -v flock >/dev/null 2>&1; then flock "$fd" || { exec {fd}>&-; return 1; }; fi
+  while d=$(_plugin_seat_next); [[ -n "$d" ]]; do
+    key="${d##*/}"; starts=0
+    if [[ -e "$d/request" ]]; then
+      # A fresh ask: every seat is owed again.
+      mv -f "$d/request" "$d/running" 2>/dev/null || continue
+      rm -rf "$d/status"
+    else
+      starts=$(cat "$d/running" 2>/dev/null); [[ "$starts" =~ ^[0-9]+$ ]] || starts=0
+    fi
+    if ! _plugin_seat_key_enabled "$key"; then rm -rf "$d"; continue; fi
+    if (( starts >= PLUGIN_SEAT_MAX_STARTS )); then
+      _plugin_seat_give_up "$d"; rm -f "$d/running"; continue
+    fi
+    echo $((starts+1)) > "$d/running"; mkdir -p "$d/status"
+    caps=$(jq -r --arg k "$key" '(.[$k].capabilities // []) | join(" ")' "$(_plugin_installed_json)" 2>/dev/null) || caps=""
+    # The queue's lock stays with this shell: a seat's process must not hold it.
+    ( exec {fd}>&-
+      PLUGIN_SEAT_STATUS_DIR="$d/status" plugin_seat_apply "${key%@*}" "${key##*@}" "$caps" register ) || true
+    if declare -F _plugin_prune_versions >/dev/null 2>&1; then
+      _plugin_prune_versions "$key" "${key%@*}" "${key##*@}" || true
+    fi
+    rm -f "$d/running"
+  done
+  exec {fd}>&-
+  return 0
+}
+_plugin_seat_next() { # the oldest cut-off walk, then the oldest request
+  local f
+  # A repeat ask replaces a cut-off walk of the same plugin, so it goes first.
+  f=$(ls -1tr "$(_plugin_seat_q_dir)"/*/request "$(_plugin_seat_q_dir)"/*/running 2>/dev/null | head -n1) || true
+  [[ -z "$f" ]] || printf '%s\n' "${f%/*}"
+}
+_plugin_seat_give_up() { # <key dir> — stopped too often: say so, do not loop
+  local name type PLUGIN_SEAT_STATUS_DIR="$1/status"
+  mkdir -p "$PLUGIN_SEAT_STATUS_DIR"
+  while IFS=$'\t' read -r name type; do
+    case "$(cut -f1 "$PLUGIN_SEAT_STATUS_DIR/$name" 2>/dev/null)" in ok|skipped|failed) continue ;; esac
+    _plugin_seat_status "$name" failed "the setup was stopped $PLUGIN_SEAT_MAX_STARTS times before it finished"
+  done < <(plugin_seat_graded_rows)
+}
+
+# plugin_seat_progress <key> -> {state, total, ok, failed, pending, failures}.
+#   state: none    = no walk recorded (nothing to give an agent, or set up before this existed)
+#          working = being set up now, or waiting its turn
+#          done    = every agent was tried; `failures` names the ones that did not take
+# Only agents that still exist count, and a failed Claude seat that has caught
+# up since (the nightly, a create) is no longer a failure.
+plugin_seat_progress() {
+  local key="${1:-}" d name type st msg state=done ok=0 pend=0 fails='[]' want
+  d="$(_plugin_seat_q_dir)/$key"
+  if [[ -z "$key" || ! -d "$d" ]] || ! _plugin_seat_key_enabled "$key"; then
+    echo '{"state":"none","total":0,"ok":0,"failed":0,"pending":0,"failures":[]}'; return 0
+  fi
+  [[ -e "$d/request" || -e "$d/running" ]] && state=working
+  want=$(_plugin_seat_box_version "$key")
+  while IFS=$'\t' read -r name type; do
+    st=""; msg=""
+    [[ -e "$d/request" ]] || IFS=$'\t' read -r st msg < <(cat "$d/status/$name" 2>/dev/null) || true
+    case "$st" in
+      ok) ok=$((ok+1)) ;;
+      failed)
+        if [[ "$type" == claude ]] && plugin_seat_registered "$name" "${key%@*}" "${key##*@}" \
+           && _plugin_seat_version_ge "$(plugin_seat_version "$name" "${key%@*}" "${key##*@}")" "$want"; then
+          ok=$((ok+1))
+        else
+          fails=$(jq -c --arg n "$name" --arg m "$msg" '. + [{agent:$n, reason:$m}]' <<<"$fails")
+        fi ;;
+      skipped) ;;
+      *) if [[ "$state" == working ]]; then pend=$((pend+1)); fi ;;
+    esac
+  done < <(plugin_seat_graded_rows)
+  jq -cn --arg s "$state" --argjson o "$ok" --argjson p "$pend" --argjson f "$fails" \
+    '{state:$s, total:($o + $p + ($f|length)), ok:$o, failed:($f|length), pending:$p, failures:$f}'
+}
+
+# One progress object as the words `add`, `list` and `seats` all print.
+plugin_seat_progress_words() { # <progress json>
+  jq -r 'if .state == "none" then "-"
+         else "\(.ok)/\(.total)"
+           + (if .state != "working" then "" elif .pending > 0 then ", \(.pending) being set up" else ", finishing" end)
+           + (if .failed > 0 then ", \(.failed) failed" else "" end) end' <<<"$1"
 }
 
 # The other direction, for agent create: give a BRAND-NEW seat every seat-facing
@@ -657,10 +903,10 @@ plugin_seat_backfill() { # <name> <type>
     [[ -n "$key" ]] || continue
     plugin_seat_is_seat_facing "$caps" || continue
     if [[ "$type" == claude ]]; then
-      _plugin_seat_register_claude_report "$name" "$plugin" "$mkt" \
+      _plugin_seat_locked "$name" _plugin_seat_register_claude_report "$name" "$plugin" "$mkt" \
         "$(_plugin_seat_box_version "$key")" "$name" || true
     else
-      _plugin_seat_give_other "$name" "$type" "$plugin" "$(_plugin_enabled_dir)/$key" || true
+      _plugin_seat_locked "$name" _plugin_seat_give_other "$name" "$type" "$plugin" "$(_plugin_enabled_dir)/$key" || true
     fi
   done < <(jq -r 'to_entries[] | select(.value.enabled)
                   | [.key, .value.plugin, .value.marketplace,
