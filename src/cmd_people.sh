@@ -503,6 +503,15 @@ for a in agents:
             if new != cur:
                 acc['allowFrom'] = new
                 acc_changed = True
+            # DIVE-11822: someone just let in is not waiting any more: drop their
+            # pairing code, or it holds one of the bot's 3 waiting places for an hour.
+            pend = acc.get('pending')
+            if isinstance(pend, dict):
+                left = {c: p for c, p in pend.items()
+                        if not (isinstance(p, dict) and str(p.get('senderId')) in new)}
+                if len(left) != len(pend):
+                    acc['pending'] = left
+                    acc_changed = True
             if acc_changed:
                 write_like(path, acc)
     # Teams: an agent is Teams-connected when its config.json exists.

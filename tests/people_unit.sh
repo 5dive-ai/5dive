@@ -46,6 +46,8 @@
 #       The claude seat in its own unit is still refused without a proof.
 #   A2  (DIVE-9971) _people_caller_seat: shelld's cgroup reads as the app (""),
 #       the claude seat's unit reads as "claude".
+#   T1  (DIVE-11822) a Telegram stranger's knock: listed, and Allow lets them into
+#       that bot only and clears their waiting pairing code.
 #   H2  (DIVE-9971) both knock cards go out as HTML (FIVEDIVE_NOTIFY_HTML=1), so
 #       the owner sees a bold name and never the raw <b> tags.
 #
@@ -555,6 +557,21 @@ A2=$(
 [[ "$A2" == "[][claude][claude]" ]] \
   && ok_t "A2 caller seat: shelld's cgroup is the app, the claude seat's unit (or an unreadable cgroup) is the seat" \
   || bad_t "A2 caller seat by cgroup" "$A2"
+
+# T1 — DIVE-11822: a Telegram stranger's knock, from the seat to the owner's Allow
+actor_uid_to_name() { printf 'agent-otto'; }
+_CG_FIX='/system.slice/system-5dive\x2dagent.slice/5dive-agent@otto.service'
+TG_NEW=1234567872; TG_WAIT=1234567873
+jq --arg n "$TG_NEW" --arg w "$TG_WAIT" '.pending={a1b2c3:{senderId:$n,chatId:$n,replies:1,asked:true},d4e5f6:{senderId:$w,chatId:$w,replies:1}}' "$OA" >"$OA.t" && mv "$OA.t" "$OA"
+T1OWN=$(jq -c .owners "$OA")
+T1K=$( SUDO_UID=4321 cmd_people_knock_file --channel=telegram --sender=$TG_NEW --name="Nia Fixture" 2>&1 )
+T1ID=$(jq -r .data.id <<<"$T1K")
+T1L=$(cmd_people_ls 2>&1 | jq -r --argjson k "${T1ID:-0}" '.data.knocks[] | select(.id==$k) | .agent + ":" + .channel + ":" + .name')
+( cmd_people_knock_answer "$T1ID" allow ) >/dev/null 2>&1
+[[ "$T1L" == "otto:telegram:Nia Fixture" && ",$(allow_of "$OA")," == *",$TG_NEW,"* && ",$(allow_of "$VA")," != *",$TG_NEW,"* \
+   && "$(jq -c '.pending | keys' "$OA")" == '["d4e5f6"]' && "$(jq -c .owners "$OA")" == "$T1OWN" ]] \
+  && ok_t "T1 a Telegram knock shows in people ls; Allow lets them into that bot only, clears their code and no one else's, owners unchanged" \
+  || bad_t "T1 telegram knock" "ls=$T1L file=$(jq -c . "$OA") owners0=$T1OWN"
 
 echo "-----"
 echo "people_unit: $PASS passed, $FAIL failed"
