@@ -180,6 +180,8 @@ _task_usage() {
                                                 body, send it to the assignee (--wake);
                                                 on a done/cancelled row it files a child
                                                 task for the assignee instead
+                                                [--assistant=<name>]: from the owner's AI assistant
+                                                of that name, answered on the task
   rm <id>                                       delete (cascades subtasks + edges)
 
   need <id> --type=decision|secret|approval|manual|access --ask="..."|--ask-file=<path>
@@ -832,13 +834,13 @@ cmd_task_orphans() {
   local q="SELECT ident, status,
        NULLIF(CASE WHEN assignee   IS NOT NULL AND assignee   NOT IN (${lanes}) THEN assignee   ELSE '' END,'') AS badAssignee,
        NULLIF(CASE WHEN verifier   IS NOT NULL AND verifier   NOT IN (${lanes}) THEN verifier   ELSE '' END,'') AS badVerifier,
-       NULLIF(CASE WHEN created_by IS NOT NULL AND created_by NOT IN (${lanes}) AND created_by NOT IN (${sentinels}) THEN created_by ELSE '' END,'') AS badCreator,
+       NULLIF(CASE WHEN created_by IS NOT NULL AND created_by NOT IN (${lanes}) AND created_by NOT IN (${sentinels}) AND created_by NOT LIKE '%-assistant' THEN created_by ELSE '' END,'') AS badCreator,
        substr(title,1,60) AS title
      FROM tasks
      WHERE ${scope} AND kind='standard'
        AND (   (assignee   IS NOT NULL AND assignee   NOT IN (${lanes}))
             OR (verifier   IS NOT NULL AND verifier   NOT IN (${lanes}))
-            OR (created_by IS NOT NULL AND created_by NOT IN (${lanes}) AND created_by NOT IN (${sentinels})))
+            OR (created_by IS NOT NULL AND created_by NOT IN (${lanes}) AND created_by NOT IN (${sentinels}) AND created_by NOT LIKE '%-assistant'))
      ORDER BY id;"
   local rows; rows=$(dbfmt -json "$q")
   # dbfmt -json prints NOTHING for an empty result set (deliberate, DIVE-1610) —

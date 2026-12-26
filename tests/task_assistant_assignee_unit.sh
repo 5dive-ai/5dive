@@ -153,6 +153,11 @@ db "INSERT INTO tasks (title, priority, assignee, created_by, project_key, kind)
     SELECT 'ghost row','high','ghost','lead',project_key,'standard' FROM tasks WHERE ident='$T_A';"
 oj=$( ( JSON_MODE=1 cmd_task_orphans 2>/dev/null ) )
 grep -qF "ghost" <<<"$oj" && ok_t "D4' control: orphans still lists a row on an unknown name" || bad_t "D4' control" "$oj"
+# DIVE-11714: a task the assistant FILES carries `<name>-assistant` as its creator.
+fj=$(asj lead cmd_task_add "filed by the assistant" --assignee=maker --no-verify --assistant=ChatGPT); T_F=$(jq -r .data.ident <<<"$fj")
+oj=$( ( JSON_MODE=1 cmd_task_orphans 2>/dev/null ) )
+[[ "$(db "SELECT created_by FROM tasks WHERE ident='$T_F';")" == "chatgpt-assistant" ]] && grep -qF "ghost" <<<"$oj" && ! grep -qF "$T_F" <<<"$oj" \
+  && ok_t "D6 a task the assistant filed names it as creator and is no orphan" || bad_t "D6" "$fj $oj"
 dj=$( ( JSON_MODE=1 cmd_task_doctor 2>/dev/null ) )
 grep -qF "ghost" <<<"$dj" && ok_t "D5' control: doctor still flags a row on an unknown name" || bad_t "D5' control" "$(head -c 600 <<<"$dj")"
 # Dispatch: the heartbeat tick iterates the registry's seats, and each seat's

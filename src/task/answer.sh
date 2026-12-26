@@ -2537,19 +2537,29 @@ cmd_task_escalate() {
 # and the reason — the note is on the row, which is the record that counts.
 cmd_task_followup() {
   tasks_db_init
-  local from="" text="" text_set=0
+  local from="" text="" text_set=0 assistant=0 label=""
   local -a positional=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --text=*) text="${1#--text=}"; text_set=1 ;;
       --from=*) from="${1#*=}" ;;
+      --assistant=*) assistant=1; label="${1#*=}" ;;
       --)       shift; positional+=("$@"); break ;;
       -*)       fail "$E_USAGE" "unknown flag: $1" ;;
       *)        positional+=("$1") ;;
     esac
     shift
   done
-  [[ ${#positional[@]} -gt 0 ]] || fail "$E_USAGE" "usage: 5dive task followup <id|TASK-N> --text=\"<message>\" [--from=<who>]"
+  [[ ${#positional[@]} -gt 0 ]] || fail "$E_USAGE" "usage: 5dive task followup <id|TASK-N> --text=\"<message>\" [--from=<who>] [--assistant=<name>]"
+  # DIVE-11714: the owner's own AI assistant (ChatGPT, …) writes here too, through
+  # the connector. A seat took its note for the owner's words and answered him in
+  # chat about a thing he never said. `connector` alone is an API older than the flag.
+  local who="the owner" answer_line="answer the owner in your Telegram chat."
+  [[ "$from" == "connector" ]] && assistant=1
+  if (( assistant )); then
+    from="connector"; who=$(_task_assistant_who "$label")
+    answer_line="answer on the task, not in your owner's chat."
+  fi
   (( text_set )) || [[ ${#positional[@]} -lt 2 ]] || text="${positional[*]:1}"
   # Trim; a blank follow-up is a mis-tap, not a message.
   text="${text#"${text%%[![:space:]]*}"}"; text="${text%"${text##*[![:space:]]}"}"
@@ -2582,10 +2592,16 @@ cmd_task_followup() {
     (( ${#oneline} > 60 )) && ctitle+="…"
     presult=$(db "SELECT COALESCE(result,'') FROM tasks WHERE id=${id};")
     prio=$(db "SELECT COALESCE(priority,'medium') FROM tasks WHERE id=${id};")
-    cbody="${text}"$'\n\n'"Follows ${ident}: ${title}"
+    cbody="${text}"
+    local -a by=(${from:+--from="$from"})
+    if (( assistant )); then
+      cbody="--- Follow-up from ${who}:"$'\n'"${text}"
+      by=(--assistant="$label")
+    fi
+    cbody+=$'\n\n'"Follows ${ident}: ${title}"
     [[ -n "$presult" ]] && cbody+=$'\n'"Its result: ${presult}"
     out=$( ( JSON_MODE=1 cmd_task_add --parent="$ident" --assignee="$assignee" --priority="$prio" \
-             ${from:+--from="$from"} --body="$cbody" -- "$ctitle" ) 2>/dev/null ); rc=$?
+             "${by[@]}" --body="$cbody" -- "$ctitle" ) 2>/dev/null ); rc=$?
     child=$(jq -r '.data.ident // empty' <<<"$out" 2>/dev/null | tail -n1)
     child_id=$(jq -r '.data.id // empty' <<<"$out" 2>/dev/null | tail -n1)
     if (( rc != 0 )) || [[ -z "$child" ]]; then
@@ -2597,7 +2613,7 @@ cmd_task_followup() {
     local stamp; stamp=$(date -u '+%Y-%m-%d %H:%MZ')
     local body newbody
     body=$(db "SELECT COALESCE(body,'') FROM tasks WHERE id=${id};")
-    local note="--- Follow-up from the owner, ${stamp}:"$'\n'"${text}"
+    local note="--- Follow-up from ${who}, ${stamp}:"$'\n'"${text}"
     if [[ -n "$body" ]]; then newbody="${body}"$'\n\n'"${note}"; else newbody="$note"; fi
     _task_body_size_guard "$newbody" "$ident" "task followup"
     db "UPDATE tasks SET body=$(sqlq "$newbody") WHERE id=${id};"
@@ -2606,11 +2622,13 @@ cmd_task_followup() {
 
   # The owner's chat on this seat's bot, when the pairing names exactly one.
   local chat=""
-  if declare -F _owner_ask_route >/dev/null 2>&1 && _owner_ask_route "$assignee" >/dev/null 2>&1; then
+  if (( ! assistant )) && declare -F _owner_ask_route >/dev/null 2>&1 && _owner_ask_route "$assignee" >/dev/null 2>&1; then
     [[ -n "$OA_OWNER_TG" && "$OA_OWNER_TG" != *$'\n'* ]] && chat="$OA_OWNER_TG"
   fi
-  local msg="📝 Follow-up on ${ident} \"${title}\" from the owner: ${text}"$'\n\n'"It is recorded on the task (5dive task show ${ident}). Act on it and answer the owner in your Telegram chat."
-  [[ -n "$child" ]] && msg="📝 Follow-up on ${ident} \"${title}\" (${status}) from the owner: ${text}"$'\n\n'"It is filed as a new task, ${child} (5dive task show ${child}). Work it there and answer the owner in your Telegram chat."
+  local msg="📝 Follow-up on ${ident} \"${title}\" from ${who}: ${text}"$'\n\n'"It is recorded on the task (5dive task show ${ident}). Act on it and ${answer_line}"
+  local work="Work it there and ${answer_line}"
+  (( assistant )) && work="Act on it and ${answer_line}"
+  [[ -n "$child" ]] && msg="📝 Follow-up on ${ident} \"${title}\" (${status}) from ${who}: ${text}"$'\n\n'"It is filed as a new task, ${child} (5dive task show ${child}). ${work}"
   local -a send=(--wake --message="$msg")
   valid_sender_label "$actor" && send+=(--from="$actor")
   [[ -n "$chat" ]] && send+=(--reply-to-chat="$chat")
