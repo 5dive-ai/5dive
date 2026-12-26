@@ -177,19 +177,22 @@ jobs:
         run: |
           rc=0
           docker exec hs /usr/local/sbin/harness-smoke run "$TYPE" "ubuntu-$OS" || rc=$?
-          mkdir -p /tmp/result
-          if ! docker cp hs:/harness-smoke-result.json "/tmp/result/$TYPE-$OS.json" 2>/dev/null; then
+          mkdir -p "/tmp/result/a$GITHUB_RUN_ATTEMPT"
+          if ! docker cp hs:/harness-smoke-result.json "/tmp/result/a$GITHUB_RUN_ATTEMPT/$TYPE-$OS.json" 2>/dev/null; then
             jq -nc --arg t "$TYPE" --arg o "ubuntu-$OS" --arg rc "$rc" \
               '{type:$t, os:$o, step:"container", result:"fail", detail:("the arm exited " + $rc + " without writing a result")}' \
-              > "/tmp/result/$TYPE-$OS.json"
+              > "/tmp/result/a$GITHUB_RUN_ATTEMPT/$TYPE-$OS.json"
             rc=1
           fi
-          cat "/tmp/result/$TYPE-$OS.json"
+          cat "/tmp/result/a$GITHUB_RUN_ATTEMPT/$TYPE-$OS.json"
           exit "$rc"
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: result-${{ matrix.type }}-${{ matrix.os }}
+          # DIVE-11751: the attempt is in the name because a re-run adds an artifact
+          # beside the old one, and of two with one name download-artifact keeps the
+          # higher id, which is not always the newer.
+          name: result-${{ matrix.type }}-${{ matrix.os }}-a${{ github.run_attempt }}
           path: /tmp/result/
           retention-days: 14
 
@@ -216,7 +219,9 @@ jobs:
           red=0 lines=""
           for row in $(echo "$CELLS" | jq -c '.include[]'); do
             t=$(echo "$row" | jq -r .type); o=$(echo "$row" | jq -r .os)
-            f="/tmp/results/$t-$o.json"
+            # The newest attempt that has this cell (a1/, a2/, ...): a re-run of the
+            # failed cells leaves the passed ones in the attempt they ran in.
+            f=$(printf '%s\n' /tmp/results/a*/"$t-$o.json" | sort -V | tail -1)
             if [ -f "$f" ]; then
               r=$(jq -r .result "$f"); s=$(jq -r .step "$f"); d=$(jq -r .detail "$f")
             else

@@ -2584,9 +2584,32 @@ if offline_update; then
   ok "Node.js skipped (installing from a file with no internet; only codex/pi agents need it)"
 else
 say "Installing nvm + Node.js"
-if [[ ! -f /home/claude/.nvm/nvm.sh ]]; then
-  sudo -u claude bash -c 'curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | PROFILE=/dev/null bash'
-  ok "nvm installed"
+# DIVE-11751: one 503 from GitHub used to leave a box with no Node while this
+# step printed two ticks (`curl | bash` returns bash's 0 on empty input, and the
+# `nvm install` line ends in `|| true`). So: each download is retried, and a tick
+# prints only for something that was checked. No Node does not stop the install
+# (the rest of the box is still worth having), but the last lines then name the
+# repair instead of `5dive init`, which fails on a box with no npx.
+_node_try() {   # <command...>: run it up to 4 times, waiting 5, 15 and 30s between
+  local wait
+  for wait in 5 15 30 ""; do
+    "$@" && return 0
+    [[ -n "$wait" ]] || return 1
+    echo "  ! that download failed; trying again in ${wait}s" >&2
+    sleep "$wait"
+  done
+}
+_nvm_fetch() {
+  sudo -u claude bash -c 'set -o pipefail; curl -fsSL --connect-timeout 20 --max-time 120 https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | PROFILE=/dev/null bash' \
+    && [[ -s /home/claude/.nvm/nvm.sh ]]
+}
+_node_fetch() {
+  sudo -u claude bash -lc "nvm install $NODE_VERSION && nvm alias default $NODE_VERSION" 2>&1 | grep -E "Downloading|Now using|default|curl:" || true
+  sudo -u claude bash -lc "nvm use $NODE_VERSION && node --version" >/dev/null 2>&1
+}
+NODE_MISSING=""
+if [[ ! -s /home/claude/.nvm/nvm.sh ]]; then
+  if _node_try _nvm_fetch; then ok "nvm installed"; else NODE_MISSING=1; fi
 fi
 # Write nvm init to .bash_profile so `bash -lc` commands (used by the CLI) find
 # node/npm. Guarded so reruns don't accumulate duplicate blocks.
@@ -2598,8 +2621,12 @@ export NVM_DIR="$HOME/.nvm"
 NVM_INIT
 '
 fi
-sudo -u claude bash -lc "nvm install $NODE_VERSION && nvm alias default $NODE_VERSION" 2>&1 | grep -E "Downloading|Now using|default" || true
-ok "Node.js $NODE_VERSION"
+if [[ -z "$NODE_MISSING" ]] && _node_try _node_fetch; then
+  ok "Node.js $NODE_VERSION"
+else
+  NODE_MISSING=1
+  echo "  ! Node.js is NOT installed: its download failed. See the end of this install for the fix." >&2
+fi
 fi
 
 # bun (needed for telegram plugin)
@@ -2651,7 +2678,12 @@ refresh_managed_files
 "$BIN_DIR/5dive" self-update --write-pubkey >/dev/null 2>&1 || true   # DIVE-7577
 
 echo
-echo "5dive installed successfully."
+if [[ -z "${NODE_MISSING:-}" ]]; then
+  echo "5dive installed successfully."
+else   # DIVE-11751
+  echo "5dive is installed, but Node.js is missing: its download failed."
+  echo "Agents will not set up properly until it is there."
+fi
 echo
 
 # DIVE-9324: a box 5dive is building gets the hosted plugin now, not at its
@@ -2698,8 +2730,13 @@ if offline_update; then exit 0; fi
 echo
 # DIVE-7333: one step, the wizard. It installs the agent's CLI, signs it in and
 # picks a chat, which the three commands that used to be here each skipped.
-echo "Next step: set up your first agent"
-echo "  sudo 5dive init"
+if [[ -z "${NODE_MISSING:-}" ]]; then
+  echo "Next step: set up your first agent"
+  echo "  sudo 5dive init"
+else   # DIVE-11751
+  echo "Next step: wait a few minutes, then run this installer again to get Node.js"
+  echo "  curl -fsSL https://install.5dive.ai | sudo bash"
+fi
 echo
 echo "To upgrade later: sudo 5dive self-update"
 echo "Fallback: curl -fsSL $REPO/install.sh | sudo bash -s -- --upgrade"
