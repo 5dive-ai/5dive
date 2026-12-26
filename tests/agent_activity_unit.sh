@@ -119,6 +119,12 @@ t "A12 cost: share of the weekly limit, split by plan tokens" "120|400|60" \
 t "A13 a day with no turns has no cost" "null" "$(jq -r '.data.days[2].cost' <<<"$out")"
 t "A14 every source read" "[]|true" "$(jq -c '.data.unread' <<<"$out")|$(jq -r '.data.limitKnown' <<<"$out")"
 
+# DIVE-11766: ~/.5dive is 0700, so a reader with another uid must hear "not read", never a quiet day.
+if [[ $EUID -ne 0 ]]; then
+  chmod 000 "$H/.5dive"; x=$(A ann --json); chmod 700 "$H/.5dive"
+  t "A15 a closed ~/.5dive is named as unread" '["browser"]' "$(jq -c '.data.unread' <<<"$x")"
+fi
+
 # No provider figure: tokens, never a guessed percentage.
 usage_collect() { printf '{"agents":[{"name":"ann","account":"k","quota":600,"sevenDayPct":null,"days":{"%s":{"total":4,"quota":400,"turns":4}}}]}\n' "$TODAY"; }
 out=$(A ann --json)

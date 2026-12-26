@@ -238,6 +238,16 @@ _seat_home_close() { # <home>
     find "$h/$p" -xdev -uid "$me" -type d -print0 2>/dev/null \
       | xargs -0 -r setfacl -d -m u::rwx,g::r-x,o::r-x 2>/dev/null || true
   done
+  # DIVE-11766: ~/.5dive holds this seat's message queue, so whoever can write
+  # there can speak as this seat. 0700, made here before anything else makes it
+  # and healed on every start. Only the seat and root read it. The top dir only:
+  # it shuts out everyone below it, and what is inside keeps its own modes (a
+  # crew's container may write there as another uid).
+  p="$h/.5dive"
+  [[ -e "$p" || -L "$p" ]] || mkdir -m 0700 "$p" 2>/dev/null || true
+  if [[ ! -d "$p" || -L "$p" || ! -O "$p" ]] || ! chmod 0700 "$p" 2>/dev/null; then
+    echo "warn: could not make $p private to this agent; others may be able to change its message queue" >&2
+  fi
   return 0
 }
 _seat_home_close "${HOME:-}" || true
