@@ -125,6 +125,57 @@ codex_model_successor() {
   esac
 }
 
+# openclaw_model_successor <id> -> the openclaw id a seat moves to when its
+# vendor is switching the old one off; rc 1 for any other id (DIVE-11709).
+# Moonshot retires kimi-k2.6 at the end of December 2026
+# (platform.kimi.ai/docs/models). Moonshot's own provider only: the same model
+# through OpenRouter (openrouter/moonshotai/kimi-k2.6) is OpenRouter's to retire.
+# `agent _retire_openclaw_models` moves seats on a key here at each update.
+openclaw_model_successor() {
+  case "${1:-}" in
+    moonshot/kimi-k2.6) printf '%s' "moonshot/kimi-k3" ;;
+    *) return 1 ;;
+  esac
+}
+
+# openclaw_kimi_provider <openclaw.json> -> the models.providers.moonshot object that
+# lets openclaw run Kimi without the Moonshot plugin (OPENCLAW_MOONSHOT_MODELS,
+# header.sh). What the file already says wins: its endpoint (a .cn key), its other
+# settings and its own row for a model. A missing or empty file counts as {}.
+openclaw_kimi_provider() {
+  { cat "$1" 2>/dev/null || true; } | jq -cs --arg u "$OPENCLAW_MOONSHOT_URL" --argjson m "$OPENCLAW_MOONSHOT_MODELS" '
+    ((.[0].models.providers.moonshot? // {}) | if type == "object" then . else {} end) as $p
+    | ($p.models // []) as $own
+    | {baseUrl: $u, api: "openai-completions"} + $p
+      + {models: ($own + [$m[] | select(.id as $i | $own | any(.id == $i) | not)])}'
+}
+
+# The node the openclaw shim is executed under. A VARIABLE and not a literal,
+# and that is a fix, not a refactor: with the path hardcoded, the runtime guard
+# below is a THIRD live seam the offline harness could not stub, so on any box
+# without openclaw installed the check emitted one warn and returned at its
+# first line. Every arm of tests/openclaw_pin_regrade_unit.sh then observed an
+# empty tree — including the two arms that assert a verdict is ABSENT, which
+# passed on that emptiness and reported the suppression working. An
+# absence-assertion arm passes on empty output; the seam it depends on has to
+# be injectable or the positive control cannot be written.
+OPENCLAW_PIN_NODE_BIN="${OPENCLAW_PIN_NODE_BIN:-/home/claude/.local/bin/node}"
+
+# openclaw_catalog_ids <native> [home] — the provider's `--plain` id list on stdout,
+# read with that home's openclaw.json (default: the box's own).
+# rc 1 when the runtime is missing (caller must not read that as an empty
+# catalog). "No models found." is filtered out here rather than at the call
+# sites: it is prose on stdout at exit 0, and leaving it in makes an empty
+# catalog look like a one-id catalog.
+openclaw_catalog_ids() {
+  local native="$1"
+  local node="$OPENCLAW_PIN_NODE_BIN" bin="${TYPE_BIN[openclaw]:-}"
+  [[ -n "$bin" && -x "$node" && -x "$bin" ]] || return 1
+  sudo -u claude -H env HOME="${2:-/home/claude}" PATH=/home/claude/.local/bin:/usr/bin:/bin \
+    timeout 90 "$node" "$bin" models list --provider "$native" --plain 2>/dev/null \
+    | grep -vxF 'No models found.' | grep . || true
+}
+
 # codex_model_family_version <id> -> "<family> <version>" for a plain
 # gpt-<version>-<family> id (gpt-6.2-sol -> "sol 6.2"); rc 1 otherwise (a -pro,
 # a dated snapshot, a vendor slug, empty). The family is the price tier, so a

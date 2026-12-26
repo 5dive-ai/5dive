@@ -2749,6 +2749,20 @@ _apply_byo_openclaw() {
         || warn "openclaw config set models.providers.${native}.baseUrl=$openclaw_base_url failed"
     fi
 
+    # DIVE-11709: openclaw refuses the model pin below for a model it does not know,
+    # and 2026.11.x knows no Moonshot model until this entry names it.
+    if [[ "$native" == "moonshot" ]]; then
+      local _oc_kimi
+      _oc_kimi=$(sudo -u claude cat "${base}/.openclaw/openclaw.json" 2>/dev/null | openclaw_kimi_provider /dev/stdin) || _oc_kimi=""
+      jq -cn --argjson p "${_oc_kimi:-null}" '{models: {providers: {moonshot: $p}}}' \
+        | sudo -u claude -H env \
+            HOME="$base" \
+            PATH="/home/claude/.local/bin:/usr/bin:/bin" \
+            "$openclaw_node" "$openclaw_bin" \
+            config patch --stdin >&2 \
+        || warn "openclaw config patch models.providers.moonshot failed"
+    fi
+
     # Default model lands in openclaw.json's agents.defaults.model.primary;
     # 5dive-agent-start.sh syncs it from the shared/profile copy into the
     # per-agent openclaw.json on every launch.

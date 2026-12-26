@@ -1072,6 +1072,16 @@ declare -A OPENCLAW_PROVIDER_ID=(
 declare -A OPENCLAW_PROVIDER_URL=(
   [zai]="https://api.z.ai/api/coding/paas/v4"
 )
+# DIVE-11709: openclaw 2026.11.x has no Moonshot models of its own: they moved to a
+# separate plugin (@openclaw/moonshot-provider) that our install does not add, so
+# every moonshot/ id answered "Unknown model" at create. These are that plugin's own
+# rows at 2026.11.4 (openclaw.plugin.json, modelCatalog), written into the seat's
+# models.providers.moonshot by openclaw_kimi_provider (lib/models.sh). Re-read them
+# there when OPENCLAW_PIN_VERSION moves.
+# Left out on purpose: the plugin's compat.codeMode. openclaw 2026.7.1-2 rejects the
+# whole config over that key (measured in CI, 2026-12-25), and it only trims the tools sent.
+OPENCLAW_MOONSHOT_URL="https://api.moonshot.ai/v1"
+OPENCLAW_MOONSHOT_MODELS='[{"id":"kimi-k3","name":"Kimi K3","reasoning":true,"thinkingLevelMap":{"off":null,"minimal":null,"low":"low","medium":null,"high":"high","xhigh":"max","max":"max"},"input":["text","image"],"contextWindow":1048576,"maxTokens":1048576,"cost":{"input":3,"output":15,"cacheRead":0.3,"cacheWrite":3},"compat":{"supportsReasoningEffort":true,"supportedReasoningEfforts":["low","high","max"]}},{"id":"kimi-k2.7-code","name":"Kimi K2.7 Code","reasoning":true,"input":["text","image"],"contextWindow":262144,"maxTokens":262144,"cost":{"input":0.95,"output":4,"cacheRead":0.19,"cacheWrite":0}},{"id":"kimi-k2.7-code-highspeed","name":"Kimi K2.7 Code HighSpeed","reasoning":true,"input":["text","image"],"contextWindow":262144,"maxTokens":262144,"cost":{"input":1.9,"output":8,"cacheRead":0.38,"cacheWrite":0}}]'
 # Optional per-(type, canonical) default model. Missing entry => leave the
 # agent's own default selection logic alone. Conservative defaults: pick
 # the vendor's flagship general-purpose model that's likely to exist in
@@ -1101,7 +1111,10 @@ declare -A HERMES_PROVIDER_MODEL=(
   # [anthropic] is set in src/lib/models.sh from model_latest sonnet (DIVE-6788):
   # hermes resolves it against Anthropic's LIVE list, so the current id is
   # always there, and a literal here is one more copy of a release to forget.
-  [google]="gemini-3.5-flash"
+  # DIVE-11709: 3.8-flash, not 3.5-flash. The pinned hermes' static gemini list
+  # no longer carries 3.5-flash and carries 3.8-flash; models.dev (the live list)
+  # marks 3.5-flash deprecated and 3.8-flash current (both read 2026-12-25).
+  [google]="gemini-3.8-flash"
   [deepseek]="deepseek-chat"
   # DIVE-10645: kimi-k3, not kimi-k2-turbo-preview. Moonshot lists k2-turbo as
   # deprecated and api.moonshot.ai answers it 404; kimi-k3 is on Moonshot's
@@ -1159,9 +1172,15 @@ declare -A OPENCLAW_PROVIDER_MODEL=(
   # [anthropic] is "anthropic/<model_latest sonnet>", set in src/lib/models.sh
   # (DIVE-6788). openclaw spells Anthropic ids with dashes, not OpenRouter's
   # dots: anthropic/claude-sonnet-5-5 is in 2026.10.6's catalogue.
-  [google]="google/gemini-3.5-flash"
+  [google]="google/gemini-3.8-flash"
   [deepseek]="deepseek/deepseek-chat"
-  [moonshot]="moonshot/kimi-k2.6"
+  # DIVE-11709: kimi-k3, not kimi-k2.6. Moonshot closed k2.6 to accounts made
+  # after 2026-11-01 and retires it at the end of December 2026. Moonshot's
+  # catalogue is an external plugin at the pinned openclaw, not part of core:
+  # @openclaw/moonshot-provider@2026.11.4 lists kimi-k3, kimi-k2.7-code and
+  # kimi-k2.7-code-highspeed, so neither k2.6 nor the newer kimi-k3.1-pro. A seat
+  # already on k2.6 is moved by `agent _retire_openclaw_models`.
+  [moonshot]="moonshot/kimi-k3"
   [minimax]="minimax/MiniMax-M2.7"
   # openrouter: a concrete model, not the openrouter/auto router (DIVE-5127).
   # auto picks a model per request, so neither the price nor the tool-calling
@@ -1391,6 +1410,14 @@ valid_base_url() {
 # haiku id 404s every background turn while the agent looks fine. Both ids
 # answered a live call to api.moonshot.ai/anthropic on an international account
 # (teal-fox box report 2026-12-12); k2.5 and k2-turbo-preview returned 404.
+# DIVE-11709 (2026-12-25): all three zai tiers moved: opus glm-5.2 -> glm-5.4,
+# sonnet glm-5-turbo -> glm-5.4, haiku glm-4.5-air -> glm-5.3-flash. This endpoint
+# is the GLM Coding Plan's, the key create asks for, and its FAQ says "Only the
+# following three models can be called: GLM-5.4, GLM-5.3, GLM-5.3-Flash"
+# (docs.z.ai/devpack/faq), so none of the old ids is on the list. The tier split is
+# the manual setup in Z.ai's Claude Code guide (docs.z.ai/devpack/tool/claude).
+# Read from the docs: a keyless call is refused before the model is looked at, so
+# no live answer backs it. Existing seats keep the ids they were written with.
 declare -A CLAUDE_PROVIDER_BASEURL=(
   [deepseek]="https://api.deepseek.com/anthropic"
   [moonshot]="https://api.moonshot.ai/anthropic"
@@ -1403,21 +1430,21 @@ declare -A CLAUDE_PROVIDER_OPUS_MODEL=(
   [moonshot]="kimi-k3.1-pro"
   [openrouter]="deepseek/deepseek-v4.1-flash"
   [qwen]="qwen4-max-preview"
-  [zai]="glm-5.2"
+  [zai]="glm-5.4"
 )
 declare -A CLAUDE_PROVIDER_SONNET_MODEL=(
   [deepseek]="deepseek-v4-pro"
   [moonshot]="kimi-k3.1-pro"
   [openrouter]="deepseek/deepseek-v4.1-flash"
   [qwen]="qwen4-max-preview"
-  [zai]="glm-5-turbo"
+  [zai]="glm-5.4"
 )
 declare -A CLAUDE_PROVIDER_HAIKU_MODEL=(
   [deepseek]="deepseek-v4-flash"
   [moonshot]="kimi-k3"
   [openrouter]="deepseek/deepseek-v4.1-flash"
   [qwen]="qwen3.6-flash"
-  [zai]="glm-4.5-air"
+  [zai]="glm-5.3-flash"
 )
 
 # DIVE-5255: the output cap a claude profile on OpenRouter is written with (see

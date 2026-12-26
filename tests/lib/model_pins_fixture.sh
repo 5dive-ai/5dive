@@ -19,6 +19,8 @@ freeze_pins() {
   ' "$1/src/lib/models.sh"
   perl -pi -e '
     s/^(  \[google\]=)"gemini-[\d.]+-flash"/$1"gemini-3.5-flash"/;
+    s/^(  \[google\]=)"google\/gemini-[\d.]+-flash"/$1"google\/gemini-3.5-flash"/;
+    s/^(  \[moonshot\]=)"moonshot\/kimi-k[\d.]+"/$1"moonshot\/kimi-k2.6"/;
     s/^(  \[moonshot\]=)"kimi-k[\d.]+-pro"/$1"kimi-k3.1-pro"/;
     s/^(  \[moonshot\]=)"kimi-k[\d.]+"/$1"kimi-k3"/;
   ' "$1/src/header.sh"

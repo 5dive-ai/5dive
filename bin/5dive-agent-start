@@ -2328,7 +2328,13 @@ except Exception:
     sys.exit(0)
 defaults = cfg.get("agents", {}).get("defaults")
 if isinstance(defaults, dict) and defaults.get("model"):
-    print(json.dumps({"agents": {"defaults": defaults}}))
+    out = {"agents": {"defaults": defaults}}
+    # DIVE-11709: the Moonshot models travel with a Moonshot default. openclaw
+    # 2026.11.x refuses the model without them.
+    kimi = ((cfg.get("models") or {}).get("providers") or {}).get("moonshot")
+    if isinstance(kimi, dict):
+        out["models"] = {"providers": {"moonshot": kimi}}
+    print(json.dumps(out))
 ' 2>/dev/null || true)"
     LOCAL_PRIMARY="$(python3 -c 'import json,sys
 try:
@@ -2860,13 +2866,16 @@ _claude_owner_max_context() { # <settings file>... -> 0 when any sets the window
 # qwen4-max-preview (983,616 = 1M less 16,384 kept for output; OpenRouter lists
 # the 1M), used for the Token Plan's whole 1M family since it is the lower; the
 # rest from OpenRouter's list for the same vendor model (the routed provider's
-# figure where lower). Add a row only with a source.
+# figure where lower). zai glm-5.4 and glm-5.3-flash: the 1,000,000 Z.ai's own
+# Claude Code guide sets (docs.z.ai/devpack/tool/claude, 2026-12-25); its older rows
+# stay for seats made before DIVE-11709. Add a row only with a source.
 _claude_byo_table_window() { # <provider> <model> -> window, or nothing
   case "$1:$2" in
     qwen:qwen4-max-preview|qwen:qwen3.8-max|qwen:qwen3.6-flash) echo 983616 ;;
     deepseek:deepseek-v4-pro)  echo 1024000 ;;
     deepseek:deepseek-v4-flash) echo 1048576 ;;
     moonshot:kimi-k2.5)        echo 262144 ;;
+    zai:glm-5.4|zai:glm-5.3-flash) echo 1000000 ;;
     zai:glm-5.2)               echo 1048576 ;;
     zai:glm-5-turbo)           echo 202752 ;;
     zai:glm-4.5-air)           echo 131072 ;;
