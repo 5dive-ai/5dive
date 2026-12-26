@@ -14,6 +14,8 @@
 #   C5 it never stops the start: under set -euo pipefail, with an
 #      unreadable dir inside, the caller survives
 #   C6 the launcher calls it, on $HOME, before nvm (the first thing it runs)
+#   S  ~/.5dive (the message queue) is 0700 on every start: healed on an old
+#      seat, made that way on a new one, never through a symlink (DIVE-11766)
 #   M1 mutation: with the setfacl step removed, C2 goes red (the arm
 #      measures the ACL, not the chmod)
 set -uo pipefail
@@ -84,6 +86,27 @@ H5="$TMP/home5"; mk_home "$H5"; mkdir -p "$H5/.cache/locked/inner"; chmod 000 "$
 r=$(bash -c 'set -euo pipefail; eval "$1"; _seat_home_close "$2"; echo survived' _ "$fn" "$H5" 2>&1)
 t 'C5 survives set -euo pipefail with an unreadable dir inside' survived "${r##*$'\n'}"
 chmod 755 "$H5/.cache/locked"
+
+# --- S: ~/.5dive is private to the seat (DIVE-11766) -----------------------------
+HS="$TMP/homes"; mk_home "$HS"
+( umask 002; mkdir -p "$HS/.5dive/a2a-queue"; printf 'm\n' > "$HS/.5dive/a2a-queue/1.msg" )
+t 'S0 precondition: an old box has it 775' 775 "$(mode "$HS/.5dive")"
+_seat_home_close "$HS"
+t 'S1 an existing ~/.5dive is healed to 700' 700 "$(mode "$HS/.5dive")"
+t 'S1 a queued message is still there for the seat' m "$(cat "$HS/.5dive/a2a-queue/1.msg")"
+HN="$TMP/homen"; mk_home "$HN"; ( umask 002; _seat_home_close "$HN"; mkdir -p "$HN/.5dive/a2a-queue" )
+t 'S2 a new seat gets it 700, and a later mkdir -p keeps it' 700 "$(mode "$HN/.5dive")"
+HL="$TMP/homel"; mk_home "$HL"; mkdir -p "$TMP/target"; chmod 775 "$TMP/target"; ln -s "$TMP/target" "$HL/.5dive"
+r=$(_seat_home_close "$HL" 2>&1)
+t 'S3 a symlinked ~/.5dive is not followed' 775 "$(mode "$TMP/target")"
+t 'S3 and it says so' 1 "$(grep -c 'could not make' <<<"$r")"
+# The real question: can another uid get in? Needs root to become one.
+if [[ $EUID -ne 0 ]] && sudo -n true 2>/dev/null; then
+  chmod 755 "$TMP" "$HS"; other=(sudo -n setpriv --reuid=65534 --regid="$(id -g)" --clear-groups)
+  "${other[@]}" test -x "$HS"; t 'S4 control: another user in the same group reaches the home' 0 "$?"
+  "${other[@]}" test -x "$HS/.5dive"; t 'S4 but cannot enter ~/.5dive' 1 "$?"
+  "${other[@]}" test -w "$HS/.5dive"; t 'S4 nor write it' 1 "$?"
+else echo 'skip - S4: needs a non-root user with passwordless sudo'; fi
 
 # --- C6: wired into the launcher, before nvm -------------------------------------
 call=$(grep -n '^_seat_home_close "\${HOME:-}" || true$' "$L" | head -1 | cut -d: -f1)

@@ -238,8 +238,12 @@ for e, frm, to in moves:
 
 # ---- browser steps that spend, post, send or delete ----
 ad = os.path.join(home, ".5dive", "browser-approvals")
-if os.path.isdir(ad) and not os.access(ad, os.R_OK | os.X_OK):
+try:   # listdir, not isdir: under another seat's 0700 ~/.5dive isdir says "absent" (DIVE-11766)
+    os.listdir(ad)
+except PermissionError:
     unread.append("browser")
+except OSError:
+    pass
 try:
     for line in open(os.path.join(ad, "allowed.jsonl"), encoding="utf-8", errors="replace"):
         try:
