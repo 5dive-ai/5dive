@@ -204,32 +204,35 @@ jobs:
           esac
           rc=0
           INIT_SMOKE_KEY="$key" docker exec -e INIT_SMOKE_KEY is /usr/local/sbin/init-smoke run "$CELL" "ubuntu-$OS" || rc=$?
-          mkdir -p /tmp/result
-          if ! docker cp is:/init-smoke-result.json "/tmp/result/$CELL-$OS.json" 2>/dev/null; then
+          mkdir -p "/tmp/result/a$GITHUB_RUN_ATTEMPT"
+          if ! docker cp is:/init-smoke-result.json "/tmp/result/a$GITHUB_RUN_ATTEMPT/$CELL-$OS.json" 2>/dev/null; then
             jq -nc --arg c "$CELL" --arg o "ubuntu-$OS" --arg rc "$rc" \
               '{cell:$c, os:$o, step:"container", result:"fail", detail:("the arm exited " + $rc + " without writing a result")}' \
-              > "/tmp/result/$CELL-$OS.json"
+              > "/tmp/result/a$GITHUB_RUN_ATTEMPT/$CELL-$OS.json"
             rc=1
           fi
-          cat "/tmp/result/$CELL-$OS.json"
-          docker cp is:/init-smoke-readme.json "/tmp/result/$CELL-$OS-readme.json" 2>/dev/null \
-            && jq -r .line "/tmp/result/$CELL-$OS-readme.json"
-          echo "result=$(jq -r .result "/tmp/result/$CELL-$OS.json")" >> "$GITHUB_OUTPUT"
+          cat "/tmp/result/a$GITHUB_RUN_ATTEMPT/$CELL-$OS.json"
+          docker cp is:/init-smoke-readme.json "/tmp/result/a$GITHUB_RUN_ATTEMPT/$CELL-$OS-readme.json" 2>/dev/null \
+            && jq -r .line "/tmp/result/a$GITHUB_RUN_ATTEMPT/$CELL-$OS-readme.json"
+          echo "result=$(jq -r .result "/tmp/result/a$GITHUB_RUN_ATTEMPT/$CELL-$OS.json")" >> "$GITHUB_OUTPUT"
           exit "$rc"
       - if: steps.arm.outputs.result == 'skip'
         name: SKIPPED, not a pass (the agent's reply was not graded)
         run: |
-          d=$(jq -r .detail "/tmp/result/$CELL-$OS.json")
+          d=$(jq -r .detail "/tmp/result/a$GITHUB_RUN_ATTEMPT/$CELL-$OS.json")
           echo "::warning title=$CELL / ubuntu-$OS SKIPPED, not a pass::$d"
           echo "### ⏭ $CELL / ubuntu-$OS: SKIPPED, not a pass" >> "$GITHUB_STEP_SUMMARY"
           echo "$d" >> "$GITHUB_STEP_SUMMARY"
       - if: always()
         name: Keep the init log
-        run: docker cp is:/tmp/init.log "/tmp/result/$CELL-$OS-init.log" 2>/dev/null || true
+        run: docker cp is:/tmp/init.log "/tmp/result/a$GITHUB_RUN_ATTEMPT/$CELL-$OS-init.log" 2>/dev/null || true
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: result-${{ matrix.cell }}-${{ matrix.os }}
+          # DIVE-11751: the attempt is in the name because a re-run adds an artifact
+          # beside the old one, and of two with one name download-artifact keeps the
+          # higher id, which is not always the newer.
+          name: result-${{ matrix.cell }}-${{ matrix.os }}-a${{ github.run_attempt }}
           path: /tmp/result/
           retention-days: 14
 
@@ -253,12 +256,15 @@ jobs:
           POST: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.cli_ref }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          red=0 skip=0 lines="" why=""
+          red=0 skip=0 lines="" why="" readme=""
           for row in $(echo "$CELLS" | jq -c '.include[]'); do
             c=$(echo "$row" | jq -r .cell); o=$(echo "$row" | jq -r .os)
-            f="/tmp/results/$c-$o.json"
+            # The newest attempt that has this cell (a1/, a2/, ...): a re-run of the
+            # failed cells leaves the passed ones in the attempt they ran in.
+            f=$(printf '%s\n' /tmp/results/a*/"$c-$o.json" | sort -V | tail -1)
             if [ -f "$f" ]; then
               r=$(jq -r .result "$f"); s=$(jq -r .step "$f"); d=$(jq -r .detail "$f")
+              [ ! -f "${f%.json}-readme.json" ] || readme="${f%.json}-readme.json"
             else
               r=fail; s=image; d="no result: the cell never ran its arm (see image / ubuntu-$o)"
             fi
@@ -282,9 +288,7 @@ jobs:
           # "4 no test key, 2 test key out of credit"
           why=$(printf '%s' "$why" | sort | uniq -c | sort -rn | awk '{n=$1; $1=""; printf "%s%d%s", (NR>1?", ":""), n, $0}')
           head="init-smoke: $((total - red - skip)) of $total setups answered, $red failed, $skip skipped${why:+ ($why)}"
-          # DIVE-7370: the README arm's own line, from whichever cell ran it.
-          readme=""
-          for f in /tmp/results/*-readme.json; do [ -f "$f" ] && readme="$f" && break; done
+          # DIVE-7370: $readme is the README arm's own line, from whichever cell ran it.
           { echo "## $head"
             echo
             echo "| agent | OS | result | what failed |"

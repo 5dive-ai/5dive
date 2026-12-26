@@ -29,7 +29,7 @@ fi
 
 # Execute only the side-effect-free final echo block so assertions cover the
 # rendered user-facing text (including variable expansion), not just source.
-output="$(sed -n '/^echo "Next step: /,$p' install.sh \
+output="$(sed -n '/^# DIVE-7333: one step, the wizard/,$p' install.sh \
   | REPO=https://example.invalid/5dive GH_ORG=5dive-ai bash)"
 
 # DIVE-7333: the one next step is the wizard, and the install no longer ends on
