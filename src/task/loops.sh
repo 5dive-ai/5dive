@@ -1646,6 +1646,13 @@ cmd_task_verify() {
     [[ -n "$mp_dref" ]] || fail "$E_USAGE" "$ident binds NO delivery ref, so there is nothing for --merge-proof to be evidence ABOUT. The proof is recorded against a specific binding and the close gate accepts it only while that binding is still the row's current one. Bind it first: 5dive task deliver $ident --pr=https://github.com/<owner>/<repo>/pull/N"
   fi
 
+  # DIVE-11748: not on a host the mod guard's heavy rules name. Nothing is
+  # recorded: a command that did not run is neither a PASS nor a FAIL.
+  if (( ran_cmd )) && _heavy_local_refusal "$cmd"; then
+    policy_refuse "$E_CONFLICT" verify-heavy-on-host DIVE-11748 "$ident" \
+      "$ident: NOT run on this host, CI runs it: ${_HEAVY_WHY}. Nothing was recorded. CI at the delivered commit: $(_heavy_ci_state "$id"). Grade from CI there: 5dive task verify $ident --no-done --result=\"<what CI said, and at which commit>\". A check that names its test file still runs here. Command: ${cmd}"
+  fi
+
   # Run it. Combined stdout+stderr. The `if` wrapper captures the exit code
   # WITHOUT tripping `set -e` (a failing $() in a bare assignment would abort).
   local out rc

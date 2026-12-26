@@ -3790,6 +3790,22 @@ _task_stored_check_at_close() {  # <id> <ident> <actor>
       return 0
     fi
   fi
+  # DIVE-11748: a check this host must not run is answered by CI at the delivered
+  # commit. Red or unfinished holds the close; unread is said out loud and left to
+  # the grader closing the row. None of them is recorded as a pass of the check.
+  if _heavy_local_refusal "$cmd"; then
+    local ci; ci=$(_heavy_ci_state "$id")
+    case "$ci" in
+      red:*|pending:*)
+        policy_refuse "$E_CONFLICT" done-heavy-check-ci-not-green DIVE-11748 "$ident" \
+          "$ident stores a check that does not run on this host, CI runs it (${_HEAVY_WHY}), and CI at the delivered commit is ${ci}. Close again when it is green, or send the row back: 5dive task reject $ident --feedback=\"FINDING/FIX/VERIFY\". Command: ${cmd}" ;;
+      green) warn "$ident: the stored check was NOT run on this host, CI runs it (${_HEAVY_WHY}); CI is green at the delivered commit (DIVE-11748)." ;;
+      *) warn "$ident: the stored check was NOT run on this host, CI runs it (${_HEAVY_WHY}), and CI could not be read here (${ci}). It counts as no evidence: this close rests on '${actor}' having read CI (DIVE-11748)." ;;
+    esac
+    declare -F _task_store_audit_log >/dev/null 2>&1 \
+      && _task_store_audit_log "task.stored-check-at-close" skipped 0 -- "$ident" "actor=${actor}" "not-run=heavy-on-host" "ci=${ci}"
+    return 0
+  fi
   local out rc t="${FIVE_DONE_CHECK_TIMEOUT:-900}"
   [[ "$t" =~ ^[1-9][0-9]*$ ]] || t=900
   # DIVE-11187: whose rights it runs with. The closer's own words of the exact

@@ -588,3 +588,89 @@ gate_reminders_text() {
     *)     printf 'per question: +1h, then every 24h' ;;
   esac
 }
+
+# ── DIVE-11748: a command the BOARD starts obeys the mod guard's heavy rules ──
+#
+# The guard (mod@5dive-plugins, policy/guard.json) reads what an agent TYPES. A
+# check that `task deliver|verify|done` starts never passed it, so a full suite
+# or a browser harness refused by hand ran anyway on the box every seat shares.
+#
+# ONE LIST. The patterns are read out of the guard's own file, in the box's
+# marketplace checkout, and nothing here restates them. The rules name their
+# host, so every other box runs its checks as before.
+#
+# The guard fails open on an unreadable file. This does not, on the one host the
+# devteam plugin names (box-defaults.json `heavy_local_host`): there, with no
+# rules to read, a browser harness or a bare suite is not started.
+_heavy_rules_file() { printf '%s' "${STATE_DIR:-/var/lib/5dive}/plugins/marketplaces/5dive-plugins/plugins/mod/policy/guard.json"; }
+_heavy_host() { local h=""; read -r h 2>/dev/null </etc/hostname || true; printf '%s' "$h"; }
+
+# The guard's matching (plugins/mod/hooks/guard.ts, evaluate) for the fields its
+# heavy-local* policies use. Prints `off` (no such rule for this host), `run`, or
+# `heavy<TAB><what it is>`. An error means the rules could not be read.
+# shellcheck disable=SC2016  # jq's variables
+_HEAVY_JQ='
+  if .v != 1 then error("schema") else . end
+  | [.policies[] | select(.id | startswith("heavy-local"))]
+  | if length == 0 then error("no heavy-local rules") else . end
+  | map(select(any(.hosts[]?; . as $re | $host | test($re))))
+  | if length == 0 then "off" else
+      map(select((.unless_env // "") as $k | ($env[$k] // "" | tostring) | IN("", "0", "false")))
+      | [ .[].checks[] | . as $c | ($c.require_flags // "") as $rf
+          | select($texts | any(.[]; . as $t
+              | all($c.require_all[]?; . as $re | $t | test($re; $rf))
+                and (any($c.unless_any[]?; . as $re | $t | test($re; $rf)) | not)
+                and ($t | test($c.find; $c.flags // ""))))
+          | .say ]
+      | if length == 0 then "run" else "heavy\t" + .[0] end
+    end'
+
+# _heavy_local_refusal <command> [dir it would run in]: rc 0 when this host must
+# not run it, with the reason in _HEAVY_WHY. rc 1: run it.
+_HEAVY_WHY=""
+_heavy_local_refusal() {
+  local cmd="$1" dir="${2:-$PWD}" host out env f fb=""
+  _HEAVY_WHY=""
+  [[ -n "${cmd//[[:space:]]/}" ]] || return 1
+  host=$(_heavy_host); [[ -n "$host" ]] || return 1
+  f=$(_heavy_rules_file)
+  # The seat's recorded setting opens a rule, never a variable on one command line.
+  env=$(jq -c '.env // {} | objects' "${HOME:-/nonexistent}/.claude/settings.json" 2>/dev/null) || env=""
+  # Judged as written and with wrapped lines joined; the directory goes first,
+  # because the board does the `cd` an agent would have typed.
+  if [[ -r "$f" ]] && out=$(jq -r --arg host "$host" --argjson env "${env:-{\}}" \
+       --arg a "cd $dir"$'\n'"$cmd" --arg b "cd $dir"$'\n'"${cmd//\\$'\n'/ }" \
+       '[$a, $b] as $texts | '"$_HEAVY_JQ" "$f" 2>/dev/null); then
+    [[ "$out" == heavy$'\t'* ]] || return 1
+    _HEAVY_WHY="${out#*$'\t'}"
+    return 0
+  fi
+  declare -F devteam_box_default >/dev/null 2>&1 && fb=$(devteam_box_default heavy_local_host)
+  [[ -n "$fb" && "$host" == "$fb" ]] || return 1
+  _heavy_looks_heavy "$cmd" || return 1
+  _HEAVY_WHY="it looks like a browser harness, a full suite or an app build, and the guard's rules could not be read (${f})"
+  return 0
+}
+
+# Only for the unreadable case above: coarse on purpose, and it errs to "heavy".
+_heavy_looks_heavy() {  # <command>
+  local line
+  grep -qE 'tests/browser_|chrom(e|ium)|(^|[^[:alnum:]_-])next[[:space:]]+(build|dev)' <<<"$1" && return 0
+  while IFS= read -r line; do
+    grep -qE '(^|[^[:alnum:]_-])((npm|pnpm|yarn|bun)[[:space:]]+(run[[:space:]]+)?test|node[[:space:]].*--test)([^[:alnum:]_-]|$)' <<<"$line" || continue
+    grep -qE '[[:space:]][^-[:space:]*][^[:space:]*]*\.[A-Za-z]+([[:space:]]|$)' <<<"$line" || return 0
+  done < <(tr ';&|' '\n' <<<"$1")
+  return 1
+}
+
+# _heavy_ci_state <id>: what CI says at the row's delivered commit, `green`,
+# `red:<names>`, `pending:<names>`, or a word that means it was not read. The
+# reader is the devteam plugin's; without it, or with no pull request, unread.
+_heavy_ci_state() {
+  local dref sha
+  dref=$(db "SELECT COALESCE(delivery_ref,'') FROM tasks WHERE id=${1};" 2>/dev/null || printf '')
+  sha=$(db "SELECT COALESCE(delivered_sha,'') FROM tasks WHERE id=${1};" 2>/dev/null || printf '')
+  if [[ -z "$dref" ]]; then printf 'no pull request'
+  elif [[ -z "$sha" ]] || ! declare -F _task_ci_state_at >/dev/null 2>&1; then printf 'unread'
+  else _task_ci_state_at "$dref" "$sha"; fi
+}
