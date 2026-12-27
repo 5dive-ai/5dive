@@ -1,3 +1,0 @@
-## Unreleased — fix(models): Codex agents on GPT-5.6 Terra or Sol move to GPT-6.1 Terra and GPT-6.2 Sol before OpenAI retires them on December 23 (DIVE-10899)
-
-OpenAI retires GPT-5.6 Terra and GPT-5.6 Sol from Codex on December 23, 2026, and an agent still on one would stop answering that day. At each update, a Codex agent on one of them now moves to the model OpenAI names as its replacement (GPT-6.1 Terra, GPT-6.2 Sol), after a one-message test of the new model answers. This happens whether you picked the model or not, because the old one is going away; the agent stays on the same kind of model, one version newer. The move shows in the agent's activity.
