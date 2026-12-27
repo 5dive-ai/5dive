@@ -121,13 +121,32 @@ same_as_mutant() {   # <label> <args...>
 same_as_mutant "N3: secret link --ttl=--help is a VALUE, not a question" secret link --ttl=--help
 same_as_mutant "N4: help after -- is not a question" secret link -- --help
 same_as_mutant "N5: tool ls (no help asked) is untouched" tool ls
-# market search goes to the network, so compare the SHAPE, not the bytes: the
-# fixed bundle searches (no usage block) exactly when the base does.
-rc=$(run "$BUNDLE" market search zzzz-no-such-pack); o1=$(out)
-r2=$(run "$MUTANT" market search zzzz-no-such-pack)
-[[ "$rc" == "$r2" ]] && ! has "$o1" "browse & search the agent market before you hire" \
-  && ok_t "N6: market search <kw> still searches (rc $rc, as the base; no usage block)" \
-  || bad_t "N6: market search <kw>" "fixed rc=$rc base rc=$r2 out=$(printf '%s' "$o1" | head -3)"
+# market search fetches the registry index. Two live fetches need not agree (one
+# failed in each of two CI attempts, on opposite sides, DIVE-11883), so curl is a
+# stub serving one fixed index to both bundles. Its log proves each one searched.
+mkdir -p "$TMP/bin"
+cat >"$TMP/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+out=""; url=""
+while (( $# )); do
+  case "$1" in
+    -o) out="$2"; shift ;;
+    -w|--max-time) shift ;;
+    http*) url="$1" ;;
+  esac
+  shift
+done
+printf '%s\n' "$url" >>"$STATE_DIR/curl.log"
+[[ "$url" == */index.json && -n "$out" ]] || exit 22
+printf '{"packs":[{"slug":"other-pack","name":"Other"}]}' >"$out"
+printf '200'
+STUB
+chmod 755 "$TMP/bin" "$TMP/bin/curl"
+PATH="$TMP/bin:$PATH" same_as_mutant "N6: market search <kw> still searches" market search zzzz-no-such-pack
+fetched=$(grep -c '/index\.json$' "$TMP/state/curl.log" 2>/dev/null)
+[[ "$fetched" == 2 ]] && has "$(out)" "No agents match 'zzzz-no-such-pack'" \
+  && ok_t "N7: each bundle fetched the index once and answered from it" \
+  || bad_t "N7: market search reached the index" "index fetches=${fetched:-0} (want 2) out=$(out | head -3) err=$(err | head -3)"
 
 # --- C) the class guard: every verb in main()'s verb table ------------------------
 # The same extractor as scripts/install-contract.sh T4, and the same DENY (verbs
