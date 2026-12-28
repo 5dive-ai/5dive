@@ -106,10 +106,20 @@ jobs:
                 echo "$tag already carries its update file — nothing to publish"
               else publish=true; fi ;;
           esac
-          echo "tag: $tag  publish: $publish"
-          { echo "tag=$tag"; echo "publish=$publish"; } >> "$GITHUB_OUTPUT"
+          # DIVE-11930: release-cut also ends "success" on a night it cut nothing. Then
+          # there is no file to make: signed with a throwaway key, the tag's real 5dive
+          # refuses it, and that false red hides a real one. A pull request and a
+          # workflow_dispatch always build and run every arm.
+          build=true
+          if [[ "$EVENT" == workflow_run && "$publish" == false ]]; then
+            build=false
+            echo "::notice::no new release since $tag — nothing built, no arm run"
+          fi
+          echo "tag: $tag  publish: $publish  build: $build"
+          { echo "tag=$tag"; echo "publish=$publish"; echo "build=$build"; } >> "$GITHUB_OUTPUT"
 
       - name: Plugin packages (node_modules in every plugin)
+        if: steps.p.outputs.build == 'true'
         run: |
           set -euo pipefail
           for d in _plugins/plugins/*/; do
@@ -118,6 +128,7 @@ jobs:
           done
 
       - name: Signing key
+        if: steps.p.outputs.build == 'true'
         env:
           PUBLISH: ${{ steps.p.outputs.publish }}
           OFFLINE_UPDATE_SIGNING_KEY: ${{ secrets.OFFLINE_UPDATE_SIGNING_KEY }}
@@ -137,6 +148,7 @@ jobs:
           echo "SIGN_KEY=$k" >> "$GITHUB_ENV"
 
       - name: Build the file
+        if: steps.p.outputs.build == 'true'
         env:
           TAG: ${{ steps.p.outputs.tag }}
           EVENT: ${{ github.event_name }}

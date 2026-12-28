@@ -126,6 +126,29 @@ seat_up() {
 QUOTA_RE='hit your [a-z0-9 -]*limit|usage limit reached'
 CREDIT_RE='credit balance is too low|insufficient credits|requires more credits|key limit exceeded|out of credits|credits, or account entitlement is exhausted|hit your [a-z0-9 -]*limit|usage limit reached|returned a billing error'
 
+# DIVE-11930: the cheapest models get a sum wrong now and then (1063 for
+# 443 + 520), and one such answer refused three nightly releases although
+# install, init, pin and the round trip had all worked. A reply that IS a number,
+# but the wrong one, earns ONE new sum. No reply, an error, any other text, or a
+# second wrong number is red as before.
+# new_sum [<number>...]: sets the caller's a, b and want; want is none of the
+# numbers given, so a late first answer can never pass as the second one.
+new_sum() {
+  while :; do
+    a=$((RANDOM % 400 + 100)) b=$((RANDOM % 400 + 500)) want=$((a + b))
+    [[ " $* " == *" $want "* ]] || return 0
+  done
+}
+
+# wrong_number <text>: prints the number when the last line of <text> is a number
+# and nothing else. Call it only after the right sum was not found.
+wrong_number() {
+  local line
+  line=$(grep -v '^[[:space:]]*$' <<<"$1" | tail -1)
+  [[ "$line" =~ ^[[:space:]*]*([0-9][0-9,]*)[[:space:]*.]*$ ]] || return 1
+  printf '%s' "${BASH_REMATCH[1]//,/}"
+}
+
 show_seat() {
   echo "--- pane (agent-$NAME) ---"
   sudo -u "agent-${NAME}" tmux capture-pane -p -t "agent-${NAME}" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -30 || true
@@ -299,8 +322,62 @@ hermes_webchat_why() {
   return 0
 }
 
+# webchat_sum <inbox> <seat home>: a sum through the web chat, answered; a wrong
+# number earns one new sum (DIVE-11930).
+webchat_sum() {
+  local inbox="$1" home="$2" a b want _ approvals bodies recent seen said first=""
+  webchat_bodies() { jq -r '.body // empty' "$@" 2>/dev/null; }
+  new_sum
+  while :; do
+    drop_inbox "$inbox" "What is $a + $b? Reply with only the number."
+    for _ in $(seq 1 100); do
+      grep -q . /tmp/webchat-replies.jsonl 2>/dev/null && break
+      sleep 3
+    done
+    # DIVE-7833: a hermes gateway keeps Hermes' approval step (DIVE-7592: only the
+    # pane runs approve-all), so the model's first command can come back as "needs
+    # your OK ... Reply /approve". The owner answers in the same chat; so does this
+    # arm, at most twice, and the sum must still arrive. That grades the approval
+    # round trip through the web chat as well.
+    # Each reply body is captured first and matched from a herestring: no writer
+    # process piped into grep -q (tests/epipe_corpus_guard_unit.sh, B3).
+    approvals=0
+    bodies=$(webchat_bodies /tmp/webchat-replies.jsonl)
+    recent=$bodies; (( ${#recent} > 2000 )) && recent=${recent: -2000}
+    while (( approvals < 2 )) && ! grep -qw -- "$want" <<<"$bodies" && grep -q '/approve' <<<"$recent"; do
+      approvals=$((approvals + 1))
+      echo "web chat: the agent asked for approval; answering /approve in the chat ($approvals)"
+      seen=$(wc -l < /tmp/webchat-replies.jsonl)
+      drop_inbox "$inbox" "/approve"
+      for _ in $(seq 1 100); do
+        if (( $(wc -l < /tmp/webchat-replies.jsonl) > seen )); then
+          bodies=$(webchat_bodies /tmp/webchat-replies.jsonl)
+          grep -qw -- "$want" <<<"$bodies" && break
+          recent=$(tail -n +"$((seen + 1))" /tmp/webchat-replies.jsonl | webchat_bodies)
+          grep -q '/approve' <<<"$recent" && break
+        fi
+        sleep 3
+      done
+    done
+    echo "--- web chat replies ---"; cat /tmp/webchat-replies.jsonl
+    if ! grep -q . /tmp/webchat-replies.jsonl; then
+      # DIVE-7417: on hermes the answer comes from its gateway; show why it is not up.
+      [[ "$(cell_type "$CELL")" == hermes ]] && hermes_webchat_why "$home"
+      DETAIL="a web chat message got no reply in 300s"; return 1
+    fi
+    bodies=$(webchat_bodies /tmp/webchat-replies.jsonl)
+    grep -qw -- "$want" <<<"$bodies" && { echo "the web chat answered $want"; return 0; }
+    DETAIL="web chat: asked $a + $b, the reply did not say $want: $(tail -1 <<<"$bodies" | cut -c1-300)${first:+ (and before that: $first)}"
+    [[ -z "$first" ]] && said=$(wrong_number "$bodies") || return 1
+    first="asked $a + $b, answered $said"
+    echo "web chat: wrong number ($first, not $want); asking one new sum"
+    new_sum "$want" "$said"
+    : > /tmp/webchat-replies.jsonl
+  done
+}
+
 webchat_arm() {
-  local home inbox a b want out _
+  local home inbox a b out
   home=$(getent passwd "agent-${NAME}" | cut -d: -f6)
   start_fake_api
   : > /tmp/webchat-replies.jsonl
@@ -333,49 +410,31 @@ webchat_arm() {
   printf '%s\n' "$out" | tail -5
   seat_up || { DETAIL="the seat did not come back up with the web chat on"; return 1; }
   sleep 20
-  a=$((RANDOM % 400 + 100)) b=$((RANDOM % 400 + 500)) want=$((a + b))
-  drop_inbox "$inbox" "What is $a + $b? Reply with only the number."
-  for _ in $(seq 1 100); do
-    grep -q . /tmp/webchat-replies.jsonl 2>/dev/null && break
-    sleep 3
-  done
-  # DIVE-7833: a hermes gateway keeps Hermes' approval step (DIVE-7592: only the
-  # pane runs approve-all), so the model's first command can come back as "needs
-  # your OK ... Reply /approve". The owner answers in the same chat; so does this
-  # arm, at most twice, and the sum must still arrive. That grades the approval
-  # round trip through the web chat as well.
-  # Each reply body is captured first and matched from a herestring: no writer
-  # process piped into grep -q (tests/epipe_corpus_guard_unit.sh, B3).
-  local approvals=0 bodies recent seen
-  webchat_bodies() { jq -r '.body // empty' "$@" 2>/dev/null; }
-  bodies=$(webchat_bodies /tmp/webchat-replies.jsonl)
-  recent=$bodies; (( ${#recent} > 2000 )) && recent=${recent: -2000}
-  while (( approvals < 2 )) && ! grep -qw -- "$want" <<<"$bodies" && grep -q '/approve' <<<"$recent"; do
-    approvals=$((approvals + 1))
-    echo "web chat: the agent asked for approval; answering /approve in the chat ($approvals)"
-    seen=$(wc -l < /tmp/webchat-replies.jsonl)
-    drop_inbox "$inbox" "/approve"
+  webchat_sum "$inbox" "$home"
+}
+
+# first_openclaw_sum <inbox>: the first seat, asked while the second one runs; a
+# wrong number earns one new sum (DIVE-11930).
+first_openclaw_sum() {
+  local inbox="$1" a b want _ bodies said first=""
+  new_sum
+  while :; do
+    : > /tmp/webchat-replies.jsonl
+    drop_inbox "$inbox" "What is $a + $b? Reply with only the number."
+    bodies=""
     for _ in $(seq 1 100); do
-      if (( $(wc -l < /tmp/webchat-replies.jsonl) > seen )); then
-        bodies=$(webchat_bodies /tmp/webchat-replies.jsonl)
-        grep -qw -- "$want" <<<"$bodies" && break
-        recent=$(tail -n +"$((seen + 1))" /tmp/webchat-replies.jsonl | webchat_bodies)
-        grep -q '/approve' <<<"$recent" && break
-      fi
+      bodies=$(jq -r '.body // empty' /tmp/webchat-replies.jsonl 2>/dev/null)
+      grep -qw -- "$want" <<<"$bodies" && break
       sleep 3
     done
+    echo "--- web chat replies (first agent, second running) ---"; cat /tmp/webchat-replies.jsonl
+    grep -qw -- "$want" <<<"$bodies" && return 0
+    DETAIL="with a second openclaw agent running, the first one's web chat did not answer $a + $b${first:+ (and before that: $first)}"
+    [[ -z "$first" ]] && said=$(wrong_number "$bodies") || return 1
+    first="asked $a + $b, answered $said"
+    echo "first openclaw agent: wrong number ($first, not $want); asking one new sum"
+    new_sum "$want" "$said"
   done
-  echo "--- web chat replies ---"; cat /tmp/webchat-replies.jsonl
-  if ! grep -q . /tmp/webchat-replies.jsonl; then
-    # DIVE-7417: on hermes the answer comes from its gateway; show why it is not up.
-    [[ "$(cell_type "$CELL")" == hermes ]] && hermes_webchat_why "$home"
-    DETAIL="a web chat message got no reply in 300s"; return 1
-  fi
-  if ! jq -r '.body // empty' /tmp/webchat-replies.jsonl | grep -qw -- "$want"; then
-    DETAIL="web chat: asked $a + $b, the reply did not say $want: $(jq -r '.body // empty' /tmp/webchat-replies.jsonl | tail -1 | cut -c1-300)"
-    return 1
-  fi
-  echo "the web chat answered $want"
 }
 
 # DIVE-8294: a second OpenClaw agent on the same box answers too, and the
@@ -402,21 +461,10 @@ second_openclaw_arm() {
   grep -E ":(${p1}|${p2}) " <<<"$out" || true
   # The first seat, asked again with the second one's gateway up.
   NAME="$first"
-  local a b want inbox home
+  local inbox home
   home=$(getent passwd "agent-${NAME}" | cut -d: -f6)
   inbox="$home/.claude/channels/dashboard/agent-inbox"
-  : > /tmp/webchat-replies.jsonl
-  a=$((RANDOM % 400 + 100)) b=$((RANDOM % 400 + 500)) want=$((a + b))
-  drop_inbox "$inbox" "What is $a + $b? Reply with only the number."
-  local said=""
-  for _ in $(seq 1 100); do
-    said=$(jq -r '.body // empty' /tmp/webchat-replies.jsonl 2>/dev/null)
-    grep -qw -- "$want" <<<"$said" && break
-    sleep 3
-  done
-  echo "--- web chat replies (first agent, second running) ---"; cat /tmp/webchat-replies.jsonl
-  grep -qw -- "$want" <<<"$said" \
-    || { DETAIL="with a second openclaw agent running, the first one's web chat did not answer $a + $b"; return 1; }
+  first_openclaw_sum "$inbox" || return 1
   echo "both openclaw agents answered (gateway ports $p1 and $p2)"
 }
 
@@ -487,7 +535,7 @@ readme_arm() {
 
 run_arm() {
   CELL="$1" OS="$2"
-  local type rc=0 a b want out
+  local type rc=0 a b want out said first=""
   type=$(cell_type "$CELL")
   printf '%s\n' "${CELLS[@]}" | grep -qx "$CELL" || { DETAIL="unknown cell '$CELL'"; finish fail; }
   if [[ -z "${INIT_SMOKE_KEY:-}" ]]; then
@@ -537,14 +585,22 @@ run_arm() {
   fi
   # A sum, so the answer is in no text the CLI or the question printed: only
   # the agent can have written it.
-  a=$((RANDOM % 400 + 100)) b=$((RANDOM % 400 + 500)) want=$((a + b))
+  new_sum
   sleep 15
-  rc=0
-  out=$(timeout 400 5dive agent ask "$NAME" "What is $a + $b? Reply with only the number." --timeout=300 2>&1) || rc=$?
-  printf '%s\n' "$out" | tail -15
-  if [[ "$type" == openclaw ]]; then
-    turn_model_arm "$out" || { show_seat; finish fail; }
-  fi
+  while :; do
+    rc=0
+    out=$(timeout 400 5dive agent ask "$NAME" "What is $a + $b? Reply with only the number." --timeout=300 2>&1) || rc=$?
+    printf '%s\n' "$out" | tail -15
+    if [[ "$type" == openclaw ]]; then
+      turn_model_arm "$out" || { show_seat; finish fail; }
+    fi
+    grep -qw -- "$want" <<<"$out" && break
+    # DIVE-11930: one wrong number is the model's sum, not the product.
+    [[ -z "$first" ]] && (( rc == 0 )) && said=$(wrong_number "$out") || break
+    first="asked $a + $b, answered $said"
+    echo "wrong number ($first, not $want); asking one new sum"
+    new_sum "$want" "$said"
+  done
   if grep -qw -- "$want" <<<"$out"; then
     echo "the agent answered $want"
     if cell_has_webchat "$CELL"; then
@@ -581,7 +637,7 @@ run_arm() {
     fi
     finish skip
   fi
-  DETAIL="asked $a + $b, the reply did not say $want (ask exited $rc): $(printf '%s' "$out" | grep -v '^[[:space:]]*$' | tail -1 | cut -c1-300)"
+  DETAIL="asked $a + $b, the reply did not say $want (ask exited $rc): $(printf '%s' "$out" | grep -v '^[[:space:]]*$' | tail -1 | cut -c1-300)${first:+ (and before that: $first)}"
   show_seat
   finish fail
 }
