@@ -139,6 +139,28 @@ SEAT_PASSING_ERROR_RE='overloaded|api error: 5[0-9][0-9]|internal server error|t
 # It is NOT a refusal of the account, so it stays out of SEAT_REFUSAL_TEXT_RE.
 SEAT_CONTENT_REFUSED_RE='safeguards flagged'
 
+# DIVE-11957 (teal-fox, 2026-12-23): Anthropic asks the account to verify itself.
+# Claude Code tags the turn error "verification_required", text "Your account
+# can't receive replies from Claude right now. You can find the next step in the
+# Anthropic Verification Portal: https://portal.anthropic.com/verify?org=…". The
+# sign-in works, so signing in again changes nothing. One such turn is enough (it
+# cannot be a blip), and it reads `failing`, not `refused`: the check is passed on
+# Anthropic's page, which restarts nothing here, so the wakes must go on for the
+# seat to be seen working again. The reason is SEAT_VERIFY_TAG, then the link when
+# its host is Anthropic's own; any other link is dropped. Same reading in the
+# `agent list` snapshot (python, src/cmd_agent.sh) and in the telegram plugin
+# (hooks/lib/verify.ts).
+SEAT_VERIFY_RE='verification_required|anthropic verification portal'
+SEAT_VERIFY_TAG='Anthropic needs to verify this account'
+SEAT_VERIFY_LINK_RE='^https://([a-z0-9-]+[.])*(anthropic[.]com|claude[.]com|claude[.]ai)([/?#][A-Za-z0-9._~%/?#=&+:,-]*)?$'
+
+# seat_verify_link <reason> — the link in a SEAT_VERIFY_TAG reason, or nothing.
+seat_verify_link() {
+  local link="${1##* }"
+  [[ "$link" =~ $SEAT_VERIFY_LINK_RE ]] && printf '%s\n' "$link"
+  return 0
+}
+
 # _seat_recent_records <name> — the tail of the seat's newest top-level
 # transcripts (subagent sidechains live one level deeper), oldest first, then one
 # {"__stop_ms": N} line with the newest 'stop' stamp (0 when there is none). Five
@@ -358,11 +380,14 @@ seat_turn_trouble() {
   # assistant record after it. fromjson? because `tail` can cut a record.
   out=$(jq -R -n -r --argjson since "$since" --arg re "$SEAT_REFUSAL_TEXT_RE" --arg pass "$SEAT_PASSING_ERROR_RE" \
           --arg content "$SEAT_CONTENT_REFUSED_RE" \
+          --arg vre "$SEAT_VERIFY_RE" --arg vtag "$SEAT_VERIFY_TAG" --arg vlink "$SEAT_VERIFY_LINK_RE" \
           --argjson want "$SEAT_FAILING_TURNS" --argjson secs "$SEAT_FAILING_SECS" '
     def ts: (.timestamp // "") | sub("\\.[0-9]+"; "") | (try fromdateiso8601 catch 0);
     def prompt: .type == "user" and (.isMeta != true)
       and ((.message.content | type) == "string"
            or ([.message.content[]? | select(.type == "tool_result")] | length) == 0);
+    # The first Anthropic link in the text; one too long to print whole is dropped.
+    def verifylink: [.text | splits("[[:space:]]+") | sub("[.,;:!?]+$"; "") | select(test($vlink) and length <= 180)] | first // "";
     def say: if .text == "" then .error else .text end;
     # DIVE-9651: a Codex rollout turn. task_started opens it; task_complete
     # closes it, with `error` when the turn failed (codex_error_info is a kind
@@ -393,7 +418,9 @@ seat_turn_trouble() {
           | select(.t >= $since))
     | if length == 0 then empty else
         .[-1] as $last
-        | if $last.err and (($last.error == "billing_error") or ($last.error == "authentication_failed")
+        | if $last.err and ($last.error == "verification_required" or ($last.text | test($vre; "i")))
+          then "failing\t\($vtag)\($last | verifylink | if . == "" then "" else ": " + . end)"
+          elif $last.err and (($last.error == "billing_error") or ($last.error == "authentication_failed")
                             or ($last.error == "unauthorized") or ($last.error == "oauth_org_not_allowed")
                             or ($last.text | test($re; "i")))
           then "refused\t\($last | say)"
