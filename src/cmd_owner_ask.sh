@@ -229,6 +229,28 @@ _owner_ask_bot_fits() { # <bot seat> <ask|note|card>
     *) _owner_ask_bot_relays "$1" ;;
   esac
 }
+# DIVE-11979: a fresh server has NO CHART. Connecting a lead and hiring Root in the app
+# writes no agents_org row, so nobody is "up the chain" while the lead's bot sits there
+# paired to the owner. Only when the chart names nobody but this seat: the one other
+# seat whose bot reaches this seat's owner. Two such bots, a bot paired with several
+# people and none of them on record as the owner, or a chart that names other seats and
+# still leads nowhere, stay a miss: who it should go to would be a guess. Notes and guard
+# cards only; a browser ask keeps its own rule.
+_owner_ask_only_bot() { # <agent name> — prints that seat
+  local name="$1" f c hit="" others
+  others=$(db "SELECT COUNT(*) FROM agents_org WHERE name != $(sqlq "$name");" 2>/dev/null) || return 1
+  [[ "$others" == 0 ]] || return 1
+  for f in "${CONNECTORS_DIR}"/telegram-*.env; do
+    [[ -e "$f" ]] || continue
+    c="${f##*/telegram-}"; c="${c%.env}"
+    [[ "$c" != "$name" ]] || continue
+    _owner_ask_route "$name" "$c" || continue
+    [[ -z "$hit" && "$OA_OWNER_TG" != *$'\n'* ]] || return 1
+    hit="$c"
+  done
+  [[ -n "$hit" ]] || return 1
+  printf '%s' "$hit"
+}
 _owner_ask_route_up() { # <agent name> [ask|note|card]
   local name="$1" for="${2:-ask}" why c pass
   if _owner_ask_route "$name"; then
@@ -241,6 +263,9 @@ _owner_ask_route_up() { # <agent name> [ask|note|card]
   # _task_agent_channel falls back to the caller's own env token; for another seat's
   # bot that would pair our token with its chat.
   local TELEGRAM_BOT_TOKEN=""
+  if [[ "$for" != ask ]] && (( ${#chain[@]} == 0 )); then
+    c=$(_owner_ask_only_bot "$name") && chain=("$c")
+  fi
   for pass in up any; do
     [[ "$pass" == up || "$for" != ask ]] || break
     for c in "${chain[@]}"; do
@@ -830,14 +855,16 @@ _owner_note_seal() { # <agent name> <text>
 # With several people on record that date is the account holder's, so it speaks for
 # this agent's owner only where they are the one named `owner` (5dive people).
 OWNER_AWAY_SECS=259200   # 3 days
-_owner_note_in_app() { # <owner_active_at, ISO or empty> — 0: this agent's owner used the app lately
+_owner_note_in_app() { # <owner_active_at, ISO or empty> — did this agent's owner use the app lately? 0 yes, 1 no, 2 cannot tell
   local at now role
-  [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$ ]] || return 1
-  at=$(date -d "$1" +%s 2>/dev/null) && now=$(date +%s) || return 1
+  [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$ ]] || return 2
+  at=$(date -d "$1" +%s 2>/dev/null) && now=$(date +%s) || return 2
+  if [[ -n "$OA_OWNER_HID" && "$(db "SELECT COUNT(*) FROM humans;" 2>/dev/null)" != 1 ]]; then
+    role=$(db "SELECT COALESCE(role,'') FROM humans WHERE id=$(sqlq "$OA_OWNER_HID");" 2>/dev/null) || role=""
+    [[ "$role" == owner ]] || return 2
+  fi
   (( now - at < OWNER_AWAY_SECS )) || return 1
-  [[ -n "$OA_OWNER_HID" && "$(db "SELECT COUNT(*) FROM humans;" 2>/dev/null)" != 1 ]] || return 0
-  role=$(db "SELECT COALESCE(role,'') FROM humans WHERE id=$(sqlq "$OA_OWNER_HID");" 2>/dev/null) || role=""
-  [[ "$role" == owner ]]
+  return 0
 }
 
 # The finding fits the message, the whole report is a file under it: the owner reads
@@ -911,7 +938,7 @@ _owner_note_via_lead() { # <agent name> <text>
 # chat-only (DIVE-10009, a browser ask's note) stays in the agent's own chats, and
 # fails rather than fall back to the box inbox.
 _owner_note_send() {
-  local name="$1" text="$2" chat_only="${3:-}" body out code app=0 seen="" up=0
+  local name="$1" text="$2" chat_only="${3:-}" body out code app=0 seen="" up=0 lately=1 away
   [[ "$name" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || fail "$E_VALIDATION" "only an agent sends to the owner (send it from the agent's seat)"
   [[ -n "${text//[[:space:]]/}" ]] || fail "$E_USAGE" "message is empty"
   (( ${#text} <= 65536 )) || fail "$E_VALIDATION" "the message is over 64 KiB"
@@ -940,10 +967,15 @@ _owner_note_send() {
     fi
   elif [[ "$chat_only" != chat-only ]] && ! local_only_on && _owner_ask_route_up "$name" note; then
     up=1
-    if (( app )) && _owner_note_in_app "$seen"; then up=0; fi
+    if (( app )); then
+      _owner_note_in_app "$seen" && lately=0 || lately=$?
+      (( lately )) || up=0
+    fi
     if (( up )) && _owner_note_via_lead "$name" "$text"; then
       if (( app )); then
-        ok "sent to the owner in their Telegram, from ${NOTE_FROM}'s bot (they have not been in the 5dive app lately; a copy is there too).${NOTE_FILE_WHY} Do not send them to the app for it." \
+        away="they have not been in the 5dive app lately"
+        (( lately == 1 )) || away="this server cannot tell when they last used the 5dive app"
+        ok "sent to the owner in their Telegram, from ${NOTE_FROM}'s bot (${away}; a copy is there too).${NOTE_FILE_WHY} Do not send them to the app for it." \
           '{sent:true, via:"telegram+app", from:$f}' --arg f "$NOTE_FROM"
       else
         ok "sent to the owner in their Telegram, from ${NOTE_FROM}'s bot.${NOTE_FILE_WHY}" '{sent:true, via:"telegram", from:$f}' --arg f "$NOTE_FROM"

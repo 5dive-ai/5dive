@@ -9,7 +9,9 @@
 # Arms: (a) own bot: unchanged; (b) no bot, owner paired to the lead: text, file and
 # button in Telegram, and the agent and the lead are told; (c) several owners: only this
 # agent's; (d) no Telegram anywhere: the app only; (e) an owner who uses the app gets no
-# second copy; (f) MUTANTS: without the climb (b) and (c) go red, without the
+# second copy; (h) DIVE-11979: a fresh server has no org chart: the one bot that reaches
+# the owner; (i) a request whose card no Telegram got is sent when asked for again, and
+# the answer says where a card went, not where one would go now; (f) MUTANTS: without the climb (b) and (c) go red, without the
 # last-seen check (e) does.
 #
 # Run: bash tests/owner_note_via_lead_unit.sh (no root, no network).
@@ -150,6 +152,58 @@ app_on $((3 * DAY - 600)); note "It holds."; A=$(chats); app_on $((3 * DAY + 600
 fresh; OUT=$(_owner_note_send root "waiting for your OK" chat-only 2>&1); settle
 [[ ! -s "$SENDS" && "$OUT" == *"app chat"* ]] && ok_t "e3 a browser ask's app note stays where it was" || bad_t "e3" "$OUT"
 
+echo "# (h) DIVE-11979: no org chart, as the app leaves a fresh server"
+db "DELETE FROM agents_org; DELETE FROM guard_requests;"; app_on $((9 * DAY)); note "SSH takes passwords."
+[[ "$(chats)" == "$OWNER" && "$(toks)" == 9:main && "$OUT" == *"from main's bot"* ]] && ok_t "h1 empty chart, one other bot paired to the owner: the message goes out on it" || bad_t "h1" "$OUT $(cat "$SENDS")"
+fix 198.51.100.20
+[[ "$(chats)" == "$OWNER" && "$(toks)" == 9:main && "$(jq -r '.markup|fromjson|.inline_keyboard[0][0].callback_data' "$SENDS")" == gfx:*:* ]] && ok_t "h2 ...and so does the Apply button" || bad_t "h2" "$OUT $(cat "$SENDS")"
+db "INSERT INTO agents_org (name, reports_to) VALUES ('root',NULL);"; note "SSH takes passwords."; db "DELETE FROM agents_org;"
+[[ "$(chats)" == "$OWNER" ]] && ok_t "h3 a chart that names only Root is no chart either" || bad_t "h3" "$OUT"
+bot shop "[\"$OTHERMAN\"]"; note "SSH takes passwords."; N="$OUT"; fix 198.51.100.21
+[[ ! -s "$SENDS" && "$N" == *"in your 5dive app chat"* && "$OUT" != *Telegram.* ]] && ok_t "h4 two bots with somebody paired: not guessed, nothing goes out" || bad_t "h4" "$N / $OUT $(cat "$SENDS")"
+db "INSERT INTO humans (id, display_name, telegram_id) VALUES ('h-own','Own','$OWNER'), ('h-oth','Oth','$OTHERMAN'); INSERT INTO human_agents (human_id, agent) VALUES ('h-own','root'),('h-oth','shop');"
+note "SSH takes passwords."
+[[ "$(chats)" == "$OWNER" && "$(toks)" == 9:main ]] && ok_t "h5 ...unless the people on record say which one reaches Root's owner" || bad_t "h5" "$OUT $(cat "$SENDS")"
+db "DELETE FROM human_agents; DELETE FROM humans;"; nobot shop
+db "INSERT INTO agents_org (name, reports_to) VALUES ('main',NULL),('shop',NULL);"; note "SSH takes passwords."; db "DELETE FROM agents_org;"
+[[ ! -s "$SENDS" ]] && ok_t "h6 a chart with other people in it that does not lead from Root: no guess" || bad_t "h6" "$OUT $(cat "$SENDS")"
+
+bot main "[\"$OWNER\",\"$OTHERMAN\"]"; note "SSH takes passwords."; bot main "[\"$OWNER\"]"
+[[ ! -s "$SENDS" ]] && ok_t "h7 one bot, two people paired, nobody on record: not sent to both" || bad_t "h7" "$OUT $(cat "$SENDS")"
+( _owner_ask_bot_relays() { return 0; }; _owner_ask_route_up root ask ) && bad_t "h8 a browser ask took the fallback" || ok_t "h8 a browser ask keeps its own rule"
+
+echo "# (i) DIVE-11979: a waiting button says where it went, and goes out if it never did"
+hash_of() { db "SELECT nonce_hash FROM guard_requests WHERE target='$1' AND status='pending';"; }
+nonce_sent() { jq -r '.markup|fromjson|.inline_keyboard[0][0].callback_data' "$SENDS" | cut -d: -f3; }
+db "DELETE FROM guard_requests;"; nobot main; fix 198.51.100.30
+[[ ! -s "$SENDS" && "$OUT" == *"in your chat in the 5dive app."* && "$OUT" != *"in their Telegram"* ]] && ok_t "i1 no bot yet: the button is in the app only, and that is what Root is told" || bad_t "i1" "$OUT"
+bot main "[\"$OWNER\"]"; H0=$(hash_of 198.51.100.30); eval "$(declare -f _mirror_send | sed '1s/_mirror_send/_mirror_send_real/')"
+_mirror_send() { printf '{"ok":false}'; return 1; }; fix 198.51.100.30; _mirror_send() { _mirror_send_real "$@"; }
+[[ "$(hash_of 198.51.100.30)" == "$H0" && "$OUT" == *"already waiting"* && "$OUT" != *"in their Telegram"* ]] && ok_t "i2 a send that fails is not claimed, and the first button's proof stands" || bad_t "i2" "$OUT"
+fix 198.51.100.30
+[[ "$(chats)" == "$OWNER" && "$(jq -r .text "$SENDS")" == *"Root"*"found: guessing passwords."* && "$OUT" == *"sent there just now"*"in their Telegram, from main's bot"* \
+   && "$(_human_nonce_sha "$(nonce_sent)")" == "$(hash_of 198.51.100.30)" ]] && ok_t "i3 the lead is there now: asked again, the button goes out with a proof that works" || bad_t "i3" "$OUT $(cat "$SENDS")"
+fix 198.51.100.30
+[[ ! -s "$SENDS" && "$OUT" == *"already waiting"*"from main's bot"* ]] && ok_t "i4 asked a third time: no second button" || bad_t "i4" "$OUT"
+bot shop "[\"$OWNER\"]"; db "INSERT INTO agents_org (name, reports_to) VALUES ('root','shop'),('shop',NULL);"; fix 198.51.100.30
+[[ ! -s "$SENDS" && "$OUT" == *"from main's bot"* && "$OUT" != *"shop's bot"* ]] && ok_t "i5 the lead changed since: the answer names the bot that carried it" || bad_t "i5" "$OUT"
+db "DELETE FROM agents_org;"; nobot shop; nobot main
+ask() { fresh; OUT=$(_guard_run root ask ip --why="$1" 2>&1); RC=$?; settle; }
+ask "many guesses"; A="$OUT"; bot main "[\"$OWNER\"]"; ask again
+[[ "$A" != *"in their Telegram"* && "$(chats)" == "$OWNER" && "$(jq -r .text "$SENDS")" == *"Why: many guesses"* && "$(nonce_sent)" =~ ^[0-9a-f]{32}$ && "$OUT" == *"sent there just now"* ]] && ok_t "i6 the Turn on question does the same, and a waiting fix is not taken for it" || bad_t "i6" "$A / $OUT $(cat "$SENDS")"
+
+echo "# (j) DIVE-11979: Root is told the way that reaches them, and nothing it cannot know"
+fix 198.51.100.40; N="$OUT"; fix 198.51.100.40
+[[ "$N" == *"5dive agent send owner"*"app only"* && "$OUT" == *"5dive agent send owner"* ]] && ok_t "j1 the fix answer names the command for his report, first time and again" || bad_t "j1" "$N / $OUT"
+bot root "[\"$OWNER\"]"; fix 198.51.100.41; nobot root
+[[ "$OUT" == *"in their Telegram, and in your chat"* && "$OUT" != *"agent send owner"* ]] && ok_t "j2 an agent with its own bot is told nothing more" || bad_t "j2" "$OUT"
+app_on none; note "It holds."; N="$OUT"; app_on $((9 * DAY)); note "It holds."
+[[ "$N" == *"cannot tell when they last used"* && "$N" != *"lately"* && "$OUT" == *"have not been in the 5dive app lately"* ]] && ok_t "j3 no date from the app: it says it cannot tell" || bad_t "j3" "$N / $OUT"
+db "INSERT INTO humans (id, display_name, telegram_id) VALUES ('h-own','Own','$OWNER'), ('h-oth','Oth','$OTHERMAN'); INSERT INTO human_agents (human_id, agent) VALUES ('h-own','root');"
+app_on 3600; note "It holds."; db "DELETE FROM human_agents; DELETE FROM humans;"
+[[ "$(chats)" == "$OWNER" && "$OUT" == *"cannot tell when they last used"* ]] && ok_t "j4 the date is somebody else's: it cannot tell either" || bad_t "j4" "$OUT"
+db "INSERT INTO agents_org (name, reports_to) VALUES ('root','main'),('main',NULL);"
+
 echo "# (g) the file leaves with the token off the command line"
 eval "$_owner_note_post_file_real"
 curl() { printf '%s\n' "$*" > "$TMP/curl.argv"; cat > "$TMP/curl.in"; }
@@ -163,6 +217,9 @@ app_on $((9 * DAY))
   && ok_t "f1 without the climb nothing reaches Telegram: b1, b9 and c1 catch it" || bad_t "f1 mutant did not bite"
 app_on 3600
 ( _owner_note_in_app() { return 1; }; note "x"; [[ -s "$SENDS" ]] ) && ok_t "f2 without the last-seen check the app user gets two: e1 catches it" || bad_t "f2 mutant did not bite"
+
+app_on $((9 * DAY)); db "DELETE FROM agents_org;"
+( _owner_ask_only_bot() { return 1; }; note "x"; fix 198.51.100.50; [[ ! -s "$SENDS" ]] ) && ok_t "f3 without the empty-chart fallback nothing reaches Telegram: h1 and h2 catch it" || bad_t "f3 mutant did not bite"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

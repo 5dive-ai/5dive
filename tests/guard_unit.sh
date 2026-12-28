@@ -107,7 +107,7 @@ export PATH="$TMP/bin:$PATH"
 # shellcheck disable=SC1090
 for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh \
          lib/agent_setup.sh lib/state.sh lib/audit.sh lib/registry.sh \
-         lib/tasks_db.sh lib/actor.sh cmd_task.sh task/routing.sh task/notify.sh \
+         lib/tasks_db.sh lib/actor.sh lib/box_token.sh cmd_task.sh task/routing.sh task/notify.sh \
          cmd_people.sh cmd_agent_create.sh cmd_owner_ask.sh cmd_guard.sh; do
   source "$SRC/$f" 2>/dev/null
 done
@@ -658,6 +658,17 @@ X7B=$(x7store x7b "DELETE FROM task_prefs WHERE key='team_titles_filled';")
 check "X7b one that never had the 11404 title fill gets both" \
   '[[ "$X7B" == "0>1 Manager $_TASKS_SCHEMA_EPOCH" ]]' "$X7B"
 
+# X8 — DIVE-11979: a store at 11423-1, the epoch before tg_from.
+X8=$(
+  TASKS_DIR="$TMP/x8" TASKS_DB="$TMP/x8/tasks.db"; mkdir -p "$TASKS_DIR"; cp "$STATE_DIR/tasks/tasks.db" "$TASKS_DB"
+  sqlite3 "$TASKS_DB" "ALTER TABLE guard_requests DROP COLUMN tg_from; DELETE FROM guard_requests;
+    INSERT INTO guard_requests (seat, step, nonce_hash, created_at) VALUES ('root','ip','h',1);
+    UPDATE task_prefs SET value='11423-1' WHERE key='schema_epoch';"
+  tasks_db_init >/dev/null 2>&1
+  sqlite3 "$TASKS_DB" "SELECT step||':'||COALESCE(tg_from,'NULL') FROM guard_requests; SELECT value FROM task_prefs WHERE key='schema_epoch';" | paste -sd' '
+)
+check "X8 a store at 11423-1 gains tg_from; a request already there reads as never sent" '[[ "$X8" == "ip:NULL $_TASKS_SCHEMA_EPOCH" ]]' "$X8"
+
 # ================================================================ H — file (DIVE-11423)
 db "DELETE FROM guard_blocks; DELETE FROM guard_requests;" >/dev/null; : >"$NFTRULES"
 F="$TMP/files"; mkdir -p "$F/srv/shop" "$F/etc"; chmod 755 "$F" "$F/srv" "$F/srv/shop"
@@ -855,6 +866,16 @@ check "V2 the app reaches the owner: the output says the button is in the app ch
 CHAT_ONLY=0; V3=$(out_of root fix port 4502 --why=x); CHAT_ONLY=1; ROOT_CH=telegram; V3B=$(out_of root fix port 4502 --why=x); ROOT_CH=dashboard
 check "V3 a server the app cannot call, or an agent with no app chat, has no button in the app" '[[ "$V3" == *"NO BUTTON"* && "$V3B" == *"NO BUTTON"* ]]' "$V3 / $V3B"
 JSON_MODE=1
+# DIVE-11979: the resent button is a real one: its tap applies the fix.
+eval "$(declare -f _task_agent_channel | sed '1s/_task_agent_channel/_v_no_channel/')"
+out_of root fix ip 198.51.100.178 --why="guessing passwords" >/dev/null; : >"$CARDS"
+_task_agent_channel() { TASK_CH_AGENT="$1"; return 0; }
+V10=$(out_of root fix ip 198.51.100.178 --why=again); V10M=$(jq -r '.inline_keyboard[0][0].callback_data' "$CARDS"); IFS=: read -r _ V10R V10N <<<"$V10M"
+_task_agent_channel() { _v_no_channel "$@"; }
+V10B=$(rc_of root fix --request="$V10R" --proof=00000000000000000000000000000000); V10T=$(out_of root fix --request="$V10R" --proof="$V10N" --by=tap)
+check "V10 a waiting fix no Telegram got is sent when asked again (carded), and only that button's tap applies it" \
+  '[[ $(jq -r .data.carded <<<"$V10") == true && $(jq -r .data.request <<<"$V10") == "$V10R" && "$V10B" == "$E_PERMISSION" && $(jq -r .data.target <<<"$V10T") == 198.51.100.178 ]]' "$V10 / $V10M / $V10B / $V10T"
+db "DELETE FROM guard_requests WHERE target='198.51.100.178'; UPDATE guard_blocks SET status='undone' WHERE target='198.51.100.178';" >/dev/null; : >"$CARDS"
 check "V4 --json: carded and via" '[[ $(out_of root fix port 4503 --why=x | jq -c "[.data.carded, .data.via]") == "[true,\"app\"]" ]]'
 V5=$(out_of "" cards --seat=root); VR=$(jq -r '.data.requests[] | select(.words | test("4501")) | .id' <<<"$V5")
 check "V5 cards lists each offer and the Turn on ask with words and why, oldest first, no proof; another seat's list is empty" \
