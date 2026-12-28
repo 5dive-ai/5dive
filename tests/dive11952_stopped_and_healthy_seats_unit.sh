@@ -69,7 +69,7 @@ _channel_health_read() { # every seat's last record says "bound": only its age d
 DOC="$TMP/doctor"
 doctor_add() { printf '%s|%s|%s\n' "$2" "$3" "$4" >>"$DOC"; }
 eval "bind_check() {
-$(cut_block '^    local _dc_reg _dc_name' '^    done < <(jq ' "$SRC/cmd_doctor.sh")
+$(cut_block '^    local _dc_reg _dc_name' '^    done < .(jq ' "$SRC/cmd_doctor.sh")
 }"
 : >"$DOC"; bind_check
 row() { grep "^binding-$1|" "$DOC"; }
