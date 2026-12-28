@@ -1223,6 +1223,24 @@ JOURNALD
   # By rename: every running seat is executing this file (see replace_by_rename).
   replace_by_rename "$BIN_DIR/5dive-agent-start" curl -fsSL "$REPO/${PIN_BIN}5dive-agent-start"
   ok "5dive-agent-start → $BIN_DIR/5dive-agent-start"
+  # DIVE-11955: agents' own files stop being writable by the other agents now,
+  # not at each one's next start (a stopped seat can still have a crontab). As
+  # the seat, never as root, so nothing planted in a home can steer it. This
+  # file deploys on merge, so a launcher that predates the flag is skipped.
+  if grep -q -- '--close-home' "$BIN_DIR/5dive-agent-start" 2>/dev/null; then
+    local _hc_home _hc_user _hc_bad=""
+    for _hc_home in /home/agent-*; do
+      _hc_user="${_hc_home##*/}"
+      [[ -d "$_hc_home" && ! -L "$_hc_home" && "$(stat -c %U "$_hc_home")" == "$_hc_user" ]] || continue
+      timeout 120 runuser -u "$_hc_user" -- env HOME="$_hc_home" "$BIN_DIR/5dive-agent-start" --close-home </dev/null >/dev/null 2>&1 \
+        || _hc_bad+=" ${_hc_user#agent-}"
+    done
+    if [[ -n "$_hc_bad" ]]; then
+      echo "warn: could not close the home of:${_hc_bad}; other agents may still change their files until they next start" >&2
+    else
+      ok "agents' homes: writable by their own agent only"
+    fi
+  fi
 
   # DIVE-3965: the unit's ExecStopPost notifier. Installed next to the launcher
   # because it shares the launcher's constraint — it has to work when the
