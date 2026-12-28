@@ -19,6 +19,9 @@
 #   M1 mutation: with the setfacl step removed, C2 goes red (the arm
 #      measures the ACL, not the chmod)
 set -uo pipefail
+# The seat's own umask, not the caller's: a delegated push runs this under 077,
+# where a plain mkdir makes a private dir, which the close leaves alone on purpose.
+umask 0002
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib/grading_tree.sh" \
   || printf 'grading tree: UNRESOLVED (tests/lib/grading_tree.sh not reachable; no tree named)\n' >&2
