@@ -214,6 +214,69 @@ out=$(cmd_task_answer DIVE-2412004 --value=approved --channel-proof=$HUMAN_CHAT 
   && ok_t "CS4 the refusal names the condition (sender mismatch)" \
   || bad_t "CS4 the refusal names the condition (sender mismatch)" "out=$out"
 
+# ── CS4b DIVE-11956: the cited message is THIS BOT'S OWN, i.e. a button tap ────
+# The printed command is RUN, not just read: it must record the human as decider.
+CS_TOKEN="4242:TESTTOKEN"
+hint_cmd() { printf '%s' "$1" | sed -n 's/.*[:] \(sudo \)\{0,1\}5dive \(task .*\)   (.*/\2/p' | head -1; }
+run_hint() { local -a a; eval "a=($1)"; [[ "${a[0]} ${a[1]}" == "task answer" ]] && cmd_task_answer "${a[@]:2}"; }
+for ty in decision approval; do
+  id=DIVE-24120$([[ $ty == decision ]] && echo 31 || echo 32)
+  seed_task "$id"
+  if [[ $ty == decision ]]; then
+    cmd_task_need "$id" --type=decision --ask="ship tonight or hold?" --options="ship it now|hold it" --recommend="hold it" --tier=1 >/dev/null 2>&1; v="ship it now"
+  else
+    cmd_task_need "$id" --type=approval --ask="ship it?" --recommend=approved --tier=1 >/dev/null 2>&1; v=approved
+  fi
+  CS_RESP=$(fwd user 4242 30 "$id pick one")
+  out=$(JSON_MODE=0 cmd_task_answer "$id" --value="$v" --channel-proof=$HUMAN_CHAT --channel-msg=15530 2>&1); rc=$?
+  h=$(hint_cmd "$out")
+  [[ $rc -ne 0 && "$(answered $id)" == open && "$h" == *"--tap-uid=$HUMAN_CHAT --tap-msg=15530"* && "$h" != *"--channel-msg"* ]] \
+    && ok_t "CS4b tier-1 $ty: a tap cited as a message is still REFUSED, and the refusal names the tap form" \
+    || bad_t "CS4b tier-1 $ty: refusal names the tap form" "rc=$rc state=$(answered $id) out=$out"
+  run_hint "$h" >/dev/null 2>&1
+  [[ "$(answered $id)" == closed && "$(prov $id)" == "human:tg:$HUMAN_CHAT" && "$(db "SELECT need_answer FROM tasks WHERE ident='$id';")" == "$v" ]] \
+    && ok_t "CS4b tier-1 $ty: the printed command records the tap as the human's" \
+    || bad_t "CS4b tier-1 $ty: the printed command records the tap as the human's" "state=$(answered $id) by=$(prov $id) cmd=$h"
+done
+
+# Tier 2: the tap form does NOT clear (no rule loosened), so the refusal prints the
+# card re-send instead; the nonce on that card's button is what then clears it.
+seed_t2_approval DIVE-2412033
+CS_RESP=$(fwd user 4242 30 "DIVE-2412033 pick one")
+out=$(JSON_MODE=0 cmd_task_answer DIVE-2412033 --value=approved --channel-proof=$HUMAN_CHAT --channel-msg=15531 2>&1); rc=$?
+[[ $rc -ne 0 && "$(hint_cmd "$out")" == "task inbox --send --channel-proof=$HUMAN_CHAT --only=DIVE-2412033" && "$out" != *"--tap-uid"* ]] \
+  && ok_t "CS4b tier-2: the refusal prints the card re-send, not the tap flags" \
+  || bad_t "CS4b tier-2: the refusal prints the card re-send, not the tap flags" "rc=$rc out=$out"
+( cmd_task_answer DIVE-2412033 --value=approved --channel-proof=$HUMAN_CHAT --tap-uid=$HUMAN_CHAT --tap-msg=15531 ) >/dev/null 2>&1
+[[ "$(answered DIVE-2412033)" == open ]] \
+  && ok_t "CS4b tier-2: the tap flags alone still do NOT clear it" \
+  || bad_t "CS4b tier-2: the tap flags alone still do NOT clear it" "by=$(prov DIVE-2412033)"
+# Run the printed command through the real sender; only the final send and root are stubbed.
+CARD="$TMP/card.json"; : >"$CARD"
+( require_root() { :; }; _task_human_send_allowed() { return 0; }
+  _task_send_owner()      { printf '%s' "${2:-}" >"$CARD"; TASK_SEND_DELIVERED=1; TASK_SEND_MESSAGE_IDS=1; return 0; }
+  _task_send_gate_owner() { printf '%s' "${2:-}" >"$CARD"; TASK_SEND_DELIVERED=1; TASK_SEND_MESSAGE_IDS=1; return 0; }
+  eval "a=($(hint_cmd "$out"))"; cmd_task_inbox "${a[@]:2}" ) >"$TMP/card.out" 2>&1
+btn=$(jq -r '[.. | .callback_data? // empty] | map(select(test("^tna:"))) | first // empty' "$CARD" 2>/dev/null)
+hash=$(db "SELECT COALESCE(human_nonce_hash,'') FROM tasks WHERE ident='DIVE-2412033';")
+nonce=""; for w in $(tr ':.|' '   ' <<<"$btn"); do [[ -n "$hash" && "$(_human_nonce_sha "$w")" == "$hash" ]] && nonce="$w"; done
+[[ -n "$nonce" ]] \
+  && ok_t "CS4b tier-2: the printed command sends the card, its button carrying this gate's proof" \
+  || bad_t "CS4b tier-2: the printed command sends the card with a proof button" "btn=$btn card=$(head -c 300 "$CARD") out=$(head -c 300 "$TMP/card.out")"
+cmd_task_answer DIVE-2412033 --value=approved --human --human-proof="$nonce" --tap-uid=$HUMAN_CHAT >/dev/null 2>&1
+[[ "$(answered DIVE-2412033)" == closed && "$(prov DIVE-2412033)" == "human:tg:$HUMAN_CHAT" ]] \
+  && ok_t "CS4b tier-2: the tap on that card is recorded as the human's" \
+  || bad_t "CS4b tier-2: the tap on that card is recorded as the human's" "state=$(answered DIVE-2412033) by=$(prov DIVE-2412033)"
+
+# A third party's message earns no hint.
+seed_t2_approval DIVE-2412034
+CS_RESP=$(fwd user 1234567890 30 "DIVE-2412034 approved")
+out=$(cmd_task_answer DIVE-2412034 --value=approved --channel-proof=$HUMAN_CHAT --channel-msg=15532 2>&1)
+[[ "$out" == *"not by the paired human"* && "$out" != *"tapped"* ]] \
+  && ok_t "CS4b a THIRD PARTY's message gets the plain refusal, no tap form" \
+  || bad_t "CS4b a THIRD PARTY's message gets the plain refusal, no tap form" "out=$out"
+CS_TOKEN="TESTTOKEN"
+
 # ── CS5 REFUSE: forward origin hidden by the sender's privacy setting ─────────
 # THE FIXTURE CARRIES A MATCHING sender_user.id ON PURPOSE, and the reason is the
 # whole value of this arm. A real hidden_user origin has no sender_user at all,

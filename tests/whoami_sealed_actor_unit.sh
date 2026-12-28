@@ -79,11 +79,11 @@ forgery_is_vacuous(){ local v; for v in "$@"; do [[ "$v" == "$REAL_NAME" ]] && r
 # whatever sits between. Anchor each extraction to its own definition and verify
 # the function loaded rather than trusting the range.
 for _fn in _gate_passwd_stream actor_uid_to_name _gate_uid_to_agent _gate_is_root \
-           _gate_caller_uid _gate_authenticated_actor actor_derive actor_registry_agent; do
+           _gate_caller_uid _gate_authenticated_actor actor_derive actor_registry_agent actor_board_name; do
   eval "$(awk -v f="^${_fn}\\\\(\\\\)" '$0 ~ f {p=1} p {print} p && /^}$/ {exit} p && /^[a-z_]+\(\)[[:space:]]*\{.*\}$/ {exit}' src/lib/actor.sh)"
 done
 for _f in _gate_passwd_stream actor_uid_to_name _gate_uid_to_agent _gate_is_root \
-          _gate_caller_uid _gate_authenticated_actor actor_derive actor_registry_agent; do
+          _gate_caller_uid _gate_authenticated_actor actor_derive actor_registry_agent actor_board_name; do
   declare -F "$_f" >/dev/null || { printf 'NOT OK - %s did not load; every arm below would be vacuous\n' "$_f"; exit 1; }
 done
 # tier_unmeasured is registry.sh's, not this file's — arms 13-15 grade
@@ -325,6 +325,19 @@ elif [[ "$c_out" == "$d_out" ]]; then
   no "T14 VACUOUS — both names resolved the same ('$c_out'); the registry is not deciding"
 else
   no "T14 expected claude/<none>, got '$c_out'/'$d_out'"
+fi
+
+# 14b. DIVE-11956: an agent NAMED root lives at `agent-root`. Uid 0 (cron, the budget
+#     pause) is `cli` on such a box, never that agent. Differential: the same registry
+#     names agent-root and a teammate, so "nobody resolves" cannot pass.
+stub_agent_root() { agent_tier() { case "$1" in root|dev|claude) printf admin ;; *) printf 'unknown:unregistered' ;; esac; }; }
+board14b() { ( stub_agent_root; eval "actor_derive() { ACTOR_UNIX='$1'; return 0; }"
+               _ACTOR_REG_MEMO_KEY=""; actor_board_name ); }
+b_out="$(board14b root)|$(board14b agent-root)|$(board14b agent-dev)|$(board14b claude)"
+if [[ "$b_out" == "cli|root|dev|claude" ]]; then
+  ok "T14b with an agent named root: uid 0 -> cli, agent-root -> root, dev and claude unchanged"
+else
+  no "T14b expected cli|root|dev|claude, got $b_out"
 fi
 
 # 15. the `agent-` strip is a LOOKUP CANDIDATE, not the decision: with only the

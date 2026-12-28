@@ -278,10 +278,15 @@ actor_derive() {
 # again with a different name: `continue` there would let a second candidate's
 # success paper over the first candidate's failed lookup and report a confident
 # agent identity built on a read that did not happen. Graded by T17.
+#
+# DIVE-11956: PLAIN `root` IS NEVER A SEAT. An agent may be NAMED root (its account is
+# `agent-root`), and the as-is candidate then matched uid 0, so every cron action was
+# recorded as that agent and a budget pause handed it another seat's row.
 actor_registry_agent() {
   local unix="${1:-}" cand t
   ACTOR_AGENT=""; ACTOR_TIER="unknown:no-caller"
   [[ -n "$unix" ]] || return 0
+  [[ "$unix" != root ]] || { ACTOR_TIER="unknown:unregistered"; return 0; }
   for cand in "${unix#agent-}" "$unix"; do
     [[ -n "$cand" ]] || continue
     t=$(agent_tier "$cand")
