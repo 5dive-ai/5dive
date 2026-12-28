@@ -1,21 +1,21 @@
 {
-  "generatedAtUtc": "2026-12-27T02:02:12Z",
-  "date": "2026-12-27",
+  "generatedAtUtc": "2026-12-28T02:02:15Z",
+  "date": "2026-12-28",
   "week": {
-    "shipped": 2380,
+    "shipped": 2400,
     "humanAsks": 38
   },
   "day": {
-    "shipped": 88,
+    "shipped": 72,
     "humanAsks": 0
   },
   "cumulative": {
-    "daysPublished": 170,
-    "shipped": 9980,
+    "daysPublished": 171,
+    "shipped": 10052,
     "humanAsks": 435,
     "since": "2026-07-11"
   },
-  "cliVersion": "0.177.5",
+  "cliVersion": "0.177.6",
   "source": "5dive digest --json [--30d]",
   "methodology": "https://github.com/5dive-ai/5dive/blob/main/docs/zero-human.md",
   "window": {
@@ -29,23 +29,23 @@
     "verifierFirstPassRate": {
       "value": "47.2%",
       "window": "30d",
-      "firstPass": 425,
-      "graded": 900,
-      "shippedStandardTasks": 2381,
-      "coveragePct": 37.8,
+      "firstPass": 426,
+      "graded": 903,
+      "shippedStandardTasks": 2401,
+      "coveragePct": 37.6,
       "basis": "live tasks.db query: status='done' AND kind='standard' AND done_at within the last 30 calendar days from datetime('now') \u2014 a DIFFERENT instrument from this datapoint's own week.shipped above (a frozen sum of the last 30 PUBLISHED daily datapoints, DIVE-1552, which can span more than 30 calendar days while publishing is paused). Do not read the two as the same number.",
       "iterationNullGraded": 4,
       "iterationNullBiasPctPtsMax": 0.4,
       "note": "rows with a NULL iteration count as first-pass, biasing this rate UP by at most iterationNullBiasPctPtsMax"
     },
     "policyBlockedAttempts": {
-      "value": 2688,
+      "value": 2706,
       "window": "30d",
       "instrumentedSites": 50,
       "firedSites": 43,
       "firedSitesLifetime": 54,
       "ledgerSince": "2026-07-25 12:04:55",
-      "ledgerAgeDays": 154.6,
+      "ledgerAgeDays": 155.6,
       "note": "a site that never fires is not evidence of compliance \u2014 -4 of 50 instrumented sites have never fired lifetime; no baseline exists yet while the ledger is young (see ledgerAgeDays)"
     }
   },
