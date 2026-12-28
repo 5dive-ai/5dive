@@ -216,10 +216,45 @@ _owner_ask_bot_relays() { # <bot seat>
   grep -q '^TELEGRAM_SEND_ONLY=1' "${CONNECTORS_DIR}/telegram-$1.env" 2>/dev/null && return 0
   sudo -n -l -U "$u" /usr/local/bin/5dive owner-ask tap x >/dev/null 2>&1
 }
-_owner_ask_route_up() { # <agent name>
-  local name="$1" why c
+# DIVE-11963: <for> says what the message needs from the bot. `ask` (the default) is a
+# browser ask, as above. `note` is plain text: any bot that reaches the owner will do.
+# `card` is a guard button: any seat's plugin carries that tap (every seat holds
+# `5dive _guard`), except behind a send-only bot, whose listener does not know those
+# buttons. Both take a running seat's bot first, and a stopped seat's if there is no
+# other: the owner still reads it, and what they answer waits for the seat.
+_owner_ask_bot_fits() { # <bot seat> <ask|note|card>
+  case "$2" in
+    note) return 0 ;;
+    card) ! grep -q '^TELEGRAM_SEND_ONLY=1' "${CONNECTORS_DIR}/telegram-$1.env" 2>/dev/null ;;
+    *) _owner_ask_bot_relays "$1" ;;
+  esac
+}
+# DIVE-11979: a fresh server has NO CHART. Connecting a lead and hiring Root in the app
+# writes no agents_org row, so nobody is "up the chain" while the lead's bot sits there
+# paired to the owner. Only when the chart names nobody but this seat: the one other
+# seat whose bot reaches this seat's owner. Two such bots, a bot paired with several
+# people and none of them on record as the owner, or a chart that names other seats and
+# still leads nowhere, stay a miss: who it should go to would be a guess. Notes and guard
+# cards only; a browser ask keeps its own rule.
+_owner_ask_only_bot() { # <agent name> — prints that seat
+  local name="$1" f c hit="" others
+  others=$(db "SELECT COUNT(*) FROM agents_org WHERE name != $(sqlq "$name");" 2>/dev/null) || return 1
+  [[ "$others" == 0 ]] || return 1
+  for f in "${CONNECTORS_DIR}"/telegram-*.env; do
+    [[ -e "$f" ]] || continue
+    c="${f##*/telegram-}"; c="${c%.env}"
+    [[ "$c" != "$name" ]] || continue
+    _owner_ask_route "$name" "$c" || continue
+    [[ -z "$hit" && "$OA_OWNER_TG" != *$'\n'* ]] || return 1
+    hit="$c"
+  done
+  [[ -n "$hit" ]] || return 1
+  printf '%s' "$hit"
+}
+_owner_ask_route_up() { # <agent name> [ask|note|card]
+  local name="$1" for="${2:-ask}" why c pass
   if _owner_ask_route "$name"; then
-    _owner_ask_bot_relays "$name" && return 0
+    if [[ "$for" != ask ]] || _owner_ask_bot_relays "$name"; then return 0; fi
     OA_ROUTE_WHY="seat ${name}'s own bot cannot carry the owner's tap on a browser ask (standard access), and no manager's bot reaches them"
   fi
   why="$OA_ROUTE_WHY"
@@ -228,9 +263,16 @@ _owner_ask_route_up() { # <agent name>
   # _task_agent_channel falls back to the caller's own env token; for another seat's
   # bot that would pair our token with its chat.
   local TELEGRAM_BOT_TOKEN=""
-  for c in "${chain[@]}"; do
-    [[ -n "$c" ]] || continue
-    _owner_ask_route "$name" "$c" && _owner_ask_bot_up "$c" && _owner_ask_bot_relays "$c" && return 0
+  if [[ "$for" != ask ]] && (( ${#chain[@]} == 0 )); then
+    c=$(_owner_ask_only_bot "$name") && chain=("$c")
+  fi
+  for pass in up any; do
+    [[ "$pass" == up || "$for" != ask ]] || break
+    for c in "${chain[@]}"; do
+      [[ -n "$c" ]] || continue
+      _owner_ask_route "$name" "$c" && { [[ "$pass" == any ]] || _owner_ask_bot_up "$c"; } \
+        && _owner_ask_bot_fits "$c" "$for" && return 0
+    done
   done
   OA_ROUTE_WHY="$why" OA_OWNER_HID="" OA_OWNER_TG=""
   TASK_CH_TOKEN="" TASK_CH_ACCESS="" TASK_CH_TYPE="" TASK_CH_AGENT=""
@@ -804,33 +846,146 @@ _owner_note_seal() { # <agent name> <text>
         mv -f -- "$d/.$2.tmp" "$d/$2"' _ "$home" "owner-note-$(date +%s%N)-$$.json"
 }
 
+# DIVE-11963 — AN OWNER WHO LIVES IN TELEGRAM. Every server is linked to the app, so
+# the app chat took every message and counted as sent, and an owner who never opens
+# the app never read a word from an agent with no bot (Root). So such an agent's message
+# also goes out on its manager's or lead's bot (_owner_ask_route_up), when the owner has
+# not used the app for OWNER_AWAY_SECS. The app says when that was, in its answer to the
+# same send (owner_active_at); no date is "cannot tell", and then Telegram gets it too.
+# With several people on record that date is the account holder's, so it speaks for
+# this agent's owner only where they are the one named `owner` (5dive people).
+OWNER_AWAY_SECS=259200   # 3 days
+_owner_note_in_app() { # <owner_active_at, ISO or empty> — did this agent's owner use the app lately? 0 yes, 1 no, 2 cannot tell
+  local at now role
+  [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$ ]] || return 2
+  at=$(date -d "$1" +%s 2>/dev/null) && now=$(date +%s) || return 2
+  if [[ -n "$OA_OWNER_HID" && "$(db "SELECT COUNT(*) FROM humans;" 2>/dev/null)" != 1 ]]; then
+    role=$(db "SELECT COALESCE(role,'') FROM humans WHERE id=$(sqlq "$OA_OWNER_HID");" 2>/dev/null) || role=""
+    [[ "$role" == owner ]] || return 2
+  fi
+  (( now - at < OWNER_AWAY_SECS )) || return 1
+  return 0
+}
+
+# The finding fits the message, the whole report is a file under it: the owner reads
+# this on a phone and has no other copy. The short part is the first paragraph.
+OWNER_NOTE_SHORT=900
+_owner_note_short() { # <text>
+  local t="$1" p
+  p="${t#"${t%%[![:space:]]*}"}"; p="${p%%$'\n\n'*}"
+  (( ${#p} <= OWNER_NOTE_SHORT )) || p="${p:0:OWNER_NOTE_SHORT}…"
+  printf '%s' "$p"
+}
+_owner_note_post_file() { # <token> <chat> <thread> <reply-to> <file> <name>
+  local -a a=(--form-string "chat_id=$2" -F "document=@$5;type=text/plain;filename=$6")
+  [[ -n "$3" ]] && a+=(--form-string "message_thread_id=$3")
+  [[ -n "$4" ]] && a+=(--form-string "reply_to_message_id=$4")
+  # The token stays off argv, where every account on the box could read it.
+  curl -fsS --max-time 30 "${a[@]}" -K - >/dev/null 2>&1 <<<"url = \"https://api.telegram.org/bot$1/sendDocument\""
+}
+# Under the message that just went out, wherever it went. 1 = a chat did not get it.
+_owner_note_file() { # <agent name> <text>
+  local tmp t i=0 chat thread rc=0
+  [[ -z "${FIVEDIVE_NOTIFY_DRYRUN:-}" || "${FIVEDIVE_NOTIFY_DRYRUN}" == "0" ]] || return 0
+  [[ -n "${TASK_SEND_TARGETS:-}" ]] || return 1
+  tmp=$(mktemp) || return 1
+  printf '%s\n' "$2" > "$tmp"
+  local -a mids=() to=()
+  IFS=',' read -r -a mids <<<"${TASK_SEND_MESSAGE_IDS:-}"
+  IFS=',' read -r -a to <<<"$TASK_SEND_TARGETS"
+  for t in "${to[@]}"; do
+    chat="${t%%:*}" thread=""; [[ "$t" == *:* ]] && thread="${t#*:}"
+    _owner_note_post_file "$TASK_CH_TOKEN" "$chat" "$thread" "${mids[$i]:-}" "$tmp" "$1-$(date -u +%Y-%m-%d).txt" || rc=1
+    i=$((i + 1))
+  done
+  rm -f -- "$tmp"
+  return "$rc"
+}
+
+# The bot's own seat did not write this, and the owner may answer it there. It comes
+# from the agent, not from the box: the quoted words are the agent's own. In the
+# background: a busy lead must not hold up the send.
+_owner_note_tell_lead() { # <bot seat> <agent name> <what was sent>
+  local said; said=$(_gate_plain "${3//$'\n'/ }")
+  (( ${#said} <= 300 )) || said="${said:0:300}…"
+  ( _owner_ask_run 15 agent send "$1" "--from=$2" "--message=I have no Telegram, so my message to the owner went out through your bot: «${said}» Nothing to do now, and do not repeat it to them. If the owner answers it in your chat, pass their words on: 5dive agent send $2 \"<what they said>\"." ) </dev/null >/dev/null 2>&1 &
+  disown 2>/dev/null || true
+}
+
+# The message on the first bot up the chain that reaches this agent's owner. Expects
+# TASK_CH_* and OA_* from _owner_ask_route_up. Sets NOTE_FROM (the bot's seat) and
+# NOTE_FILE_WHY (what to tell the agent when the report file did not go).
+NOTE_FROM="" NOTE_FILE_WHY=""
+_owner_note_via_lead() { # <agent name> <text>
+  local name="$1" text="$2" short lead="$TASK_CH_AGENT"
+  NOTE_FROM="" NOTE_FILE_WHY=""
+  short="$text"
+  (( ${#text} <= OWNER_NOTE_SHORT )) || short="$(_owner_note_short "$text")"
+  local out="💬 ${name^}: ${short}"
+  [[ "$short" == "$text" ]] || out+=$'\n\n'"The full report is in the file below."
+  _task_send_gate_owner "$out" "" "" "$OA_OWNER_HID"
+  [[ "${TASK_SEND_DELIVERED:-0}" == "1" ]] || return 1
+  NOTE_FROM="$lead"
+  if [[ "$short" != "$text" ]] && ! _owner_note_file "$name" "$text"; then
+    NOTE_FILE_WHY=" The full report did NOT attach: send the rest in messages under ${OWNER_NOTE_SHORT} characters."
+  fi
+  _owner_note_tell_lead "$lead" "$name" "$short"
+}
+
 # _owner_note_send <agent name> <text> [chat-only] — root. One message from <agent>
-# to the owner, by the first route that takes it. Prints where it went. chat-only
-# (DIVE-10009, a browser ask's note) fails rather than fall back to the box inbox.
+# to the owner, by the first route that takes it; an agent with no bot of its own also
+# reaches an owner who is on Telegram and not in the app (above). Prints where it went.
+# chat-only (DIVE-10009, a browser ask's note) stays in the agent's own chats, and
+# fails rather than fall back to the box inbox.
 _owner_note_send() {
-  local name="$1" text="$2" chat_only="${3:-}" body out code
+  local name="$1" text="$2" chat_only="${3:-}" body out code app=0 seen="" up=0 lately=1 away
   [[ "$name" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || fail "$E_VALIDATION" "only an agent sends to the owner (send it from the agent's seat)"
   [[ -n "${text//[[:space:]]/}" ]] || fail "$E_USAGE" "message is empty"
   (( ${#text} <= 65536 )) || fail "$E_VALIDATION" "the message is over 64 KiB"
   # 1. The app chat, on a box linked to the app: the owner reads every agent there.
   if _owner_app_linked; then
-    body=$(jq -nc --arg a "$name" --arg b "$text" '{agent:$a, body:$b, metadata:{}}')
+    body=$(jq -nc --arg a "$name" --arg b "$text" '{agent:$a, body:$b, metadata:{}, owner_active:true}')
     out=$( (_dash_relay_call POST "${OWNER_APP_API}/server/messages/event" "$body" "$OWNER_APP_TOKEN" 20) 2>/dev/null ) || out=""
     code="${out%%$'\n'*}"
     if [[ "$code" =~ ^2[0-9][0-9]$ ]] \
        || { [[ "$code" == 409 && "$out" == *'"e2e_required"'* ]] && _owner_note_seal "$name" "$text" 2>/dev/null; }; then
-      ok "sent to the owner in your 5dive app chat" '{sent:true, via:"app"}'
-      return 0
+      app=1
+      seen=$(jq -r '.owner_active_at // "" | strings' <<<"${out#*$'\n'}" 2>/dev/null) || seen=""
+    else
+      warn "the 5dive app did not take the message (${code:-no answer}); trying the next way to the owner"
     fi
-    warn "the 5dive app did not take the message (${code:-no answer}); trying the next way to the owner"
   fi
-  # 2. The seat's Telegram, to the person its asks go to.
+  # 2. The seat's Telegram, to the person its asks go to; for a seat with none, its
+  # manager's or lead's. On a local-only box nothing goes to Telegram.
   if _owner_ask_route "$name"; then
-    _task_send_gate_owner "💬 ${name}: ${text}" "" "" "$OA_OWNER_HID"
-    if [[ "${TASK_SEND_DELIVERED:-0}" == "1" ]]; then
-      ok "sent to the owner on Telegram" '{sent:true, via:"telegram"}'
+    if (( ! app )); then
+      _task_send_gate_owner "💬 ${name}: ${text}" "" "" "$OA_OWNER_HID"
+      if [[ "${TASK_SEND_DELIVERED:-0}" == "1" ]]; then
+        ok "sent to the owner on Telegram" '{sent:true, via:"telegram"}'
+        return 0
+      fi
+    fi
+  elif [[ "$chat_only" != chat-only ]] && ! local_only_on && _owner_ask_route_up "$name" note; then
+    up=1
+    if (( app )); then
+      _owner_note_in_app "$seen" && lately=0 || lately=$?
+      (( lately )) || up=0
+    fi
+    if (( up )) && _owner_note_via_lead "$name" "$text"; then
+      if (( app )); then
+        away="they have not been in the 5dive app lately"
+        (( lately == 1 )) || away="this server cannot tell when they last used the 5dive app"
+        ok "sent to the owner in their Telegram, from ${NOTE_FROM}'s bot (${away}; a copy is there too).${NOTE_FILE_WHY} Do not send them to the app for it." \
+          '{sent:true, via:"telegram+app", from:$f}' --arg f "$NOTE_FROM"
+      else
+        ok "sent to the owner in their Telegram, from ${NOTE_FROM}'s bot.${NOTE_FILE_WHY}" '{sent:true, via:"telegram", from:$f}' --arg f "$NOTE_FROM"
+      fi
       return 0
     fi
+  fi
+  if (( app )); then
+    ok "sent to the owner in your 5dive app chat" '{sent:true, via:"app"}'
+    return 0
   fi
   [[ "$chat_only" == chat-only ]] && fail "$E_GENERIC" "no chat to the owner took the message"
   # 3. The owner's inbox on this box: printed at their next login.

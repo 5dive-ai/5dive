@@ -347,14 +347,38 @@ _guard_log() {  # <act> <step> <target> <block> <seat> <by> <why>
   audit_log "guard $1" ok 0 -- "step=${2:-}" "target=${3:-}" "block=${4:-}" "seat=${5:-}" "by_claimed=${6:-}" || true
 }
 
-# A card to the owner: the seat's own bot, else the box's gate notifier.
+# The bot a seat's card goes out on: its own, else (DIVE-11963) the first one up its
+# chain that reaches THIS seat's owner, and nobody else's. The box itself and a card
+# about the owner's own block have no seat to climb from: the box's gate notifier.
+# Sets TASK_CH_* and OA_OWNER_HID, and G_FROM: the other seat whose bot it is.
+G_FROM=""
+_guard_card_route() {  # <seat>
+  G_FROM=""
+  if [[ -n "$1" && "$1" != owner ]]; then
+    _owner_ask_route_up "$1" card 2>/dev/null || return 1
+    [[ "$TASK_CH_AGENT" == "$1" ]] || G_FROM="$TASK_CH_AGENT"
+    return 0
+  fi
+  local nt; OA_OWNER_HID=""
+  nt=$(_task_resolve_gate_notifier 2>/dev/null) || return 1
+  [[ -n "$nt" ]] || return 1
+  _task_agent_channel "$nt" 2>/dev/null || return 1
+  return 0
+}
+# A card to the owner of <seat>.
 _guard_card() {  # <seat> <html text> <plain text> <markup json>
-  local seat="$1"
-  { [[ -n "$seat" && "$seat" != owner ]] && _task_agent_channel "$seat" 2>/dev/null; } \
-    || { local nt; nt=$(_task_resolve_gate_notifier 2>/dev/null) && [[ -n "$nt" ]] && _task_agent_channel "$nt" 2>/dev/null; } \
-    || return 1
-  FIVEDIVE_NOTIFY_HTML=1 _task_send_owner "$2" "$4" "" "$3" >/dev/null 2>&1 || true
+  _guard_card_route "$1" || return 1
+  if [[ -n "$1" && "$1" != owner ]]; then
+    FIVEDIVE_NOTIFY_HTML=1 _task_send_gate_owner "$2" "$4" "" "$OA_OWNER_HID" "$3" >/dev/null 2>&1 || true
+  else
+    FIVEDIVE_NOTIFY_HTML=1 _task_send_owner "$2" "$4" "" "$3" >/dev/null 2>&1 || true
+  fi
   [[ "${TASK_SEND_DELIVERED:-0}" == 1 ]]
+}
+# An offer or a question went out on another seat's bot: that seat is told, as with a
+# note, because the owner may answer there in words instead of tapping.
+_guard_card_told() {  # <seat> <plain text>
+  [[ -z "$G_FROM" ]] || _owner_note_tell_lead "$G_FROM" "$1" "$2"
 }
 
 # Can the owner see this seat's buttons in the 5dive app? The box is linked, the
@@ -375,20 +399,71 @@ _guard_via() {  # <telegram took it 1|0> <seat>
 }
 # What the agent is told about it. It repeats this to the owner, so a button
 # nobody was sent must never be implied (DIVE-11518).
-_guard_via_words() {  # <request id> <button> <what the owner runs instead>
+_guard_via_words() {  # <request id> <button> <what the owner runs instead> <seat>
+  local tg="in their Telegram"; [[ -z "$G_FROM" ]] || tg+=", from ${G_FROM}'s bot"
   case "$G_VIA" in
-    telegram)       printf 'The "%s" button is in their Telegram.' "$2" ;;
+    telegram)       printf 'The "%s" button is %s.' "$2" "$tg" ;;
     app)            printf 'The "%s" button is in your chat in the 5dive app.' "$2" ;;
-    "telegram+app") printf 'The "%s" button is in their Telegram and in your chat in the 5dive app.' "$2" ;;
+    "telegram+app") printf 'The "%s" button is %s, and in your chat in the 5dive app.' "$2" "$tg" ;;
     *) printf 'NO BUTTON reached the owner: this server has no Telegram or 5dive app chat to them. Do not tell them to tap one. Say what you found, and that they can do it on the server with: sudo 5dive guard %s' "$3" ;;
   esac
+  # DIVE-11979: the button went to the lead's bot and the agent's own words about it
+  # went to its app chat, where this owner never looks.
+  ! _guard_no_bot_but_reaches "$4" || printf ' Send the owner your finding or report with: 5dive agent send owner "<your message>". It goes to them where they read; the reply tool of your app chat reaches the app only.'
 }
-# An offer made earlier: its Telegram card went out then, if there is a Telegram.
-_guard_via_waiting() {  # <seat>
-  local tg=0 nt
-  if _task_agent_channel "$1" 2>/dev/null; then tg=1
-  elif nt=$(_task_resolve_gate_notifier 2>/dev/null) && [[ -n "$nt" ]] && _task_agent_channel "$nt" 2>/dev/null; then tg=1; fi
-  _guard_via "$tg" "$1"
+# No Telegram of its own, and still a way to the owner: `agent send owner` finds it.
+_guard_no_bot_but_reaches() {  # <seat>
+  [[ -n "$1" && "$1" != owner ]] || return 1
+  ! _task_agent_channel "$1" 2>/dev/null || return 1
+  _guard_app_reaches "$1" || _owner_ask_route_up "$1" note 2>/dev/null || return 1
+  return 0
+}
+
+# The card with the button for one request, first time or again, and a record of whose
+# bot took it (guard_requests.tg_from). rc 1: no Telegram got it.
+_guard_request_card() {  # <request id> <nonce>
+  local row seat step target why name words w plain html data label
+  row=$(db "SELECT seat||x'1f'||step||x'1f'||COALESCE(target,'')||x'1f'||COALESCE(why,'') FROM guard_requests WHERE id=$1;")
+  IFS=$'\x1f' read -r seat step target why <<<"$row"
+  [[ -n "$seat" ]] || return 1
+  name="${seat^}"
+  if [[ -n "$target" ]]; then
+    label="Apply the fix" data="gfx:$1:$2" w="${why%.}"; words=$(_guard_offer_words "$step" "$target")
+    plain="${name} found: ${w}."$'\n'"The fix: ${words}. It stays until you tap Undo."
+    html="<b>$(_guard_html "$name")</b> found: $(_guard_html "$w")."$'\n'"The fix: $(_guard_html "$words"). It stays until you tap Undo."
+    [[ "$step" != file ]] || { plain+=" If an app stops working, tap it."; html+=" If an app stops working, tap it."; }
+  else
+    label="Turn on" data="gon:$1:$2"; words=$(_guard_ask_words "$step")
+    plain="${name} asks: may he ${words} on his own?"$'\n'"Each block lifts by itself after 24 hours, and you get an Undo button."
+    html="<b>$(_guard_html "$name")</b> asks: may he ${words} on his own?"$'\n'"Each block lifts by itself after 24 hours, and you get an Undo button."
+    [[ -z "$why" ]] || { plain+=$'\n'"Why: $why"; html+=$'\n'"Why: $(_guard_html "$why")"; }
+  fi
+  _guard_card "$seat" "$html" "$plain" "$(jq -cn --arg l "$label" --arg c "$data" '{inline_keyboard:[[{text:$l, callback_data:$c}]]}')" || return 1
+  db "UPDATE guard_requests SET tg_from=$(sqlq "${G_FROM:-$seat}") WHERE id=$1;" >/dev/null
+  _guard_card_told "$seat" "$plain"
+  return 0
+}
+# DIVE-11979: a request made earlier. Where its card WENT, not where one would go now;
+# and if no Telegram ever got it, it goes out now. The first button's proof is not kept,
+# so the card carries a new one; a send that fails puts the old one back. Sets G_RESENT.
+G_RESENT=0
+_guard_via_waiting() {  # <request id>
+  local row seat from hash nonce tg=0
+  G_RESENT=0 G_FROM=""
+  row=$(db "SELECT seat||x'1f'||COALESCE(tg_from,'')||x'1f'||nonce_hash FROM guard_requests WHERE id=$1;")
+  IFS=$'\x1f' read -r seat from hash <<<"$row"
+  if [[ -n "$from" ]]; then
+    tg=1; [[ "$from" == "$seat" ]] || G_FROM="$from"
+  elif _guard_card_route "$seat" && nonce=$(_human_nonce_mint); then
+    db "UPDATE guard_requests SET nonce_hash=$(sqlq "$(_human_nonce_sha "$nonce")") WHERE id=$1 AND status='pending';" >/dev/null
+    if _guard_request_card "$1" "$nonce"; then tg=1 G_RESENT=1
+    else G_FROM=""; db "UPDATE guard_requests SET nonce_hash=$(sqlq "$hash") WHERE id=$1 AND status='pending';" >/dev/null; fi
+  fi
+  _guard_via "$tg" "$seat"
+}
+_guard_waiting_words() {  # <"Fix #4"|"Request #4">
+  if (( G_RESENT )); then printf '%s was waiting, and its button had not reached their Telegram, so it was sent there just now.' "$1"
+  else printf '%s is already waiting for the owner.' "$1"; fi
 }
 
 _guard_ask() {
@@ -411,11 +486,11 @@ _guard_ask() {
     ok "The $step step is already on for $seat." '{request:null, step:$s, status:"on", carded:false}' --arg s "$step"
     return 0
   fi
-  local prev; prev=$(db "SELECT id FROM guard_requests WHERE seat=$(sqlq "$seat") AND step=$(sqlq "$step") AND status='pending' ORDER BY id DESC LIMIT 1;")
+  local prev; prev=$(db "SELECT id FROM guard_requests WHERE seat=$(sqlq "$seat") AND step=$(sqlq "$step") AND target IS NULL AND status='pending' ORDER BY id DESC LIMIT 1;")
   if [[ -n "$prev" ]]; then
-    _guard_via_waiting "$seat"
-    ok "Request #$prev is already waiting for the owner. $(_guard_via_words "$prev" "Turn on" "on --request=$prev")" \
-      '{request:($r|tonumber), step:$s, status:"pending", carded:false, via:(if $v == "" then null else $v end)}' --arg r "$prev" --arg s "$step" --arg v "$G_VIA"
+    _guard_via_waiting "$prev"
+    ok "$(_guard_waiting_words "Request #$prev") $(_guard_via_words "$prev" "Turn on" "on --request=$prev" "$seat")" \
+      '{request:($r|tonumber), step:$s, status:"pending", carded:($c == "1"), via:(if $v == "" then null else $v end)}' --arg r "$prev" --arg s "$step" --arg c "$G_RESENT" --arg v "$G_VIA"
     return 0
   fi
   local nonce rid
@@ -425,15 +500,10 @@ _guard_ask() {
             SELECT last_insert_rowid();")
   [[ "$rid" =~ ^[0-9]+$ ]] || fail "$E_GENERIC" "The request was not recorded."
   _guard_log ask "$step" "" "" "$seat" "$seat" "$why"
-  local name="${seat^}" words; words=$(_guard_ask_words "$step")
-  local plain="${name} asks: may he ${words} on his own?"$'\n'"Each block lifts by itself after 24 hours, and you get an Undo button."
-  local html; html="<b>$(_guard_html "$name")</b> asks: may he ${words} on his own?"$'\n'"Each block lifts by itself after 24 hours, and you get an Undo button."
-  [[ -n "$why" ]] && { plain+=$'\n'"Why: $why"; html+=$'\n'"Why: $(_guard_html "$why")"; }
-  local markup; markup=$(jq -cn --arg c "gon:${rid}:${nonce}" '{inline_keyboard:[[{text:"Turn on", callback_data:$c}]]}')
-  local carded=0; _guard_card "$seat" "$html" "$plain" "$markup" && carded=1
+  local carded=0; _guard_request_card "$rid" "$nonce" && carded=1
   _guard_via "$carded" "$seat"
   local said="Asked the owner (request #$rid)."; [[ -n "$G_VIA" ]] || said="Recorded as request #$rid."
-  ok "$said $(_guard_via_words "$rid" "Turn on" "on --request=$rid")" \
+  ok "$said $(_guard_via_words "$rid" "Turn on" "on --request=$rid" "$seat")" \
     '{request:($r|tonumber), step:$s, status:"pending", carded:($v != ""), via:(if $v == "" then null else $v end)}' \
     --arg r "$rid" --arg s "$step" --arg v "$G_VIA"
 }
@@ -702,10 +772,10 @@ _guard_fix() {
   fi
   prev=$(db "SELECT id FROM guard_requests WHERE step=$(sqlq "$step") AND target=$(sqlq "$canon") AND status='pending' ORDER BY id DESC LIMIT 1;")
   if [[ -n "$prev" ]]; then
-    _guard_via_waiting "$seat"
-    ok "Fix #$prev is already waiting for the owner. $(_guard_via_words "$prev" "Apply the fix" "fix --request=$prev")" \
-      '{request:($r|tonumber), step:$s, target:$t, status:"pending", carded:false, via:(if $v == "" then null else $v end)}' \
-      --arg r "$prev" --arg s "$step" --arg t "$canon" --arg v "$G_VIA"
+    _guard_via_waiting "$prev"
+    ok "$(_guard_waiting_words "Fix #$prev") $(_guard_via_words "$prev" "Apply the fix" "fix --request=$prev" "$seat")" \
+      '{request:($r|tonumber), step:$s, target:$t, status:"pending", carded:($c == "1"), via:(if $v == "" then null else $v end)}' \
+      --arg r "$prev" --arg s "$step" --arg t "$canon" --arg c "$G_RESENT" --arg v "$G_VIA"
     return 0
   fi
   local nonce
@@ -715,15 +785,10 @@ _guard_fix() {
             SELECT last_insert_rowid();")
   [[ "$rid" =~ ^[0-9]+$ ]] || fail "$E_GENERIC" "The fix was not recorded."
   _guard_log fix-ask "$step" "$canon" "" "$seat" "$seat" "$why"
-  local name="${seat^}" what w="${why%.}"; what=$(_guard_offer_words "$step" "$canon")
-  local plain="${name} found: ${w}."$'\n'"The fix: ${what}. It stays until you tap Undo."
-  local html; html="<b>$(_guard_html "$name")</b> found: $(_guard_html "$w")."$'\n'"The fix: $(_guard_html "$what"). It stays until you tap Undo."
-  [[ "$step" != file ]] || { plain+=" If an app stops working, tap it."; html+=" If an app stops working, tap it."; }
-  local markup; markup=$(jq -cn --arg c "gfx:${rid}:${nonce}" '{inline_keyboard:[[{text:"Apply the fix", callback_data:$c}]]}')
-  local carded=0; _guard_card "$seat" "$html" "$plain" "$markup" && carded=1
+  local carded=0; _guard_request_card "$rid" "$nonce" && carded=1
   _guard_via "$carded" "$seat"
   local said="Asked the owner to apply the fix (request #$rid)."; [[ -n "$G_VIA" ]] || said="Recorded the fix as request #$rid."
-  ok "$said $(_guard_via_words "$rid" "Apply the fix" "fix --request=$rid")" \
+  ok "$said $(_guard_via_words "$rid" "Apply the fix" "fix --request=$rid" "$seat")" \
     '{request:($r|tonumber), step:$s, target:$t, status:"pending", carded:($v != ""), via:(if $v == "" then null else $v end)}' \
     --arg r "$rid" --arg s "$step" --arg t "$canon" --arg v "$G_VIA"
 }
@@ -767,11 +832,10 @@ _guard_fix_apply() {  # <caller> <rid> <proof> <by>
 }
 
 # DIVE-11666: a seat with no Telegram of its own wrote «it holds» into its own
-# session, where the owner never reads. Say how its answer reaches the app chat.
+# session, where the owner never reads. Say how its answer reaches the owner.
 _guard_answer_words() {  # <seat>
-  _task_agent_channel "$1" 2>/dev/null && return 0
-  _guard_app_reaches "$1" || return 0
-  printf ' Then tell the owner in one or two short sentences whether it holds, with: 5dive agent send owner "<your message>". It lands in your chat in the 5dive app; what you only write here never reaches them.'
+  _guard_no_bot_but_reaches "$1" || return 0
+  printf ' Then tell the owner in one or two short sentences whether it holds, with: 5dive agent send owner "<your message>". It goes to them where they read (Telegram or the 5dive app) and tells you where; what you only write here never reaches them.'
 }
 
 # The seat learns that its fix ran; nothing else told it. In the background: a busy
