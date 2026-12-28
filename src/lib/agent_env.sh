@@ -197,3 +197,49 @@ openclaw_port_ensure() {
     printf '%s\n' "$p"
   ) 201>"${STATE_DIR}/openclaw-port.lock"
 }
+
+# -------- the account in a seat's start file (DIVE-11951) --------
+#
+# `account rename` moved the registry and the -auth.env link to the new name and
+# left AGENT_AUTH_PROFILE in agents.d/<seat>.env on the old one. info, list and
+# doctor grade the registry's account; the seat's start and the Codex login sync
+# read the start file. So a new sign-in on the account never reached the seat,
+# and every check still said ok (exact-swallow, 2026-12-21).
+
+# agent_env_set_profile <name> <profile|""> — replace only the AGENT_AUTH_PROFILE
+# line, by rename, keeping every other line and the file's owner and mode.
+agent_env_set_profile() {
+  local ef="${ENV_DIR}/${1}.env" tmp
+  [[ -f "$ef" && ! -L "$ef" ]] || return 1
+  tmp=$(mktemp -p "$ENV_DIR" ".${1}.XXXXXX") || return 1
+  if awk -v p="${2:-}" '
+        /^AGENT_AUTH_PROFILE=/ { if (p != "" && !d) print "AGENT_AUTH_PROFILE=" p; d = 1; next }
+        { print }
+        END { if (p != "" && !d) print "AGENT_AUTH_PROFILE=" p }' "$ef" >"$tmp" \
+     && chown --reference="$ef" "$tmp" 2>/dev/null && chmod --reference="$ef" "$tmp" && mv -f "$tmp" "$ef"; then
+    return 0
+  fi
+  rm -f "$tmp"; return 1
+}
+
+# agent_profile_env_repair [registry-json] — each seat whose start file names
+# another account than the registry. The registry wins only when a second record
+# backs it: its account exists, and either the seat's -auth.env link points there
+# or the account the start file names is gone. Then the line is rewritten and
+# "repaired: ..." printed. Anything else is a guess between two live accounts: it
+# is left alone, and `agent info` and doctor report it. Seats that agree are not
+# opened for writing. Always rc 0.
+agent_profile_env_repair() {
+  local reg="${1:-}" name want have link
+  [[ -n "$reg" ]] || reg=$(registry_read 2>/dev/null) || return 0
+  while IFS='|' read -r name want; do
+    [[ -n "$name" && -n "$want" && -r "${ENV_DIR}/${name}.env" ]] || continue
+    have=$(_sp_env_var "${ENV_DIR}/${name}.env" AGENT_AUTH_PROFILE)
+    [[ "$have" != "$want" && -d "${AUTH_PROFILES_DIR}/${want}" ]] || continue
+    link=$(readlink "${ENV_DIR}/${name}-auth.env" 2>/dev/null) || link=""
+    [[ "$link" == "${AUTH_PROFILES_DIR}/${want}/"* || ( -n "$have" && ! -d "${AUTH_PROFILES_DIR}/${have}" ) ]] || continue
+    agent_env_set_profile "$name" "$want" \
+      && printf 'repaired: %s start file %s -> %s\n' "$name" "${have:-none}" "$want"
+  done < <(jq -r '.agents // {} | to_entries[] | [.key, (.value.authProfile // "")] | join("|")' <<<"$reg" 2>/dev/null)
+  return 0
+}

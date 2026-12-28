@@ -2022,6 +2022,10 @@ cmd_account_rename() {
       if declare -F account_binding_record >/dev/null 2>&1; then
         account_binding_record "$agent" "$new" "account-rename" || true
       fi
+      # DIVE-11951: the start file names the account too. Left on the old name,
+      # the seat booted without the account's login and missed every new sign-in.
+      agent_env_set_profile "$agent" "$new" \
+        || warn "could not write the new account name into ${ENV_DIR}/${agent}.env"
       step "Re-pointing ${ENV_DIR}/${agent}-auth.env"
       link_agent_profile "$agent" "$new"
       step "Restarting 5dive-agent@${agent}.service"

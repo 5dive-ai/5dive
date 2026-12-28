@@ -279,9 +279,24 @@ _doctor_auth_report() {
   fi
   [[ -n "$seats" ]] && on=" (seats: $seats)"
   status=$(auth_status_one "$type" "" "$profile")
+  # DIVE-11951: a Codex seat runs on its own copy of the login, which can be dead
+  # while the account's is fine.
+  local _s _dead="" _d
+  if [[ "$type" == codex && -n "$seats" ]] && declare -F codex_signin_dead >/dev/null 2>&1; then
+    for _s in ${seats//,/ }; do
+      _d=$(codex_signin_dead "$_s") || continue
+      _dead+="${_dead:+, }$_s"
+    done
+  fi
   case "$status" in
     ok)
-      doctor_add auth "$name" ok "live probe succeeded$on" ;;
+      if [[ -n "$_dead" ]]; then
+        doctor_add auth "$name" error "the sign-in is refused on: $_dead — re-auth required: $login" false false
+      elif [[ -z "${TYPE_PROBE[$type]:-}" ]]; then
+        doctor_add auth "$name" ok "credentials on file, not probed$on"
+      else
+        doctor_add auth "$name" ok "live probe succeeded$on"
+      fi ;;
     needs_login)
       if [[ "$in_use" == "true" ]]; then
         doctor_add auth "$name" error "no credentials on file$on — run: $login" false false
@@ -2263,6 +2278,15 @@ cmd_doctor() {
             doctor_add registry "agent:$name" error "$env_file missing (run with --repair)" true false
           fi
         else
+          # DIVE-11951: the account the seat starts on is the start file's, not
+          # the registry's; name the seat when they differ and nothing repaired it.
+          local _drift="" _want
+          _want=$(jq -r --arg n "$name" '.agents[$n].authProfile // empty' <<<"$reg")
+          (( ! DOCTOR_REPAIR )) || agent_profile_env_repair "$(jq -c --arg n "$name" '{agents:{($n):.agents[$n]}}' <<<"$reg")" >/dev/null
+          lazy_need agent_profile_drift
+          if ! _drift=$(agent_profile_drift "$name" "$_want") && [[ -n "$_drift" ]]; then
+            doctor_add registry "agent-account:$name" warn "its account records disagree ($_drift): new sign-ins may not reach it. Set the account again: 5dive agent config $name set auth-profile=${_want:-<account>}" false false
+          fi
           # Entry, user and env file are three PRESENCE facts about the box, and
           # a seat can hold all three and still have been launched without a
           # usable credential — the launcher says so in the journal and persists

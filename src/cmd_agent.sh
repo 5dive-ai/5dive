@@ -595,6 +595,7 @@ _agent_list_snapshot_python() {
   QUOTA_WALL_PCT="$QUOTA_WALL_PCT" \
   QUOTA_SNAPSHOT_MAX_AGE="$QUOTA_SNAPSHOT_MAX_AGE" \
   AGENT_ENV_DIR="${ENV_DIR:-/var/lib/5dive/agents.d}" \
+  CODEX_REFUSED_DIR="${CODEX_REFUSED_DIR:-${STATE_DIR:-/var/lib/5dive}/codex-refused}" \
   FIVEDIVE_PLUGIN_CHANNELS="$(plugin_channels_json 2>/dev/null || echo '[]')" \
   /usr/bin/python3 - "$REGISTRY" "$AUTH_PROFILES_DIR" "$CONNECTORS_DIR" \
     "${AGENT_HOME_ROOT:-/home}" "${SUDOERS_D:-/etc/sudoers.d}" "$DEFAULT_WORKDIR" <<'PY'
@@ -1399,6 +1400,20 @@ def hermes_missing_sdk(name):
         return "anthropic" if p and p.group(1) == "anthropic" else None
     return None
 
+# DIVE-11951: a probe run as this Codex seat was refused on the login it still
+# holds. Same record as src/lib/seat_refusal.sh (codex_probe_refused).
+def codex_probe_refused(name):
+    d = os.environ.get("CODEX_REFUSED_DIR") or "/var/lib/5dive/codex-refused"
+    rec = (read_text(os.path.join(d, name)) or "").split()
+    raw = read_bytes(os.path.join(home_root, f"agent-{name}", ".codex", "auth.json"))
+    if len(rec) != 2 or not rec[0].isdigit() or not raw:
+        return None
+    import hashlib
+    if hashlib.sha256(raw).hexdigest() != rec[1]:
+        return None
+    day = dt.datetime.fromtimestamp(int(rec[0]), dt.timezone.utc).strftime("%Y-%m-%d")
+    return f"Codex sign-in expired or was revoked: a test turn as this agent was refused on {day}. It cannot pick up tasks or messages. Sign in again in Settings → AI subscriptions"
+
 def seat_refusal(name, since=0):
     root = os.path.join(home_root, f"agent-{name}", ".claude", "projects")
     files = []
@@ -1726,6 +1741,10 @@ for name, value in agents.items():
         agy = seat_pane_refusal(name)
         if agy:
             trouble, refusal = "refused", agy
+    if agent_type == "codex" and codex_seat_route(name) not in ("fivedive-custom", "fivedive-included"):
+        dead = codex_probe_refused(name)
+        if dead:
+            trouble, refusal = "refused", dead
     if agent_type == "hermes" and hermes_missing_sdk(name):
         trouble, refusal = "cannot-send", "Hermes cannot send a message: the 'anthropic' package its AI provider needs is not installed. Install it: sudo 5dive agent install hermes --upgrade"
     if trouble:
@@ -2519,8 +2538,8 @@ cmd_agent_float_provider_models() {
     # Never backwards: sort -V puts the higher version last.
     [[ "$(printf '%s\n%s\n' "$cur_ver" "$pin_ver" | sort -V | tail -1)" == "$pin_ver" ]] || continue
     if ! _codex_model_probe "$name" "$pin" "$prof"; then
-      printf 'kept: %s on %s (a live probe of %s did not answer)\n' "$name" "$cur" "$pin" >&2
-      audit_log "agent model-move" fail 1 -- "$name" "from=$cur" "to=$pin" "probe=failed"
+      printf 'kept: %s on %s (a live probe of %s did not answer%s)\n' "$name" "$cur" "$pin" "${_CODEX_PROBE_WHY:+: $_CODEX_PROBE_WHY}" >&2
+      audit_log "agent model-move" fail 1 -- "$name" "from=$cur" "to=$pin" "probe=failed" ${_CODEX_PROBE_WHY:+"why=$_CODEX_PROBE_WHY"}
       kept=$((kept + 1)); continue
     fi
     if ( write_runtime_model codex "$name" "$pin" ) >/dev/null 2>&1; then
@@ -2565,8 +2584,8 @@ cmd_agent_retire_codex_models() {
     [[ -z "$p" || "$p" == openai ]] || continue
     to=$(codex_model_successor "$cur") || continue
     if ! _codex_model_probe "$name" "$to" "$prof"; then
-      printf 'kept: %s on %s (a live probe of %s did not answer)\n' "$name" "$cur" "$to" >&2
-      audit_log "agent model-move" fail 1 -- "$name" "from=$cur" "to=$to" "probe=failed"
+      printf 'kept: %s on %s (a live probe of %s did not answer%s)\n' "$name" "$cur" "$to" "${_CODEX_PROBE_WHY:+: $_CODEX_PROBE_WHY}" >&2
+      audit_log "agent model-move" fail 1 -- "$name" "from=$cur" "to=$to" "probe=failed" ${_CODEX_PROBE_WHY:+"why=$_CODEX_PROBE_WHY"}
       kept=$((kept + 1)); continue
     fi
     if ( write_runtime_model codex "$name" "$to" ) >/dev/null 2>&1; then
@@ -2714,7 +2733,8 @@ _openclaw_file_swap() {
 # -m <model>` turn, run as the seat on its own login, answers with the probe
 # word. FIVEDIVE_MODEL_PROBE_CMD is the harness seam (called with seat, model).
 _codex_model_probe() {
-  local seat="$1" model="$2" prof="${3:-}" user bin cmd out word=MODELPROBEOK
+  local seat="$1" model="$2" prof="${3:-}" secs="${4:-120}" user bin cmd out sum="" word=MODELPROBEOK
+  _CODEX_PROBE_WHY=""
   if [[ -n "${FIVEDIVE_MODEL_PROBE_CMD:-}" ]]; then
     "$FIVEDIVE_MODEL_PROBE_CMD" "$seat" "$model" >/dev/null 2>&1; return $?
   fi
@@ -2723,10 +2743,31 @@ _codex_model_probe() {
   bin="${TYPE_BIN[codex]:-/home/claude/.local/bin/codex}"
   cmd="f=\$(mktemp) || exit 1; $(printf '%q' "$bin") exec --ephemeral --skip-git-repo-check --ignore-user-config"
   cmd+=" --color never -s read-only -C /tmp -m $(printf '%q' "$model") -o \"\$f\""
-  cmd+=" $(printf '%q' "Reply with exactly this word and nothing else: $word") >/dev/null 2>&1;"
-  cmd+=" printf '@@REPLY@@\\n'; cat \"\$f\" 2>/dev/null; rm -f \"\$f\""
-  out=$(auth_probe_output codex "$prof" 120 "$cmd" "$user")
-  grep -q "$word" <<<"${out#*@@REPLY@@}"
+  cmd+=" $(printf '%q' "Reply with exactly this word and nothing else: $word") 2>&1;"
+  cmd+=" printf '\\n@@REPLY@@\\n'; cat \"\$f\" 2>/dev/null; rm -f \"\$f\""
+  sum=$(codex_login_sum "$seat") || sum=""
+  out=$(auth_probe_output codex "$prof" "$secs" "$cmd" "$user")
+  # No marker = the turn was cut off (timeout): never read the echoed prompt as a reply.
+  if [[ "$out" == *@@REPLY@@* ]] && grep -q "$word" <<<"${out##*@@REPLY@@}"; then
+    codex_probe_note "$seat" "$sum" answered
+    return 0
+  fi
+  # DIVE-11951: say why, and remember a refused sign-in so the seat stops reading ok.
+  codex_probe_note "$seat" "$sum" "$out"
+  _CODEX_PROBE_WHY=$(grep -iE '^[[:space:]]*error' <<<"${out%%@@REPLY@@*}" | tail -n 1 | tr -d '|\t\r' | cut -c1-160) || true
+  return 1
+}
+
+# _codex_seat_login_probe <seat> [auth-profile] -> rc 0 when one turn as the seat,
+# on its own login and current model, answers (DIVE-11951). A seat on another
+# provider signs in with that route's key, not a ChatGPT login: rc 0, no turn.
+_codex_seat_login_probe() {
+  local file="${AGENT_HOME_ROOT:-/home}/agent-${1}/.codex/config.toml" p m
+  _CODEX_PROBE_WHY=""
+  p=$(_codex_toml_top_key "$file" model_provider)
+  [[ -z "$p" || "$p" == openai ]] || return 0
+  m=$(_codex_toml_top_key "$file" model)
+  _codex_model_probe "$1" "${m:-$(codex_model_default)}" "${2:-}" 60
 }
 
 # _codex_toml_top_key <config.toml> <key> -> the document-root string value of
