@@ -297,6 +297,11 @@ else
   printf 'NOTE - group arm NOT RUN: no secondary group for %s, so a chgrp is unobservable here. Mode arm still graded.\n' "$ISO_PRIMARY"
 fi
 
+# DIVE-11955: open for reading only. A seat's umask is 0002.
+grep -qF -- "-d -m u::rwx,g::r-x,o::r-x $STD_HOME" "$TMP/setfacl.log" 2>/dev/null \
+  && ok_t "non-sandboxed home gets a default ACL without group write (DIVE-11955)" \
+  || bad_t "non-sandboxed home must get a default ACL without group write" "$(cat "$TMP/setfacl.log" 2>/dev/null)"
+
 # The safety property, and it is portable — no group membership needed to grade it.
 create_agent_user iso3294box sandboxed >/dev/null 2>&1
 BOX_HOME="$AGENT_HOME_ROOT/agent-iso3294box"

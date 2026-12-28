@@ -56,6 +56,11 @@ create_agent_user() {
     if [[ -d "$home" ]]; then
       chgrp "$shared_group" "$home" && chmod g+x "$home" \
         || warn "could not make ${home} traversable by group ${shared_group} — worktrees this agent creates there will be invisible to every other seat and a prune will destroy them (DIVE-3294)"
+      # DIVE-11955: open to the group for reading only. Seats run umask 0002, so
+      # without this every script a seat makes here is writable by every other
+      # seat. 5dive-agent-start does the dirs below it, as the seat.
+      setfacl -d -m u::rwx,g::r-x,o::r-x "$home" 2>/dev/null \
+        || warn "could not set the default ACL on ${home}: until this agent's next start, other agents can change scripts it makes there (install the 'acl' package) (DIVE-11955)"
     fi
   fi
   [[ -z "$groups" ]] || usermod -aG "$groups" "$user"

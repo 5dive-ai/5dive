@@ -16,6 +16,74 @@ if [[ ! -c /dev/null ]]; then
   sudo -n sh -c 'rm -f /dev/null && mknod /dev/null c 1 3 && chmod 666 /dev/null && chown root:root /dev/null' >&2 || true
 fi
 
+# >>> DIVE-10952: a seat's home is its own
+# Seats run UMask=0002 (the unit, for the shared checkouts, DIVE-4561) and every
+# home is open to group claude for reading (DIVE-3294, sibling worktrees), so
+# what a seat made in its own home was writable by every other seat. One such
+# script was run from cron by a seat with sudo (DIVE-11955). Code a seat runs
+# is writable by that seat only. Here, as the seat itself, before anything runs:
+# (1) everything it owns in its home loses group and other write, and (2) every
+# dir gets a default ACL with g::r-x, so what is made there later is born
+# without group write whatever the umask, cron's included (a default ACL
+# replaces the umask). Siblings still read what they could read. The shared
+# checkouts are not in the home (-xdev, no link is followed) and keep the umask.
+#   - It runs as the seat, never as root, so a link another agent planted can
+#     only ever lead to the seat's own files losing a write bit. A dir another
+#     agent owns is not entered: its owner can swap what is below it.
+#   - "Replaces the umask" also holds for `umask 077`: in a dir with the ACL a
+#     file made that way is 644, not 600. So a dir closed to group and other is
+#     left without one, and a secret wants an explicit chmod/install -m 600.
+#   - o::r-x, not o::---: the home is 0750, so others cannot get in, and a file
+#     moved out of it (a built site, say) stays readable as before.
+#   - `claude`'s own home is not a seat's: its logins and projects are shared on
+#     purpose, and the box's nightly lock looks after it.
+# Best-effort: never stops a start.
+_seat_home_close() { # <home>
+  local h="$1" me p
+  [[ -d "$h" && ! -L "$h" && -O "$h" ]] || return 0
+  me=$(id -u)
+  [[ "$me" != 0 && "$(id -un)" != claude ]] || return 0
+  local -a foreign=(-type d ! -uid "$me" ! -uid 0 -prune -o)
+  find "$h" -xdev "${foreign[@]}" -uid "$me" ! -type l -perm /022 -exec chmod g-w,o-w {} + 2>/dev/null || true
+  if command -v setfacl >/dev/null 2>&1; then
+    # Only dirs that lack it, so a healed home costs one walk and one getfacl.
+    # A named entry (a copied shared checkout has g:claude:rwx) is capped by the
+    # mask. getfacl escapes odd bytes as \ooo; `printf %b` turns them back.
+    find "$h" -xdev "${foreign[@]}" -type d ! -perm /077 -prune -o -uid "$me" -type d -print0 2>/dev/null \
+      | xargs -0 -r getfacl -p -d 2>/dev/null \
+      | awk '
+          function flush() { if (f != "" && !(u && g && o && !w)) print f }
+          /^# file: / { flush(); f = substr($0, 9); u = g = o = w = 0; next }
+          $1 == "user::rwx" { u = 1 }
+          $1 == "group::r-x" { g = 1 }
+          $1 == "other::r-x" { o = 1 }
+          /^mask::.w/ { w = 1 }
+          END { flush() }' \
+      | while IFS= read -r p; do printf '%b\0' "$p"; done \
+      | xargs -0 -r bash -c '
+          setfacl -d -m u::rwx,g::r-x,o::r-x -- "$@" 2>/dev/null
+          getfacl -p -d -- "$@" 2>/dev/null | grep -q "^mask::.w" || exit 0
+          for d; do ! getfacl -p -d -- "$d" 2>/dev/null | grep -q "^mask::.w" || setfacl -d -m m::r-x -- "$d" 2>/dev/null; done
+          exit 0' _ || true
+  fi
+  # DIVE-11766: ~/.5dive holds this seat's message queue, so whoever can write
+  # there can speak as this seat. 0700, made here before anything else makes it
+  # and healed on every start. Only the seat and root read it. The top dir only:
+  # it shuts out everyone below it, and what is inside keeps its own modes (a
+  # crew's container may write there as another uid).
+  p="$h/.5dive"
+  [[ -e "$p" || -L "$p" ]] || mkdir -m 0700 "$p" 2>/dev/null || true
+  if [[ ! -d "$p" || -L "$p" || ! -O "$p" ]] || ! chmod 0700 "$p" 2>/dev/null; then
+    echo "warn: could not make $p private to this agent; others may be able to change its message queue" >&2
+  fi
+  return 0
+}
+_seat_home_close "${HOME:-}" || true
+# <<< DIVE-10952
+# The update runs this for every seat, stopped ones too, as that seat: a script
+# in a stopped seat's home can still be on its crontab.
+[[ "${1:-}" != --close-home ]] || exit 0
+
 NAME="${1:-${AGENT_NAME:-}}"
 [[ -n "$NAME" ]] || { echo "usage: 5dive-agent-start <name>" >&2; exit 2; }
 
@@ -212,46 +280,6 @@ if [[ -n "$_sfg_why" ]]; then
   unset _sfg_to
 fi
 unset _sfg_why
-
-# >>> DIVE-10952: a seat's code dirs are its own
-# Seats run UMask=0002 (the unit, for the shared checkouts), so dirs a seat's
-# tools make at run time (~/.claude/skills, ~/.claude/plugins, ~/.npm, ~/.cache,
-# ~/.local) came out group-writable. Code a seat runs should be writable by
-# that seat only. Here, as the seat itself, before anything runs: (1) the dirs
-# a seat runs code from lose group and other write, and (2) every dir in them
-# gets a default ACL with g::r-x, so what a tool makes there later is born
-# without group write whatever the umask (a default ACL replaces the umask).
-# Only these named paths: the shared checkouts and anything else a seat keeps
-# in its home keep the umask as before. Runs as the seat, so it only ever
-# removes bits from what the seat owns. Best-effort: never stops a start.
-_seat_home_close() { # <home>
-  local h="$1" me p
-  [[ -d "$h" && ! -L "$h" && -O "$h" ]] || return 0
-  me=$(id -u)
-  for p in .claude .config .local .cache .npm .bun .nvm .codex .gemini \
-           .hermes .opencode .openclaw .pi .agents .cargo .deno .ssh \
-           .bashrc .bash_profile .bash_login .profile .bash_logout \
-           .gitconfig .npmrc .zshrc .zshenv .zprofile; do
-    [[ -e "$h/$p" && ! -L "$h/$p" ]] || continue
-    find "$h/$p" -xdev -uid "$me" ! -type l -perm /022 -exec chmod g-w,o-w {} + 2>/dev/null || true
-    [[ -d "$h/$p" ]] && command -v setfacl >/dev/null 2>&1 || continue
-    find "$h/$p" -xdev -uid "$me" -type d -print0 2>/dev/null \
-      | xargs -0 -r setfacl -d -m u::rwx,g::r-x,o::r-x 2>/dev/null || true
-  done
-  # DIVE-11766: ~/.5dive holds this seat's message queue, so whoever can write
-  # there can speak as this seat. 0700, made here before anything else makes it
-  # and healed on every start. Only the seat and root read it. The top dir only:
-  # it shuts out everyone below it, and what is inside keeps its own modes (a
-  # crew's container may write there as another uid).
-  p="$h/.5dive"
-  [[ -e "$p" || -L "$p" ]] || mkdir -m 0700 "$p" 2>/dev/null || true
-  if [[ ! -d "$p" || -L "$p" || ! -O "$p" ]] || ! chmod 0700 "$p" 2>/dev/null; then
-    echo "warn: could not make $p private to this agent; others may be able to change its message queue" >&2
-  fi
-  return 0
-}
-_seat_home_close "${HOME:-}" || true
-# <<< DIVE-10952
 
 # Pull in nvm so `codex` / other npm-global tools are on PATH.
 # Agents run as agent-<name> but shared configs point to /home/claude, so we
