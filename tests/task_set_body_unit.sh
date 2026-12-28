@@ -166,5 +166,17 @@ err11=$(<"$TMP"/err)
   && ok_t "T11c: a whitespace-free unknown flag still fails, and the error names the -- escape" \
   || bad_t "T11c: unknown flag still refused with hint" "rc=$rc out=$e11 err=$err11"
 
+# --- T12: --body= is the text, one word or many (DIVE-11954). It used to be stored
+# with the flag name in front, or refused, depending on whether it held a space.
+for t12 in "oneword" "two words" $'- a list\nline two'; do
+  run set_body "$id11" --body="$t12" >/dev/null; rc=$?
+  [[ $rc -eq 0 && "$(bodyof "$id11")" == "$t12" ]] \
+    && ok_t "T12: --body= stores the plain text (${t12%%$'\n'*})" \
+    || bad_t "T12: --body= stores the plain text" "rc=$rc body=$(bodyof "$id11")"
+done
+run set_body "$id11" --body="a b" "c" >/dev/null; rc=$?
+[[ $rc -eq "$E_USAGE" ]] && ok_t "T12: --body= next to positional text is refused" \
+  || bad_t "T12: --body= plus positional text" "rc=$rc"
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ $FAIL -eq 0 ]]

@@ -242,6 +242,7 @@ rig() {  # rig <body> — runs <body> under set -euo pipefail with the real prim
     set -euo pipefail
     . "$1/lib/error_codes.sh" 2>/dev/null || true
     . "$1/lib/output.sh"
+    . "$1/lib/closed_pipe.sh"
     AUDIT_CMD=""; declare -a AUDIT_ARGS=()
     . "$1/lib/audit.sh" 2>/dev/null || true
     eval "$2"
@@ -269,6 +270,12 @@ out=$(rig '_report_silent_exit 1; echo "END"')
 [[ "$out" == *"without reporting a reason"* ]] \
   && ok_t 'liveness pair: the same function DOES report a plain rc=1' \
   || bad_t 'the reporter must fire on a non-signal code' "out=[${out:0:200}]"
+
+# 8b. DIVE-11954: a closed pipe on 141 is only an excuse when stdout IS a closed pipe.
+out=$(rig 'FIVE_ARGV=(task done 1); _report_silent_exit 141 2>&1 >/dev/null; echo "END"')
+[[ "$out" == *"without reporting a reason"* ]] \
+  && ok_t 'exit 141 with no pipe on stdout is still reported (a write verb)' \
+  || bad_t '141 without a pipe must be reported' "out=[${out:0:200}]"
 
 # 9. The report runs ahead of the AUDIT_CMD early-return.
 out=$(rig 'trap on_exit_audit EXIT; AUDIT_CMD=""; false; :')
@@ -401,6 +408,55 @@ fi
 [[ "$(census_traps "$CLOB")" != "$EXPECTED_TRAPS" ]] \
   && ok_t 'liveness pair: the same census DOES flag a bundle carrying an extra EXIT trap' \
   || bad_t 'the census must detect an added EXIT trap' "census of the clobber bundle matched the expected set — the arm above cannot fail"
+
+# --- 12. DIVE-11954: OUTSIDE CAUSES ARE NOT "A BUG IN THE CLI" ---------------
+# A scratch board of its own, never the live one.
+BD="$TMP/board"; mkdir -p "$BD"
+board() { env STATE_DIR="$TMP" TASKS_DIR="$BD" TASKS_DB="$BD/tasks.db" "$@"; }
+board "$BIN" task add "long row" --assignee=dev --priority=high --body="$(seq -w 1 13000)" >"$TMP/add.txt" 2>&1 \
+  || bad_t 'make a scratch row' "$(tail -3 "$TMP/add.txt")"
+[[ $(board "$BIN" task show 1 2>/dev/null | wc -c) -gt 65536 ]] \
+  || bad_t 'the scratch row must be longer than a pipe holds' 'arm 12 would grade nothing'
+
+# 12a/b. `| head` on a read, with the default signal and with SIGPIPE ignored.
+( set +o pipefail; board "$BIN" task show 1 2>"$TMP/e1" | head -1 >/dev/null )
+( set +o pipefail; trap '' PIPE; board "$BIN" task show 1 2>"$TMP/e2" | head -1 >/dev/null )
+[[ ! -s "$TMP/e1" ]] && ok_t '`task show | head` says nothing on stderr' \
+  || bad_t 'a closed pipe on a read must be quiet' "stderr=[$(head -c 300 "$TMP/e1")]"
+[[ ! -s "$TMP/e2" ]] && ok_t '`task show | head` is quiet with SIGPIPE ignored too' \
+  || bad_t 'a closed pipe with SIGPIPE ignored must be quiet' "stderr=[$(head -c 300 "$TMP/e2")]"
+
+# 12c. A write whose reader left: said, and not called a bug.
+( set +o pipefail; trap '' PIPE; board "$BIN" task set-body 1 "new text" 2>"$TMP/e3" | true )
+if grep -q 'closed the pipe' "$TMP/e3" && ! grep -q 'bug in the CLI' "$TMP/e3"; then
+  ok_t 'a write whose reader closed the pipe says so, without blaming the CLI'
+else
+  bad_t 'a write with a closed pipe must say what happened' "stderr=[$(head -c 300 "$TMP/e3")]"
+fi
+
+# 12d. A real silent death into a pipe somebody still reads is reported.
+"$INJ" whoami 2>"$TMP/e4" | cat >/dev/null
+grep -q "$BACKSTOP_RE" "$TMP/e4" && ok_t 'a real silent failure into a live pipe is still reported' \
+  || bad_t 'a live reader is no excuse' "stderr=[$(head -c 300 "$TMP/e4")]"
+
+# 12e/f. sqlite3 cannot open the board: a full disk is named, anything else keeps
+# its own exit code. Stubs, because a small tmpfs needs root.
+mkdir -p "$TMP/full" "$TMP/corrupt"
+printf '#!/bin/sh\nexit 10\n' >"$TMP/full/sqlite3";    printf '#!/bin/sh\necho 0 4096\n'      >"$TMP/full/stat"
+printf '#!/bin/sh\nexit 26\n' >"$TMP/corrupt/sqlite3"; printf '#!/bin/sh\necho 500000 4096\n' >"$TMP/corrupt/stat"
+chmod +x "$TMP"/full/* "$TMP"/corrupt/*
+rc=0; board PATH="$TMP/full:$PATH" "$BIN" task ls >/dev/null 2>"$TMP/e5" || rc=$?
+if [[ $rc -eq 10 ]] && grep -q "disk is full.*Nothing was changed" "$TMP/e5" && ! grep -qE 'bug in the CLI|5dive bug' "$TMP/e5"; then
+  ok_t 'a full disk is named, and no bug report is offered'
+else
+  bad_t 'a full disk must be named' "rc=$rc stderr=[$(head -c 300 "$TMP/e5")]"
+fi
+rc=0; board PATH="$TMP/corrupt:$PATH" "$BIN" task ls >/dev/null 2>"$TMP/e6" || rc=$?
+if [[ $rc -eq 26 ]] && ! grep -q 'disk is full' "$TMP/e6"; then
+  ok_t 'a corrupt board on a disk with space keeps its own exit code'
+else
+  bad_t 'only a full disk may be called one' "rc=$rc stderr=[$(head -c 300 "$TMP/e6")]"
+fi
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ $FAIL -eq 0 ]]

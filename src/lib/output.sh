@@ -62,7 +62,10 @@ rm -f "$FIVE_REPORTED_FLAG" 2>/dev/null || true
 # every reported error in this CLI funnels through (including policy_refuse). Any
 # other deliberate non-zero exit that prints its own reason first — the
 # `<verb>_usage; exit "$E_USAGE"` sites — calls it too.
-mark_reported() { : > "$FIVE_REPORTED_FLAG" 2>/dev/null || true; }
+# The variable is for a full disk, where the file cannot be made (DIVE-11954): it
+# covers every fail() that does not run in a subshell.
+_FIVE_REPORTED=0
+mark_reported() { _FIVE_REPORTED=1; { : > "$FIVE_REPORTED_FLAG"; } 2>/dev/null || true; }
 
 # push_exit_handler <function-or-snippet> — register verb-local cleanup on the
 # process EXIT chain.
@@ -113,7 +116,7 @@ _five_run_exit_handlers() {
 # _report_silent_exit <code> — the backstop itself, fired from the EXIT trap.
 _report_silent_exit() {
   local code="${1:-0}"
-  if (( code == 0 )) || [[ -e "$FIVE_REPORTED_FLAG" ]]; then
+  if (( code == 0 || _FIVE_REPORTED )) || [[ -e "$FIVE_REPORTED_FLAG" ]]; then
     rm -f "$FIVE_REPORTED_FLAG" 2>/dev/null || true
     return 0
   fi
@@ -122,6 +125,14 @@ _report_silent_exit() {
   # by design.
   (( code == 130 || code == 143 )) && return 0
   local verb="${CURRENT_VERB:-}"
+  # DIVE-11954: whoever read our output closed the pipe (`| head`). Quiet for a
+  # command that only prints; a command that may have changed something says what
+  # happened, without calling it a bug. declare -F: a harness may source this alone.
+  if declare -F _stdout_reader_gone >/dev/null && _stdout_reader_gone; then
+    _five_only_reads "${FIVE_ARGV[@]+"${FIVE_ARGV[@]}"}" && return 0
+    echo "error: 5dive${verb:+ $verb} stopped early (exit $code): the program reading its output closed the pipe (\`| head\` does this). Part of the work may be done, so check it before you run the command again, and run it without the pipe." >&2
+    return 0
+  fi
   local msg="5dive${verb:+ $verb} exited $code without reporting a reason. This is a bug in the CLI, not a refusal: a command failed under \`set -euo pipefail\` and ended the run before any error path could print. The command did NOT run to completion and its effect is UNKNOWN — re-read the object (\`5dive task show\`, \`5dive agent list\`) before retrying. To locate it: \`bash -x \$(command -v 5dive) ${verb:-<verb>} ...\` and read the last line before the exit. Preview a report with \`5dive bug\` (it sends nothing); send it only after your owner agrees."
   if (( JSON_MODE )); then
     jq -cn --argjson c "$code" --arg m "$msg" \
