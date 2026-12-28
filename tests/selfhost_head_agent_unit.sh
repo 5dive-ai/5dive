@@ -279,6 +279,52 @@ grep -q '_hb_stuck_login_sweep "$now" "$reg"' src/cmd_heartbeat.sh \
   && ok_t "D8 the heartbeat tick runs the sweep" || bad_t "D8 the heartbeat tick runs the sweep" "no call in cmd_heartbeat_tick"
 clear_t
 
+echo '== V: Anthropic asks the account to verify itself (DIVE-11957) =='
+eval "$(awk '/^_hb_verify_account_text\(\) \{/,/^}$/' src/cmd_heartbeat.sh)"
+# A new stamp directory per arm: nothing is told yet, and nothing is deleted.
+VN=0; fresh_stamps() { VN=$((VN + 1)); HB_STUCK_LOGIN_DIR="$TMP/stuck-v$VN"; }
+VL='https://portal.anthropic.com/verify?org=00000000-0000-4000-8000-000000000000'
+vline() { printf "Your account can't receive replies from Claude right now. You can find the next step in the Anthropic Verification Portal: %s" "$1"; }
+vturn() { { user_rec 2026-10-27T04:00:00Z; err_rec 2026-10-27T04:00:05Z "${2-verification_required}" "$(vline "$1")"; } > "$T/v.jsonl"; }
+vread() { seat_turn_trouble olivia 0 2>/dev/null | tr '\t' '|'; }
+vsnap() { snap | jq -r '.[0].health.auth | "\(.state)|\(.refusal)"'; }
+WANT="failing|Anthropic needs to verify this account: $VL"
+vturn "$VL"
+eq_t "V1 one verification_required turn is enough, with its link" "$WANT" "$(vread)"
+eq_t "V1b ...and the agent list snapshot reads the same" "$WANT" "$(vsnap)"
+vturn "$VL." ""
+eq_t "V1c ...read by its words too, a closing full stop left off the link" "$WANT|$WANT" "$(vread)|$(vsnap)"
+for bad in 'https://portal.anthropic.com.example.com/verify' 'https://notanthropic.com/verify' 'https://portal.anthropic.com@example.com/verify' \
+           'https://portal.anthropic.com:8443/verify' 'http://portal.anthropic.com/verify' 'https://example.com/?u=https://portal.anthropic.com/verify'; do
+  vturn "$bad"
+  eq_t "V2 not Anthropic's own https page, so the link is dropped: $bad" \
+    "failing|Anthropic needs to verify this account|failing|Anthropic needs to verify this account" "$(vread)|$(vsnap)"
+done
+vturn "$VL"; : > "$DM"; fresh_stamps; sweep; sweep; sweep
+eq_t "V3 the sweep tells the owner once, with the link" "1|1" "$(wc -l < "$DM")|$(grep -cF "Anthropic needs to verify the account behind the AI login \"work\". olivia can't answer until that's done.  To fix it, open this page and follow the steps: $VL" "$DM")"
+eq_t "V3b ...and never says to sign in" 0 "$(grep -ciE 'sign in|stopped working' "$DM")"
+{ user_rec 2026-10-27T05:00:00Z; ok_rec 2026-10-27T05:00:05Z; } >> "$T/v.jsonl"; sweep
+eq_t "V4 a turn that got through ends the episode" "none|no" "$(trouble)|$(ls "$HB_STUCK_LOGIN_DIR"/verify-* >/dev/null 2>&1 && echo yes || echo no)"
+vturn "$VL"; sweep
+eq_t "V4b ...so the next one is told again" 2 "$(wc -l < "$DM")"
+vturn 'https://example.com/verify'; : > "$DM"; fresh_stamps; sweep
+eq_t "V5 a foreign link never reaches the owner; the message still says why" "1|0" "$(grep -c "complete the check with Anthropic" "$DM")|$(grep -c 'example.com' "$DM")"
+clear_t; wakes err; : > "$DM"; fresh_stamps; sweep
+eq_t "V6 control: any other stuck login still says sign in again" 1 "$(grep -c 'sign in to it again' "$DM")"
+# Two seats on one login, one of them failing with no text: one message, the right one.
+printf '%s\n' '{"agents":{"olivia":{"type":"claude","authProfile":"work"},"ward":{"type":"claude","authProfile":"work"}}}' > "$REGISTRY"
+seat_turn_trouble() { [[ "$1" == olivia ]] && printf 'failing\tAnthropic needs to verify this account: %s\n' "$VL" || printf 'failing\t3 turns in a row failed\n'; }
+: > "$DM"; fresh_stamps; sweep; sweep
+eq_t "V7 a second stuck seat on that login adds no sign-in message" "1|1" "$(wc -l < "$DM")|$(grep -cF "$VL" "$DM")"
+unset -f seat_turn_trouble; source src/lib/seat_refusal.sh; seat_started_epoch() { echo 0; }
+printf '%s\n' '{"agents":{"olivia":{"type":"claude","authProfile":"work"}}}' > "$REGISTRY"
+HB_STUCK_LOGIN_DIR="$TMP/stuck"; clear_t
+# The jq test agent info picks its warning by.
+vrow='{"health":{"auth":{"state":"failing","refusal":"Anthropic needs to verify this account"}}}'
+vwarn=$(sed -n 's/^      (if \(.health.auth.state == "failing" and .*\) then$/\1/p' src/cmd_agent.sh)
+eq_t "V8 agent info takes the account-check line for it, and not for another stuck login" "true|false" \
+  "$(jq -r "$vwarn" <<<"$vrow")|$(jq -r "$vwarn" <<<"${vrow/Anthropic needs to verify this account/3 turns in a row failed}")"
+
 _syn=""; for f in src/cmd_agent.sh src/cmd_auth.sh src/cmd_heartbeat.sh src/cmd_account.sh src/main.sh src/lib/seat_refusal.sh; do bash -n "$f" 2>/dev/null || _syn+=" $f"; done
 eq_t "S1 every file this row touches parses (a quote inside a single-quoted jq program broke agent info once)" "" "$_syn"
 

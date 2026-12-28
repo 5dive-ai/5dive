@@ -11838,6 +11838,17 @@ _hb_stuck_login_text() { # <login, "" = the box's shared login> <seats, comma-jo
 To fix it, sign in to it again in Settings → AI subscriptions. Or ask your lead agent to move them to another login."
 }
 
+# DIVE-11957: Anthropic asks the account to verify itself (seat_refusal.sh). The
+# sign-in works, so this never says to sign in again: it carries Anthropic's link.
+_hb_verify_account_text() { # <login, "" = the box's shared login> <seats, comma-joined> <link or "">
+  local who="the AI login \"$1\"" fix="To fix it, the account's owner needs to complete the check with Anthropic."
+  [[ -n "$1" ]] || who="your box's shared AI login"
+  [[ -z "$3" ]] || fix="To fix it, open this page and follow the steps: $3"
+  printf '%s' "⚠️ Anthropic needs to verify the account behind ${who}. $2 can't answer until that's done.
+
+${fix}"
+}
+
 # DIVE-11154 (report 4213): a Codex sign-in that expired and did not renew when
 # its seats were woken. Nobody was told and rows kept landing on them for weeks.
 _hb_dead_signin_text() { # <login, "" = the box's shared login> <seats, comma-joined>
@@ -11893,7 +11904,7 @@ _hb_stuck_login_sweep() { # <now> <registry json>
   [[ "$last" =~ ^[0-9]+$ ]] || last=0
   (( now - last >= ${HB_STUCK_LOGIN_EVERY_SEC:-600} )) || return 0
   printf '%s\n' "$now" >"$dir/.last" 2>/dev/null || true
-  local -A stuck=() refused=() dead=()
+  local -A stuck=() refused=() dead=() verify=() vlink=()
   local name login t key f
   while IFS=$'\t' read -r name login; do
     [[ -n "$name" ]] || continue
@@ -11908,6 +11919,11 @@ _hb_stuck_login_sweep() { # <now> <registry json>
     fi
     [[ "${t%%$'\t'*}" == failing ]] || continue
     key="${login:-default}"
+    if [[ "${t#*$'\t'}" == "${SEAT_VERIFY_TAG:-Anthropic needs to verify this account}"* ]]; then
+      verify[$key]+="${verify[$key]:+, }${name}"
+      [[ -n "${vlink[$key]:-}" ]] || vlink[$key]=$(seat_verify_link "$t")
+      continue
+    fi
     stuck[$key]+="${stuck[$key]:+, }${name}"
   done < <(jq -r '.agents // {} | to_entries[] | [.key, (.value.authProfile // "" | if . == "default" then "" else . end)] | @tsv' <<<"$reg" 2>/dev/null)
   # DIVE-11154: a dead Codex sign-in, once per login per episode (stamp dead-<login>,
@@ -11929,6 +11945,28 @@ _hb_stuck_login_sweep() { # <now> <registry json>
     [[ -n "${dead[$key]+x}" ]] && continue
     rm -f "$f"
     _hb_log "[dead-signin] the Codex sign-in '${key}' works again (DIVE-11154)"
+  done
+  # DIVE-11957: an account Anthropic wants verified, once per login per episode
+  # (stamp verify-<login>). Another seat's stop on that login is the same cause, so
+  # it never also sends "sign in again".
+  for key in "${!verify[@]}"; do
+    unset "stuck[$key]"
+    f="$dir/verify-${key//[^A-Za-z0-9._-]/_}"
+    [[ -e "$f" ]] && continue
+    login="$key"; [[ "$key" == default ]] && login=""
+    if _hb_stuck_login_deliver "$(_hb_verify_account_text "$login" "${verify[$key]}" "${vlink[$key]:-}")" "${verify[$key]}"; then
+      printf '%s\n' "${verify[$key]}" >"$f" 2>/dev/null || true
+      _hb_log "[verify-account] told the owner: Anthropic wants the account of login '${key}' verified; stopped: ${verify[$key]} (DIVE-11957)"
+    else
+      _hb_log "[verify-account] Anthropic wants the account of login '${key}' verified; the owner could not be reached, retrying next pass (DIVE-11957)"
+    fi
+  done
+  for f in "$dir"/verify-*; do
+    [[ -e "$f" ]] || continue
+    key="${f##*/verify-}"
+    [[ -n "${verify[$key]+x}" ]] && continue
+    rm -f "$f"
+    _hb_log "[verify-account] login '${key}' no longer waits for Anthropic's check (DIVE-11957)"
   done
   for key in "${!stuck[@]}"; do
     f="$dir/sent-${key//[^A-Za-z0-9._-]/_}"

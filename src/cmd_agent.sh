@@ -1329,6 +1329,17 @@ SEAT_PASSING_ERROR_RE = re.compile(r"overloaded|api error: 5[0-9][0-9]|internal 
 # DIVE-7527: a run ending in the model's safety filter is a refused
 # conversation (a restart clears it), not a stuck login. See seat_refusal.sh.
 SEAT_CONTENT_REFUSED_RE = re.compile(r"safeguards flagged", re.I)
+# DIVE-11957: Anthropic asks the account to verify itself. See seat_refusal.sh.
+SEAT_VERIFY_RE = re.compile(r"verification_required|anthropic verification portal", re.I)
+SEAT_VERIFY_TAG = "Anthropic needs to verify this account"
+SEAT_VERIFY_LINK_RE = re.compile(r"https://([a-z0-9-]+[.])*(anthropic[.]com|claude[.]com|claude[.]ai)([/?#][A-Za-z0-9._~%/?#=&+:,-]*)?")
+
+def seat_verify_reason(text):
+    for word in text.split():
+        word = re.sub(r"[.,;:!?]+$", "", word)
+        if len(word) <= 180 and SEAT_VERIFY_LINK_RE.fullmatch(word):
+            return f"{SEAT_VERIFY_TAG}: {word}"
+    return SEAT_VERIFY_TAG
 SEAT_FAILING_TURNS = int(os.environ.get("SEAT_FAILING_TURNS") or 3)
 SEAT_FAILING_SECS = int(os.environ.get("SEAT_FAILING_SECS") or 3600)
 
@@ -1455,6 +1466,8 @@ def seat_refusal(name, since=0):
         return None, None
     say = lambda o: (o["text"] or o["error"]).replace("\n", " ")
     last = outs[-1]
+    if last["err"] and (last["error"] == "verification_required" or SEAT_VERIFY_RE.search(last["text"])):
+        return "failing", seat_verify_reason(last["text"])
     if last["err"] and (last["error"] in ("billing_error", "authentication_failed", "oauth_org_not_allowed") or SEAT_REFUSAL_TEXT_RE.search(last["text"])):
         return "refused", say(last)[:200]
     n = 0
@@ -1850,9 +1863,10 @@ cmd_list() {
        ([.[] | select(.sudo.diverges)] | length),
        ([.[] | select(.sudo.extraEntries)] | length),
        ([.[] | select(.health.auth.state == "refused") | .name] | join(", ")),
-       ([.[] | select(.health.auth.state == "failing") | "\(.name) (\(.authProfile // "shared login"))"] | join(", ")),
+       ([.[] | select(.health.auth.state == "failing" and ((.health.auth.refusal // "") | startswith("Anthropic needs to verify") | not)) | "\(.name) (\(.authProfile // "shared login"))"] | join(", ")),
        ([.[] | select(.health.auth.state == "cannot-send") | .name] | join(", ")),
-       ([.[] | select(.health.auth.state == "content-refused") | .name] | join(", "))] | .[]' <<<"$merged")
+       ([.[] | select(.health.auth.state == "content-refused") | .name] | join(", ")),
+       ([.[] | select(.health.auth.state == "failing" and ((.health.auth.refusal // "") | startswith("Anthropic needs to verify"))) | "\(.name) (\(.health.auth.refusal))"] | join(", "))] | .[]' <<<"$merged")
     local -a _legend_values=()
     mapfile -t _legend_values <<<"$_legends"
     _lg_login="${_legend_values[0]:-0}"
@@ -1870,6 +1884,11 @@ cmd_list() {
     if [[ -n "${_legend_values[8]:-}" ]]; then
       echo
       echo "AUTH failing = the seat's last ${SEAT_FAILING_TURNS:-3} turns all stopped on an API error, so its login is stuck: ${_legend_values[8]}. Sign that login in again, or move the seat: 5dive agent recover <name> --to=<login>"
+    fi
+    # DIVE-11957: signing in again does not help; the account's owner passes Anthropic's check.
+    if [[ -n "${_legend_values[11]:-}" ]]; then
+      echo
+      echo "AUTH failing, account check = Anthropic wants the AI account verified before it answers; signing in again won't help: ${_legend_values[11]}"
     fi
     # DIVE-7527: the login works; the conversation is what keeps being refused.
     if [[ -n "${_legend_values[10]:-}" ]]; then
@@ -3341,7 +3360,9 @@ cmd_info() {
       (if .health.auth.state == "content-refused" then
          "\nWARNING: the CONVERSATION on this seat KEEPS BEING REFUSED by the AI safety filter: \(.health.auth.refusal // "its recent turns were refused"). Its login works, so signing in again changes nothing. Restart it to start a new conversation: 5dive agent restart \(.name) (DIVE-7527)."
        else empty end),
-      (if .health.auth.state == "failing" then
+      (if .health.auth.state == "failing" and ((.health.auth.refusal // "") | startswith("Anthropic needs to verify")) then
+         "\nWARNING: this seat CANNOT ANSWER. \(.health.auth.refusal) (signing in again does not help): the owner of the account completes the check with Anthropic, and the seat answers on its next turn. Until then, move the seat to another login: 5dive agent recover \(.name) --to=<login> (DIVE-11957)."
+       elif .health.auth.state == "failing" then
          "\nWARNING: the login this seat runs on is STUCK: \(.health.auth.refusal // "its recent turns failed"). Every wake stops with no reply, though the process runs and the credential file is present. Sign the login \(.authProfile // "(the shared box login)") in again, or move the seat to another login and restart it: 5dive agent recover \(.name) --to=<login> (DIVE-7118)."
        else empty end),
       (if (.health.auth.state == "needs_login" or .health.auth.state == "expired" or .health.startup.state == "degraded") then
