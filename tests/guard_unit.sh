@@ -108,7 +108,7 @@ export PATH="$TMP/bin:$PATH"
 for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh \
          lib/agent_setup.sh lib/state.sh lib/audit.sh lib/registry.sh \
          lib/tasks_db.sh lib/actor.sh cmd_task.sh task/routing.sh task/notify.sh \
-         cmd_people.sh cmd_agent_create.sh cmd_guard.sh; do
+         cmd_people.sh cmd_agent_create.sh cmd_owner_ask.sh cmd_guard.sh; do
   source "$SRC/$f" 2>/dev/null
 done
 set +e
@@ -128,7 +128,9 @@ NOW=1800000000
 _guard_now() { printf '%s' "$NOW"; }
 _gate_is_root() { return 0; }
 audit_log() { :; }
-_task_agent_channel() { return 0; }
+# DIVE-11963: the real route is graded in owner_note_via_lead_unit.sh; here the seat has its own bot.
+_task_agent_channel() { TASK_CH_AGENT="$1"; return 0; }
+_owner_ask_route() { OA_OWNER_HID=""; _task_agent_channel "$1"; }
 _task_resolve_gate_notifier() { printf 'root'; }
 CARDS="$TMP/cards"; CARDS_TEXT="$TMP/cards.text"; : >"$CARDS"; : >"$CARDS_TEXT"
 _task_send_owner() { printf '%s\n' "$2" >>"$CARDS"; printf '%s\n' "$4" >>"$CARDS_TEXT"; TASK_SEND_DELIVERED=1; }

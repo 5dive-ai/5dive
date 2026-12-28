@@ -347,14 +347,35 @@ _guard_log() {  # <act> <step> <target> <block> <seat> <by> <why>
   audit_log "guard $1" ok 0 -- "step=${2:-}" "target=${3:-}" "block=${4:-}" "seat=${5:-}" "by_claimed=${6:-}" || true
 }
 
-# A card to the owner: the seat's own bot, else the box's gate notifier.
+# The bot a seat's card goes out on: its own, else (DIVE-11963) the first one up its
+# chain that reaches THIS seat's owner, and nobody else's. The box itself and a card
+# about the owner's own block have no seat to climb from: the box's gate notifier.
+# Sets TASK_CH_* and OA_OWNER_HID, and G_FROM: the other seat whose bot it is.
+G_FROM=""
+_guard_card_route() {  # <seat>
+  G_FROM=""
+  if [[ -n "$1" && "$1" != owner ]]; then
+    _owner_ask_route_up "$1" card 2>/dev/null || return 1
+    [[ "$TASK_CH_AGENT" == "$1" ]] || G_FROM="$TASK_CH_AGENT"
+    return 0
+  fi
+  local nt; OA_OWNER_HID=""
+  nt=$(_task_resolve_gate_notifier 2>/dev/null) && [[ -n "$nt" ]] && _task_agent_channel "$nt" 2>/dev/null
+}
+# A card to the owner of <seat>.
 _guard_card() {  # <seat> <html text> <plain text> <markup json>
-  local seat="$1"
-  { [[ -n "$seat" && "$seat" != owner ]] && _task_agent_channel "$seat" 2>/dev/null; } \
-    || { local nt; nt=$(_task_resolve_gate_notifier 2>/dev/null) && [[ -n "$nt" ]] && _task_agent_channel "$nt" 2>/dev/null; } \
-    || return 1
-  FIVEDIVE_NOTIFY_HTML=1 _task_send_owner "$2" "$4" "" "$3" >/dev/null 2>&1 || true
+  _guard_card_route "$1" || return 1
+  if [[ -n "$1" && "$1" != owner ]]; then
+    FIVEDIVE_NOTIFY_HTML=1 _task_send_gate_owner "$2" "$4" "" "$OA_OWNER_HID" "$3" >/dev/null 2>&1 || true
+  else
+    FIVEDIVE_NOTIFY_HTML=1 _task_send_owner "$2" "$4" "" "$3" >/dev/null 2>&1 || true
+  fi
   [[ "${TASK_SEND_DELIVERED:-0}" == 1 ]]
+}
+# An offer or a question went out on another seat's bot: that seat is told, as with a
+# note, because the owner may answer there in words instead of tapping.
+_guard_card_told() {  # <seat> <plain text>
+  [[ -z "$G_FROM" ]] || _owner_note_tell_lead "$G_FROM" "$1" "$2"
 }
 
 # Can the owner see this seat's buttons in the 5dive app? The box is linked, the
@@ -376,18 +397,17 @@ _guard_via() {  # <telegram took it 1|0> <seat>
 # What the agent is told about it. It repeats this to the owner, so a button
 # nobody was sent must never be implied (DIVE-11518).
 _guard_via_words() {  # <request id> <button> <what the owner runs instead>
+  local tg="in their Telegram"; [[ -z "$G_FROM" ]] || tg+=", from ${G_FROM}'s bot"
   case "$G_VIA" in
-    telegram)       printf 'The "%s" button is in their Telegram.' "$2" ;;
+    telegram)       printf 'The "%s" button is %s.' "$2" "$tg" ;;
     app)            printf 'The "%s" button is in your chat in the 5dive app.' "$2" ;;
-    "telegram+app") printf 'The "%s" button is in their Telegram and in your chat in the 5dive app.' "$2" ;;
+    "telegram+app") printf 'The "%s" button is %s, and in your chat in the 5dive app.' "$2" "$tg" ;;
     *) printf 'NO BUTTON reached the owner: this server has no Telegram or 5dive app chat to them. Do not tell them to tap one. Say what you found, and that they can do it on the server with: sudo 5dive guard %s' "$3" ;;
   esac
 }
 # An offer made earlier: its Telegram card went out then, if there is a Telegram.
 _guard_via_waiting() {  # <seat>
-  local tg=0 nt
-  if _task_agent_channel "$1" 2>/dev/null; then tg=1
-  elif nt=$(_task_resolve_gate_notifier 2>/dev/null) && [[ -n "$nt" ]] && _task_agent_channel "$nt" 2>/dev/null; then tg=1; fi
+  local tg=0; _guard_card_route "$1" && tg=1
   _guard_via "$tg" "$1"
 }
 
@@ -430,7 +450,7 @@ _guard_ask() {
   local html; html="<b>$(_guard_html "$name")</b> asks: may he ${words} on his own?"$'\n'"Each block lifts by itself after 24 hours, and you get an Undo button."
   [[ -n "$why" ]] && { plain+=$'\n'"Why: $why"; html+=$'\n'"Why: $(_guard_html "$why")"; }
   local markup; markup=$(jq -cn --arg c "gon:${rid}:${nonce}" '{inline_keyboard:[[{text:"Turn on", callback_data:$c}]]}')
-  local carded=0; _guard_card "$seat" "$html" "$plain" "$markup" && carded=1
+  local carded=0; _guard_card "$seat" "$html" "$plain" "$markup" && { carded=1; _guard_card_told "$seat" "$plain"; }
   _guard_via "$carded" "$seat"
   local said="Asked the owner (request #$rid)."; [[ -n "$G_VIA" ]] || said="Recorded as request #$rid."
   ok "$said $(_guard_via_words "$rid" "Turn on" "on --request=$rid")" \
@@ -720,7 +740,7 @@ _guard_fix() {
   local html; html="<b>$(_guard_html "$name")</b> found: $(_guard_html "$w")."$'\n'"The fix: $(_guard_html "$what"). It stays until you tap Undo."
   [[ "$step" != file ]] || { plain+=" If an app stops working, tap it."; html+=" If an app stops working, tap it."; }
   local markup; markup=$(jq -cn --arg c "gfx:${rid}:${nonce}" '{inline_keyboard:[[{text:"Apply the fix", callback_data:$c}]]}')
-  local carded=0; _guard_card "$seat" "$html" "$plain" "$markup" && carded=1
+  local carded=0; _guard_card "$seat" "$html" "$plain" "$markup" && { carded=1; _guard_card_told "$seat" "$plain"; }
   _guard_via "$carded" "$seat"
   local said="Asked the owner to apply the fix (request #$rid)."; [[ -n "$G_VIA" ]] || said="Recorded the fix as request #$rid."
   ok "$said $(_guard_via_words "$rid" "Apply the fix" "fix --request=$rid")" \
@@ -767,11 +787,11 @@ _guard_fix_apply() {  # <caller> <rid> <proof> <by>
 }
 
 # DIVE-11666: a seat with no Telegram of its own wrote «it holds» into its own
-# session, where the owner never reads. Say how its answer reaches the app chat.
+# session, where the owner never reads. Say how its answer reaches the owner.
 _guard_answer_words() {  # <seat>
   _task_agent_channel "$1" 2>/dev/null && return 0
-  _guard_app_reaches "$1" || return 0
-  printf ' Then tell the owner in one or two short sentences whether it holds, with: 5dive agent send owner "<your message>". It lands in your chat in the 5dive app; what you only write here never reaches them.'
+  _guard_app_reaches "$1" || _owner_ask_route_up "$1" note 2>/dev/null || return 0
+  printf ' Then tell the owner in one or two short sentences whether it holds, with: 5dive agent send owner "<your message>". It goes to them where they read (Telegram or the 5dive app) and tells you where; what you only write here never reaches them.'
 }
 
 # The seat learns that its fix ran; nothing else told it. In the background: a busy
