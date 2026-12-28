@@ -2388,7 +2388,11 @@ _plugin_dispatch_verb() {
   # fires and AUDIT_CMD would be lost. Same fix cmd_acp uses — write the row
   # here, before the exec, rather than pretending the trap will.
   if declare -F audit_log >/dev/null 2>&1 && [[ -n "${AUDIT_LOG:-}" ]]; then
-    audit_log "plugin-verb" "start" 0 -- "verb=$verb" "plugin=$key" || true
+    # DIVE-11952: name the subcommand, so a timer's `browser probe-all` is not read
+    # as the seat's own work. Only a plain word: an argument can be private.
+    local -a sub=()
+    [[ "${1:-}" =~ ^[a-z][a-z-]{0,23}$ ]] && sub=("sub=$1")
+    audit_log "plugin-verb" "start" 0 -- "verb=$verb" "plugin=$key" ${sub[@]+"${sub[@]}"} || true
   fi
 
   exec "$entry" "$@"

@@ -2782,7 +2782,7 @@ _sup_agent_record() {
   # expected (see agent_channel_handshake).
   local chan_health chan_state="" chan_detail="" chan_repair="" chan_evidence=""
   chan_health=$(agent_channel_handshake "$name" "$channels" "$type" \
-                  "$([[ "${active:-}" == "active" ]] && echo yes || echo no)" \
+                  "$(_channel_seat_service "$name" "$([[ "${active:-}" == "active" ]] && echo yes || echo no)" "$desired")" \
                   "$(_sup_channel_repair_history "$name")" 2>/dev/null || true)
   if [[ -n "$chan_health" ]]; then
     chan_state="${chan_health%%|*}"
@@ -2980,7 +2980,7 @@ _sup_agent_record() {
                # `codex_quota_state` classifies it against the clock of whoever reads it.
                codexQuota:(if $codexQuota == "" then null else ($codexQuota|fromjson? // null) end),
                # DIVE-3964. `state` is the bridge handshake verdict
-               # (bound|stale|mismatched|unbound|failed|absent|n/a) and `repair`
+               # (bound|stale|mismatched|unbound|failed|absent|stopped|n/a) and `repair`
                # is what a supervisor may SAFELY do about it — never inferred
                # from the state here, because the classifier is the only place
                # that knows whether the restart budget is already spent.
@@ -4207,7 +4207,7 @@ cmd_supervisor_tick() {
     [[ -n "$row" ]] || continue
     local cb_state cb_detail cb_repair cb_name cb_prior
     cb_state=$(jq -r '.signals.channelBinding.state  // ""' <<<"$row" 2>/dev/null) || continue
-    [[ -n "$cb_state" && "$cb_state" != "bound" && "$cb_state" != "n/a" ]] || continue
+    [[ -n "$cb_state" && "$cb_state" != "bound" && "$cb_state" != "n/a" && "$cb_state" != "stopped" ]] || continue
     cb_name=$(jq -r '.name' <<<"$row")
     cb_detail=$(jq -r '.signals.channelBinding.detail // ""' <<<"$row")
     cb_repair=$(jq -r '.signals.channelBinding.repair // "report"' <<<"$row")

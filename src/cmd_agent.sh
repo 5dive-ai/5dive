@@ -2852,14 +2852,32 @@ _channel_health_read() { # <name>
   return 0
 }
 
-# _channel_health_classify <raw-json|""> <declared-csv> <yes|no service-active>
+# _channel_seat_service <name> <yes|no unit-active> <desiredState|""> -> yes|no|stopped
+#
+# DIVE-11952: a seat its owner turned off and a seat that crashed are both "not
+# active", and only the crash is a fault. The registry's desiredState decides;
+# where it was never recorded, a unit that will not start at boot is off on purpose.
+_channel_seat_service() {
+  local name="$1" active="${2:-no}" desired="${3:-}"
+  [[ "$active" != yes ]] || { printf 'yes'; return 0; }
+  case "$desired" in
+    stopped) printf 'stopped'; return 0 ;;
+    ""|-|null)
+      if [[ "$(systemctl is-enabled "5dive-agent@${name}" 2>/dev/null)" == disabled ]]; then
+        printf 'stopped'; return 0
+      fi ;;
+  esac
+  printf 'no'
+}
+
+# _channel_health_classify <raw-json|""> <declared-csv> <yes|no|stopped service>
 #                          [repair-attempts] [max-repairs] [now-epoch]
 #
 # Emits `<state>|<detail>|<repair>|<evidence>` and always exits 0 — a probe that
 # fails an `info` is worse than one that reports what it could not read.
 #
 # States: bound (the TS `healthy`; named for the line it prints), absent, stale,
-# mismatched, unbound, failed, n/a. Repairs: none | restart | report.
+# mismatched, unbound, failed, stopped, n/a. Repairs: none | restart | report.
 #
 # ORDER IS THE SAFETY PROPERTY. Absent / wrong-schema / stale are settled BEFORE
 # any field inside the record is believed, because a stale record's
@@ -2897,7 +2915,9 @@ _channel_health_classify() {
     (if $h == null then 0 else
       ([60, (((($h.heartbeatMs // 15000) | tonumber) / 1000) * 3)] | max | floor)
      end) as $win |
-    (if $h == null then
+    (if $active == "stopped" then
+       ["stopped", "the agent is stopped, so no channel bridge is expected until it is started", "none"]
+     elif $h == null then
        (if $active != "yes" then
           ["absent", "no handshake and the agent service is not running — start the agent first", "none"]
         else
@@ -2946,7 +2966,7 @@ agent_channel_handshake() {
   # DIVE-7749: the record may exist where this caller cannot look. Say so, the
   # same way the tmux probe below does, and offer no repair: restarting a seat
   # because its file is private fixes nothing.
-  if [[ -z "$raw" && "$rc" == 2 ]]; then
+  if [[ -z "$raw" && "$rc" == 2 && "$active" != stopped ]]; then
     printf 'unknown|the Codex bridge handshake is not readable from this seat; run this as root on the box|none|\n'
     return 0
   fi
@@ -2956,7 +2976,7 @@ agent_channel_handshake() {
   # seat moved off Codex keeps the last one its old bridge wrote; read as "wedged
   # or gone", it marked a healthy Claude seat deaf and offered it a restart.
   if [[ -n "$type" && "$type" != codex ]]; then
-    case "${verdict%%|*}" in stale|absent|unknown) return 0 ;; esac
+    case "${verdict%%|*}" in stale|absent|unknown|stopped) return 0 ;; esac
   fi
   printf '%s' "$verdict"
 }
@@ -3111,7 +3131,8 @@ cmd_info() {
   _chan_declared=$(jq -r --arg n "$name" '.agents[$n].channels // "none"' <<<"$reg")
   _cb=$(agent_channels_binding "$name" "$_chan_declared" \
         "$(jq -r --arg n "$name" '.agents[$n].type // ""' <<<"$reg")" \
-        "$([[ "$active" == "active" ]] && echo yes || echo no)" || true)
+        "$(_channel_seat_service "$name" "$([[ "$active" == "active" ]] && echo yes || echo no)" \
+             "$(jq -r --arg n "$name" '.agents[$n].desiredState // ""' <<<"$reg")")" || true)
   [[ -n "$_cb" ]] || _cb='unknown|channel binding probe did not run|'
   _cb_state="${_cb%%|*}"
   _cb_detail="${_cb#*|}"; _cb_detail="${_cb_detail%%|*}"
@@ -3306,6 +3327,7 @@ cmd_info() {
                           elif .channelsBinding.state == "mismatched" then "PARTIAL — \(.channelsBinding.detail)"
                           elif .channelsBinding.state == "unbound" then "NO — \(.channelsBinding.detail)"
                           elif .channelsBinding.state == "failed" then "NO — \(.channelsBinding.detail)"
+                          elif .channelsBinding.state == "stopped" then "no — \(.channelsBinding.detail)"
                           elif .channelsBinding.state == "absent" then "unknown — \(.channelsBinding.detail)"
                           else "unknown — \(.channelsBinding.detail // "not probeable from here")" end)\(if .channelsBinding.evidence then "\n             ↳ \(.channelsBinding.evidence)" else "" end)"
        end),

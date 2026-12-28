@@ -2364,13 +2364,14 @@ cmd_doctor() {
     # name. `absent` on a seat whose runtime has no bridge is not reported at
     # all — agent_channel_handshake returns nothing there, because absence is
     # only evidence when the thing was expected.
-    local _dc_reg _dc_name _dc_type _dc_chan _dc_active _dc_hs _dc_state _dc_detail _dc_ev
+    local _dc_reg _dc_name _dc_type _dc_chan _dc_desired _dc_active _dc_hs _dc_state _dc_detail _dc_ev
     _dc_reg=$(registry_read 2>/dev/null || echo '{}')
-    while IFS=$'\t' read -r _dc_name _dc_type _dc_chan; do
+    while IFS=$'\t' read -r _dc_name _dc_type _dc_chan _dc_desired; do
       [[ -n "$_dc_name" ]] || continue
       case "$_dc_chan" in ""|none|null) continue ;; esac
       _dc_active=no
       systemctl is-active --quiet "5dive-agent@${_dc_name}" 2>/dev/null && _dc_active=yes
+      _dc_active=$(_channel_seat_service "$_dc_name" "$_dc_active" "$_dc_desired")
       _dc_hs=$(agent_channel_handshake "$_dc_name" "$_dc_chan" "$_dc_type" "$_dc_active" 2>/dev/null || true)
       [[ -n "$_dc_hs" ]] || continue
       _dc_state="${_dc_hs%%|*}"
@@ -2381,6 +2382,10 @@ cmd_doctor() {
           doctor_add channels "binding-${_dc_name}" ok \
             "${_dc_name}: channels BOUND — ${_dc_detail}${_dc_ev:+ (${_dc_ev})}" ;;
         n/a) : ;;
+        stopped)
+          # DIVE-11952: off on purpose. Reported so the seat is not missing from
+          # the list, and never with a restart as the fix.
+          doctor_add channels "binding-${_dc_name}" ok "${_dc_name}: ${_dc_detail}" ;;
         unknown)
           # DIVE-7749: this caller cannot read the record. Not a fault of the
           # seat, and a restart would not change it.
@@ -2400,7 +2405,7 @@ cmd_doctor() {
           doctor_add channels "binding-${_dc_name}" error \
             "${_dc_name}: channels DECLARED (${_dc_chan}) but ${_dc_state} — ${_dc_detail}${_dc_ev:+ · last seen ${_dc_ev}} · fix: 5dive agent restart ${_dc_name}, and if it survives that, the cause named here is not one a restart can fix" false false ;;
       esac
-    done < <(jq -r '.agents // {} | to_entries[] | [.key, (.value.type // ""), (.value.channels // "none")] | @tsv' <<<"$_dc_reg" 2>/dev/null || true)
+    done < <(jq -r '.agents // {} | to_entries[] | [.key, (.value.type // ""), (.value.channels // "none"), (.value.desiredState // "-")] | @tsv' <<<"$_dc_reg" 2>/dev/null || true)
 
     local ms=/etc/claude-code/managed-settings.json
     # DIVE-3537: human-readable rendering of the ONE canonical set, so the [ok]
@@ -2565,14 +2570,17 @@ cmd_doctor() {
         # even though the on-disk cache is newer. This is the recurring
         # "/account mis-gated, /status missing the 5dive line, stale stop-hook"
         # class of bug. We detect it WITHOUT introspecting process memory: if
-        # installed_plugins.json was modified AFTER the agent's claude process
+        # the telegram entry's own lastUpdated is AFTER the agent's claude process
         # started, the running code predates the update. --repair restarts the
-        # agent (deferred) to load the fresh version.
+        # agent (deferred) to load the fresh version. DIVE-11952: never the
+        # file's mtime, which any other plugin's update moves too. No readable
+        # lastUpdated: nothing to compare, so no verdict.
         local manifest_f="/home/${user}/.claude/plugins/installed_plugins.json"
         if [[ -f "$manifest_f" ]]; then
-          local ondisk_ver plug_mtime cpid
+          local ondisk_ver plug_updated cpid
           ondisk_ver=$(jq -r '.plugins["telegram@5dive-plugins"][0].version // empty' "$manifest_f" 2>/dev/null)
-          plug_mtime=$(stat -c %Y "$manifest_f" 2>/dev/null || echo 0)
+          plug_updated=$(jq -r '.plugins["telegram@5dive-plugins"][0].lastUpdated // empty' "$manifest_f" 2>/dev/null) || plug_updated=""
+          [[ -z "$plug_updated" ]] || plug_updated=$(date -d "$plug_updated" +%s 2>/dev/null) || plug_updated=""
           # DIVE-3958: the persistent claude session, scoped to the seat's unit
           # and matched by executable (see doctor_seat_claude_pid). The prior
           # per-UID `pgrep -f claude` picked any /home/claude/-path process the
@@ -2582,13 +2590,13 @@ cmd_doctor() {
           # could not touch). Empty when the session can't be located -> the
           # guard below skips the check rather than false-warning.
           cpid=$(doctor_seat_claude_pid "$name" "$user")
-          if [[ -n "$cpid" && -n "$ondisk_ver" ]]; then
+          if [[ -n "$cpid" && -n "$ondisk_ver" && "$plug_updated" =~ ^[0-9]+$ ]]; then
             local etimes start_epoch now_epoch
             etimes=$(ps -o etimes= -p "$cpid" 2>/dev/null | tr -d ' ')
             now_epoch=$(date +%s)
             if [[ "$etimes" =~ ^[0-9]+$ ]]; then
               start_epoch=$((now_epoch - etimes))
-              if [[ "$plug_mtime" -gt "$start_epoch" ]]; then
+              if [[ "$plug_updated" -gt "$start_epoch" ]]; then
                 if (( DOCTOR_REPAIR )); then
                   if systemd-run --on-active=1 --collect \
                        /bin/systemctl restart "5dive-agent@${name}.service" >/dev/null 2>&1; then

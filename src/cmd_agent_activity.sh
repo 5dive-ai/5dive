@@ -221,7 +221,8 @@ try:
             if d.get("cmd") == "agent send" and d.get("result") == "ok":
                 to = next((a[3:] for a in args if a.startswith("to=")), "")
                 team.setdefault(k, []).append((e, to))
-            elif d.get("cmd") == "plugin-verb" and "verb=browser" in args:
+            elif d.get("cmd") == "plugin-verb" and "verb=browser" in args \
+                    and "sub=probe-all" not in args:   # the login-check timer, not the seat (DIVE-11952)
                 browser.setdefault(k, []).append(e)
 except OSError:
     unread.append("audit")

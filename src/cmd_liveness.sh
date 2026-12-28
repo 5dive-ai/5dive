@@ -200,6 +200,8 @@ _liv_probe_ledger() {
 # Matched on the unix user (`agent-<seat>`) AND on `derived`, because DIVE-2518
 # carries the measured uid separately from the claimed one; either identifies
 # the writer. The bare seat name is accepted too for the box's `claude` seat.
+# DIVE-11952: `browser probe-all` is a systemd timer running as the seat, so its
+# row is not something the seat did. Every other browser row still counts.
 _liv_probe_audit() {
   local seat="$1" unix="$2" out cmd stamp
   [[ -e "$AUDIT_LOG" ]] || { _liv_probe_out unreadable "" "audit log absent at ${AUDIT_LOG}"; return 0; }
@@ -210,7 +212,8 @@ _liv_probe_audit() {
   out=$(tail -n "$_LIV_AUDIT_TAIL" "$AUDIT_LOG" 2>/dev/null \
         | jq -nRr --arg u "$unix" --arg n "$seat" '
             [ inputs | fromjson? | select(.ts)
-              | select((.user? == $u) or (.derived? == $u) or (.user? == $n) or (.derived? == $n)) ]
+              | select((.user? == $u) or (.derived? == $u) or (.user? == $n) or (.derived? == $n))
+              | select((.cmd? == "plugin-verb" and ((.args? // []) | index("verb=browser") and index("sub=probe-all"))) | not) ]
             | if length == 0 then "" else (max_by(.ts) | "\(.ts) \(.cmd // "cmd")") end' 2>/dev/null) \
     || { _liv_probe_out unreadable "" "audit log unparseable"; return 0; }
   [[ -n "$out" ]] || { _liv_probe_out read "" "no audit row written by this seat"; return 0; }
