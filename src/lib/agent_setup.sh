@@ -261,13 +261,29 @@ tool_agent_skill_specs() {
 
 # Print the default skill specs with @org resolved, one `<owner>/<repo>:<skill>`
 # per line. The single reader-facing projection of DEFAULT_AGENT_SKILLS, plus
-# the TOOL_AGENT_SKILLS whose tool this box has connected (DIVE-9740).
+# the TOOL_AGENT_SKILLS whose tool this box has connected (DIVE-9740) and the
+# phone skill on a box whose account has call minutes (DIVE-11960).
 default_agent_skill_specs() {
-  local spec
+  local spec tools phone="@org/skills:phone-assistant"
   for spec in "${DEFAULT_AGENT_SKILLS[@]}"; do
     printf '%s\n' "${spec/@org/$(gh_org)}"
   done
-  tool_agent_skill_specs
+  tools=$(tool_agent_skill_specs)
+  [[ -z "$tools" ]] || printf '%s\n' "$tools"
+  phone="${phone/@org/$(gh_org)}"
+  [[ $'\n'"$tools"$'\n' == *$'\n'"$phone"$'\n'* ]] || ! box_has_call_minutes || printf '%s\n' "$phone"
+}
+
+# DIVE-11960: 5dive gives some accounts call minutes on its own number (every
+# paying customer, 30 a month). They need no phone key, so TOOL_AGENT_SKILLS
+# never fires there and no employee would know how to call. The hosted plugin's
+# `5dive calls` says whether this account has minutes. Anything but a clear
+# "ready" is a no, and a no only adds nothing: a skill already there stays.
+box_has_call_minutes() {
+  local self="${FIVE_CALLS_SELF:-/usr/local/bin/5dive}" out
+  [[ -e "${STATE_DIR:-/var/lib/5dive}/plugins/enabled/hosted@5dive-plugins" && -x "$self" ]] || return 1
+  out=$(timeout 15 "$self" calls allowance --json </dev/null 2>/dev/null) || return 1
+  [[ "$(jq -r '.data.status? // empty' <<<"$out" 2>/dev/null)" == ready ]]
 }
 
 # DIVE-4919: the notify-user skill comes from the PLUGINS repo, never from core.

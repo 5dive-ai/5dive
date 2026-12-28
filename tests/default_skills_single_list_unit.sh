@@ -40,6 +40,9 @@ export GH_ORG=5dive-ai
 # connectors dir so a box with a phone key cannot change arms 1-5.
 mkdir -p "$TMP/connectors"
 export FIVEDIVE_CONNECTOR_DIR="$TMP/connectors"
+# DIVE-11960: and whether the box's account has call minutes. No hosted plugin
+# in this state dir: `5dive calls` is never asked in arms 1-6.
+export STATE_DIR="$TMP/box-state"
 
 # shellcheck disable=SC1090
 for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh; do
@@ -235,6 +238,36 @@ t_eq "ana and bo get phone-assistant, the --no-skills seat does not" "$(sed -n '
   "agent skill ana add --source=5dive-ai/skills --skill=phone-assistant --force|agent skill bo add --source=5dive-ai/skills --skill=phone-assistant --force|"
 grep -q 'tool skills: 2 installed, 0 left' "$TMP/install.out" 2>/dev/null \
   && t_ok "the install reports its count" || t_bad "no count line: $(cat "$TMP/install.out" "$TMP/arm6.err")"
+
+echo "== 7. an account with call minutes gets phone-assistant with no phone key (DIVE-11960) =="
+cat >"$TMP/calls" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$TMP/calls.log"
+cat "$TMP/calls.out"
+SH
+chmod +x "$TMP/calls"; : >"$TMP/calls.log"
+export FIVE_CALLS_SELF="$TMP/calls"
+STATE_DIR="$TMP/box-state"
+says() { printf '%s' "$1" >"$TMP/calls.out"; }
+says '{"ok":true,"data":{"status":"ready","left_minutes":30}}'
+t_eq "no hosted plugin: nothing added" "$(default_agent_skill_specs)" "$list_now"
+t_eq "and the minutes are not asked for" "$(cat "$TMP/calls.log")" ""
+mkdir -p "$STATE_DIR/plugins/enabled/hosted@5dive-plugins"
+t_eq "minutes ready: the list gains phone-assistant" "$(default_agent_skill_specs)" "$(printf '%s\n%s' "$list_now" "$phone")"
+t_eq "asked exactly once, as calls allowance" "$(cat "$TMP/calls.log")" "calls allowance --json"
+: >"$TMP/seeded"
+preseed_default_skills_for_type unit-fixture codex
+t_eq "a new hire there is seeded it" "$(cat "$TMP/seeded")" "$(printf '%s\n%s' "$list_now" "$phone")"
+for st in not_included not_ready lead_only unavailable error; do
+  says "{\"ok\":true,\"data\":{\"status\":\"$st\"}}"
+  t_eq "$st: nothing added" "$(default_agent_skill_specs)" "$list_now"
+done
+says 'not json'
+t_eq "an unreadable answer adds nothing" "$(default_agent_skill_specs)" "$list_now"
+says '{"ok":true,"data":{"status":"ready"}}'
+printf "export VAPI_API_KEY='key_FAKE_1'\n" >"$KEYS"
+t_eq "with a phone key too it is named once" "$(default_agent_skill_specs)" "$(printf '%s\n%s' "$list_now" "$phone")"
+rm -f "$KEYS"
 
 echo
 echo "default_skills_single_list_unit: $t_pass passed, $t_fail failed"
