@@ -2115,7 +2115,7 @@ if len(summ) == 1:
 
 # 98 — THE SHARD COUNT IS A PINNED NUMBER, NOT A SENTENCE. Found by codex grading this
 # row's own PR: changing BOTH core matrices from [1, 2] to [1, 2, 3] passes 142/0.
-# (N is 10 as of DIVE-8761 — see the notes on CORE_SHARDS below. Read every `[1, 2, 3]`
+# (N is 16 as of DIVE-11981 — see the notes on CORE_SHARDS below. Read every `[1, 2, 3]`
 # in this header as "one more shard than is pinned"; the arm is about N moving in the
 # workflow alone, whatever N is.) Every
 # arm above stays green because every one of them is about the shape of the split and not
@@ -2232,7 +2232,12 @@ if len(summ) == 1:
 # 1.21x its table price, so each split's worst planned shard is costed at 1.21x. Pristine /
 # installed-host: eight is 238 / 250s (83%, over 85% within days), nine is 211 / 222s (74%),
 # ten is 190 / 200s (67%). The cap and the calibration constants are untouched again.
-CORE_SHARDS = 10
+#
+# DIVE-11981 (ops, 2026-12-28): 10 -> 16, with the weights table refreshed. Main went red at
+# e6492b14 on 342s in two runners with 86 of 86 harnesses passing. Costed at the slowest box
+# measured, ten is 313 / 341s even on the refreshed table, fourteen is 223 / 244s (81%), sixteen
+# is 195 / 213s (71%). The cap and the calibration constants are untouched again.
+CORE_SHARDS = 16
 # One corpus job per environment (pristine, installed-host) and one confirm job per
 # environment. Both are counts of JOBS, and both are capacity: another corpus job is
 # another 300s cap, and another confirm job is another box re-running a shard.

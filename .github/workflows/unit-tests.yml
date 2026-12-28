@@ -199,6 +199,25 @@ jobs:
   # against a ~100s box swing, and demoting any one of them moves only the shard it sits in.
   # core_us_per_harness against its reference is still the number this capacity cannot launder.
   #
+  # DIVE-11981: N = 16, and the weights table refreshed with it, decided by ops on that row on
+  # 2026-12-28. Main went red at e6492b14 on core-installed-host s4: 343s, then 342s on a second
+  # runner, 86 of 86 harnesses passing. The next main run (52278996610) went over on s4 again. The
+  # corpus is 855 core harnesses and ~2600s pristine / ~2700s installed-host, up from 709 and
+  # ~1700s on 11-19: ~26s a day, more than twice the growth ten was sized for. The table was a
+  # week old and priced guard_unit.sh at 11-13s against a measured 40-43s.
+  #
+  # Same method as DIVE-8761: planned with the table that ships (core run 52275441911, full run
+  # 52278996463), worst shard costed at the slowest box in runs 52275441911, 52277215463 and
+  # 52278996610 (1.25x pristine, 1.54x installed-host). Pristine / installed-host:
+  #   ten       313 / 341s  (113%)  a refresh alone is not enough
+  #   twelve    260 / 284s  (94%)
+  #   fourteen  223 / 244s  (81%)
+  #   sixteen   195 / 213s  (71%)   what this commit takes
+  # At those runs' own per-harness prices the worst shard at sixteen is 189s (63%). Twelve more
+  # runner jobs cost about a minute of setup each, and they should save most of the confirm
+  # re-runs, four of which ran in 52277215463. This is capacity and not paydown: the slowest
+  # harness, gate_reminders_daily_unit.sh, is 77-110s on its own.
+  #
   # AND THE UN-SHARDED TOTAL IS STILL PRINTED, by `core-budget-report` below: sharding
   # is the obvious way to lose the number this whole scheme exists to surface. Two jobs
   # reporting 157s read as comfortable while the corpus still costs 313s. Per-shard is
@@ -222,7 +241,7 @@ jobs:
       # un-sharded total is re-summed from the shards' reports, and a cancelled shard
       # is a hole in exactly the number this row exists to keep legible.
       fail-fast: false
-      matrix: { shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] }
+      matrix: { shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] }
     steps:
       # DIVE-3963: the OTHER HALF of the Codex channel seam. tests/codex_channel_e2e_unit.sh
       # moves a payload the real CLI produced into the real dispatcher that lives in
@@ -796,7 +815,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      matrix: { shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] }
+      matrix: { shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] }
     steps:
       # DIVE-3963: the OTHER HALF of the Codex channel seam. tests/codex_channel_e2e_unit.sh
       # moves a payload the real CLI produced into the real dispatcher that lives in
@@ -1294,7 +1313,8 @@ jobs:
           bash tests/meta/harness-graded-union.sh --harness=acp_stdio_unit.sh --min-ms=1000 \
             core-pristine-1.txt core-pristine-2.txt core-pristine-3.txt core-pristine-4.txt \
             core-pristine-5.txt core-pristine-6.txt core-pristine-7.txt core-pristine-8.txt \
-            core-pristine-9.txt core-pristine-10.txt
+            core-pristine-9.txt core-pristine-10.txt core-pristine-11.txt core-pristine-12.txt \
+            core-pristine-13.txt core-pristine-14.txt core-pristine-15.txt core-pristine-16.txt
 
   acp-graded-installed:
     # DIVE-4186: queue-time only. Its `needs` would carry the skip anyway; spelled out
@@ -1313,7 +1333,8 @@ jobs:
           bash tests/meta/harness-graded-union.sh --harness=acp_stdio_unit.sh --min-ms=1000 \
             core-installed-1.txt core-installed-2.txt core-installed-3.txt core-installed-4.txt \
             core-installed-5.txt core-installed-6.txt core-installed-7.txt core-installed-8.txt \
-            core-installed-9.txt core-installed-10.txt
+            core-installed-9.txt core-installed-10.txt core-installed-11.txt core-installed-12.txt \
+            core-installed-13.txt core-installed-14.txt core-installed-15.txt core-installed-16.txt
 
   # DIVE-3315: THE FOUR REQUIRED CHECKS, kept by NAME. `test`, `test-installed-host`,
   # `test-confirm` and `test-installed-host-confirm` are required status checks on main.
