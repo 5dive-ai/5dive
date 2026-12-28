@@ -11631,7 +11631,7 @@ _hb_quota_probe_codex_walled() {
 # echoes the transcript (sentinel redacted) then the reply. The seam
 # `_HB_QUOTA_PROBE_CODEX_CMD` lets a harness drive the pass with no provider.
 _hb_quota_probe_run_codex() {
-  local seat="$1" profile="${2:-}" user bin cmd sent q
+  local seat="$1" profile="${2:-}" user bin cmd sent q out sum=""
   if [[ -n "${_HB_QUOTA_PROBE_CODEX_CMD:-}" ]]; then
     "${_HB_QUOTA_PROBE_CODEX_CMD}" "$seat" "$profile" 2>&1 || true
     return 0
@@ -11646,7 +11646,14 @@ _hb_quota_probe_run_codex() {
   cmd="f=\$(mktemp) || exit 0; $(printf '%q' "$bin") exec --ephemeral --skip-git-repo-check --ignore-user-config"
   cmd+=" --color never -s read-only -C /tmp -o \"\$f\" ${q} 2>&1 | sed 's/${sent}/[probe-word]/g';"
   cmd+=" printf '\\n'; cat \"\$f\" 2>/dev/null; rm -f \"\$f\""
-  auth_probe_output codex "$profile" "$_HB_QUOTA_PROBE_TIMEOUT_SEC" "$cmd" "$user" || true
+  ! declare -F codex_login_sum >/dev/null || sum=$(codex_login_sum "$seat") || sum=""
+  out=$(auth_probe_output codex "$profile" "$_HB_QUOTA_PROBE_TIMEOUT_SEC" "$cmd" "$user") || true
+  # DIVE-11951: a turn refused on this seat's own sign-in is remembered.
+  if declare -F codex_probe_note >/dev/null; then
+    if grep -qF "$sent" <<<"$out"; then codex_probe_note "$seat" "$sum" answered
+    else codex_probe_note "$seat" "$sum" "$out"; fi
+  fi
+  printf '%s\n' "$out"
   return 0
 }
 
@@ -12010,6 +12017,10 @@ cmd_heartbeat_tick() {
   # DIVE-7724: a Codex seat that refreshed its ChatGPT login spent the token
   # every other copy holds. Hand the newest copy back to the account and out to
   # the seats on it, so the next hire and the next refresh both find a live one.
+  # DIVE-11951: first put a seat's start file back on the account the registry
+  # names; the sync takes its seats from that file.
+  local _hb_per; _hb_per=$(agent_profile_env_repair "$reg" 2>&1) || true
+  [[ -z "$_hb_per" ]] || _hb_log "[account-files] $(tr '\n' ';' <<<"$_hb_per")"
   local _hb_cls; _hb_cls=$(codex_login_sync 2>&1) || true
   [[ -z "$_hb_cls" ]] || _hb_log "[codex-login-sync] $(tr '\n' ';' <<<"$_hb_cls")"
   # DIVE-11761: a restart cut off setting a plugin up for the agents. Two globs

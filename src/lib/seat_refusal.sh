@@ -228,10 +228,55 @@ _seat_read_as() {
   cat "$2" 2>/dev/null || sudo -n cat "$2" 2>/dev/null || sudo -n -u "agent-${1}" cat "$2" 2>/dev/null
 }
 
+# DIVE-11951 (report from exact-swallow, 2026-12-22): an IDLE seat whose own
+# sign-in was revoked read `ok` everywhere: nothing had used the login, so no
+# reading above names it, while the update's probe, run as that seat, was refused
+# three days running and threw the text away. A probe that the provider refuses for
+# the SIGN-IN is now kept: <epoch> and the sha256 of the auth.json it ran on. It
+# counts only while the seat still holds those exact bytes, so any new sign-in,
+# refresh or login sync clears it without a second probe. Only a dead sign-in is
+# kept: a wall, a network error or a bare 401 may pass on its own, and this
+# reading holds dispatch.
+CODEX_SIGNIN_REFUSED_RE='access token could not be refreshed|refresh token (was|has been|has|is) (already )?(revoked|expired|used|invalid)|refresh_token_(expired|reused|invalidated)|log out and sign in again|incorrect api key provided'
+_codex_refused_dir() { printf '%s' "${CODEX_REFUSED_DIR:-${STATE_DIR:-/var/lib/5dive}/codex-refused}"; }
+
+# codex_login_sum <seat> — sha256 of the auth.json the seat runs on; rc 1 unreadable.
+codex_login_sum() {
+  local blob; blob=$(_seat_read_as "$1" "${AGENT_HOME_ROOT:-/home}/agent-${1}/.codex/auth.json" | sha256sum; exit "${PIPESTATUS[0]}") || return 1
+  printf '%s\n' "${blob%% *}"
+}
+
+# codex_probe_note <seat> <login sum before the probe> <answered|probe output> —
+# keep or clear the seat's refusal. A login replaced while the probe ran is not
+# the one refused: nothing is written. Always rc 0.
+codex_probe_note() {
+  local seat="$1" sum="$2" out="$3" dir f
+  [[ "$seat" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || return 0
+  dir=$(_codex_refused_dir); f="$dir/$seat"
+  if [[ "$out" == answered ]]; then rm -f "$f" 2>/dev/null; return 0; fi
+  grep -qiE "$CODEX_SIGNIN_REFUSED_RE" <<<"$out" || return 0
+  [[ -n "$sum" && "$sum" == "$(codex_login_sum "$seat")" ]] || return 0
+  mkdir -p "$dir" 2>/dev/null && chmod 755 "$dir" 2>/dev/null && printf '%s %s\n' "${SEAT_NOW:-$(date +%s)}" "$sum" 2>/dev/null >"$f.tmp" \
+    && chmod 644 "$f.tmp" 2>/dev/null && mv -f "$f.tmp" "$f" 2>/dev/null
+  return 0
+}
+
+# codex_probe_refused <seat> — the epoch of the kept refusal, rc 0, while the seat
+# still holds the login that was refused. Same reading in the `agent list`
+# snapshot (python, src/cmd_agent.sh codex_probe_refused).
+codex_probe_refused() {
+  local at sum
+  read -r at sum 2>/dev/null <"$(_codex_refused_dir)/$1" || return 1
+  [[ "$at" =~ ^[0-9]+$ && -n "$sum" && "$sum" == "$(codex_login_sum "$1")" ]] || return 1
+  printf '%s\n' "$at"
+}
+
 # codex_signin_dead <name> — "<expiry epoch>\t<last use epoch>", rc 0, when the
 # seat is a Codex seat on a ChatGPT sign-in whose access token expired more than
 # SEAT_CODEX_DEAD_GRACE ago and the seat was woken or wrote a rollout after that
-# without renewing it. rc 1 for anything else, and for anything unreadable.
+# without renewing it; "<probe epoch>\trefused" when a probe run as the seat was
+# refused on the login it still holds (DIVE-11951). rc 1 for anything else, and
+# for anything unreadable.
 codex_signin_dead() {
   local name="$1" home="${AGENT_HOME_ROOT:-/home}/agent-${1}" blob route exp now used=0 wake=0 roll=0
   # The registry's type, read here (agent_type lives in a module this file may run
@@ -242,6 +287,7 @@ codex_signin_dead() {
           | awk '/^[ \t]*\[/ { exit }
                  /^[ \t]*model_provider[ \t]*=/ { v = $0; sub(/^[^=]*=[ \t]*"?/, "", v); sub(/"?[ \t]*(#.*)?$/, "", v); print v; exit }' 2>/dev/null) || route=""
   case "$route" in fivedive-custom|fivedive-included) return 1 ;; esac
+  if exp=$(codex_probe_refused "$name" 2>/dev/null); then printf '%s\trefused\n' "$exp"; return 0; fi
   blob=$(_seat_read_as "$name" "$home/.codex/auth.json") || return 1
   [[ -n "$blob" ]] || return 1
   # The access token's own exp claim, and a refresh token beside it (no refresh
@@ -275,6 +321,10 @@ codex_signin_dead() {
 codex_signin_dead_text() {
   local e u
   e=$(date -u -d "@$1" '+%Y-%m-%d' 2>/dev/null || printf '%s' "$1")
+  if [[ "$2" == refused ]]; then
+    printf '%s or was revoked: a test turn as this agent was refused on %s. It cannot pick up tasks or messages. Sign in again in Settings → AI subscriptions\n' "$SEAT_CODEX_DEAD_TAG" "$e"
+    return 0
+  fi
   u=$(date -u -d "@$2" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || printf '%s' "$2")
   printf '%s on %s and did not renew when it was woken (last %s): it cannot pick up tasks or messages. Sign in again in Settings → AI subscriptions\n' "$SEAT_CODEX_DEAD_TAG" "$e" "$u"
 }

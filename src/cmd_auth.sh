@@ -128,7 +128,11 @@ auth_probe_output() {
   # </dev/null (DIVE-5098): with a stdin attached, `claude --print` spent ~3 of
   # the 5s waiting on it, and a probe that times out prints nothing — which the
   # matcher below reads as ok.
-  sudo -u "$run_as" -i timeout "${secs}s" bash -lc "${env_src}${probe}" </dev/null 2>&1 || true
+  # DIVE-11951: -H, never -i. `sudo -i` hands the command to a second login shell
+  # and leaves `$` unescaped, so that outer shell emptied every `$f` a probe set
+  # for itself: each Codex probe wrote its reply to "" and read as no answer.
+  # The inner `bash -lc` is already a login shell; `cd` keeps -i's start in home.
+  sudo -u "$run_as" -H timeout "${secs}s" bash -lc "cd 2>/dev/null; ${env_src}${probe}" </dev/null 2>&1 || true
   return 0
 }
 
@@ -483,6 +487,9 @@ adopt_ai_waiting_agents() { # [login that just landed]
 
 _restart_profile_agents_bound() {
   local profile="${1:-}"
+  # DIVE-11951: a seat whose start file still names another account would miss
+  # this sign-in: both the login sync and its own start read that file.
+  ! declare -F agent_profile_env_repair >/dev/null || agent_profile_env_repair >/dev/null 2>&1 || true
   # DIVE-1188: normalize seed-cred perms before the agents boot so the very
   # next start reads the fresh token without sudo.
   normalize_profile_seed_perms "$profile"
@@ -630,6 +637,15 @@ cmd_auth_status() {
     out+="\"$type\":\"$s\""
   done
   out+="}"
+
+  # DIVE-11951: Codex has no headless probe (TYPE_PROBE), so `--probe` answered
+  # `ok` off the account's file. For a named agent, take one short turn as that
+  # seat on its own login; a refusal is recorded and read just below.
+  if [[ -n "$agent" && "$t" == codex && -z "$probe_flag" && "$out" == *'"ok"'* && $EUID -eq 0 ]]; then
+    lazy_need _codex_seat_login_probe
+    _codex_seat_login_probe "$agent" "$profile" \
+      || echo "probe: a test turn as '$agent' did not answer${_CODEX_PROBE_WHY:+ ($_CODEX_PROBE_WHY)}" >&2
+  fi
 
   # DIVE-7101: an agent's answer is the SEAT's, not only its account's. The
   # account can hold a good key that never reached the seat (openclaw 2026.10.x
