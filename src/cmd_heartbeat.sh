@@ -191,8 +191,8 @@ _HB_PICK_SCAN=25
 # owner & paired human) so it surfaces instead of churning. Still never cancelled.
 _HB_REAP_ESCALATE_AFTER=2
 # OSS-12: gate SLA escalation. A T2 gate unanswered for this many days doesn't
-# just keep re-pinging the same recipient — the weekly stale-gate batch ALSO
-# CCs the filing agent's org-chart parent (agents_org.reports_to), so an
+# just keep re-pinging the same recipient — a weekly note ALSO goes to the
+# assignee's org-chart parent (agents_org.reports_to), so an
 # unanswered gate walks the chain instead of stalling on one lane. NEVER
 # auto-answers a T2 gate: escalation changes WHO is pinged, not what clears.
 _HB_GATE_ESCALATE_DAYS="${HEARTBEAT_GATE_ESCALATE_DAYS:-5}"
@@ -7277,44 +7277,14 @@ _hb_materialize_recurring() {
 #       recommendation, or rows without a real need_asked_at stamp (legacy
 #       gates predate the column; never auto-apply on a fuzzy clock — they're
 #       tier NULL = treated as tier 2 regardless).
-#   (3) T2 REMINDER — tier-2 (or legacy NULL-tier, or rec-less tier-1) gates
-#       stale for 72h batch into ONE message per filing agent's channel,
-#       manual asks grouped as a "15 minutes" block. gate_pinged_at throttles
-#       the batch to weekly. Never auto-applies, never expires.
+#   (3) ORG-PARENT NOTE — tier-2 (or legacy NULL-tier, rec-less or human-class
+#       tier-1) gates unanswered _HB_GATE_ESCALATE_DAYS go to the assignee's
+#       org-chart parent over the agent rail, once a week. DIVE-11956: the
+#       reminder to the HUMAN is not here any more. It was a second path for the
+#       same gates as _hb_gate_renag_sweep, sent only through the assignee's bot
+#       with no backoff and deaf to FIVEDIVE_GATE_RENAG=0. Never auto-applies.
 # Isolated by the caller (|| log) — a sweep failure must never abort the wake
 # loop (the heartbeat-never-woke bug class).
-# DIVE-4381 iteration 3: the FOURTH human-facing gate composer is pass (3) of
-# _hb_gate_ttl_sweep — the 72h stale-gate BACKLOG batch. Its two bullet lists were
-# built entirely inside SQL, so there was nowhere to call the bash-side link
-# predicate and the backlog reminder shipped bare while the other three carried
-# the link. The complete sweep is `grep -rn '_task_send_gate_owner ' src/`: DIVE-3342
-# made that the single door a gate message leaves by, so enumerating its callers is
-# complete BY CONSTRUCTION, where the previous two sweeps (on _task_gate_ask_line,
-# then on the rendered /task_ token) were each complete only by luck.
-#
-# PER ROW, NOT PER BATCH: this composer renders MANY rows in ONE message, so a link
-# appended at batch level would be present-but-unattached — the R4/R5 mixed-batch
-# defect already armed for on the re-nag. The loop is restructured (rather than the
-# predicate re-expressed as a SQL join) so that `_task_gate_delivery_link_line`
-# stays the ONE place the http(s):// rule lives; a SQL copy of it would be a second
-# predicate free to drift from the first.
-_hb_gate_backlog_bullets() { # <sql: SELECT id||x'1f'||bullet ...> -> bullets, each with its own link line
-  local _row _rid _rline _dl _out=""
-  while IFS= read -r _row; do
-    [[ -n "$_row" ]] || continue
-    _rid="${_row%%$'\x1f'*}"; _rline="${_row#*$'\x1f'}"
-    [[ -n "$_rid" && "$_rline" != "$_row" ]] || continue
-    [[ -n "$_out" ]] && _out+=$'\n'
-    _out+="$_rline"
-    # Two-space continuation indent, the same shape the re-nag uses, so the URL
-    # reads as belonging to ITS bullet rather than to the batch. Appends nothing
-    # at all when the row carries no URL — no label, no orphan indent.
-    _dl=$(_task_gate_delivery_link_line "$_rid")
-    [[ -n "$_dl" ]] && _out+=$'\n'"  ${_dl}"
-  done < <(db "$1")
-  printf '%s' "$_out"
-}
-
 _hb_gate_ttl_sweep() {
   local tid prow pasg
   # (1) wake parked
@@ -7405,81 +7375,56 @@ _hb_gate_ttl_sweep() {
                  AND (body IS NULL OR body NOT LIKE '%${_LOOP_MARK}:%')
                  AND status NOT IN ('done','cancelled');")
 
-  # (3) T2 stale-gate reminder batches, one message per filing agent's channel.
+  # (3) OSS-12: SLA escalation — walk the org chart. A gate aged past
+  # _HB_GATE_ESCALATE_DAYS also goes to its assignee's org-chart parent. One level
+  # (immediate manager); never auto-answers — a human still clears the gate.
   # Age clock: COALESCE(need_asked_at, updated_at) — legacy gates predate
-  # need_asked_at; updated_at is a fine fuzzy clock when the worst case is a
-  # reminder. The stale filter (need_answered_at IS NULL etc.) matches the
-  # canonical inbox definition.
-  # DIVE-2235: the tier-1 human-class arm is NOT cosmetic. Pass (2) just stopped
-  # TTL-applying those gates, and pass (3) previously only covered tier-1 gates
-  # with NO recommendation — so a tier-1 approval WITH a recommendation would
-  # have become an orphan: never auto-applied, never reminded, invisible. The
-  # two predicates are complementary BY CONSTRUCTION on the same list; when one
-  # stops resolving a gate the other has to start reminding about it.
-  local _t2_where="need_type IS NOT NULL AND need_answered_at IS NULL
+  # need_asked_at.
+  #
+  # DIVE-11956: THE HUMAN IS REMINDED BY _hb_gate_renag_sweep ALONE. This pass used
+  # to send them its own weekly backlog too, through the ASSIGNEE's bot; where that
+  # bot could not reach the owner nothing was stamped, so it re-sent every tick (202
+  # a day on one box) and the owner never saw it. The re-nag picks a bot that
+  # reaches the owner, backs off 24h on a miss and obeys the off switch.
+  #
+  # OWN STAMP, not gate_pinged_at: the re-nag moves that daily, so a weekly clock
+  # read from it would never come round. Per assignee, in task_prefs. A send that
+  # fails is retried in 24h, not on the next tick.
+  #
+  # DIVE-4381: DECIDED OUT of the review-link rule. This goes over the AGENT rail to
+  # a seat with `task show`, not through _task_send_gate_owner. Arm E1 in
+  # tests/gate_delivery_link_unit.sh pins that.
+  #
+  # FIVEDIVE_GATE_RENAG=0 is documented as full silence of reminders, so it stops
+  # this one as well.
+  [[ "${FIVEDIVE_GATE_RENAG:-1}" != "0" ]] || return 0
+  local _esc_where="need_type IS NOT NULL AND need_answered_at IS NULL
                  AND (tier IS NULL OR tier=2 OR (tier=1 AND recommend IS NULL)
                       OR (tier=1 AND need_type IN ${_GATE_HUMAN_CLASS_SQL}))
-                 AND COALESCE(need_asked_at, updated_at) <= datetime('now','-72 hours')
-                 AND (gate_pinged_at IS NULL OR gate_pinged_at <= datetime('now','-7 days'))
+                 AND COALESCE(need_asked_at, updated_at) <= datetime('now','-${_HB_GATE_ESCALATE_DAYS} days')
                  AND NOT ${_GATE_OFFBOX_HELD_SQL:-0}
                  AND status NOT IN ('done','cancelled')"
-  local aname
-  while IFS= read -r aname; do
-    [[ -n "$aname" ]] || continue
-    _task_agent_channel "$aname" || continue
-    local lines_main lines_manual reminder_ids
-    reminder_ids=$(db "SELECT id FROM tasks WHERE ${_t2_where} AND assignee=$(sqlq "$aname")
-                       ORDER BY COALESCE(need_asked_at,updated_at),id;" | paste -sd, -)
-    lines_main=$(_hb_gate_backlog_bullets "SELECT id||x'1f'||'• /task_'||id||' ['||ident||'] '||need_type||', '||CAST(julianday('now')-julianday(COALESCE(need_asked_at,updated_at)) AS INT)||'d — '||substr(replace(COALESCE(ask,''), x'0a', ' '),1,90)
-                     FROM tasks WHERE ${_t2_where} AND assignee=$(sqlq "$aname") AND need_type != 'manual'
+  local aname _mgr _esc_lines _esc_key _esc_at
+  while IFS=$'\x1f' read -r aname _mgr; do
+    [[ -n "$aname" && -n "$_mgr" && "$_mgr" != "$aname" ]] || continue
+    _task_agent_channel "$_mgr" || continue
+    _esc_key="gate_escalated:${aname}"
+    [[ "$(db "SELECT COUNT(*) FROM task_prefs WHERE key=$(sqlq "$_esc_key") AND value > datetime('now','-7 days');")" == "0" ]] || continue
+    _esc_lines=$(db "SELECT '• ['||ident||'] '||need_type||', '||CAST(julianday('now')-julianday(COALESCE(need_asked_at,updated_at)) AS INT)||'d — '||substr(replace(COALESCE(ask,''), x'0a', ' '),1,90)
+                     FROM tasks WHERE ${_esc_where} AND assignee=$(sqlq "$aname")
                      ORDER BY COALESCE(need_asked_at,updated_at);")
-    lines_manual=$(_hb_gate_backlog_bullets "SELECT id||x'1f'||'• /task_'||id||' ['||ident||'] '||CAST(julianday('now')-julianday(COALESCE(need_asked_at,updated_at)) AS INT)||'d — '||substr(replace(COALESCE(ask,''), x'0a', ' '),1,90)
-                       FROM tasks WHERE ${_t2_where} AND assignee=$(sqlq "$aname") AND need_type = 'manual'
-                       ORDER BY COALESCE(need_asked_at,updated_at);")
-    [[ -n "$lines_main" || -n "$lines_manual" ]] || continue
-    local text="⏳ Gate backlog — these have been waiting on you 3+ days:"
-    [[ -n "$lines_main" ]] && text+=$'\n'"$lines_main"
-    [[ -n "$lines_manual" ]] && text+=$'\n\n'"🛠 Manual steps — one ~15-min batch clears these:"$'\n'"$lines_manual"
-    text+=$'\n\n'"Answer from the original alert's buttons, the dashboard, or tap a /task link. Re-pings weekly until answered."
-    # DIVE-3342: a gate reminder is a gate send — it goes to the person who may
-    # clear these rows. A batch spanning two owners is refused and logged by the
-    # send (never delivered to the wrong person); those rows still re-nag
-    # per-owner through _hb_gate_renag_sweep, which partitions.
-    _task_send_gate_owner "$text" "" "$reminder_ids" || true
-    # OSS-12: SLA escalation — walk the org chart. If any of this agent's stale
-    # gates has aged past _HB_GATE_ESCALATE_DAYS, also loop in its org-chart
-    # parent (agents_org.reports_to) so the gate escalates up the chain instead
-    # of stalling on one recipient. Rides this same weekly gate_pinged_at
-    # throttle (computed before the UPDATE below). One level (immediate manager);
-    # never auto-answers — a human still clears the gate.
-    # DIVE-4381 iteration 3 — DECIDED OUT, and deliberately so. This block is not a
-    # gate message: it goes over the AGENT rail (cmd_send to an org-chart parent),
-    # not through _task_send_gate_owner, which DIVE-3342 made the one door a message
-    # that asks a human to CLEAR a gate leaves by. Its bullets carry no /task_ link
-    # either — the recipient is an agent at a terminal with `5dive task show`, and the
-    # ask is "help chase the answer or re-scope", not "go look at this diff". Putting a
-    # review URL here would be the only affordance in a message that has none, i.e. a
-    # fix to a different and unfiled gap, on a surface outside this row's axis (the
-    # human gate notification). Arm E1 in tests/gate_delivery_link_unit.sh pins the
-    # decision so that changing it is deliberate rather than drift.
-    local _mgr _esc_lines
-    _mgr=$(db "SELECT COALESCE(reports_to,'') FROM agents_org WHERE name=$(sqlq "$aname");")
-    if [[ -n "$_mgr" && "$_mgr" != "$aname" ]] && _task_agent_channel "$_mgr"; then
-      _esc_lines=$(db "SELECT '• ['||ident||'] '||need_type||', '||CAST(julianday('now')-julianday(COALESCE(need_asked_at,updated_at)) AS INT)||'d — '||substr(replace(COALESCE(ask,''), x'0a', ' '),1,90)
-                       FROM tasks WHERE ${_t2_where} AND assignee=$(sqlq "$aname")
-                         AND COALESCE(need_asked_at, updated_at) <= datetime('now','-${_HB_GATE_ESCALATE_DAYS} days')
-                       ORDER BY COALESCE(need_asked_at,updated_at);")
-      if [[ -n "$_esc_lines" ]]; then
-        ( _5DIVE_SYSTEM_NOTICE=1 cmd_send "$_mgr" --message="⏫ Gate escalation — your report ${aname} has gate(s) unanswered ${_HB_GATE_ESCALATE_DAYS}d+, still stalling their lane:"$'\n'"${_esc_lines}"$'\n\n'"Help chase the answer or re-scope. Not auto-resolved — a human still clears it." ) >/dev/null 2>&1 || true
-        _hb_log "[gate-ttl] escalated ${aname}'s stale gate(s) to org-parent ${_mgr}"
-      fi
-    fi
-    if [[ "${TASK_SEND_DELIVERED:-0}" == "1" ]]; then
-      _hb_log "[gate-ttl] stale-gate reminder batch delivered for $aname; message_id=${TASK_SEND_MESSAGE_IDS:-unknown}"
+    [[ -n "$_esc_lines" ]] || continue
+    if ( _5DIVE_SYSTEM_NOTICE=1 cmd_send "$_mgr" --message="⏫ Gate escalation — your report ${aname} has gate(s) unanswered ${_HB_GATE_ESCALATE_DAYS}d+, still stalling their lane:"$'\n'"${_esc_lines}"$'\n\n'"Help chase the answer or re-scope. Not auto-resolved — a human still clears it." ) >/dev/null 2>&1; then
+      _esc_at="datetime('now')"
+      _hb_log "[gate-ttl] escalated ${aname}'s stale gate(s) to org-parent ${_mgr}"
     else
-      _hb_log "[gate-ttl] stale-gate reminder delivery unconfirmed for $aname; receipt left unchanged"
+      _esc_at="datetime('now','-6 days')"
+      _hb_log "[gate-ttl] escalation of ${aname}'s stale gate(s) to org-parent ${_mgr} failed; next try in 24h"
     fi
-  done < <(db "SELECT DISTINCT COALESCE(assignee,'') FROM tasks WHERE ${_t2_where};")
+    db "INSERT INTO task_prefs (key,value) VALUES ($(sqlq "$_esc_key"), ${_esc_at})
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=datetime('now');"
+  done < <(db "SELECT DISTINCT o.name||x'1f'||COALESCE(o.reports_to,'') FROM agents_org o
+               WHERE o.name IN (SELECT assignee FROM tasks WHERE ${_esc_where});")
   return 0
 }
 

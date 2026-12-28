@@ -548,11 +548,13 @@ _gate_channel_api() { # <token> <method> [curl -d args...]
 # genuinely residual: a human message naming this ident and this value, inside the
 # hour, cited for this gate, is the human answering this gate.
 #
-# Sets TASK_CS_REASON (why refused), TASK_CS_ORIGIN, TASK_CS_AGE. Returns 0 only
+# Sets TASK_CS_REASON (why refused), TASK_CS_ORIGIN, TASK_CS_AGE, and
+# TASK_CS_OWN_BOT=1 when Telegram says THIS bot sent the cited message (what a
+# button tap points at; the caller's refusal then names the tap form). Returns 0 only
 # when all four conditions hold.
 _gate_channel_session_ok() { # <chat_id> <message_id> <answer_value> <ident>
   local chat="$1" msg="$2" bind="$3" ident="$4"
-  TASK_CS_REASON="" TASK_CS_ORIGIN="" TASK_CS_AGE=""
+  TASK_CS_REASON="" TASK_CS_ORIGIN="" TASK_CS_AGE="" TASK_CS_OWN_BOT=0
   # (1) same trust anchor as DIVE-1305 — and it resolves TASK_CH_TOKEN for us.
   if ! _gate_channel_proof_ok "$chat"; then
     TASK_CS_REASON="${TASK_CP_REASON:-chat $chat did not verify as the paired-human DM}"
@@ -594,6 +596,8 @@ _gate_channel_session_ok() { # <chat_id> <message_id> <answer_value> <ident>
     return 1
   fi
   if [[ "$osender" != "$chat" ]]; then
+    # A bot token is `<bot user id>:<secret>`.
+    [[ -n "$osender" && "$TASK_CH_TOKEN" == "${osender}:"* ]] && TASK_CS_OWN_BOT=1
     TASK_CS_REASON="the cited message was sent by user ${osender:-unknown}, not by the paired human of chat ${chat} — the bot's own messages and any third party are refused"
     return 1
   fi

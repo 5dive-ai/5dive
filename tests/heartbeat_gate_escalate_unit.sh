@@ -70,7 +70,7 @@ mk_gate() {  # <assignee> <days_old>
               'decision', 2, 'need a human call', datetime('now','-$2 days'), NULL);
       SELECT last_insert_rowid();"
 }
-reset() { db "DELETE FROM tasks;"; : >"$ESC_LOG"; : >"$AUDIT_LOG_CALLS"; }
+reset() { db "DELETE FROM tasks; DELETE FROM task_prefs WHERE key LIKE 'gate_escalated:%';"; : >"$ESC_LOG"; : >"$AUDIT_LOG_CALLS"; }
 
 # --- Case 1: gate older than the SLA → org-parent escalated -------------------
 reset
@@ -82,11 +82,11 @@ grep -qx 'boss' "$ESC_LOG" \
 
 # --- Case 2: gate past 72h re-ping but under escalate SLA → NO escalation -----
 reset
-mk_gate worker 4 >/dev/null           # 4d: >72h so it re-pings, but <5d escalate
+mk_gate worker 4 >/dev/null           # 4d: under the 5d escalate mark
 _hb_gate_ttl_sweep
 grep -qx 'boss' "$ESC_LOG" \
   && bad_t "4d gate must NOT escalate yet" "escalated=[$(tr '\n' ',' <"$ESC_LOG")]" \
-  || ok_t "4d-old gate re-pings owner but does NOT escalate up-chain"
+  || ok_t "4d-old gate does NOT escalate up-chain"
 
 # --- Case 3: filing agent has no org-parent → no escalation, no error ---------
 reset
@@ -113,6 +113,33 @@ ans=$(db "SELECT COALESCE(need_answered_at,'NULL') FROM tasks WHERE id=${gid};")
 [[ "$ans" == "NULL" ]] \
   && ok_t "escalation NEVER auto-answers the T2 gate (need_answered_at still NULL)" \
   || bad_t "T2 gate was auto-answered by escalation" "need_answered_at=$ans"
+
+# --- DIVE-11956: the note has its own weekly stamp, and the human gets nothing --
+HUMAN_LOG="$TMP/human"; : >"$HUMAN_LOG"
+_task_send_gate_owner() { echo x >>"$HUMAN_LOG"; return 1; }
+n_boss() { grep -cx boss "$ESC_LOG"; }
+age_stamp() { db "UPDATE task_prefs SET value=datetime('now','$1') WHERE key='gate_escalated:worker';"; }
+reset
+gid=$(mk_gate worker 6)
+db "UPDATE tasks SET gate_pinged_at=datetime('now','-1 hour') WHERE id=${gid};"   # the re-nag's daily receipt
+_hb_gate_ttl_sweep; _hb_gate_ttl_sweep
+[[ "$(n_boss)" == 1 ]] \
+  && ok_t "a daily re-nag receipt does not mute the note, and two ticks send it once" \
+  || bad_t "note count over two ticks" "want 1 got $(n_boss)"
+age_stamp '-8 days'; _hb_gate_ttl_sweep
+[[ "$(n_boss)" == 2 ]] && ok_t "the note goes again after a week" || bad_t "weekly repeat" "want 2 got $(n_boss)"
+[[ ! -s "$HUMAN_LOG" ]] \
+  && ok_t "this sweep sends the human no reminder (3 ticks, each with a live note path)" \
+  || bad_t "the sweep still messages the human" "$(wc -l <"$HUMAN_LOG") sends"
+reset; mk_gate worker 6 >/dev/null
+FIVEDIVE_GATE_RENAG=0 _hb_gate_ttl_sweep
+[[ "$(n_boss)" == 0 && ! -s "$HUMAN_LOG" ]] && ok_t "FIVEDIVE_GATE_RENAG=0 silences it" || bad_t "off switch ignored" "boss=$(n_boss)"
+cmd_send() { printf '%s\n' "$1" >>"$ESC_LOG"; return 1; }
+_hb_gate_ttl_sweep; _hb_gate_ttl_sweep
+[[ "$(n_boss)" == 1 ]] && ok_t "a failed note is not retried on the next tick" || bad_t "failed note retried" "want 1 got $(n_boss)"
+db "UPDATE task_prefs SET value=datetime(value,'-25 hours') WHERE key='gate_escalated:worker';"; _hb_gate_ttl_sweep
+[[ "$(n_boss)" == 2 ]] && ok_t "a failed note is retried after 24h" || bad_t "failed note 24h retry" "want 2 got $(n_boss)"
+cmd_send() { printf '%s\n' "$1" >>"$ESC_LOG"; }
 
 # --- DIVE-1298: tier-1 48h TTL applies the recommendation -------------------
 # The core "missed taps auto-resolve" contract (DIVE-891 pass 2 of the sweep):

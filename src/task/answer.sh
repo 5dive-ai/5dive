@@ -389,6 +389,28 @@ _gate_tap_human_name() {
   printf 'tg:%s' "$uid"
 }
 
+# DIVE-11956: the refusal's way out when the cited message is this bot's own. For a
+# button tap the plugin hands the seat the id of the BOT's message, so --channel-msg
+# can never pass, and a seat told only that went on to answer with no proof at all
+# and was recorded as the decider. Prints nothing for any other refusal.
+#
+# WORDS ONLY; no proof rule moves. Below tier 2 the verified chat already clears
+# (DIVE-1305) and the tap flags name the person. At tier 2 it does not, and a tap on
+# a seat's own button carries no nonce, so the way out is the gate's OWN card: this
+# sends it, and the tap on it is the proof.
+_gate_tap_citation_hint() { # <ident> <need_type> <tier> <value> <chat_id> <message_id>
+  [[ "${TASK_CS_OWN_BOT:-0}" == "1" ]] || return 0
+  if [[ "$3" == "2" ]]; then
+    printf ". If they tapped a button of yours: a tier-2 question needs their tap on its own card. Send the card to them with: sudo 5dive task inbox --send --channel-proof=%s --only=%s   (their tap there records the answer as theirs; do not answer it yourself)" "$5" "$1"
+    return 0
+  fi
+  # The human-class types refuse an agent uid before the proof counts.
+  local pre=""
+  case "$2" in approval|manual|access|secret) pre="sudo " ;; esac
+  printf ". If they tapped a button under that message, drop --channel-msg and run: %s5dive task answer %s --value=%s --channel-proof=%s --tap-uid=%s --tap-msg=%s   (without the proof flags the answer is recorded as yours, not theirs)" \
+    "$pre" "$1" "$(_gate_shell_word "$4")" "$5" "$5" "$6"
+}
+
 # THE TAP LEDGER. Before this, an inline-button tap was the LEAST logged path in
 # the system for the control that is supposed to be the most rigorously evidenced:
 # the callback arrived, a `task answer` ran, and the only trace was whatever the
@@ -1123,7 +1145,7 @@ cmd_task_answer() {
         "task=$ident" "type=$nt" "tier=$gtier" "reason=channel-session citation did not attest" \
         "channel_proof=${channel_proof}" "channel_msg=${channel_msg}" "origin=${TASK_CS_ORIGIN:-none}" \
         "age=${TASK_CS_AGE:-unknown}" "detail=${TASK_CS_REASON:-unknown}" 2>/dev/null || true
-      fail "$E_AUTH_REQUIRED" "$ident: the cited channel message is not usable as the human's answer — ${TASK_CS_REASON:-unattested}"
+      fail "$E_AUTH_REQUIRED" "$ident: the cited channel message is not usable as the human's answer — ${TASK_CS_REASON:-unattested}$(_gate_tap_citation_hint "$ident" "$nt" "$gtier" "${value:-}" "$channel_proof" "$channel_msg")"
     fi
   fi
   (( _cs_ok )) && human=1

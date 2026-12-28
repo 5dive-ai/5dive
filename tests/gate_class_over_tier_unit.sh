@@ -126,13 +126,13 @@ for t in approval manual access secret; do
 done
 
 # COMPLEMENTARITY. Removing those four from the TTL sweep is only safe if the
-# 72h stale-gate reminder picks them up — otherwise a tier-1 approval WITH a
+# human reminder (_hb_gate_renag_sweep; DIVE-11956 removed the 72h batch) picks them up — otherwise a tier-1 approval WITH a
 # recommendation is an orphan: never applied, never reminded, invisible. The
 # reminder predicate used to cover tier-1 only when recommend IS NULL, which is
 # exactly the row shape above.
 #
 # GRADE THE SHIPPED PREDICATE, NOT A COPY OF IT. The first version of this block
-# re-declared _t2_where's SQL here and counted rows against the local copy. It
+# re-declared the reminder's SQL here and counted rows against the local copy. It
 # was green — and it stayed green when the arm was DELETED from
 # cmd_heartbeat.sh, because nothing in it ever read cmd_heartbeat.sh. A test
 # that reimplements the thing it grades cannot fail for the reason it exists.
@@ -152,6 +152,7 @@ for t in decision approval manual access secret; do
 done
 
 _hb_gate_ttl_sweep
+_hb_gate_renag_sweep
 
 # CONTROL FIRST, again, and it is a two-sided one: the decision gate must be
 # RESOLVED by pass 2 rather than reminded about, which is what proves the two
@@ -164,7 +165,7 @@ grep -q 'REM-decision' "$REMINDERS" \
   && bad_t "reminder control: decision must NOT be in the reminder" "it was TTL-applied; nagging about it is a double-handling bug" \
   || ok_t "reminder control: the TTL-applied decision is absent from the reminder"
 [[ -s "$REMINDERS" ]] \
-  && ok_t "reminder: the 72h stale-gate reminder fired at all (the greps below are live)" \
+  && ok_t "reminder: the re-nag fired at all (the greps below are live)" \
   || bad_t "reminder never fired" "_task_send_owner was not called — every grep below would pass vacuously"
 
 for t in approval manual access secret; do
@@ -172,7 +173,7 @@ for t in approval manual access secret; do
   eq_t "reminder: stale tier-1 ${t} was NOT TTL-applied" \
        "$(field "REM-$t" need_answered_by)" "∅"
   grep -q "REM-$t" "$REMINDERS" \
-    && ok_t "reminder: tier-1 ${t} IS named in the stale-gate reminder (not orphaned)" \
+    && ok_t "reminder: tier-1 ${t} IS named in the reminder (not orphaned)" \
     || bad_t "reminder: tier-1 ${t} orphaned" "not applied by the TTL sweep and not named in the reminder text: $(cat "$REMINDERS")"
 done
 
