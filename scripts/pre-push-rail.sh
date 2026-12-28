@@ -285,8 +285,36 @@ fragment_stage() {
 # (DIVE-4067's own note). What differs from CI is only the SCOPE: the changed
 # files, not the whole set. The whole-set pass is ~82s and stays in CI, where it
 # is the thing that catches a file this diff did not touch going bad.
+#
+# TWO THINGS ARE SKIPPED HERE, BY NAME, AND LEFT TO CI (DIVE-11972). shellcheck's
+# memory grows faster than the file: 5,764 lines took 372 MB, 15,184 took 3.5 GB,
+# and an agent box kills it long before that. So a file over LINT_MAX_LINES is not
+# started, and a run that was killed or ran out of memory is not a finding. CI's
+# required `shellcheck` job runs both passes on the whole of every such file. A
+# real finding is RED whatever else was skipped.
+LINT_MAX_LINES=6000
+
+# <file> [shellcheck flags...] : both passes. 0 clean, 1 finding, 3 not graded.
+lint_one() {
+  local f="$1" pass rc out=0; shift
+  for pass in "-S error" "--include=SC2318"; do
+    rc=0
+    # shellcheck disable=SC2086  # $pass is flags, split on purpose
+    ( cd "$TOP" && shellcheck $pass "$@" "$f" ) || rc=$?
+    case "$rc" in
+      0) ;;
+      137|143|251)   # SIGKILL, SIGTERM, shellcheck's own "out of memory"
+        echo "pre-push-rail/shellcheck: SKIPPED $f: shellcheck was killed or ran out of memory (exit $rc), which is not a finding; CI's shellcheck job is the net" >&2
+        (( out == 1 )) || out=3
+        break ;;
+      *) out=1 ;;
+    esac
+  done
+  return "$out"
+}
+
 shellcheck_stage() {
-  local t0 f files=() shebang=() nosheb=() local_rc=0
+  local t0 f n files=() shebang=() nosheb=() skipped=() flags=() local_rc=0 clean=0 note=""
   t0="$(now_ms)"
   if ! command -v shellcheck >/dev/null 2>&1; then
     stage_done shellcheck "$t0" "SKIPPED — shellcheck is not installed here; CI's shellcheck job is the net"
@@ -306,19 +334,28 @@ shellcheck_stage() {
     stage_done shellcheck "$t0" "ok — no linted shell file in this diff"
     return 0
   fi
-  for f in "${shebang[@]}"; do
-    ( cd "$TOP" && shellcheck -S error "$f" ) || local_rc=1
-    ( cd "$TOP" && shellcheck --include=SC2318 "$f" ) || local_rc=1
+  for f in "${shebang[@]}" "${nosheb[@]}"; do
+    n="$(wc -l <"$TOP/$f")"
+    if (( n > LINT_MAX_LINES )); then
+      echo "pre-push-rail/shellcheck: SKIPPED $f: $n lines, over the $LINT_MAX_LINES-line limit here; CI's shellcheck job is the net" >&2
+      skipped+=("$f"); continue
+    fi
+    # The src/ files carry no shebang, so shellcheck has to be told the shell.
+    flags=(); [[ "$f" == src/* ]] && flags=(--shell=bash)
+    n=0; lint_one "$f" "${flags[@]}" || n=$?
+    case "$n" in
+      0) clean=$(( clean + 1 )) ;;
+      3) skipped+=("$f") ;;
+      *) local_rc=1 ;;
+    esac
   done
-  for f in "${nosheb[@]}"; do
-    ( cd "$TOP" && shellcheck -S error --shell=bash "$f" ) || local_rc=1
-    ( cd "$TOP" && shellcheck --include=SC2318 --shell=bash "$f" ) || local_rc=1
-  done
+  (( ${#skipped[@]} )) && note="SKIPPED, left to CI's shellcheck job: ${skipped[*]}"
   if (( local_rc == 0 )); then
-    stage_done shellcheck "$t0" "ok — $(( ${#shebang[@]} + ${#nosheb[@]} )) changed file(s) clean"
+    if (( clean == 0 )); then stage_done shellcheck "$t0" "$note"
+    else stage_done shellcheck "$t0" "ok — $clean changed file(s) clean${note:+; $note}"; fi
     return 0
   fi
-  stage_done shellcheck "$t0" "RED"
+  stage_done shellcheck "$t0" "RED${note:+; $note}"
   echo "pre-push-rail/shellcheck: findings above. SC2318 is a merge blocker at ANY severity (DIVE-4067) — 0.26.1 emptied every box on one of them." >&2
   return 1
 }

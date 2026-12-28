@@ -139,10 +139,63 @@ else
   bad "U4 hopped entry (got: $(tr '\n' '|' <<<"$out"))"
 fi
 
+# DIVE-11972: the push override crosses the hop whole, and only for push.
+(
+  # shellcheck source=/dev/null
+  source "$REPO/src/lib/board_hop.sh"
+  f=0
+  why=$'1) a "quoted" $HOME\n2) 100% \\ b\n3) c\n4) d\n5) --reap-keep=off'
+  FIVE_PUSH_OVERRIDE="$why"
+  for c in "push X-1" "--json push X-1"; do
+    # shellcheck disable=SC2086
+    _board_push_hop_args $c
+    (( ${#_BOARD_PUSH_ARGS[@]} == 1 )) || { echo "not carried for: $c"; f=1; }
+  done
+  sent=("${_BOARD_PUSH_ARGS[@]}")
+  for c in "task ls" "task add push" "deploy X-1"; do
+    # shellcheck disable=SC2086
+    _board_push_hop_args $c
+    (( ${#_BOARD_PUSH_ARGS[@]} == 0 )) || { echo "carried for: $c"; f=1; }
+  done
+  unset FIVE_PUSH_OVERRIDE
+  _board_push_hop_args push X-1
+  (( ${#_BOARD_PUSH_ARGS[@]} == 0 )) || { echo "a flag with no reason set"; f=1; }
+  set -- "${sent[@]}" push X-1 --push-override=mine
+  _board_hop_flags "$@"; shift "$_BOARD_HOP_SHIFT"
+  [[ "${FIVE_PUSH_OVERRIDE:-}" == "$why" ]] || { echo "arrived as [${FIVE_PUSH_OVERRIDE:-}]"; f=1; }
+  [[ "$*" == "push X-1 --push-override=mine" ]] || { echo "argv left: $*"; f=1; }
+  [[ -z "$(bash -c 'printf %s "${FIVE_PUSH_OVERRIDE:-}"')" ]] || { echo "exported to children"; f=1; }
+  exit $f
+) && ok "U4b a multi-line push override crosses the hop byte for byte, for push only" \
+  || bad "U4b push override through the hop"
+# The same through the file's own top level: a copy whose two paths point here,
+# and a sudo that wipes the environment as env_reset does.
+if (( EUID != 0 )); then
+  h="$TMP/u4c"; mkdir -p "$h/bin" "$h/tasks"
+  sed -e "s#^FIVEDIVE_BOARD_BIN=.*#FIVEDIVE_BOARD_BIN='$h/cli'#" \
+      -e "s#^FIVEDIVE_BOARD_HOP_PATH=.*#FIVEDIVE_BOARD_HOP_PATH='$h/hop'#" "$REPO/src/lib/board_hop.sh" >"$h/cli"
+  printf '%s\n' 'printf "hopped=%s why=[%s] argv=[%s]" "$FIVE_BOARD_HOPPED" "${FIVE_PUSH_OVERRIDE:-}" "$*"' >>"$h/cli"
+  sed -i '1i #!/usr/bin/env bash' "$h/cli"; chmod +x "$h/cli"; ln -s "$h/cli" "$h/hop"
+  printf '%s\n' '#!/bin/bash' 'while [[ "$1" != -- ]]; do shift; done; shift' 'exec env -i PATH=/usr/bin:/bin "$@"' >"$h/bin/sudo"
+  chmod +x "$h/bin/sudo"; chmod 0 "$h/tasks"
+  u4c() { PATH="$h/bin:$PATH" _BOARD_PROD_DIR="$h/tasks" TASKS_DIR="$h/tasks" TASKS_DB="$h/tasks/tasks.db" \
+            FIVE_PUSH_OVERRIDE=$'1) a\n2) b c' "$h/cli" "$@" 2>&1; }
+  o1=$(u4c push X-1 --dry); o2=$(u4c task ls)
+  chmod 700 "$h/tasks"
+  [[ "$o1" == $'hopped=1 why=[1) a\n2) b c] argv=[push X-1 --dry]' && "$o2" == 'hopped=1 why=[] argv=[task ls]' ]] \
+    && ok "U4c a seat's push arrives in the board group with its reason; another verb arrives without it" \
+    || bad "U4c the hop itself: push=[$o1] task=[$o2]"
+else
+  echo "skip - U4c (root does not hop)"
+fi
+
 if (( EUID != 0 )); then
   [[ -x ./5dive ]] || ./build.sh >/dev/null
-  mkdir -p "$TMP/u5/tasks"; chmod 0 "$TMP/u5/tasks"
-  out=$(STATE_DIR="$TMP/u5" TASKS_DIR="$TMP/u5/tasks" TASKS_DB="$TMP/u5/tasks/tasks.db" \
+  mkdir -p "$TMP/u5/tasks" "$TMP/u5/bin"; chmod 0 "$TMP/u5/tasks"
+  # No grant of any kind: on an agent box the real sudo hands this seat the
+  # installed CLI's team rail, and the arm then grades that host (DIVE-11972).
+  printf '%s\n' '#!/bin/bash' 'exit 1' >"$TMP/u5/bin/sudo"; chmod +x "$TMP/u5/bin/sudo"
+  out=$(PATH="$TMP/u5/bin:$PATH" STATE_DIR="$TMP/u5" TASKS_DIR="$TMP/u5/tasks" TASKS_DB="$TMP/u5/tasks/tasks.db" \
         TASKS_BACKUP_DIR="$TMP/u5/backups" ./5dive task ls 2>&1); rc=$?
   chmod 700 "$TMP/u5/tasks"
   if (( rc == 10 )) && has 'DIVE-9001' "$out" && has "'5dive task'" "$out" && [[ ! -e "$TMP/u5/backups" ]]; then
