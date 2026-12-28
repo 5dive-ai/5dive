@@ -209,6 +209,71 @@ else
   skip "A6/A7 shellcheck is not installed here — the lint arms did not run (CI installs it)"
 fi
 
+# DIVE-11972: a file too big to lint here, and a shellcheck that was killed, are
+# SKIPPED by name and never RED; a finding is RED whatever else was skipped. The
+# stub logs every file it is started on and exits per file name.
+mkdir -p "$TMP/scbin" "$SB/src"
+cat >"$TMP/scbin/shellcheck" <<'EOF'
+#!/usr/bin/env bash
+f="${!#}"; echo "$*" >>"$SC_LOG"
+case "$f" in
+  *killed*) exit "${SC_KILL:-137}" ;;
+  *red*) [[ "$*" == *SC2318* ]] && { echo "SC2318 in $f"; exit 1; } ;;
+  *broken*) exit 2 ;;
+esac
+exit 0
+EOF
+chmod +x "$TMP/scbin/shellcheck"
+export SC_LOG="$TMP/sc.log"
+screen() { # <src file>... : a commit with just these files, linted by the stub
+  local f; : >"$SC_LOG"; mkdir -p "$SB/src"
+  for f in "$@"; do
+    if [[ "$f" == *big* ]]; then yes : | head -n 6001 >"$SB/src/$f"
+    elif [[ "$f" == *edge* ]]; then yes : | head -n 6000 >"$SB/src/$f"
+    else echo : >"$SB/src/$f"; fi
+  done
+  git -C "$SB" add -A >/dev/null; git -C "$SB" commit -qm 'chore: lint probe' >/dev/null
+  out="$(PATH="$TMP/scbin:$PATH" rail "$BASE" HEAD --only=shellcheck)"; rc=$?
+  git -C "$SB" reset -q --hard "$BASE"
+}
+screen big.sh
+{ (( rc == 0 )) && [[ ! -s "$SC_LOG" ]] && grep -q 'SKIPPED src/big.sh: 6001 lines' <<<"$out" \
+  && grep -q "CI's shellcheck job is the net" <<<"$out" && ! grep -q 'ok — ' <<<"$out"; } \
+  && ok "A26 a file over the line limit passes without starting shellcheck, is named, and is not called clean" \
+  || no "A26 oversized file (rc=$rc, started: $(<"$SC_LOG")): $out"
+screen edge.sh
+{ (( rc == 0 )) && [[ "$(grep -c 'src/edge.sh' "$SC_LOG")" == 2 ]] && grep -q -- '--shell=bash' "$SC_LOG" \
+  && ! grep -q SKIPPED <<<"$out"; } \
+  && ok "A27 a file at the limit still gets both passes" \
+  || no "A27 file at the limit (rc=$rc, started: $(<"$SC_LOG")): $out"
+screen red.sh; rc1=$rc
+screen big.sh killed.sh red.sh
+{ (( rc1 == 1 && rc == 1 )) && grep -q 'SC2318 in src/red.sh' <<<"$out" && grep -q 'SKIPPED src/big.sh' <<<"$out" \
+  && grep -q 'SKIPPED src/killed.sh' <<<"$out"; } \
+  && ok "A28 a finding is RED alone, and next to an oversized file and a killed run" \
+  || no "A28 finding beside skipped files (alone rc=$rc1, together rc=$rc): $out"
+bad_codes=""
+for code in 137 143 251; do
+  export SC_KILL=$code; screen killed.sh
+  { (( rc == 0 )) && grep -q "SKIPPED src/killed.sh: .*exit $code" <<<"$out" && ! grep -q 'ok — ' <<<"$out"; } || bad_codes+=" $code(rc=$rc)"
+done
+[[ -z "$bad_codes" ]] && ok "A29 exits 137, 143 and 251 are SKIPPED, not RED and not ok" \
+  || no "A29 killed runs misread:$bad_codes: $out"
+screen broken.sh
+(( rc == 1 )) && ok "A30 any other non-zero exit is still RED" || no "A30 exit 2 passed (rc=$rc): $out"
+if command -v shellcheck >/dev/null 2>&1; then
+  mkdir -p "$SB/src"; yes : | head -n 6001 >"$SB/src/big.sh"
+  printf 'f() { local dir="$HOME/x" f="$dir/y"; echo "$f"; }\nf\n' >"$SB/src/small.sh"
+  git -C "$SB" add -A >/dev/null; git -C "$SB" commit -qm 'chore: probe' >/dev/null
+  out="$(rail "$BASE" HEAD --only=shellcheck)"; rc=$?
+  { (( rc == 1 )) && grep -q 'SC2318' <<<"$out" && grep -q 'SKIPPED src/big.sh' <<<"$out"; } \
+    && ok "A31 the real shellcheck still refuses SC2318 in a small file beside an oversized one" \
+    || no "A31 real SC2318 beside an oversized file (rc=$rc): $out"
+  git -C "$SB" reset -q --hard "$BASE"
+else
+  skip "A31 shellcheck is not installed here"
+fi
+
 # ── the harness stage and its cap ─────────────────────────────────────────────
 cat >"$SB/tests/slow_unit.sh" <<'EOF'
 #!/usr/bin/env bash

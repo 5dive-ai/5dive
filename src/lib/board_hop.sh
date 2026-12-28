@@ -215,6 +215,36 @@ _board_reap_arg() {
   return 0
 }
 
+# DIVE-11972: the signed reason for skipping the pre-push rail crosses the same
+# way, for `push` alone. sudo's env_reset dropped FIVE_PUSH_OVERRIDE here, before
+# cmd_push could read it, so an override through `5dive push` did nothing. argv
+# and not env_keep, which would hand it to every board verb and need a new
+# sudoers file on each box. The text is no secret: the push prints and logs it.
+_BOARD_PUSH_ARGS=()
+_board_push_hop_args() {
+  _BOARD_PUSH_ARGS=()
+  [[ "$(_board_verb_of "$@")" == push && -n "${FIVE_PUSH_OVERRIDE:-}" ]] || return 0
+  _BOARD_PUSH_ARGS=("--push-override=${FIVE_PUSH_OVERRIDE}")
+}
+
+# The hopped side: take the hop's own flags off the front of argv. Sets
+# _BOARD_HOP_SHIFT, the number of arguments used. FIVE_PUSH_OVERRIDE is a plain
+# variable, unexported; cmd_push reads it in this process.
+_BOARD_HOP_SHIFT=0
+_board_hop_flags() {
+  _BOARD_HOP_SHIFT=0
+  while (( $# )); do
+    case "$1" in
+      --reap-*) _board_reap_arg "$1" ;;
+      --push-override=*)
+        # shellcheck disable=SC2034  # read by cmd_push (devteam@5dive-plugins)
+        FIVE_PUSH_OVERRIDE="${1#*=}" ;;
+      *) return 0 ;;
+    esac
+    _BOARD_HOP_SHIFT=$(( _BOARD_HOP_SHIFT + 1 )); shift
+  done
+}
+
 # The seat's own config for the tools a board-group process starts.
 #   sqlite3 reads ~/.sqliterc from the PASSWD home, not $HOME, so one file the
 #   seat writes would run arbitrary SQL on its next `task ls`. `-init /dev/null`
@@ -418,7 +448,7 @@ if [[ "${BASH_SOURCE[0]-}" == "$0" ]]; then
   unset FIVE_REAP_KEEP_PIDS
   if [[ "${1:-}" == "--board-hopped" ]]; then
     shift
-    while [[ "${1:-}" == --reap-* ]]; do _board_reap_arg "$1"; shift; done
+    _board_hop_flags "$@"; shift "$_BOARD_HOP_SHIFT"
     _board_hopped_enter "$@"
   elif (( EUID != 0 )) && [[ -d "$_BOARD_PROD_DIR" ]]; then
     _board_neutralise_seat_config
@@ -431,6 +461,8 @@ if [[ "${BASH_SOURCE[0]-}" == "$0" ]]; then
       exec sudo -n -g "$FIVEDIVE_BOARD_GROUP" -- "$FIVEDIVE_BOARD_HOP_PATH" --board-hopped \
         "${_BOARD_REAP_ARGS[@]}" "$@"
     fi
-    exec sudo -n -g "$FIVEDIVE_BOARD_GROUP" -- "$FIVEDIVE_BOARD_HOP_PATH" --board-hopped "$@"
+    _board_push_hop_args "$@"
+    exec sudo -n -g "$FIVEDIVE_BOARD_GROUP" -- "$FIVEDIVE_BOARD_HOP_PATH" --board-hopped \
+      "${_BOARD_PUSH_ARGS[@]}" "$@"
   fi
 fi
