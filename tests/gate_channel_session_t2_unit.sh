@@ -218,7 +218,7 @@ out=$(cmd_task_answer DIVE-2412004 --value=approved --channel-proof=$HUMAN_CHAT 
 # The printed command is RUN, not just read: it must record the human as decider.
 CS_TOKEN="4242:TESTTOKEN"
 hint_cmd() { printf '%s' "$1" | sed -n 's/.*[:] \(sudo \)\{0,1\}5dive \(task .*\)   (.*/\2/p' | head -1; }
-run_hint() { local -a a; eval "a=($1)"; [[ "${a[0]} ${a[1]}" == "task answer" ]] && cmd_task_answer "${a[@]:2}"; }
+run_hint() { local -a a; eval "a=($1)"; [[ "${a[*]:0:2}" == "task answer" ]] && cmd_task_answer "${a[@]:2}"; }
 for ty in decision approval; do
   id=DIVE-24120$([[ $ty == decision ]] && echo 31 || echo 32)
   seed_task "$id"
