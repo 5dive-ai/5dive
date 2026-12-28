@@ -220,7 +220,7 @@ OUT=$(cmd_task_assign "$I4" dev2 2>/dev/null)
 grep -q 'NO DISPATCHER INSTALLED' <<<"$OUT" \
   && ok_t "no dispatcher -> the receipt says wake it by hand instead of promising a tick" \
   || bad_t "absent dispatcher did not reach the wake line" "$OUT"
-grep -q 'heartbeat wake-task' <<<"$OUT" \
+grep -q "5dive heartbeat wake-task dev2 ${I4}\$" <<<"$OUT" \
   && ok_t "and names the verb that actually wakes it" \
   || bad_t "absent-dispatcher line does not name the manual wake verb" "$OUT"
 _routing_receipt_dispatcher() { printf 'unknown:root crontab is not readable as dev2\n'; }
@@ -241,6 +241,24 @@ OUT=$(cmd_task_assign "$I4" dev2 2>/dev/null)
 grep -qE 'next wake: in ~(29|30)m' <<<"$OUT" \
   && ok_t "seat that just ran -> 'in ~30m' from lastRunAt + everyMin" \
   || bad_t "future-wake line wrong" "$OUT"
+
+echo "── D2: the note under \`agent send\` prints a command that runs as it stands (DIVE-11953) ──"
+# Only the hint is taken from the runtime file: the rest is not under test here.
+eval "$(sed -n '/^_agent_send_row_hint() {$/,/^}$/p' src/cmd_agent_runtime.sh)"
+IO=$(ident_of "$(mk "someone else's" main medium)")
+hint() { JSON_MODE=0 _agent_send_row_hint "$@"; }
+OUT=$(hint "please do ${I4} first" dev2)
+grep -q "To actually put one first: 5dive heartbeat wake-task dev2 ${I4}\$" <<<"$OUT" \
+  && ok_t "the note names the agent and the row" || bad_t "send note command" "$OUT"
+OUT=$(hint "AAA-8 and ${IO}, then ${I4}" dev2)
+grep -q "wake-task dev2 ${I4}\$" <<<"$OUT" \
+  && ok_t "it picks the row waiting for that agent, not another agent's or a word like UTF-8" || bad_t "send note pick" "$OUT"
+OUT=$(hint "the UTF-8 fix in ${IO}" dev2)
+{ grep -q 'does NOT reorder' <<<"$OUT" && ! grep -q 'wake-task' <<<"$OUT"; } \
+  && ok_t "with no such row it prints no command" || bad_t "send note without a row" "$OUT"
+OUT=$(TASKS_DB=/nonexistent hint "do ${I4}" dev2); RC=$?
+{ [[ $RC -eq 0 ]] && grep -q "wake-task dev2 ${I4}\$" <<<"$OUT"; } \
+  && ok_t "an unreadable board still gives the named row, rc 0" || bad_t "send note, no board" "rc=$RC $OUT"
 
 echo "── E: ADDITIVE ONLY — every input can break and the verb still exits 0 ──"
 

@@ -833,7 +833,10 @@ _loop_wake_agent() {
     _hb_agent_idle "$name" >/dev/null 2>&1; [[ $? -eq 1 ]] && return 0
   fi
   if [[ $EUID -eq 0 ]]; then
-    _hb_wake "$name" "false" "$task_id" "$task_ident" >/dev/null 2>&1 || true
+    # The sudo arm's wake-task claims a row it landed on; so does this one.
+    if _hb_wake "$name" "false" "$task_id" "$task_ident" >/dev/null 2>&1; then
+      _hb_record_forced_wake "$name" "$task_id" "$task_ident" >/dev/null 2>&1 || true
+    fi
   else
     sudo -n 5dive heartbeat wake-task "$name" "$task_id" "$task_ident" >/dev/null 2>&1 || true
   fi

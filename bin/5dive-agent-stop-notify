@@ -174,6 +174,8 @@ REDELIVER_WINDOW="${STOP_NOTIFY_REDELIVER_WINDOW:-900}"
 REDELIVER_MAX_BYTES="${STOP_NOTIFY_REDELIVER_MAX_BYTES:-16384}"
 
 # <transcript.jsonl> -> the prompt of the turn that never finished, or nothing.
+# DIVE-11953: Claude Code writes its own compaction summary as a user record
+# (`isCompactSummary`), also into an idle session. It is nobody's message.
 inflight_prompt() {
   local t="$1"
   jq -rs '
@@ -183,6 +185,7 @@ inflight_prompt() {
         then ([.message.content[] | select(.type == "text") | .text] | join("\n"))
       else "" end;
     [ .[] | select((.type == "user" or .type == "assistant") and (.isSidechain != true)
+                   and (.isCompactSummary != true)
                    and ((.isMeta != true) or (prompt_text | startswith("<channel ")))) ] as $c
     | if ($c|length) == 0 then empty
       elif ($c[-1].type == "assistant" and $c[-1].message.stop_reason == "end_turn") then empty

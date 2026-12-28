@@ -909,10 +909,12 @@ _hb_usage() {
   5dive heartbeat self on|off             # enrol or pause YOUR OWN seat (works from a standard seat)
   5dive heartbeat ls                      # show enrolled agents + next-wake + queued count
   5dive heartbeat tick                    # cron driver: wake every due agent that has work
-  5dive heartbeat wake-task [--fresh|--no-fresh] <agent> <task_id> [<ident>]
+  5dive heartbeat wake-task [--fresh|--no-fresh] <agent> <DIVE-N>
                                           # root: drive ONE agent onto ONE task now, bypassing the
                                           # cadence. The manual exit from a tier-guard hold, and
                                           # what \`loop\` uses to start a just-spawned row.
+                                          # A wake that lands claims the row (in_progress).
+                                          # A bare number is the internal row id, not N.
                                           # Clears first exactly when the tick would (the seat's
                                           # \`fresh\` setting, or the row's own override); --fresh /
                                           # --no-fresh force it either way.
@@ -1156,8 +1158,15 @@ cmd_heartbeat_wake_task() {
     esac
   done
   local name="${_pos[0]:-}" task_id="${_pos[1]:-}"
+  # DIVE-11953: the row may be named by its ident, which is how people and agents
+  # know it and what the CLI's own hints print. A bare number stays the row id.
+  if [[ -n "$name" && "$task_id" =~ ^[A-Za-z][A-Za-z0-9]*-[0-9]+$ ]]; then
+    local _ref="${task_id^^}"
+    task_id=$(db "SELECT id FROM tasks WHERE ident=$(sqlq "$_ref");" 2>/dev/null) || task_id=""
+    [[ -n "$task_id" ]] || fail "$E_USAGE" "wake-task: no task is called ${_ref}"
+  fi
   [[ -n "$name" && "$task_id" =~ ^[0-9]+$ ]] \
-    || fail "$E_USAGE" "usage: 5dive heartbeat wake-task [--fresh|--no-fresh] [--force] <agent> <task_id> [<task_ident>]"
+    || fail "$E_USAGE" "usage: 5dive heartbeat wake-task [--fresh|--no-fresh] [--force] <agent> <DIVE-N> (a bare number is the internal row id, not the N of DIVE-N)"
   # THE IDENT IS RESOLVED FROM THE ROW, NEVER FABRICATED FROM THE ID.
   #
   # `<task_ident>` is optional and the exit hints deliberately omit it, so the
@@ -1246,7 +1255,9 @@ cmd_heartbeat_wake_task() {
   # DIVE-4310: a forced wake fails with the same named cause as a tick wake.
   local _fw_rc=0
   _hb_wake "$name" "$fresh" "$task_id" "$task_ident" || _fw_rc=$?
-  if (( _fw_rc == _HB_WAKE_RC_PARKED )); then
+  if (( _fw_rc == 0 )); then
+    _hb_record_forced_wake "$name" "$task_id" "$task_ident" || true
+  elif (( _fw_rc == _HB_WAKE_RC_PARKED )); then
     # DIVE-4409: the forced verb honours the park too, exactly as
     # `agent send --wake` refuses on it — a debugging verb is not a consent
     # override, and the operator who parked the seat is the one who clears it.
@@ -1263,6 +1274,39 @@ cmd_heartbeat_wake_task() {
   elif (( _fw_rc != 0 )); then
     _hb_log "[$name] forced wake FAILED at ${_HB_WAKE_FAIL_REASON:-<step not recorded — a wake exit is missing its _hb_wake_fail>}"
   fi
+}
+
+# DIVE-11953: a forced wake that landed is recorded the way the tick records its
+# own: _hb_mark_run, then _hb_claim_task (the tick's call site says why in that
+# order). Without it the row read `todo` while the seat worked on it, and callers
+# forced it a second time.
+#
+# _hb_wake also returns 0 when it typed nothing (a closed row, a recurring
+# template), so those are left alone here. A row this seat would never be
+# dispatched, another seat's, is not claimed either: `in_progress` would say its
+# assignee is working on it. Always returns 0: the seat is already awake.
+_hb_record_forced_wake() {
+  local name="$1" task_id="$2" task_ident="$3" mine=''
+  mine=$(db "SELECT CASE WHEN assignee=$(sqlq "$name")
+                           OR ((${_TASKS_TFV_SQL}) AND $(_tasks_merge_owner_sql) = $(sqlq "$name"))
+                         THEN 'mine' ELSE 'other' END
+               FROM tasks WHERE id=${task_id} AND kind='standard'
+                AND status NOT IN ('done','cancelled');" 2>/dev/null) || mine=''
+  [[ "$mine" == "mine" || "$mine" == "other" ]] || return 0
+  # Only a seat that has heartbeat settings: never invent a registry entry.
+  if registry_read 2>/dev/null | jq -e --arg n "$name" '.agents[$n].heartbeat != null' >/dev/null 2>&1; then
+    with_registry_lock _hb_mark_run "$name" "$(date +%s)" "$task_id" >/dev/null 2>&1 \
+      || _hb_log "[$name] WARN: forced wake onto ${task_ident} landed but its wake time was not recorded"
+  fi
+  if [[ "$mine" == "other" ]]; then
+    warn "$name was woken onto ${task_ident}, which is another agent's row, so the row was not claimed. Give it to them with: 5dive task assign ${task_ident} ${name}"
+    _hb_log "[$name] forced wake onto ${task_ident} landed — NOT claimed, the row belongs to another seat"
+  elif _hb_claim_task "$name" "$task_id"; then
+    _hb_log "[$name] forced wake onto ${task_ident} landed — claimed in_progress (DIVE-11953)"
+  else
+    _hb_log "[$name] WARN: forced wake onto ${task_ident} landed but the CLAIM did not (row not todo, or db write failed)"
+  fi
+  return 0
 }
 
 # DIVE-4327 — EVERY FORCED WAKE IS A LOOP DEFECT, AND IT IS RECORDED AS ONE.
