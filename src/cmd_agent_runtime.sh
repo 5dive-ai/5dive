@@ -4066,8 +4066,21 @@ _agent_send_row_hint() {
   idents=$(grep -oE '\b[A-Z][A-Z0-9]{1,9}-[0-9]+\b' <<<"$msg" 2>/dev/null | sort -u | head -3 | tr '\n' ' ') || idents=""
   idents="${idents% }"
   [[ -n "$idents" ]] || return 0
-  printf 'note: this message names %s, and a message does NOT reorder %s'"'"'s queue — the dispatcher hands out rows by priority, then age, whatever the text says. To actually put one first: 5dive heartbeat wake-task %s\n' \
-    "$idents" "$to" "${idents%% *}"
+  # DIVE-11953: the command has to run as printed, so it names the agent and a
+  # row that is really waiting for that agent. The regex also catches `UTF-8`,
+  # closed rows and other agents' rows; waking the recipient onto one of those
+  # is not what the sender meant. A store we cannot read keeps the first ident.
+  local pick="${idents%% *}" i list="" out=""
+  for i in $idents; do list="${list:+$list,}'$i'"; done
+  if [[ -r "${TASKS_DB:-}" ]] \
+     && out=$(db "SELECT ident FROM tasks WHERE ident IN (${list}) AND assignee=$(sqlq "$to")
+                   AND status='todo' AND kind='standard' ORDER BY id LIMIT 1;" 2>/dev/null); then
+    pick="$out"
+  fi
+  local tail="None of them is waiting in that queue now."
+  [[ -z "$pick" ]] || tail="To actually put one first: 5dive heartbeat wake-task ${to} ${pick}"
+  printf 'note: this message names %s, and a message does NOT reorder %s'"'"'s queue — the dispatcher hands out rows by priority, then age, whatever the text says. %s\n' \
+    "$idents" "$to" "$tail"
   return 0
 }
 

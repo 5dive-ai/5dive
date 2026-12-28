@@ -40,6 +40,7 @@ for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh \
   source "$SRC/$f"
 done
 STATE_DIR="$TMP"; TASKS_DIR="$STATE_DIR/tasks"; TASKS_DB="$TASKS_DIR/tasks.db"; JSON_MODE=0
+REGISTRY="$TMP/agents.json"   # header.sh already pointed it at the box's own
 mkdir -p "$TASKS_DIR"; set +e; tasks_db_init >/dev/null 2>&1
 
 PASS=0; FAIL=0
@@ -62,7 +63,15 @@ _hb_recall_cite()             { printf ''; }
 _hb_carryover_clause()        { printf ''; }
 LOG=""; WAKE_IDENT=""; DEFECT_IDENT=""
 _hb_log()                     { LOG="${LOG}$*"$'\n'; }
-_hb_wake()                    { WAKE_IDENT="${4:-}"; return 0; }
+WAKE_RC=0
+_hb_wake()                    { WAKE_IDENT="${4:-}"; return "$WAKE_RC"; }
+_hb_agent_idle()              { return "${IDLE_RC:-0}"; }
+# The registry FILE is real, its root-only lock and ownership are not. The
+# bookkeeping under test (_hb_mark_run, _hb_claim_task) is the shipped code.
+registry_read()               { cat "$REGISTRY"; }
+registry_write()              { local r; r=$(cat); printf '%s\n' "$r" > "$REGISTRY"; }
+with_registry_lock()          { local fn="$1"; shift; "$fn" "$@"; }
+printf '{"agents":{"claude-qa":{"heartbeat":{"enabled":true,"lastRunAt":1}},"plain":{}}}\n' > "$REGISTRY"
 _hb_wake_task_record_defect() { DEFECT_IDENT="${3:-}"; return 0; }
 
 # `fail` exits, so every call runs in a subshell and reports through a file.
@@ -145,13 +154,67 @@ RC="${R%%|*}"; R_ERR="${R#*|}"; R_ERR="${R_ERR%%|*}"
   && ok_t "C3: ... and the refusal names both what was asked for and what the row is" \
   || bad_t "C3: refusal names both idents" "stderr: $R_ERR"
 
-# --- D) the pre-existing usage check is unchanged ----------------------------
-[[ "$(run_wake claude-qa "$ROW_IDENT")" != 0* ]] \
-  && ok_t "D1: an ident passed as <task_id> is still refused by the usage check" \
-  || bad_t "D1: ident as <task_id> refused"
+# --- D) the row may be named by its ident (DIVE-11953) -----------------------
+# DIVE-553 is ALSO a row here, under another id: a bare 553 must keep meaning
+# row id 553 (DIVE-546), and DIVE-553 must mean that other row.
+db "INSERT INTO tasks(id, ident, title, status, priority, assignee, created_by, created_at, project_key)
+    VALUES(900, '${FABRICATED}', 'the number twin', 'todo', 'high', 'claude-qa', 'harness', datetime('now'), 'dive');" >/dev/null 2>&1
+wake_ident() { local r; r="$(run_wake "$@")"; r="${r#*|}"; r="${r#*|}"; printf '%s' "${r%%|*}"; }
+got="$(wake_ident claude-qa "$ROW_IDENT")"
+[[ "$got" == "$ROW_IDENT" ]] && ok_t "D1: an ident is accepted and wakes that row" || bad_t "D1: ident accepted" "got '$got'"
+got="$(wake_ident claude-qa "${ROW_IDENT,,}")"
+[[ "$got" == "$ROW_IDENT" ]] && ok_t "D1b: ... in lower case too" || bad_t "D1b: lower-case ident" "got '$got'"
+got="$(wake_ident claude-qa "$FABRICATED")|$(wake_ident claude-qa "$ROW_ID")"
+[[ "$got" == "${FABRICATED}|${ROW_IDENT}" ]] \
+  && ok_t "D1c: ${FABRICATED} is the row of that name, a bare ${ROW_ID} is still row id ${ROW_ID}" \
+  || bad_t "D1c: ident and row id kept apart" "got '$got'"
+R="$(run_wake claude-qa DIVE-777777)"
+{ [[ "$R" != 0* ]] && has "$R" "DIVE-777777"; } \
+  && ok_t "D1d: an unknown ident is refused by name" || bad_t "D1d: unknown ident refused" "$R"
+R="$(run_wake claude-qa "DIVE-1' OR '1'='1")"
+[[ "$R" != 0* ]] && ok_t "D1e: anything else is still refused by the usage check" || bad_t "D1e: junk ref refused" "$R"
 [[ "$(run_wake "" "$ROW_ID")" != 0* ]] \
   && ok_t "D2: a missing <agent> is still refused" \
   || bad_t "D2: missing agent refused"
+
+# --- E) a wake that LANDED is on the board, one that did not is not (DIVE-11953)
+reset_row() { # <status> <assignee> [kind]
+  db "UPDATE tasks SET status='$1', assignee='$2', kind='${3:-standard}', started_at='2020-01-01 00:00:00' WHERE id=${ROW_ID};" >/dev/null 2>&1
+  # Two earlier nudges: claiming BEFORE the count would prune them back to 1.
+  printf '{"agents":{"claude-qa":{"heartbeat":{"enabled":true,"lastRunAt":1,"nudges":{"%s":2}}},"plain":{}}}\n' "$ROW_ID" > "$REGISTRY"
+}
+row()  { db "SELECT status||' '||(started_at > datetime('now','-1 hour')) FROM tasks WHERE id=${ROW_ID};"; }
+last() { jq -r '.agents["claude-qa"].heartbeat.lastRunAt' "$REGISTRY"; }
+
+reset_row todo claude-qa; run_wake claude-qa "$ROW_IDENT" >/dev/null
+[[ "$(row)" == "in_progress 1" ]] && ok_t "E1: a landed wake reads in_progress with a new started_at" || bad_t "E1: landed wake claims" "$(row)"
+(( $(last) > 1 )) && ok_t "E2: ... and the seat's last wake is recorded" || bad_t "E2: lastRunAt" "$(last)"
+[[ "$(jq -r --arg i "$ROW_ID" '.agents["claude-qa"].heartbeat.nudges[$i]' "$REGISTRY")" == "3" ]] \
+  && ok_t "E3: ... in the tick's order: the nudge is counted, then the row is claimed" \
+  || bad_t "E3: nudge count" "$(cat "$REGISTRY")"
+
+for c in "parked:$_HB_WAKE_RC_PARKED" "refused:$_HB_WAKE_RC_REFUSED" "failed:1"; do
+  reset_row todo claude-qa
+  # The park a refusal takes is DIVE-9484's own write; only the claim is graded.
+  ( _hb_park_refused_wake() { return 0; }; WAKE_RC="${c#*:}"; run_wake claude-qa "$ROW_IDENT" >/dev/null )
+  [[ "$(row) $(last)" == "todo 0 1" ]] && ok_t "E4: a ${c%%:*} wake leaves the row alone" || bad_t "E4: ${c%%:*} wake" "$(row) $(last)"
+done
+reset_row todo claude-qa; IDLE_RC=1 run_wake claude-qa "$ROW_IDENT" >/dev/null
+[[ "$(row) $(last)" == "todo 0 1" ]] && ok_t "E5: so does one refused because the seat is mid-turn" || bad_t "E5: mid-turn refusal" "$(row) $(last)"
+reset_row "done" claude-qa; run_wake claude-qa "$ROW_IDENT" >/dev/null
+[[ "$(row) $(last)" == "done 0 1" ]] && ok_t "E6: a closed row (the wake types nothing, rc 0) is not touched" || bad_t "E6: closed row" "$(row) $(last)"
+reset_row todo claude-qa recurring; run_wake claude-qa "$ROW_IDENT" >/dev/null
+[[ "$(row) $(last)" == "todo 0 1" ]] && ok_t "E7: nor is a recurring template" || bad_t "E7: template" "$(row) $(last)"
+reset_row todo someone-else; run_wake claude-qa "$ROW_IDENT" >/dev/null
+{ [[ "$(row)" == "todo 0" ]] && grep -q "another agent's row" "$TMP/stderr"; } \
+  && ok_t "E8: another agent's row is not claimed, and the caller is told" || bad_t "E8: other's row" "$(row) / $(cat "$TMP/stderr")"
+reset_row todo plain; run_wake plain "$ROW_IDENT" >/dev/null
+[[ "$(row) $(jq -c '.agents.plain' "$REGISTRY")" == "in_progress 1 {}" ]] \
+  && ok_t "E9: a seat with no heartbeat settings is claimed for and gains none" || bad_t "E9: unenrolled seat" "$(row) $(cat "$REGISTRY")"
+_SAVED="$(declare -f _hb_record_forced_wake)"; _hb_record_forced_wake() { :; }
+reset_row todo claude-qa; run_wake claude-qa "$ROW_IDENT" >/dev/null
+[[ "$(row)" == "todo 0" ]] && ok_t "E10: MUTANT without the record step leaves the row todo — E1 would be red on it" || bad_t "E10: mutant" "$(row)"
+eval "$_SAVED"; reset_row todo claude-qa
 
 # =============================================================================
 # MUTANT — re-introduce the exact defect in-process and require the arms to die.

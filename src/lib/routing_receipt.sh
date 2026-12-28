@@ -57,7 +57,7 @@ _routing_receipt_render() {
   (( JSON_MODE )) && return 0
   local pos wake
   pos=$(_routing_receipt_queue_pos "$ident" "$owner")
-  wake=$(_routing_receipt_next_wake "$owner")
+  wake=$(_routing_receipt_next_wake "$owner" "$ident")
   printf 'handoff: %s %s · %s · %s\n' "$owner" "$what" "$pos" "$wake"
 }
 
@@ -151,7 +151,7 @@ _routing_receipt_dispatcher() {
 # "due now" is bounded by the cron driver's own tick — when there IS one. The
 # line says which of those two facts it is standing on.
 _routing_receipt_next_wake() {
-  local owner="$1"
+  local owner="$1" ident="${2:-<ident>}"
   command -v jq >/dev/null 2>&1 || { echo "next wake: unknown"; return 0; }
   local reg; reg=$(registry_read 2>/dev/null || echo "")
   [[ -n "$reg" ]] || { echo "next wake: unknown"; return 0; }
@@ -176,7 +176,7 @@ _routing_receipt_next_wake() {
       # The seat is due and nothing will ever notice. Say the actionable thing,
       # not the arithmetic: this is the one branch where the sender genuinely
       # must do something else.
-      echo "next wake: NO DISPATCHER INSTALLED on this box — nothing runs \`5dive heartbeat tick\`, so ${owner} will not be woken by a schedule. Wake it by hand: 5dive heartbeat wake-task <ident>"
+      echo "next wake: NO DISPATCHER INSTALLED on this box — nothing runs \`5dive heartbeat tick\`, so ${owner} will not be woken by a schedule. Wake it by hand: 5dive heartbeat wake-task ${owner} ${ident}"
       return 0 ;;
     unknown:*)
       if (( nextIn <= 0 )); then

@@ -428,6 +428,25 @@ start_run
 [[ "$(nmsg)" -eq 1 ]] && pass "a channel message is found even when its record is flagged isMeta" \
   || fail "an isMeta channel record was missed"
 
+# DIVE-11953: Claude Code's compaction summary is a user record of its own. An
+# idle seat got it back as "the message it was handling".
+summary() { jq -cn '{type:"user",isSidechain:false,isCompactSummary:true,message:{role:"user",content:"This session is being continued from a previous conversation that ran out of context."}}' >> "${TDIR}/sess-1.jsonl"; }
+spool_reset; transcript "$CH" 1; summary
+start_run
+[[ "$(nmsg)" -eq 0 && -z "$OUT" ]] && pass "a finished turn, then an idle compaction, hands nothing back" \
+  || fail "idle compaction was re-spooled: '$(spooled)'"
+spool_reset; transcript "$CH" 0; summary
+start_run
+got="$(spooled)"
+[[ "$(nmsg)" -eq 1 && "$got" == *"$CH"* && "$got" != *"being continued"* ]] \
+  && pass "a turn cut right after a mid-turn compaction hands back the real message" || fail "mid-turn compaction: '$got'"
+spool_reset; transcript "$CH" 0; summary
+jq -cn '{type:"assistant",isSidechain:false,message:{role:"assistant",stop_reason:"tool_use",content:[{type:"tool_use",id:"t2",name:"Bash",input:{}}]}}' >> "${TDIR}/sess-1.jsonl"
+start_run
+got="$(spooled)"
+[[ "$(nmsg)" -eq 1 && "$got" == *"$CH"* && "$got" != *"being continued"* ]] \
+  && pass "... and so does one that worked on for a while after it" || fail "work after compaction: '$got'"
+
 spool_reset; transcript "$CH" 0
 touch -d '2 hours ago' "${TDIR}/sess-1.jsonl"
 start_run
