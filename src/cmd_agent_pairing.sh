@@ -50,8 +50,12 @@ cmd_telegram_access_get() {
   if [[ -z "$raw" ]] || ! jq -e . >/dev/null 2>&1 <<<"$raw"; then
     raw='{"dmPolicy":"pairing","allowFrom":[],"groups":{}}'
   fi
-  ok "" '{access: $a, botUsername: $u}' \
-     --argjson a "$raw" \
+  # DIVE-11974: hearsBots = the installed plugin lets a bot listed by name into
+  # the agent's groups, so an app may offer the "Bots" list. Absent on an older CLI.
+  local hears_bots=false
+  _tg_plugin_knows "$user" "$type" botguard.ts botListed && hears_bots=true
+  ok "" '{access: $a, botUsername: $u, hearsBots: $h}' \
+     --argjson a "$raw" --argjson h "$hears_bots" \
      --arg u "$(jq -r --arg n "$name" '.agents[$n].botUsername // ""' <<<"$reg")"
 }
 
@@ -160,7 +164,6 @@ if b2b is not None:
     if 'dedupeWindowMs' in b2b and not (isinstance(b2b['dedupeWindowMs'], int) and not isinstance(b2b['dedupeWindowMs'], bool) and b2b['dedupeWindowMs'] >= 0):
         bad("botToBot.dedupeWindowMs must be a non-negative integer")
 
-os.makedirs(state, mode=0o700, exist_ok=True)
 path = os.path.join(state, 'access.json')
 
 try:
@@ -169,6 +172,20 @@ try:
 except FileNotFoundError:
     existing = {}
 
+# DIVE-11974: what this write does to hearing other bots, for the caller that
+# has to tell Telegram: on/off now and before, and whether a bot is newly let in.
+def b2b_of(v):
+    v = v if isinstance(v, dict) else {}
+    names = v.get('allowFrom') if isinstance(v.get('allowFrom'), list) else []
+    return v.get('enabled') is True, {str(n).strip().lstrip('@').lower() for n in names}
+had, had_names = b2b_of(existing.get('botToBot'))
+want, want_names = b2b_of(b2b) if b2b is not None else (had, had_names)
+new_bot = want and (not had or bool(want_names - had_names))
+print(f"bots={int(had)}{int(want)}{int(new_bot)}")
+if os.environ.get('CHECK') == '1':
+    sys.exit(0)
+
+os.makedirs(state, mode=0o700, exist_ok=True)
 merged = dict(existing)
 for k in ('dmPolicy', 'allowFrom', 'groups'):
     merged[k] = patch[k]
@@ -185,19 +202,48 @@ old_allow = existing.get('allowFrom') if isinstance(existing.get('allowFrom'), l
 print(f"added={len(set(allow) - set(map(str, old_allow)))}")
 PY
 )
-  local out added
+  # DIVE-11974: hearing other bots is also a Telegram setting on the agent's own
+  # bot; with it off Telegram passes none of their messages. So it goes on BEFORE
+  # the write, and a refusal writes nothing: a switch that reads on while no bot
+  # is heard is the thing to avoid. A re-save of one already on only warns.
+  local out added bots bot_mode=skipped
+  if [[ "$(jq -r '(.botToBot | objects | .enabled) == true' 2>/dev/null <<<"$body")" == true ]]; then
+    if ! out=$(sudo -u "$user" env CHECK=1 STATE="$state_dir" PATCH="$body" python3 -c "$script" 2>&1); then
+      fail "$E_VALIDATION" "${out:-telegram access.json could not be read for agent '$name'}"
+    fi
+    bots=$(sed -n 's/^bots=\([01]*\)$/\1/p' <<<"$out" | tail -1)
+    if _tg_hear_bots "$name" true; then
+      bot_mode=on
+    elif [[ "$bots" == 1* ]]; then
+      bot_mode=failed
+      warn "${_TG_HEAR_ERROR}. If '$name' does not hear other bots, save this again."
+    else
+      fail "$E_GENERIC" "${_TG_HEAR_ERROR}. Nothing was changed."
+    fi
+  fi
   if ! out=$(sudo -u "$user" env STATE="$state_dir" PATCH="$body" python3 -c "$script" 2>&1); then
     fail "$E_VALIDATION" "${out:-telegram access.json write failed for agent '$name'}"
   fi
   added=$(sed -n 's/^added=\([0-9][0-9]*\)$/\1/p' <<<"$out" | tail -1)
   added=${added:-0}
+  bots=$(sed -n 's/^bots=\([01]*\)$/\1/p' <<<"$out" | tail -1)
+  # Off: the file already stopped it, whatever Telegram answers here.
+  if [[ "$bots" == 10* ]]; then
+    if _tg_hear_bots "$name" false; then
+      bot_mode=off
+    else
+      bot_mode=failed
+      warn "${_TG_HEAR_ERROR}. '$name' ignores other bots all the same."
+    fi
+  fi
 
   # DIVE-8791: a bot a manager made (a Connect tap) stays owner-only on
   # Telegram's side until 5dive lifts the lock, so a person added here was
   # refused by Telegram while `get` listed them. Lift it when this write lets
   # someone new in; removing ids or re-saving the same list never calls out.
+  # DIVE-11974: a bot newly let in meets the same lock.
   local open_state=skipped msg="telegram access updated for '$name'"
-  if (( added > 0 )); then
+  if (( added > 0 )) || [[ "$bots" == *1 ]]; then
     _tg_open_bot "$name"
     open_state="$_TG_OPEN_STATE"
     case "$open_state" in
@@ -209,8 +255,27 @@ PY
   fi
 
   ok "$msg" \
-     '{name:$n, updated:true, added:$a, open_state:$s}' \
-     --arg n "$name" --argjson a "$added" --arg s "$open_state"
+     '{name:$n, updated:true, added:$a, open_state:$s, bot_mode:$b}' \
+     --arg n "$name" --argjson a "$added" --arg s "$open_state" --arg b "$bot_mode"
+}
+
+# _tg_hear_bots <name> true|false: Telegram's own switch for whether the agent's
+# bot gets other bots' messages (setMySettings, Bot API 10.5). Returns 1 with a
+# plain reason in _TG_HEAR_ERROR. The token is on the bot's own URL, so the URL
+# goes to curl on stdin, never argv.
+_tg_hear_bots() {
+  local name="$1" on="$2" token resp why
+  _TG_HEAR_ERROR=""
+  token=$(sed -n 's/^TELEGRAM_BOT_TOKEN=//p' "${CONNECTORS_DIR}/telegram-${name}.env" 2>/dev/null | head -1 || true)
+  if [[ -z "$token" ]]; then
+    _TG_HEAR_ERROR="'$name' has no Telegram bot token on this server"; return 1
+  fi
+  resp=$(printf 'url = "https://api.telegram.org/bot%s/setMySettings"\n' "$token" \
+    | curl -sS --max-time 10 -K - --data "can_communicate_with_bots=${on}" 2>/dev/null) || resp=""
+  if jq -e '.ok == true' >/dev/null 2>&1 <<<"$resp"; then return 0; fi
+  why=$(jq -r '.description // empty' 2>/dev/null <<<"$resp" || true)
+  _TG_HEAR_ERROR="Telegram did not switch hearing other bots for '$name' (${why:-no answer from Telegram})"
+  return 1
 }
 
 # DIVE-6675: "In groups, answer: when called by name · every message", the
@@ -414,17 +479,21 @@ _tg_bot_first_name() {
 # Checked in the installed copy rather than by number. DIVE-9628: telegram-codex
 # 0.5.60+ does too (it ships the same groupjoin.ts and records its owner); its
 # one shared checkout serves every Codex agent. Grok and pi keep no owners record.
-_tg_owner_only_ok() {
-  local user="$1" type="$2" dir
+_tg_owner_only_ok() { _tg_plugin_knows "$1" "$2" groupjoin.ts groupsOwnerOnly; }
+
+# _tg_plugin_knows <user> <type> <file> <word>: the telegram plugin this agent
+# runs has <word> in <file>.
+_tg_plugin_knows() {
+  local user="$1" type="$2" file="$3" word="$4" dir
   case "$type" in
     claude)
       dir=$(sudo -u "$user" jq -r '.plugins["telegram@5dive-plugins"][0].installPath // empty' \
         "${AGENT_HOME_ROOT:-/home}/${user}/.claude/plugins/installed_plugins.json" 2>/dev/null) || return 1
       [[ -n "$dir" ]] || return 1
-      sudo -u "$user" grep -q 'groupsOwnerOnly' "$dir/groupjoin.ts" 2>/dev/null ;;
+      sudo -u "$user" grep -q -- "$word" "$dir/$file" 2>/dev/null ;;
     codex)
       dir=$(codex_plugin_dir 2>/dev/null) || return 1
-      grep -q 'groupsOwnerOnly' "$dir/groupjoin.ts" 2>/dev/null ;;
+      grep -q -- "$word" "$dir/$file" 2>/dev/null ;;
     *) return 1 ;;
   esac
 }
