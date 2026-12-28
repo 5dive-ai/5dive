@@ -84,7 +84,7 @@ grep -q 'webchat: not graded on hermes' "$SM" && bad_t "init-smoke still skips t
 # Run 42271431924: all four hermes cells answered the web chat, first with
 # Hermes' "needs your OK ... Reply /approve" (the gateway keeps approvals,
 # DIVE-7592). The arm answers /approve in the chat, as the owner would.
-arm=$(sed -n '/^webchat_arm() {/,/^}/p' "$SM")
+arm=$(sed -n '/^webchat_sum() {/,/^}/p' "$SM")
 [[ "$arm" == *'drop_inbox "$inbox" "/approve"'* && "$arm" == *'approvals < 2'* ]] \
   && ok_t "the web chat arm answers an approval prompt in the chat, at most twice" || bad_t "the web chat arm does not answer /approve"
 echo "$PASS passed, $FAIL failed"
