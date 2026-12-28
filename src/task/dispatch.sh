@@ -92,7 +92,7 @@ _task_usage() {
                                                 --assignee=assistant hands it a question
   verifier <id> <agent> [--accept=] [--max-iters=]   attach or re-point the verifier rail
   set-body <id> <text...>|--file=<path> [--append]   replace the body, or append to it
-                                                (--body-file=<path> is the same as --file=)
+                                                (--body=<text> and --body-file=<path> work too)
   set-title <id> <text...>                      overwrite the title (audited; refused once closed)
   file <id> [<path>|--clear]                    attach the step's latest output file (a cut, a
                                                 report): the app's Tasks tab shows its name and
@@ -631,6 +631,10 @@ cmd_task_set_body() {
                      _prose_flag_dupe "${1%%=*}" "$text_src"
                      _read_prose_file "${1%%=*}" "${1#*=}"
                      file_text="$_PROSE_FILE_VALUE"; text_src="${1%%=*}" ;;
+      # DIVE-11954: `task add` spells the text --body=, so it is the text here too.
+      # Without this arm the dash arm below stored the flag name in the row.
+      --body=*)      _prose_flag_dupe --body "$text_src"
+                     file_text="${1#*=}"; text_src="--body" ;;
       --)            shift; words+=("$@"); break ;;
       # A flag token never contains whitespace; note text that merely STARTS with a
       # dash does — "--- <seat> <date> — …" is how appended notes are headed on the
@@ -651,7 +655,7 @@ cmd_task_set_body() {
     text="$file_text"
   fi
   [[ -n "$task" && -n "$text" ]] \
-    || fail "$E_USAGE" "usage: 5dive task set-body <id|TASK-N> <text...>|--file=<path>|--body-file=<path> [--append]"
+    || fail "$E_USAGE" "usage: 5dive task set-body <id|TASK-N> <text...>|--body=<text>|--file=<path>|--body-file=<path> [--append]"
   resolve_task_id "$task"; local id="$RESOLVED_TASK_ID" ident="$RESOLVED_TASK_IDENT"
   local st
   st=$(db "SELECT status FROM tasks WHERE id=${id};")

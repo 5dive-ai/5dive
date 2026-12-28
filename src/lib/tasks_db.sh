@@ -2060,6 +2060,19 @@ _tasks_board_recover() {
     "tasks board auto-restore failed — MANUAL recovery required (DIVE-1479); newest snapshot: $newest"
 }
 
+# DIVE-11954: sqlite3 could not open the board. SQLite needs a 32 KB -shm file even
+# to read a WAL board, so on a full disk every non-root seat fails here. Say so.
+# Any other cause (a corrupt file) keeps sqlite3's own exit code and its old path.
+_tasks_open_failed() { # <sqlite3 exit code>
+  local free size
+  if read -r free size < <(stat -f -c '%a %S' "$TASKS_DIR" 2>/dev/null) \
+     && [[ "$free" =~ ^[0-9]+$ && "$size" =~ ^[0-9]+$ ]] && (( free * size < 65536 )); then
+    # Not E_GENERIC: that one adds a "file a bug" hint. 10 is what callers got before.
+    fail "$E_PERMISSION" "this server's disk is full, so the task board cannot be opened. Nothing was changed. Free some space, then run the command again."
+  fi
+  return "$1"
+}
+
 # Create the group-writable tasks dir + db and apply the schema. Safe to call
 # repeatedly; command functions call it first. If the dir is missing and we
 # aren't root we can't create it (parent /var/lib/5dive is 2750), so emit a
@@ -2150,7 +2163,8 @@ tasks_db_init() {
   # `PRAGMA journal_mode=WAL` echoes "wal".
   local has created_fresh=0
   has=$(sqlite3 -cmd ".timeout 5000" "$TASKS_DB" \
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks' LIMIT 1;" 2>/dev/null)
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks' LIMIT 1;" 2>/dev/null) \
+    || _tasks_open_failed $?
   if [[ "$has" != "1" ]]; then
     # DIVE-1479: a missing table on a board that existed before is the
     # silent-recreate trap — alarm + auto-restore, never a silent empty create.
