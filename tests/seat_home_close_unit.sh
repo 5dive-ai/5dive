@@ -10,6 +10,8 @@
 #      without group write (the default ACL replaces the umask)
 #   C3 the same for every other path in the home: a script a seat keeps in
 #      ~/drop is run from its crontab (DIVE-11955). Siblings still read it.
+#      Until DIVE-11955 this arm said the opposite (~/drop stays 775). A drop
+#      dir that is meant to be open is sticky now: H9.
 #   C4 a symlinked code path is not followed (its target keeps its bits)
 #   C5 it never stops the start: under set -euo pipefail, with an
 #      unreadable dir inside, the caller survives
@@ -142,6 +144,19 @@ HW="$TMP/homew"; mk_home "$HW"
 _seat_home_close "$HW"
 t 'H5 git worktree list from the shared repo does not call it prunable' '1 0' \
   "$(git -C "$TMP/repo" worktree list --porcelain | awk '/homew\/wt$/ {n++} /^prunable/ {p++} END {print n+0, p+0}')"
+# H9 a drop dir (sticky, the seat's own) stays open to the group; nothing else does.
+HD="$TMP/homed"; mk_home "$HD"; mkdir -p "$HD/inbox/plain" "$HD/wide"; printf 'x\n' > "$HD/inbox/mine.watch"
+chmod 1775 "$HD/inbox"; chmod 775 "$HD/inbox/plain"; chmod 664 "$HD/inbox/mine.watch"; chmod 1777 "$HD/wide"; chmod 1770 "$HD"
+_seat_home_close "$HD"
+t 'H9 a sticky drop dir stays 1775' 1775 "$(mode "$HD/inbox")"
+t 'H9 a file in it still loses group write' 644 "$(mode "$HD/inbox/mine.watch")"
+t 'H9 a plain dir in it and one beside it still become 755' '755 755' "$(mode "$HD/inbox/plain") $(mode "$HD/drop")"
+t 'H9 a sticky dir open to everyone closes to others' 1775 "$(mode "$HD/wide")"
+t 'H9 a sticky home itself still closes' 1750 "$(mode "$HD")"
+if (( have_acl )); then
+  ( umask 002; printf 'x\n' > "$HD/inbox/later.watch" )
+  t 'H9 a file made in it later is born 644' 644 "$(mode "$HD/inbox/later.watch")"
+fi
 # H6 the real question, as another uid in the same group. H7 a dir another uid owns.
 if [[ $EUID -ne 0 ]] && sudo -n true 2>/dev/null; then
   other=(sudo -n setpriv --reuid=65534 --regid="$(id -g)" --clear-groups)
@@ -157,6 +172,10 @@ if [[ $EUID -ne 0 ]] && sudo -n true 2>/dev/null; then
     ( umask 002; printf 'x\n' > "$HO/drop/born.sh" )
     "${other[@]}" test -w "$HO/drop/born.sh"; t 'H6 a script made after the pass is refused too' 1 "$?"
   fi
+  mkdir "$HO/inbox"; printf 'x\n' > "$HO/inbox/mine"; chmod 1775 "$HO/inbox"; chmod 664 "$HO/inbox/mine"; _seat_home_close "$HO"
+  "${other[@]}" bash -c 'echo x > "$1"' _ "$HO/inbox/theirs" 2>/dev/null; t 'H9 a sibling can still drop a file in it' 0 "$?"
+  "${other[@]}" bash -c 'echo evil >> "$1"' _ "$HO/inbox/mine" 2>/dev/null; t 'H9 but not change the file of the seat in it' 1 "$?"
+  "${other[@]}" mv -f "$HO/inbox/theirs" "$HO/inbox/mine" 2>/dev/null; t 'H9 nor replace it' x "$(cat "$HO/inbox/mine")"
   t 'H7 a dir another agent owns is not entered' 775 "$(mode "$HO/drop/theirs/minedir")"
   "${other[@]}" test -e "$HW/wt/.git"; t 'H5 a sibling can stat the worktree' 0 "$?"
   sudo -n rm -rf "$HO/drop/theirs"

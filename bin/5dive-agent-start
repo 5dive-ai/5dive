@@ -35,6 +35,11 @@ fi
 #     left without one, and a secret wants an explicit chmod/install -m 600.
 #   - o::r-x, not o::---: the home is 0750, so others cannot get in, and a file
 #     moved out of it (a built site, say) stays readable as before.
+#   - A drop dir stays open: a STICKY dir below the home keeps its group write
+#     (agent-main's ship-watch, 1775, where every seat leaves its own files).
+#     Only the seat or root can set that bit on the seat's dir, and it stops
+#     others replacing or removing what they do not own. What is in it is closed
+#     like the rest. The home itself is never a drop dir.
 #   - `claude`'s own home is not a seat's: its logins and projects are shared on
 #     purpose, and the box's nightly lock looks after it.
 # Best-effort: never stops a start.
@@ -44,7 +49,8 @@ _seat_home_close() { # <home>
   me=$(id -u)
   [[ "$me" != 0 && "$(id -un)" != claude ]] || return 0
   local -a foreign=(-type d ! -uid "$me" ! -uid 0 -prune -o)
-  find "$h" -xdev "${foreign[@]}" -uid "$me" ! -type l -perm /022 -exec chmod g-w,o-w {} + 2>/dev/null || true
+  find "$h" -xdev "${foreign[@]}" -uid "$me" ! -type l -perm /022 \
+    \( -type d -perm -1000 ! -samefile "$h" -exec chmod o-w {} + -o -exec chmod g-w,o-w {} + \) 2>/dev/null || true
   if command -v setfacl >/dev/null 2>&1; then
     # Only dirs that lack it, so a healed home costs one walk and one getfacl.
     # A named entry (a copied shared checkout has g:claude:rwx) is capped by the
