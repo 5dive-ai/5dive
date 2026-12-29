@@ -127,7 +127,7 @@ manifest ""; t "V5 no update time recorded: no verdict" "" "$(ver)"
 # ---- P: the login-check timer is not the agent -----------------------------
 # The rows come from the real dispatcher, not from a fixture of its output.
 P="$TMP/plug"; mkdir -p "$P/bin"; printf '#!/bin/sh\nexit 0\n' >"$P/bin/browser"; chmod +x "$P/bin/browser"
-eval "dispatch_audit() { local verb=browser key=browser@5dive-browser
+eval "dispatch_audit() { local verb=browser key=browser@5dive-browser caller=\"\"
 $(cut_block '^  if declare -F audit_log .*AUDIT_LOG' '^  fi$' "$SRC/cmd_plugin.sh")
 }"
 _actor_identity() { echo agent-ann; }; _actor_identity_derived() { echo agent-ann; }; _actor_identity_claim() { :; }
