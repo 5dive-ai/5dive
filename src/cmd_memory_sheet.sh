@@ -405,7 +405,7 @@ _memory_sheet() {
         [[ -s "$dir/$name.prev-automem" ]] || echo absent > "$dir/$name.prev-automem"
       fi
       if [[ -n "$seed" ]]; then
-        [[ -r "$seed" ]] || fail "$E_NOT_FOUND" "seed file '$seed' not readable"
+        _own_rights_take seed "$seed" && [[ -r "$seed" ]] || fail "$E_NOT_FOUND" "seed file '$seed' not readable"
         # Pinned: seed lines are never evicted by new ones (they are what
         # DIVE-10909 measured); new corrections fill the rest of the cap.
         grep -vE '^[[:space:]]*(#|$)' "$seed" | tr '\t' ' ' > "$dir/$name.seed"

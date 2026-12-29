@@ -973,8 +973,8 @@ cmd_task_loop_suggest() {
     shift
   done
   if [[ -n "$body_file" ]]; then
-    [[ -r "$body_file" ]] || fail "$E_VALIDATION" "cannot read --body-file: $body_file"
-    body=$(cat "$body_file"); have_body=1
+    body=$(_own_rights_cat "$body_file" 2>/dev/null) || fail "$E_VALIDATION" "cannot read --body-file: $body_file"
+    have_body=1
   fi
   (( have_body )) || fail "$E_USAGE" "usage: 5dive task loop suggest <loop> --body=\"…\"|--body-file=<path> [--reason=\"…\"]"
   local tid tident cur markers

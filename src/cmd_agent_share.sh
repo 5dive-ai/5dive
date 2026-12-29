@@ -424,7 +424,7 @@ cmd_agent_share() {
   # The export runs in a subshell: its refusals `fail` (exit) and must come back
   # here as a reason, not end this command without one.
   local err=""
-  if ! err=$( (JSON_MODE=0; _OWN_STAGE_OUT="$work/pack.tar.gz"; cmd_export "$name" "${exp_args[@]}" -o "$work/pack.tar.gz") 2>&1 >/dev/null ); then
+  if ! err=$( (JSON_MODE=0; _OWN_STAGE_OUT="$work/pack.tar.gz"; _own_stage_trust "$work"; cmd_export "$name" "${exp_args[@]}" -o "$work/pack.tar.gz") 2>&1 >/dev/null ); then
     rm -rf "$work"
     fail "$E_GENERIC" "could not share '$name': the export refused it: $(printf '%s' "$err" | grep -v '^==>' | tail -3 | tr '\n' ' ')"
   fi

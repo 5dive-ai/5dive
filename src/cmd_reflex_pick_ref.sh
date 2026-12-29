@@ -75,7 +75,7 @@ _reflex_pick_ref() {
     press)       [[ -n "$key" ]]   || fail "$E_USAGE" "--op=press needs --key=<key, e.g. Enter>" ;;
     upload)      [[ -n "$path" ]]  || fail "$E_USAGE" "--op=upload needs --path=<file or {placeholder}>" ;;
   esac
-  [[ -r "$tree" && -s "$tree" ]] || fail "$E_NOT_FOUND" "tree not readable or empty: $tree"
+  _own_rights_take tree "$tree" && [[ -r "$tree" && -s "$tree" ]] || fail "$E_NOT_FOUND" "tree not readable or empty: $tree"
   jq -e '(.nodes | type) == "array"' "$tree" >/dev/null 2>&1 || fail "$E_VALIDATION" "not a snapshot tree (no .nodes array): $tree"
   [[ "$to" =~ ^[1-9][0-9]{0,2}$ ]] || fail "$E_VALIDATION" "--timeout must be 1-999 seconds"
   case "$backend" in
