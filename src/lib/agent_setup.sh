@@ -32,6 +32,33 @@ A2A_DRAIN_HOOK_JQ='
          hooks: [{type: "command", command: $c, timeout: 10}]}])})
   end'
 
+# DIVE-12045: the saved-key guard. A command that prints a saved key, or a queued
+# job's whole environment, is refused before it runs. It is ONE rule of the mod
+# plugin's guard (5dive-plugins plugins/mod/key-guard, staged by install.sh), as a
+# plain command hook, for claude and codex agents. A box that seats the whole
+# guard (box.json mod_seat on: ours) already has the rule and gets no second one.
+#
+# The command tests for the file first: Claude Code blocks a call whose hook
+# cannot start, so a removed folder must leave the agent working.
+KEY_GUARD_DIR="${KEY_GUARD_DIR:-/usr/local/lib/5dive/mod/key-guard}"
+key_guard_on() {
+  [[ -x "$KEY_GUARD_DIR/hooks/key-guard.sh" ]] || return 1
+  [[ "$(jq -r '.mod_seat // empty' "${BOX_CONFIG:-/var/lib/5dive/box.json}" 2>/dev/null)" != on ]]
+}
+key_guard_command() { printf '[ ! -x %s ] || exec %s' "$KEY_GUARD_DIR/hooks/key-guard.sh" "$KEY_GUARD_DIR/hooks/key-guard.sh"; }
+# One jq filter for a new seat and for the installer pass, so they cannot drift.
+# $c = the command, "" takes the hook out. Every other hook is kept, and a file
+# already right comes back unchanged.
+KEY_GUARD_HOOK_JQ='
+  def ours: (.command? // "") | (type == "string" and test("key-guard/hooks/key-guard\\.sh"));
+  [(.hooks // {}).PreToolUse // [] | .[] | .hooks // [] | .[] | select(ours) | .command] as $have
+  | if $have == (if $c == "" then [] else [$c] end) then .
+    else .hooks = ((.hooks // {}) + {PreToolUse: (
+        [((.hooks // {}).PreToolUse // [])[]
+          | if ((.hooks // []) | any(ours)) then .hooks |= map(select(ours | not)) | select(.hooks != []) else . end]
+        + (if $c == "" then [] else [{matcher: "Bash|Read", hooks: [{type: "command", command: $c, timeout: 10}]}] end))})
+    end'
+
 # DIVE-4667: every seat commits through the same git hook, independent of the
 # coding tool it runs.  The hook reads identity from the seat's GLOBAL git
 # config, while the box-wide switch remains in root-owned box.json.
@@ -649,6 +676,11 @@ JSON
   # SessionStart above. Existing seats get it from `agent _wire_a2a_drain`.
   if [[ -x "$A2A_DRAIN_HOOK" ]]; then
     settings=$(jq --arg c "$A2A_DRAIN_HOOK" "$A2A_DRAIN_HOOK_JQ" <<<"$settings")
+  fi
+
+  # DIVE-12045: the saved-key guard. Existing seats: `agent _wire_key_guard`.
+  if key_guard_on; then
+    settings=$(jq --arg c "$(key_guard_command)" "$KEY_GUARD_HOOK_JQ" <<<"$settings")
   fi
 
   printf '%s\n' "$settings" | sudo -u "$user" tee "$home/.claude/settings.json" >/dev/null

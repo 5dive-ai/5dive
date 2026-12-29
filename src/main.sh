@@ -864,6 +864,11 @@ _agent_verb_dispatch() {
         _wire_a2a_drain)
           AUDIT_CMD="agent _wire_a2a_drain"; AUDIT_ARGS=()
           cmd_agent_wire_a2a_drain "$@" ;;
+        # DIVE-12045: hidden installer migration — the saved-key guard on every
+        # existing claude and codex seat.
+        _wire_key_guard)
+          AUDIT_CMD="agent _wire_key_guard"; AUDIT_ARGS=()
+          cmd_agent_wire_key_guard "$@" ;;
         # DIVE-4081: hidden installer migration. Refresh managed standard-seat
         # sudoers after a bundle upgrade so existing routed reviewers gain the
         # narrow _task_answer path already rendered for newly-created seats.

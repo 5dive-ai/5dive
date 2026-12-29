@@ -1370,6 +1370,14 @@ TOML
       [[ -n "$_c" && -f "$_c/.codex-plugin/plugin.json" ]] && { _cph_extra+=("telegram-codex=$_c"); break; }
     done
   fi
+  # DIVE-12045: the saved-key guard, on a box that does not seat the whole mod
+  # guard above. Dispatcher seats only, for the same reason. Not in the list = the
+  # sync takes it out again.
+  _kg_dir="${KEY_GUARD_DIR:-/usr/local/lib/5dive/mod/key-guard}"
+  if codex_dispatcher_enabled "$CHANNELS" && [[ -x "$_kg_dir/hooks/key-guard.sh" ]] \
+     && [[ "$(jq -r '.mod_seat // empty' "${BOX_CONFIG:-/var/lib/5dive/box.json}" 2>/dev/null)" != on ]]; then
+    _cph_extra+=("key-guard=$_kg_dir")
+  fi
   codex_plugin_hooks_sync "$AGENT_CODEX_HOME/config.toml" "${_cph_extra[@]}"
   (( ${#CODEX_PLUGIN_HOOK_CMDS[@]} )) && codex_ensure_feature "$AGENT_CODEX_HOME/config.toml" hooks
   CODEX_OVERRIDE="export CODEX_HOME=$(printf %q "$AGENT_CODEX_HOME"); "
