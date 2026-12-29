@@ -47,6 +47,7 @@ source src/header.sh
 source src/lib/offline_update.sh
 # shellcheck source=/dev/null
 source src/cmd_plugin.sh
+source src/lib/actor.sh; source src/cmd_host.sh  # _host_source_rule_check (DIVE-11640)
 # shellcheck source=/dev/null
 source src/cmd_selfupdate.sh
 set +e -o pipefail   # header.sh turns errexit on; run() below needs it off
