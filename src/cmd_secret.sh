@@ -1226,7 +1226,8 @@ _secret_gate_agents() {
   a=$(db "SELECT COALESCE(secret_agents,'') FROM tasks WHERE id=${id};" 2>/dev/null)
   # One that left since is dropped; the rest still get their key.
   a=$(_key_agents_filter "$a")
-  [[ -n "$a" ]] && printf '%s' "$a"
+  [[ -n "$a" ]] || return 1
+  printf '%s' "$a"
 }
 _team_secret_file() { printf '%s/%s.sh' "$TEAM_SECRETS_DIR" "$1"; }
 

@@ -445,10 +445,15 @@ _key_words() { [[ -n "$1" ]] && printf '%s' "${1// /, }" || printf 'no agent'; }
 # _key_index — reads every store once, names only, into:
 #   _KX_SCOPE[KEY]   all | named | team      _KX_TEAMS[KEY]  the teams that have it
 #   _KX_READERS[KEY] who, unless all          _KX_MINE[KEY]   set when THIS seat reads it
+declare -gA _KX_SCOPE=()
+declare -gA _KX_READERS=()
+declare -gA _KX_TEAMS=()
+declare -gA _KX_MINE=()
 _key_index() {
-  local v names f t m d
-  declare -gA _KX_SCOPE=() _KX_READERS=() _KX_TEAMS=() _KX_MINE=()
-  while IFS= read -r v; do [[ -n "$v" ]] && { _KX_SCOPE[$v]=all; _KX_MINE[$v]=1; }; done < <(_tool_shared_vars)
+  local v names f t m d vars
+  _KX_SCOPE=(); _KX_READERS=(); _KX_TEAMS=(); _KX_MINE=()
+  vars=$(_tool_shared_vars) || true
+  for v in $vars; do _KX_SCOPE[$v]=all; _KX_MINE[$v]=1; done
   for f in "$(_key_dir)"/*.sh; do
     [[ -f "$f" ]] || continue
     v="${f##*/}"; v="${v%.sh}"

@@ -2246,7 +2246,7 @@ _task_secret_scope() {
     # Limited by the owner: a new value goes to the same agents, and one of them
     # must be asking, or the answer would never reach the asker.
     if _key_named "$k"; then
-      _key_readers "$k" | grep -qxF -- "$me" \
+      grep -qxF -- "$me" <<<"$(_key_readers "$k")" \
         || fail "$E_CONFLICT" "$k is saved on this server for other agents only (5dive tool ls), so a new one would not reach you either. Ask the owner to let you use it: sudo 5dive tool grant $k --agents=$me"
       return 0
     fi

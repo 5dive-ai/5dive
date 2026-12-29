@@ -70,7 +70,7 @@ setfacl() {
   [[ "$1" == -m ]] && printf '%s\n' "$2" >>"$(af "$3")"
   return 0
 }
-getfacl() { local f="${!#}" l; while IFS=: read -r _ u p; do printf 'user:%s:%s--\n' "$u" "$p"; done < <(cat "$(af "$f")" 2>/dev/null); l=; return 0; }
+getfacl() { local f="${!#}" l; while IFS=: read -r _ u p; do [[ -z "$u" ]] || printf 'user:%s:%s--\n' "$u" "$p"; done <<<"$(cat "$(af "$f")" 2>/dev/null)"; l=; return 0; }
 readers() { sed -n 's/^u:agent-\(.*\):r$/\1/p' "$(af "$C/keys/$1.sh")" 2>/dev/null | sort | paste -sd, -; }
 
 # carol + bob: team biz. zed: another business. felix + helper ada: no team.

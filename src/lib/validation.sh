@@ -1348,7 +1348,8 @@ _key_readers_store() {
   tmp=$(umask 077; mktemp "$f.XXXXXX") || return 1
   jq -c "$@" "$filter" <<<"$cur" >"$tmp" || { unlink "$tmp"; return 1; }
   chown root:"$(_sp_shared_group)" "$tmp" 2>/dev/null || true
-  chmod 640 "$tmp" && mv -f "$tmp" "$f"
+  chmod 640 "$tmp" || { unlink "$tmp"; return 1; }
+  mv -f "$tmp" "$f"
 }
 # key_readers_forget_agent <agent> — it left the box: a later agent of the same
 # name must not inherit its keys.
