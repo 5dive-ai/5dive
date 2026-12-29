@@ -175,15 +175,17 @@ bad=$(grep -nE '(>>?|-czf|-o|cp .*|rm -f|chmod [0-7]+) *"\$(out|save|dump|report
 # ── R real root ──────────────────────────────────────────────────────────────
 if [[ ( -n "${CI:-}" || "${FIVE_ROOT_ARMS:-}" == 1 ) && "$MYUID" != 0 ]] && sudo -n true 2>/dev/null; then
   chmod 755 "$TMP"; mkdir -m 777 "$TMP/r"
-  printf 'cd %q; . src/lib/board_hop.sh; "$@"\n' "$ROOT" >"$TMP/drive.sh"
+  printf 'cd %q; . src/lib/actor.sh; . src/lib/board_hop.sh; "$@"\n' "$ROOT" >"$TMP/drive.sh"
   real() { sudo -n bash "$TMP/drive.sh" "$@" 2>"$TMP/err"; }
   got=$(real _own_rights_run id -u);              [[ "$got" == "$MYUID" ]] && ok_t "R1 REAL: a typed command prints the caller's id" || bad_t "R1" "$got $(<"$TMP/err")"
-  got=$(sudo -n env -u SUDO_UID -u SUDO_USER bash "$TMP/drive.sh" _own_rights_run id -u 2>/dev/null); rc=$?
-  [[ -z "$got" && $rc -eq 126 ]] && ok_t "R2 REAL: root itself: not run" || bad_t "R2" "rc=$rc $got"
+  got=$(sudo -n env -u SUDO_UID -u SUDO_USER bash "$TMP/drive.sh" _own_rights_run id -u 2>"$TMP/err"); rc=$?
+  # stderr too: a function missing from drive.sh reads as "nobody", so it ends in 126 as well.
+  [[ -z "$got" && $rc -eq 126 && "$(<"$TMP/err")" == "not run: started by root itself"* && "$(<"$TMP/err")" != *"command not found"* ]] \
+    && ok_t "R2 REAL: root itself: not run, and it says so" || bad_t "R2" "rc=$rc $got $(<"$TMP/err")"
   echo x | real _own_rights_write "$TMP/r/f";     [[ "$(stat -c %u "$TMP/r/f")" == "$MYUID" ]] && ok_t "R3 REAL: an export belongs to the caller" || bad_t "R3" "$(<"$TMP/err")"
   sudo -n install -d -m 755 "$TMP/r/rootonly"
   ! echo x | real _own_rights_write "$TMP/r/rootonly/f" && [[ ! -e "$TMP/r/rootonly/f" ]] && ok_t "R4 REAL: a folder the caller cannot write stays as it was" || bad_t "R4"
-  got=$(real _own_rights_run id -Gn);             [[ " $got " != *" root "* ]] && ok_t "R5 REAL: and none of root's groups" || bad_t "R5" "$got"
+  got=$(real _own_rights_run id -Gn);             [[ -n "$got" && " $got " != *" root "* ]] && ok_t "R5 REAL: and none of root's groups" || bad_t "R5" "[$got] $(<"$TMP/err")"
   sudo -n rm -rf "${TMP:?}/r"
 else
   echo "SKIP - R1-R5 real root: runs in CI, or with FIVE_ROOT_ARMS=1 on a throwaway server"

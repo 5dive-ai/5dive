@@ -2242,9 +2242,13 @@ _hosted_push_notify_stage() {
   dir=$(readlink -f -- "$link" 2>/dev/null) || return 0
   src="$dir/lib/push-notify.sh"
   [[ -f "$src" ]] || return 0
-  # DIVE-12077: the plugin's source, not its name, says it is 5dive's.
-  "$BIN_DIR/5dive" plugin _is-ours hosted@5dive-plugins >/dev/null 2>&1 \
-    || { echo "warn: not staging push-notify.sh: the hosted plugin on this box is not from 5dive" >&2; return 0; }
+  # DIVE-12077: the plugin's source, not its name, says it is 5dive's. This file is
+  # live at merge and the CLI only at the next release: one without the verb is not asked.
+  if grep -q '_plugin_key_is_ours' "$BIN_DIR/5dive" 2>/dev/null \
+     && ! "$BIN_DIR/5dive" plugin _is-ours hosted@5dive-plugins >/dev/null 2>&1; then
+    echo "warn: not staging push-notify.sh: the hosted plugin on this box is not from 5dive" >&2
+    return 0
+  fi
   for p in "$dir" "$dir/lib" "$src"; do
     read -r uid mode < <(stat -L -c '%u %a' -- "$p" 2>/dev/null) || uid=""
     if [[ "$uid" != 0 && "$uid" != "$EUID" ]] || (( (8#${mode:-777} & 8#022) != 0 )); then
@@ -2313,8 +2317,12 @@ _agent_mail_ensure() {
       || { echo "warn: email plugin not added: agents get their $domain address at the next upgrade" >&2; return 0; }
   fi
   # DIVE-12077: root runs this one by itself, so only from 5dive's own plugin.
-  "$BIN_DIR/5dive" plugin _is-ours email@5dive-email >/dev/null 2>&1 \
-    || { echo "warn: agent email not set up: the email plugin on this box is not from 5dive" >&2; return 0; }
+  # A CLI without the verb is not asked, as in _hosted_push_notify_stage.
+  if grep -q '_plugin_key_is_ours' "$BIN_DIR/5dive" 2>/dev/null \
+     && ! "$BIN_DIR/5dive" plugin _is-ours email@5dive-email >/dev/null 2>&1; then
+    echo "warn: agent email not set up: the email plugin on this box is not from 5dive" >&2
+    return 0
+  fi
   "$BIN_DIR/5dive" email server setup --5dive-app --if-needed 2>&1 | tail -3 \
     || echo "warn: agent email at $domain not set up yet: the next upgrade retries ('sudo 5dive email server setup --5dive-app' now)" >&2
   return 0

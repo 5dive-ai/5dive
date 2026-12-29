@@ -11,6 +11,7 @@ source src/lib/output.sh
 source src/header.sh
 source src/lib/plugin_seats.sh
 source src/cmd_plugin.sh
+source src/lib/actor.sh; source src/cmd_host.sh  # _host_source_rule_check (DIVE-11640)
 set +e -o pipefail
 require_root(){ :; }
 

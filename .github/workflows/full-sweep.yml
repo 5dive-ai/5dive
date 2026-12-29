@@ -887,7 +887,7 @@ jobs:
     timeout-minutes: 15
     env:
       # Comma-separated, the probe's own --only format. The runner is disposable.
-      ROOT_HARNESSES: key_readers_root.sh
+      ROOT_HARNESSES: key_readers_root.sh,root_git_config_unit.sh
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { fetch-depth: 0 }
