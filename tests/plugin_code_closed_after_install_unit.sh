@@ -19,8 +19,9 @@ set -uo pipefail
   || printf 'grading tree: UNRESOLVED (tests/lib/grading_tree.sh not reachable; no tree named)\n' >&2
 cd "$(dirname "$0")/.." || exit 1
 W=$(mktemp -d); SUMMARY_PRINTED=0
+exec 8>&2  # the marker keeps the real stderr when a caller redirects ours
 # shellcheck disable=SC2154  # rc is $? captured at trap time
-trap 'rc=$?; rm -rf "$W"; [[ "$SUMMARY_PRINTED" == 1 ]] || echo "ABORTED before the summary (rc=$rc)" >&2; echo "HARNESS-RC=$rc"' EXIT
+trap 'rc=$?; rm -rf "$W"; [[ "$SUMMARY_PRINTED" == 1 ]] || echo "ABORTED before the summary (rc=$rc)" >&8; echo "HARNESS-RC=$rc"' EXIT
 PASS=0; FAIL=0
 t() { if [[ "$2" == "$3" ]]; then PASS=$((PASS+1)); echo "ok   - $1"; else FAIL=$((FAIL+1)); printf 'FAIL - %s\n   expected: %s\n   got:      %s\n' "$1" "$2" "$3"; fi; }
 

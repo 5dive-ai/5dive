@@ -333,18 +333,26 @@ fi
 #     so calling it there would abort the hook on every commit the fleet makes.
 #     The census message's second option — classify it — is the correct one.
 #
+#   * `trap 'find "$HOME/.claude/plugins" ... chmod go-w ...' EXIT` — DIVE-12024,
+#     TWICE (SEAT_PLUGIN_REGISTER in lib/plugin_seats.sh, AGENT_PLUGIN_INSTALL in
+#     lib/agent_setup.sh), both in quoted heredocs a separate bash runs as the seat.
+#     It closes new plugin code to other seats, on a failed install too. Keep the
+#     two copies identical so `sort -u` folds them to one line.
+#
 #     A CLASSIFICATION IS A HOLE UNLESS ITS PREMISE IS CHECKED. Arm 11 is exact
 #     string equality, so a DIFFERENT new trap still reds; but nothing in arm 11
 #     notices if this exact line later appears in real CLI code, where it WOULD
 #     clobber the backstop. Arm 11b checks the premise rather than restating it:
-#     every classified bare-`rm` trap must occur ONLY inside a quoted heredoc
+#     every classified heredoc trap must occur ONLY inside a quoted heredoc
 #     body, and `trap on_exit_audit EXIT` must occur OUTSIDE one — the second
 #     half is what stops a broken tracker from passing 11b vacuously.
 census_traps() {  # census_traps <bundle> — distinct EXIT-trap installs, C-collated
   grep -oE "trap[[:space:]]+('[^']*'|\"[^\"]*\"|[A-Za-z_][A-Za-z0-9_]*)[[:space:]]+EXIT([[:space:]]|$)" "$1" \
     | sed 's/[[:space:]]*$//' | LC_ALL=C sort -u
 }
-EXPECTED_TRAPS=$'trap \'rm -f "$tmp"\' EXIT\ntrap \'rm -rf "$TMPDIR"\' EXIT\ntrap on_exit_audit EXIT'
+# shellcheck disable=SC2016  # the literal text of the trap, never expanded here
+PLUGIN_CLOSE_TRAP='trap '"'"'find "$HOME/.claude/plugins" -xdev -uid "$EUID" ! -type l -perm /022 -exec chmod go-w {} + 2>/dev/null || true'"'"' EXIT'
+EXPECTED_TRAPS="$PLUGIN_CLOSE_TRAP"$'\ntrap \'rm -f "$tmp"\' EXIT\ntrap \'rm -rf "$TMPDIR"\' EXIT\ntrap on_exit_audit EXIT'
 FOUND_TRAPS=$(census_traps "$BIN")
 if [[ "$FOUND_TRAPS" == "$EXPECTED_TRAPS" ]]; then
   ok_t 'the built bundle installs no EXIT trap beyond the classified set (nothing can clobber the backstop)'
@@ -360,7 +368,7 @@ fi
 # it cannot see is a classified line MOVING: `trap 'rm -f "$tmp"' EXIT` is benign
 # because it is heredoc text a separate process runs, and the day someone writes
 # that same line in real CLI code arm 11 stays green while the backstop dies.
-# So the premise is graded, not restated: each classified bare-`rm` trap occurs
+# So the premise is graded, not restated: each classified heredoc trap occurs
 # ONLY inside a quoted heredoc body, and the real one occurs OUTSIDE — that last
 # check is the non-vacuity half, without which a tracker that swallowed every
 # line would pass this arm having verified nothing.
@@ -387,7 +395,7 @@ traps_outside_heredoc() {  # traps_outside_heredoc <bundle> <literal> -> count
   ' "$1"
 }
 _hd_fail=0
-for _lit in 'trap '"'"'rm -f "$tmp"'"'"' EXIT' 'trap '"'"'rm -rf "$TMPDIR"'"'"' EXIT'; do
+for _lit in 'trap '"'"'rm -f "$tmp"'"'"' EXIT' 'trap '"'"'rm -rf "$TMPDIR"'"'"' EXIT' "$PLUGIN_CLOSE_TRAP"; do
   _n=$(traps_outside_heredoc "$BIN" "$_lit")
   if [[ "$_n" == 0 ]]; then
     ok_t "classified as heredoc-only, and it is: \`$_lit\` occurs 0 times outside a quoted heredoc"
