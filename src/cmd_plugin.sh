@@ -735,6 +735,31 @@ _plugin_registry_source() {
   printf 'https://github.com/%s/5dive-plugins.git' "$(gh_org)"
 }
 
+# _plugin_mkt_close <dir> — take the group/world write bits off a materialised
+# source, and pin its git to keep them off. Root runs git in these folders at
+# the nightly refresh, so a hook, config line or object planted by a seat in the
+# group would run, or be installed, as root (DIVE-12028). A repo's own
+# core.sharedRepository beats /etc/gitconfig, so the pin goes in the clone; 0644
+# and not "umask", which leaves files writable under umask 002. An unprivileged
+# caller cannot chmod root's files and leaves the clone as it is.
+_plugin_mkt_close() {
+  local dir="$1"
+  [[ -d "$dir" ]] || return 0
+  chmod -R go-w "$dir" 2>/dev/null || return 0
+  [[ -d "$dir/.git" ]] || return 0
+  git config --file "$dir/.git/config" core.sharedRepository 0644 2>/dev/null || true
+}
+
+# _plugin_mkt_fetch <dir> [<timeout-secs>] — the one fetch of a source: closed
+# first, then no hooks, no fsmonitor, and nothing new written group-writable.
+_plugin_mkt_fetch() {
+  local dir="$1" secs="${2:-}"
+  _plugin_mkt_close "$dir"
+  ( umask 022
+    ${secs:+timeout "$secs"} git -c core.hooksPath=/dev/null -c core.fsmonitor=false \
+      -C "$dir" fetch --quiet --depth 1 origin )
+}
+
 # The registry registers ITSELF, once, on first use.
 #
 # This is what keeps contract §6 true after the move: `5dive plugin add voice`
@@ -772,6 +797,7 @@ _plugin_register_registry() {
         || { rm -rf "$dest"; return 0; }
     fi
   fi
+  _plugin_mkt_close "$dest"
   # A registry clone with no manifest is not a registry — leave it unregistered
   # rather than record a marketplace whose every resolve then fails.
   [[ -f "$dest/.claude-plugin/marketplace.json" ]] || { rm -rf "$dest"; return 0; }
@@ -953,6 +979,8 @@ _plugin_mkt_add() {
     fi
   fi
 
+  _plugin_mkt_close "$dest"
+
   # The ordinary marketplace verb intentionally accepts an unindexed local
   # directory and discovers plugin manifests below it.  The one-step FOREIGN
   # form cannot: its selection rules come from the repository's declared index,
@@ -1043,14 +1071,16 @@ _plugin_mkt_refresh_one() {
   src=$(jq -r --arg n "$n" '.[$n].source // ""' <<<"$j")
   dir="$(_plugin_mkt_dir)/$n"
   if [[ "$kind" == "git" ]]; then
-    if git -C "$dir" fetch --quiet --depth 1 origin 2>/dev/null \
-       && git -C "$dir" reset --quiet --hard FETCH_HEAD 2>/dev/null; then
+    if _plugin_mkt_fetch "$dir" 2>/dev/null \
+       && ( umask 022
+            git -c core.hooksPath=/dev/null -c core.fsmonitor=false \
+              -C "$dir" reset --quiet --hard FETCH_HEAD ) 2>/dev/null; then
       step "refreshed $n"; return 0
     fi
     warn "could not refresh '$n' from $src"; return 1
   fi
   if [[ -d "$src" ]]; then
-    rm -rf "$dir" && cp -a "$src" "$dir" && { step "refreshed $n"; return 0; }
+    rm -rf "$dir" && cp -a "$src" "$dir" && _plugin_mkt_close "$dir" && { step "refreshed $n"; return 0; }
     return 1
   fi
   warn "local source $src for '$n' no longer exists"; return 1
@@ -2679,7 +2709,7 @@ _plugin_host_entries() {
     "$(_plugin_installed_json)" 2>/dev/null || true
 }
 
-# _plugin_host_behind — for `update --check`: no root and no write to the store.
+# _plugin_host_behind — for `update --check`: needs no root, changes no plugin.
 # One "<key>\t<installed>\t<offered>\t<tier>" line per ENABLED plugin whose
 # marketplace offers a newer version. A git marketplace is fetched into
 # FETCH_HEAD first, so a clone that nothing has refreshed still answers with
@@ -2695,8 +2725,8 @@ _plugin_host_behind() {
       peeked[$mkt]=""
       kind=$(jq -r --arg n "$mkt" '.[$n].kind // ""' "$(_plugin_mkt_json)" 2>/dev/null)
       [[ "$kind" == git ]] \
-        && GIT_TERMINAL_PROMPT=0 timeout "${PLUGIN_PEEK_TIMEOUT_SECS:-10}" \
-             git -C "$(_plugin_mkt_dir)/$mkt" fetch --quiet --depth 1 origin >/dev/null 2>&1 \
+        && GIT_TERMINAL_PROMPT=0 _plugin_mkt_fetch "$(_plugin_mkt_dir)/$mkt" \
+             "${PLUGIN_PEEK_TIMEOUT_SECS:-10}" >/dev/null 2>&1 \
         && peeked[$mkt]=FETCH_HEAD
     fi
     ref="${peeked[$mkt]}"
