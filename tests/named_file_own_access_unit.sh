@@ -4,9 +4,10 @@
 #   H1-H9  the helpers: what is read as the caller, what is not, and what a stage is.
 #   N1-N28 the commands that take a file: one the caller cannot open is refused and
 #          its text shows up nowhere; the caller's own file works.
+#   P1-P15 a folder named as a plugin source: at the add, and at every refresh after it.
 #   M1-M7  memory: through sudo it is the caller's sessions and stores.
 #   L1     LINT: a flag that names a file is read through a helper.
-#   R1-R4  the same on a real root (CI, or FIVE_ROOT_ARMS=1 on a throwaway server).
+#   R1-R7  the same on a real root (CI, or FIVE_ROOT_ARMS=1 on a throwaway server).
 #
 # Run: bash tests/named_file_own_access_unit.sh   (no root, no network)
 set -uo pipefail
@@ -22,7 +23,7 @@ SRCS=(header.sh lib/error_codes.sh lib/output.sh lib/validation.sh
       lib/disk.sh lib/verify_policy.sh lib/tasks_db.sh lib/actor.sh lib/reflex.sh lib/limit_alerts.sh lib/box_token.sh
       cmd_task.sh cmd_org.sh cmd_project.sh cmd_objective.sh cmd_reflex.sh cmd_reflex_login_marker.sh cmd_reflex_pick_ref.sh
       cmd_usage.sh constitution_kernel.sh cmd_constitution.sh cmd_memory.sh cmd_compose.sh cmd_pack.sh cmd_team_pack.sh cmd_pack_apps.sh
-      cmd_route.sh cmd_route_app.sh cmd_agent_avatar.sh cmd_trigger.sh)
+      cmd_route.sh cmd_route_app.sh cmd_agent_avatar.sh cmd_trigger.sh cmd_host.sh cmd_plugin.sh)
 for f in "${SRCS[@]}"; do
   # shellcheck source=/dev/null
   source "src/$f"
@@ -145,6 +146,59 @@ for l in 'cmd_memory_sheet.sh:_own_rights_take seed ' 'cmd_cos.sh:_own_rights_ta
   grep -qF -- "${l#*:}" "src/${l%%:*}" && ok_t "N28 ${l%%:*} reads through ${l#*:}" || bad_t "N28 $l"
 done
 
+# ── P a plugin source ─────────────────────────────────────────────────────────
+_plugin_register_registry() { :; }; _plugin_retire_stale_bundled() { :; }
+MKS="$STATE_DIR/plugins/marketplaces"; MKJ="$STATE_DIR/plugins/marketplaces.json"
+src() {  # <folder> <word>: a source with one plugin
+  mkdir -p "$1/tool/.claude-plugin" "$1/.claude-plugin"; printf '%s\n' "$2" >"$1/notes.txt"
+  printf '{"name":"tool","version":"1.0.0"}\n' >"$1/tool/.claude-plugin/plugin.json"
+  printf '{"name":"s","plugins":[{"name":"tool","source":"./tool"}]}\n' >"$1/.claude-plugin/marketplace.json"
+}
+mkt() { cmd_plugin_marketplace "$@"; }
+instore() { grep -rqs -- "$1" "$STATE_DIR/plugins"; }
+clean() { ! instore "$MARK" && [[ -z "$(find "$MKS" -maxdepth 1 -name '.new.*' 2>/dev/null)" ]]; }
+rec() { jq -r --arg n "$1" ".[\$n].$2 // \"none\"" "$MKJ" 2>/dev/null; }
+# Its own modes are open; the folder above it is not.
+src "$LOCKED/src" "$MARK"; src "$TMP/src" "word one"
+refused "P1 marketplace add: a folder the caller cannot open" mkt add "$LOCKED/src" --as=locked
+clean && [[ ! -e "$MKS/locked" && "$(rec locked source)" == none ]] && ok_t "P2 and nothing of it is left in the store" || bad_t "P2" "$(ls -A "$MKS")"
+mine cmd_plugin_add "$LOCKED/src" --yes
+[[ $RC -ne 0 && "$ERR" == *"could not read all of"* ]] && clean && ok_t "P3 plugin add <folder>: the same" || bad_t "P3" "rc=$RC $ERR"
+works "P4 the caller's own folder is added" '"marketplace"' mkt add "$TMP/src" --as=mine
+[[ "$(cat "$MKS/mine/notes.txt" 2>/dev/null)|$(rec mine added_by)" == "word one|$ME" ]] && ok_t "P5 whole, with who added it on record" || bad_t "P5" "$(rec mine added_by) $ERR"
+src "$TMP/part" x; echo "$MARK" >"$TMP/part/closed"; chmod 000 "$TMP/part/closed"
+mine mkt add "$TMP/part" --as=part; a=$RC; chmod 600 "$TMP/part/closed"; rm -rf "$TMP/part"; src "$TMP/part" x; mkfifo "$TMP/part/pipe"
+mine mkt add "$TMP/part" --as=part
+[[ $a -ne 0 && $RC -ne 0 && ! -e "$MKS/part" ]] && clean && ok_t "P6 one unreadable file, or a pipe, and nothing is added" || bad_t "P6" "$a $RC $ERR"
+# A refresh: by a timer, with nobody there, and by the caller.
+echo "word two" >"$TMP/src/notes.txt"; nobody _plugin_mkt_refresh_one mine
+[[ $RC -eq 0 && "$DROPS" == "$ME" && "$(cat "$MKS/mine/notes.txt")" == "word two" ]] && ok_t "P7 a refresh with nobody there reads it as the account on record" || bad_t "P7" "rc=$RC [$DROPS] $ERR"
+mv "$TMP/src" "$TMP/src.was"; ln -s "$LOCKED/src" "$TMP/src"
+nobody _plugin_mkt_refresh_one mine; a=$RC; mine mkt upgrade mine
+[[ $a -ne 0 && "$(cat "$MKS/mine/notes.txt")" == "word two" ]] && clean && ok_t "P8 a source that now leads into a locked folder is not followed; the old copy stays" || bad_t "P8" "$a $(cat "$MKS/mine/notes.txt")"
+rm "$TMP/src"; mv "$TMP/src.was" "$TMP/src"; echo "word three" >"$TMP/src/notes.txt"
+jq 'del(.mine.added_by)' "$MKJ" >"$TMP/j" && cp "$TMP/j" "$MKJ"
+nobody _plugin_mkt_refresh_one mine; a="$RC|$(cat "$MKS/mine/notes.txt")"; mine mkt upgrade mine
+[[ "$a" == "1|word two" && "$(cat "$MKS/mine/notes.txt")|$(rec mine added_by)" == "word three|$ME" ]] && ok_t "P9 with nobody on record it waits for an account, which then is" || bad_t "P9" "$a $(rec mine added_by) $ERR"
+# What the source itself points at.
+src "$TMP/links" x; ln -s "$LOCKED/src/notes.txt" "$TMP/links/tool/out"; ln -s plugin.json "$TMP/links/tool/.claude-plugin/in"; touch "$TMP/links/su"; chmod 4755 "$TMP/links/su"
+printf '{"name":"s","plugins":[{"name":"tool","source":"./tool"},{"name":"far","source":"../../../../locked/src/tool"}]}\n' >"$TMP/links/.claude-plugin/marketplace.json"
+mine mkt add "$TMP/links" --as=links
+[[ $RC -eq 0 && ! -L "$MKS/links/tool/out" && -L "$MKS/links/tool/.claude-plugin/in" && ! -u "$MKS/links/su" ]] && ok_t "P10 a link out of the source is left out, one inside is kept, no setuid" || bad_t "P10" "rc=$RC $ERR $(ls -l "$MKS/links/tool")"
+[[ -d "$MKS/links/../../../../locked/src/tool" ]] && ! _plugin_source_dir links far >/dev/null && _plugin_source_dir links tool >/dev/null && ok_t "P11 nor does its index lead out of it" || bad_t "P11" "$(_plugin_source_dir links far)"
+# git, asked for a repository on this server.
+git init -q "$LOCKED/repo" 2>/dev/null; echo "$MARK" >"$LOCKED/repo/f"; git -C "$LOCKED/repo" add -A; git -C "$LOCKED/repo" -c user.name=t -c user.email=t@invalid commit -qm x
+refused "P12 a file:// address" mkt add "file://$LOCKED/repo" --as=repo
+mkdir -p "$TMP/cwd/https:/host.invalid"; ln -s "$LOCKED/repo" "$TMP/cwd/https:/host.invalid/x.git"
+incwd() { cd "$TMP/cwd" && mkt add https://host.invalid/x.git --as=repo; }
+mine incwd; [[ $RC -ne 0 && ! -e "$MKS/repo" ]] && clean && ok_t "P13 nor a folder that is spelled like a web address" || bad_t "P13" "rc=$RC $(ls -A "$MKS")"
+nobody mkt add "$LOCKED/src" --as=byroot; a="$RC|$DROPS|$(rec byroot added_by)"
+kept() { _plugin_private_source_ok() { return 0; }; _plugin_mkt_refresh_one mine; }; nobody kept
+[[ "$a" == "0||root" && $RC -eq 0 && -z "$DROPS" ]] && ok_t "P14 root itself, and a private folder of 5dive's own, as before" || bad_t "P14" "$a $RC [$DROPS] $ERR"
+ln -s "$TMP/links" "$TMP/alias"; nobody mkt add "$TMP/alias" --as=alias
+[[ $RC -eq 0 && ! -L "$MKS/alias" && ! -L "$MKS/alias/tool/out" && -L "$TMP/links/tool/out" ]] && ok_t "P15 a source that is a link is copied, and the owner's own folder is not touched" || bad_t "P15" "rc=$RC $ERR $(ls -ld "$MKS/alias" "$TMP/links/tool/out")"
+rm -rf "$MKS/byroot" "$MKS/alias"
+
 # ── M memory ─────────────────────────────────────────────────────────────────
 # The command starts itself again as the caller, whose home this is. Root's home is
 # the one this process has.
@@ -192,9 +246,19 @@ if [[ ( -n "${CI:-}" || "${FIVE_ROOT_ARMS:-}" == 1 ) && "$MYUID" != 0 ]] && sudo
   got=$(real _own_rights_cat "$TMP/note");        [[ "$got" == "my own words" && "$(<"$TMP/err")" != *"command not found"* ]] && ok_t "R2 REAL: the caller's own file is read" || bad_t "R2" "$got $(<"$TMP/err")"
   ln -s "$TMP/r/f" "$TMP/rlink"; got=$(real _own_rights_cat "$TMP/rlink"); [[ -z "$got" ]] && ok_t "R3 REAL: nor through a link" || bad_t "R3" "$got"
   got=$(sudo -n env -u SUDO_UID -u SUDO_USER bash "$TMP/drive.sh" _own_rights_cat "$TMP/r/f"); [[ "$got" == "$MARK" ]] && ok_t "R4 REAL: root itself still reads it" || bad_t "R4" "$got"
-  sudo -n rm -rf "${TMP:?}/r"
+  # A plugin source: the store is root's, in a folder of its own.
+  sudo -n mkdir -p "$TMP/r/in/src"; echo "$MARK" | sudo -n tee "$TMP/r/in/src/notes.txt" >/dev/null; sudo -n chmod -R a+rX "$TMP/r/in"
+  printf 'cd %q; for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh lib/actor.sh lib/board_hop.sh cmd_host.sh cmd_plugin.sh; do . "src/$f"; done; STATE_DIR=%q; AUDIT_LOG=""; set +e; _plugin_register_registry() { :; }; "$@"\n' "$ROOT" "$TMP/rstate" >"$TMP/drive.sh"
+  real cmd_plugin_marketplace add "$TMP/r/in/src" --as=closed >"$TMP/out"; rc=$?
+  [[ $rc -ne 0 && "$(<"$TMP/err")" == *"could not read all of"* ]] && ! sudo -n grep -rqs "$MARK" "$TMP/rstate" && ok_t "R5 REAL: marketplace add of a folder only root can open is refused" || bad_t "R5" "rc=$rc $(<"$TMP/err")"
+  real cmd_plugin_marketplace add "$TMP/src" --as=own >"$TMP/out"; rc=$?; f="$TMP/rstate/plugins/marketplaces/own/notes.txt"
+  [[ $rc -eq 0 && "$(stat -c %u "$f")" == 0 && "$(cat "$f")" == "word three" ]] && ok_t "R6 REAL: the caller's own is added, and the copy is root's" || bad_t "R6" "rc=$rc $(stat -c '%u %a' "$f") $(<"$TMP/err")"
+  mv "$TMP/src" "$TMP/src.was"; ln -s "$TMP/r/in/src" "$TMP/src"
+  sudo -n env -u SUDO_UID -u SUDO_USER bash "$TMP/drive.sh" _plugin_mkt_refresh_one own >"$TMP/out" 2>"$TMP/err"; rc=$?
+  [[ $rc -ne 0 && "$(<"$TMP/err")" == *"could not read all of"* && "$(cat "$f")" == "word three" ]] && ok_t "R7 REAL: a timer's refresh does not follow it into a closed folder" || bad_t "R7" "rc=$rc $(<"$TMP/err")"
+  sudo -n rm -rf "${TMP:?}/r" "${TMP:?}/rstate"
 else
-  echo "SKIP - R1-R4 real root: runs in CI, or with FIVE_ROOT_ARMS=1 on a throwaway server"
+  echo "SKIP - R1-R7 real root: runs in CI, or with FIVE_ROOT_ARMS=1 on a throwaway server"
 fi
 
 echo "TESTS pass=$PASS fail=$FAIL"

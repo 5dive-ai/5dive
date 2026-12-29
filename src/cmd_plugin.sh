@@ -126,7 +126,9 @@ _plugin_copy_version() {
   local dest="$2" tmp
   mkdir -p "$(dirname "$dest")"
   tmp=$(mktemp -d "$(dirname "$dest")/.new.XXXXXX") || return 1
-  if cp -a "$1" "$tmp/v" && { mv -T "$tmp/v" "$dest" 2>/dev/null || [[ -d "$dest" ]]; }; then
+  # Links are looked at again here: one that stayed inside the source can lead out of
+  # the plugin's own folder.
+  if cp -a -- "$1/." "$tmp/v" && _plugin_links_close "$tmp/v" && { mv -T "$tmp/v" "$dest" 2>/dev/null || [[ -d "$dest" ]]; }; then
     rm -rf "$tmp"; return 0
   fi
   rm -rf "$tmp"; return 1
@@ -606,10 +608,17 @@ _plugin_mkt_is_official() {
 # root can write: the folder and everything above it real directories, root's,
 # with no group or world write bit. Any doubt is a no.
 _plugin_private_source_ok() {
-  local src="${1:-}" root="${STATE_DIR:-/var/lib/5dive}/private-plugins" p meta uid mode kind
+  local src="${1:-}" root="${STATE_DIR:-/var/lib/5dive}/private-plugins"
   [[ "$root" == /* && "$src" == "$root"/* ]] || return 1
   _plugin_valid_mkt_name "${src#"$root"/}" || return 1
-  p="$src"
+  _plugin_root_only_path "$src"
+}
+
+# <absolute path> -> rc 0 iff it and every folder above it are real directories,
+# root's, that nobody else can write.
+_plugin_root_only_path() {
+  local p="${1:-}" meta uid mode kind
+  [[ "$p" == /* ]] || return 1
   while :; do
     meta=$(stat -c '%u %a %F' -- "$p" 2>/dev/null) || return 1
     read -r uid mode kind <<<"$meta" || return 1
@@ -828,8 +837,104 @@ _plugin_mkt_close() {
   local dir="$1"
   [[ -d "$dir" ]] || return 0
   chmod -R go-w "$dir" 2>/dev/null || return 0
+  _plugin_links_close "$dir"
   [[ -d "$dir/.git" ]] || return 0
   git config --file "$dir/.git/config" core.sharedRepository 0644 2>/dev/null || true
+}
+
+# _plugin_links_close <dir> — a link that leads out of <dir> is taken out of it.
+# Root reads these folders later (the manifest, the skills it copies to a seat), and
+# a link in them must not decide what else it reads (DIVE-12087). Links that stay
+# inside are kept.
+_plugin_links_close() {
+  local real l t gone=()
+  [[ ! -L "$1" ]] || return 0   # what it leads to is somebody's own folder
+  real=$(realpath -e -- "$1" 2>/dev/null) || return 0
+  while IFS= read -r -d '' l; do
+    t=$(realpath -m -- "$l" 2>/dev/null) || t=""
+    [[ "$t" == "$real" || "$t" == "$real"/* ]] && continue
+    rm -f -- "$l" 2>/dev/null && gone+=("${l#"$real"/}")
+  done < <(find "$real" -type l -print0 2>/dev/null)
+  (( ${#gone[@]} == 0 )) || warn "left out ${#gone[@]} link(s) that lead out of the plugin's own folder: ${gone[*]:0:3}"
+  return 0
+}
+
+# ---- who reads a source that is on this server (DIVE-12087) -----------------
+#
+# A folder is read with the access of the account that named it: at the add, and at
+# every refresh after it, whoever or whatever starts that one. The account is on
+# record as `added_by`; "root" is root itself, with no account behind it.
+#
+# Read by root as before: the registry's own copy, a private folder
+# (_plugin_private_source_ok), and what root itself added from a path only root can
+# change. Anything else root does not read again on its own.
+
+# _plugin_mkt_reader <record-json> [<named>] — sets _PL_READER to the account that
+# reads this source, empty for this process itself. rc 1: nobody may read it now.
+# <named> is 1 when the person typed this source's name.
+_plugin_mkt_reader() {
+  local rec="$1" named="${2:-}" src by who
+  _PL_READER=""
+  _own_rights_at_root || return 0
+  src=$(jq -r '.source // ""' <<<"$rec"); by=$(jq -r '.added_by // ""' <<<"$rec")
+  [[ "$(jq -r '.registry // false' <<<"$rec")" == true ]] && return 0
+  _plugin_private_source_ok "$src" && return 0
+  if [[ "$by" == root ]]; then
+    _plugin_root_only_path "${src#file://}" && return 0
+  elif [[ -n "$by" ]] && getent passwd "$by" >/dev/null 2>&1; then
+    _PL_READER="$by"; return 0
+  fi
+  if who=$(_sudo_caller); then _PL_READER="$who"; return 0; fi
+  [[ "$named" == 1 ]]
+}
+
+# _plugin_git_is_remote <source> — an address on another machine: owner/repo, a web or
+# ssh address, or user@host:path. Not a path, and not another way git has to name one.
+_plugin_git_is_remote() {
+  [[ "$1" =~ ^(https?|ssh|git)://[^/] \
+     || "$1" =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^:] \
+     || "$1" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+(@[^:]+)?$ ]]
+}
+
+# _plugin_folder_read <folder> <dest> [<account>] — <folder> copied to <dest>, whole or
+# not at all; an older <dest> is replaced only then. With an <account> that account
+# reads it, and the copy is root's: nobody changes it after it was checked. rc 1: not
+# all of it could be read. rc 2: it holds something that is not a file, folder or link.
+_plugin_folder_read() {
+  local src="$1" dest="$2" who="${3:-}" tmp rc=0
+  tmp=$(mktemp -d "$(_plugin_mkt_dir)/.new.XXXXXX") || return 1
+  if [[ -z "$who" ]]; then
+    # "/." so that a source which is itself a link is copied, not linked to.
+    cp -a -- "$src/." "$tmp/v" || rc=1
+  else
+    # shellcheck disable=SC2016  # expanded by the shell that reads
+    if mkdir -m 755 "$tmp/v" && _own_rights_as "$who" bash -c \
+         'cd -- "$1" && exec tar --hard-dereference -cf - .' _ "$src" >"$tmp/t" 2>/dev/null; then
+      _plugin_tar_open "$tmp/t" "$tmp/v" || rc=$?
+    else rc=1; fi
+  fi
+  if (( rc == 0 )); then
+    _plugin_mkt_close "$tmp/v"
+    rm -rf -- "$dest" && mv -T -- "$tmp/v" "$dest" || rc=1
+  fi
+  rm -rf -- "$tmp"
+  return "$rc"
+}
+
+# _plugin_tar_open <tar> <dir> — unpacks a tar another account made. Names stay in
+# <dir>, only files, folders and links, all of it root's and without setuid bits.
+_plugin_tar_open() {
+  local line list
+  list=$(LC_ALL=C tar -tf "$1" 2>/dev/null) || return 1
+  while IFS= read -r line; do
+    case "$line" in /*|..|../*|*/../*|*/..) return 2 ;; esac
+  done <<<"$list"
+  list=$(LC_ALL=C tar -tvf "$1" 2>/dev/null) || return 1
+  while IFS= read -r line; do
+    case "$line" in ""|[dl-]*) ;; *) return 2 ;; esac
+  done <<<"$list"
+  ( umask 022; tar --no-same-owner --no-same-permissions -xf "$1" -C "$2" ) 2>/dev/null || return 1
+  chmod -R u-s,g-s "$2"
 }
 
 # _plugin_mkt_fetch <dir> [<timeout-secs>] — the one fetch of a source: closed
@@ -1016,6 +1121,16 @@ cmd_plugin_marketplace() {
   esac
 }
 
+# <folder> -> its full path, links kept as the caller wrote them.
+_plugin_folder_path() { realpath -s -- "$1" 2>/dev/null || printf '%s' "$1"; }
+
+# The copy keeps the folder's own modes, so a file only its owner can open is closed
+# to the agents in the copy too. Said, because the plugin then fails for them.
+_plugin_folder_closed_note() {  # <folder> <copy>
+  [[ -z "$(find "$2" ! -type l ! -perm -o=r -print -quit 2>/dev/null)" ]] \
+    || warn "some files in $1 are open to their owner only, and the agents cannot read them in the copy either. If the plugin needs them: chmod -R a+rX $1, then 5dive plugin marketplace upgrade"
+}
+
 _plugin_mkt_add() {
   local src="" name="" require_index=0 a
   for a in "$@"; do
@@ -1037,13 +1152,23 @@ _plugin_mkt_add() {
   local dest; dest="$(_plugin_mkt_dir)/$name"
   [[ -e "$dest" ]] && fail "$E_CONFLICT" "marketplace '$name' already exists — 'plugin marketplace upgrade $name' to refresh it, or --as=<other-name>"
 
-  local kind ref=""
+  local kind ref="" by rc=0
+  by=$(_sudo_caller) || by=root
   if [[ -d "$src" ]]; then
     kind="local"
+    # On record as a full path: a refresh starts from another folder.
+    src=$(_plugin_folder_path "$src")
     # A local source is COPIED, not symlinked, for the same reason §3 says an
     # install is a copy: a symlinked source mutates under an installed plugin,
     # so what was consented to at install time is not what runs afterwards.
-    cp -a "$src" "$dest" || fail "$E_GENERIC" "could not copy $src"
+    _PL_READER=""; [[ "$by" == root ]] || _plugin_private_source_ok "$src" || _PL_READER="$by"
+    _plugin_folder_read "$src" "$dest" "$_PL_READER" || rc=$?
+    (( rc != 2 )) || fail "$E_VALIDATION" "$src holds something that is not a file, a folder or a link. Nothing was added."
+    if (( rc != 0 )); then
+      [[ -z "$_PL_READER" ]] || fail "$E_PERMISSION" "could not read all of $src as $_PL_READER. 5dive reads a folder you name with your own access. Nothing was added."
+      fail "$E_GENERIC" "could not copy $src"
+    fi
+    _plugin_folder_closed_note "$src" "$dest"
   else
     kind="git"
     local url="$src"
@@ -1054,11 +1179,19 @@ _plugin_mkt_add() {
       *)   fail "$E_VALIDATION" "'$src' is not a local path, an owner/repo, or a git URL" ;;
     esac
     command -v git >/dev/null 2>&1 || fail "$E_NOT_INSTALLED" "git is required to add a remote marketplace"
+    # git runs as root, so for an account it is only for another machine. A repository
+    # on this server is given as a folder, which that account reads itself.
+    local from=.
+    if [[ "$by" != root ]]; then
+      _plugin_git_is_remote "$url" \
+        || fail "$E_VALIDATION" "'$url' is not an address on another machine. For a repository on this server give its folder: 5dive plugin marketplace add /path/to/folder"
+      from=/
+    fi
     if [[ -n "$ref" ]]; then
-      git clone --quiet --depth 1 --branch "$ref" "$url" "$dest" 2>/dev/null \
+      ( cd "$from" && git clone --quiet --depth 1 --branch "$ref" "$url" "$dest" ) 2>/dev/null \
         || fail "$E_GENERIC" "could not clone $url at ref '$ref'"
     else
-      git clone --quiet --depth 1 "$url" "$dest" 2>/dev/null \
+      ( cd "$from" && git clone --quiet --depth 1 "$url" "$dest" ) 2>/dev/null \
         || fail "$E_GENERIC" "could not clone $url"
     fi
   fi
@@ -1077,8 +1210,8 @@ _plugin_mkt_add() {
   fi
 
   local tmp; tmp=$(mktemp)
-  jq --arg n "$name" --arg s "$src" --arg k "$kind" --arg r "$ref" --arg t "$(date -u +%FT%TZ)" \
-     '.[$n] = {source:$s, kind:$k, ref:$r, added_at:$t}' "$(_plugin_mkt_json)" > "$tmp" \
+  jq --arg n "$name" --arg s "$src" --arg k "$kind" --arg r "$ref" --arg t "$(date -u +%FT%TZ)" --arg by "$by" \
+     '.[$n] = {source:$s, kind:$k, ref:$r, added_at:$t, added_by:$by}' "$(_plugin_mkt_json)" > "$tmp" \
      && _plugin_publish_json "$tmp" "$(_plugin_mkt_json)"
 
   local n; n=$(_plugin_mkt_plugins "$name" | jq 'length' 2>/dev/null || echo 0)
@@ -1110,17 +1243,25 @@ _plugin_mkt_plugins() {
   printf '%s\n' "$out"
 }
 
-# Resolve a plugin name to its directory inside a marketplace.
+# <dir> <path> -> rc 0 iff <path>, with every link and `..` followed, is in <dir>.
+_plugin_inside() {
+  local d p
+  d=$(realpath -e -- "$1" 2>/dev/null) && p=$(realpath -e -- "$2" 2>/dev/null) || return 1
+  [[ "$p" == "$d" || "$p" == "$d"/* ]]
+}
+
+# Resolve a plugin name to its directory inside a marketplace, never outside it: the
+# name and the path both come from the source.
 _plugin_source_dir() {
   local mkt="$1" plugin="$2" dir; dir="$(_plugin_mkt_dir)/$mkt"
   local src; src=$(_plugin_mkt_plugins "$mkt" 2>/dev/null \
     | jq -r --arg p "$plugin" '.[] | select(.name==$p) | .source // ""' | head -1)
   if [[ -n "$src" && "$src" != "null" ]]; then
     local p="$dir/${src#./}"
-    [[ -d "$p" ]] && { echo "$p"; return 0; }
+    [[ -d "$p" ]] && _plugin_inside "$dir" "$p" && { echo "$p"; return 0; }
   fi
-  [[ -d "$dir/plugins/$plugin" ]] && { echo "$dir/plugins/$plugin"; return 0; }
-  [[ -d "$dir/$plugin" ]] && { echo "$dir/$plugin"; return 0; }
+  [[ -d "$dir/plugins/$plugin" ]] && _plugin_inside "$dir" "$dir/plugins/$plugin" && { echo "$dir/plugins/$plugin"; return 0; }
+  [[ -d "$dir/$plugin" ]] && _plugin_inside "$dir" "$dir/$plugin" && { echo "$dir/$plugin"; return 0; }
   return 1
 }
 
@@ -1144,30 +1285,55 @@ _plugin_mkt_list() {
   } | column -t -s $'\t' | sed 's/^/  /'
 }
 
-# _plugin_mkt_refresh_one <name> [<marketplaces-json>] — re-read ONE source
+# _plugin_mkt_refresh_one <name> [<marketplaces-json>] [<named>] — re-read ONE source
 # into its materialised dir. rc 0 when it was refreshed. Shared by
 # `marketplace upgrade` and the self-update pass (DIVE-6618), so both read a
 # source the same way.
+# <named> is 1 when a person asked for this one by its name.
 _plugin_mkt_refresh_one() {
-  local n="$1" j="${2:-}" kind src dir
+  local n="$1" j="${2:-}" named="${3:-}" kind src dir rec rc=0
   [[ -n "$j" ]] || j=$(cat "$(_plugin_mkt_json)")
   kind=$(jq -r --arg n "$n" '.[$n].kind // ""' <<<"$j")
   src=$(jq -r --arg n "$n" '.[$n].source // ""' <<<"$j")
   dir="$(_plugin_mkt_dir)/$n"
+  rec=$(jq -c --arg n "$n" '.[$n] // {}' <<<"$j")
   if [[ "$kind" == "git" ]]; then
+    _plugin_mkt_fetch_ok "$rec" "$named" \
+      || { warn "'$n' was not read again: $src is on this server. Add it as a folder instead: 5dive plugin marketplace add /path/to/folder"; return 1; }
     if _plugin_mkt_fetch "$dir" 2>/dev/null \
        && ( umask 022
             git -c core.hooksPath=/dev/null -c core.fsmonitor=false \
               -C "$dir" reset --quiet --hard FETCH_HEAD ) 2>/dev/null; then
+      _plugin_links_close "$dir"
       step "refreshed $n"; return 0
     fi
     warn "could not refresh '$n' from $src"; return 1
   fi
   if [[ -d "$src" ]]; then
-    rm -rf "$dir" && cp -a "$src" "$dir" && _plugin_mkt_close "$dir" && { step "refreshed $n"; return 0; }
-    return 1
+    _plugin_mkt_reader "$rec" "$named" \
+      || { warn "'$n' was not read again: nobody is on record as the one who added $src. From the account it belongs to: sudo 5dive plugin marketplace upgrade $n"; return 1; }
+    _plugin_folder_read "$src" "$dir" "$_PL_READER" || rc=$?
+    (( rc == 0 )) || { warn "could not read all of $src${_PL_READER:+ as $_PL_READER}; '$n' stays as it was"; return 1; }
+    _plugin_mkt_adopt "$n" "$rec"
+    step "refreshed $n"; return 0
   fi
   warn "local source $src for '$n' no longer exists"; return 1
+}
+
+# <record> [<named>] -> rc 0 iff root may fetch this git source: it is on another
+# machine, or it is one root reads on this one.
+_plugin_mkt_fetch_ok() {
+  _plugin_git_is_remote "$(jq -r '.source // ""' <<<"$1")" && return 0
+  _plugin_mkt_reader "$1" "${2:-}" && [[ -z "$_PL_READER" ]]
+}
+
+# <name> <record> — a source added before `added_by` was kept gets the account that has
+# just read it, so the next refresh needs nobody there.
+_plugin_mkt_adopt() {
+  [[ -n "$_PL_READER" && "$(jq -r '.added_by // ""' <<<"$2")" != "$_PL_READER" ]] || return 0
+  local tmp; tmp=$(mktemp)
+  jq --arg n "$1" --arg by "$_PL_READER" '.[$n].added_by = $by' "$(_plugin_mkt_json)" >"$tmp" \
+    && _plugin_publish_json "$tmp" "$(_plugin_mkt_json)" || rm -f "$tmp"
 }
 
 _plugin_mkt_upgrade() {
@@ -1182,7 +1348,7 @@ _plugin_mkt_upgrade() {
   fi
   local n done_n=0
   for n in $names; do
-    _plugin_mkt_refresh_one "$n" "$j" && done_n=$((done_n+1))
+    _plugin_mkt_refresh_one "$n" "$j" "${want:+1}" && done_n=$((done_n+1))
   done
   # Refreshing a SOURCE installs nothing. Saying so is the difference between a
   # user who runs `plugin upgrade` next and one who wonders why nothing changed.
@@ -1281,6 +1447,7 @@ _plugin_foreign_parse() {  # <source-ref>
 
   if [[ -d "$ref" || "$ref" == *://* || "$ref" == git@*:* ]]; then
     _PL_FOREIGN_SOURCE="$ref"
+    [[ ! -d "$ref" ]] || _PL_FOREIGN_SOURCE=$(_plugin_folder_path "$ref")
     _PL_FOREIGN_MKT=$(_plugin_mkt_default_name "$ref")
     return 0
   fi
@@ -2867,15 +3034,15 @@ _plugin_host_entries() {
 # what is published; where that fetch is not possible (an unprivileged caller,
 # no network) the clone on disk answers instead.
 _plugin_host_behind() {
-  local key plugin mkt had enabled ref kind entries
+  local key plugin mkt had enabled ref rec entries
   local -A peeked=()
   entries=$(_plugin_host_entries)
   while IFS=$'\t' read -r key plugin mkt had enabled; do
     [[ -n "$key" && -n "$mkt" && "$enabled" != false ]] || continue
     if [[ -z "${peeked[$mkt]+x}" ]]; then
       peeked[$mkt]=""
-      kind=$(jq -r --arg n "$mkt" '.[$n].kind // ""' "$(_plugin_mkt_json)" 2>/dev/null)
-      [[ "$kind" == git ]] \
+      rec=$(jq -c --arg n "$mkt" '.[$n] // {}' "$(_plugin_mkt_json)" 2>/dev/null)
+      [[ "$(jq -r '.kind // ""' <<<"$rec")" == git ]] && _plugin_mkt_fetch_ok "$rec" \
         && GIT_TERMINAL_PROMPT=0 _plugin_mkt_fetch "$(_plugin_mkt_dir)/$mkt" \
              "${PLUGIN_PEEK_TIMEOUT_SECS:-10}" >/dev/null 2>&1 \
         && peeked[$mkt]=FETCH_HEAD
