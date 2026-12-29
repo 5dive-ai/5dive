@@ -2426,6 +2426,58 @@ cmd_agent_wire_a2a_drain() {
   ok "turn-end a2a drain wired on $wired agent(s)" '{wired:($w|tonumber)}' --arg w "$wired"
 }
 
+# DIVE-12045: hidden installer migration. The saved-key guard on every existing
+# claude and codex seat (new claude seats: preseed_claude_agent, same filter).
+#
+# Claude: settings.json, and back out on a box that seats the whole guard.
+# Codex: 5dive-agent-start writes and trusts the hook at every boot, so a seat only
+# needs a restart. The self-update that first brings this runs the OLD binary's
+# fingerprint, which does not know the staged folder but does hash config.toml:
+# the block goes in there now, byte for byte what the boot writes, and that is
+# what restarts the seat tonight instead of some later night. Seats with no
+# channel are left out, as in agent-start (nobody to answer Codex's hook review).
+cmd_agent_wire_key_guard() {
+  local usage="usage: 5dive agent _wire_key_guard   # no arguments; installer migration, root only"
+  [[ $# -eq 0 ]] || fail "$E_USAGE" "$usage (takes no arguments)"
+  require_root
+  local name type chans home file cur out own tmp cmd="" wired=0 failed=0
+  local mark="# 5dive-codex-plugin-hook"
+  if key_guard_on; then cmd=$(key_guard_command); fi
+  while IFS='|' read -r name type chans; do
+    [[ -n "$name" ]] || continue
+    home="${AGENT_HOME_ROOT:-/home}/agent-${name}"
+    case "$type" in
+      claude) file="$home/.claude/settings.json" ;;
+      codex)  file="$home/.codex/config.toml"
+              [[ -n "$cmd" && "$chans" == bridge ]] || continue ;;
+      *) continue ;;
+    esac
+    [[ -f "$file" && ! -L "$file" ]] || continue
+    cur=$(cat "$file" 2>/dev/null) || { failed=$((failed + 1)); continue; }
+    if [[ "$type" == claude ]]; then
+      jq -e 'type == "object"' >/dev/null 2>&1 <<<"$cur" || continue
+      out=$(jq --arg c "$cmd" "$KEY_GUARD_HOOK_JQ" <<<"$cur" 2>/dev/null) || { failed=$((failed + 1)); continue; }
+      jq -n -e --argjson x "$cur" --argjson y "$out" '$x == $y' >/dev/null 2>&1 && continue
+    else
+      grep -qF "$mark: key-guard " <<<"$cur" && continue
+      out=$(printf '%s\n%s: key-guard PreToolUse hooks/key-guard.sh\n[[hooks.PreToolUse]]\n\n[[hooks.PreToolUse.hooks]]\ntype = "command"\ncommand = "%s"\ntimeout = 10\nasync = false\n%s-end' \
+        "$cur" "$mark" "$KEY_GUARD_DIR/hooks/key-guard.sh" "$mark")
+    fi
+    own=$(stat -c '%U:%G' "$file")
+    tmp=$(mktemp -p "$(dirname "$file")" .keyguard.XXXXXX) || { failed=$((failed + 1)); continue; }
+    if printf '%s\n' "$out" >"$tmp" && { chown "$own" "$tmp" 2>/dev/null || true; } && chmod 600 "$tmp" && mv -f "$tmp" "$file"; then
+      wired=$((wired + 1))
+    else
+      rm -f "$tmp"; failed=$((failed + 1))
+    fi
+  done < <(registry_read | jq -r '.agents // {} | to_entries[]
+      | [.key, (.value.type // "claude"),
+         (if ((.value.channels // "none") | tostring | split(",") | any(. != "" and . != "none" and . != "buzz")) then "bridge" else "none" end)]
+      | join("|")')
+  (( failed == 0 )) || { warn "saved-key guard not wired on $failed agent(s)"; return 1; }
+  ok "saved-key guard: $wired agent(s) changed" '{changed:($w|tonumber)}' --arg w "$wired"
+}
+
 # DIVE-6788: hidden installer migration. A claude seat whose model is one WE
 # pinned (a family's current or previous default, model_default_family) moves to
 # the bare family alias, so it follows every Claude release with no catalogue

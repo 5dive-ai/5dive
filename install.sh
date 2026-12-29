@@ -1547,6 +1547,35 @@ TOOLENV
   fi
   rm -rf "$_cdx_tmp"
 
+  # DIVE-12045: the saved-key guard for claude and codex agents. ONLY these files
+  # of the mod plugin: one rule and the code that judges it, none of its other
+  # parts. No packages to install. A miss keeps the copy already here, and the
+  # wired command lets every call run when the file is gone.
+  # MERGE-DEPLOYS (DIVE-2288): the same BRANCH tarball as telegram-codex above.
+  _kg_tmp=$(mktemp -d)
+  if plugin_subtrees "$CODEX_PLUGIN_TARBALL" "$_kg_tmp" mod \
+      && [ -f "$_kg_tmp/plugins/mod/key-guard/hooks/key-guard.sh" ]; then
+    rm -rf "$LIB_DIR/mod.new"
+    install -d -m 755 "$LIB_DIR/mod.new/hooks" "$LIB_DIR/mod.new/policy"
+    if cp "$_kg_tmp/plugins/mod/hooks/guard.ts" "$_kg_tmp/plugins/mod/hooks/codex-guard.ts" "$LIB_DIR/mod.new/hooks/" \
+        && cp "$_kg_tmp/plugins/mod/policy/guard.json" "$LIB_DIR/mod.new/policy/" \
+        && cp -R "$_kg_tmp/plugins/mod/key-guard" "$LIB_DIR/mod.new/" \
+        && chmod -R a+rX,u+w,go-w "$LIB_DIR/mod.new" \
+        && chmod 755 "$LIB_DIR/mod.new/key-guard/hooks/key-guard.sh"; then
+      rm -rf "$LIB_DIR/mod" && mv "$LIB_DIR/mod.new" "$LIB_DIR/mod" && ok "saved-key guard"
+    else
+      rm -rf "$LIB_DIR/mod.new"
+      echo "warn: could not stage the saved-key guard — the previous copy, if any, stays" >&2
+    fi
+  else
+    echo "warn: the saved-key guard is not in $CODEX_PLUGIN_TARBALL — the previous copy, if any, stays" >&2
+  fi
+  rm -rf "$_kg_tmp"
+  if [[ -x "$LIB_DIR/mod/key-guard/hooks/key-guard.sh" ]] && grep -q 'cmd_agent_wire_key_guard' "$BIN_DIR/5dive" 2>/dev/null \
+     && ! "$BIN_DIR/5dive" agent _wire_key_guard >/dev/null 2>&1; then
+    echo "warn: the saved-key guard was not wired on every agent ('sudo 5dive agent _wire_key_guard' retries)" >&2
+  fi
+
   # Stage the telegram-grok plugin — same shape as telegram-codex above. grok
   # also has no plugin marketplace; its MCP server + lifecycle hooks run from
   # this one shared checkout via absolute paths written into ~/.grok/config.toml
