@@ -568,6 +568,66 @@ _plugin_mkt_is_official() {
      && "$src" == "$FIVEDIVE_PLUGIN_REGISTRY" ]]
 }
 
+# ---- whose rights a plugin's command runs with (DIVE-12077) -----------------
+#
+# A plugin's command runs with the access of the account that called it. Only a
+# plugin 5dive publishes keeps the rights 5dive itself was started with. Asked
+# at run time, of the SOURCE on record, the same answer as the review tier.
+
+# <source> -> rc 0 iff it is a folder directly under $STATE_DIR/private-plugins
+# (where a 5dive-run server keeps the plugins 5dive lists nowhere) that only
+# root can write: the folder and everything above it real directories, root's,
+# with no group or world write bit. Any doubt is a no.
+_plugin_private_source_ok() {
+  local src="${1:-}" root="${STATE_DIR:-/var/lib/5dive}/private-plugins" p meta uid mode kind
+  [[ "$root" == /* && "$src" == "$root"/* ]] || return 1
+  _plugin_valid_mkt_name "${src#"$root"/}" || return 1
+  p="$src"
+  while :; do
+    meta=$(stat -c '%u %a %F' -- "$p" 2>/dev/null) || return 1
+    read -r uid mode kind <<<"$meta" || return 1
+    [[ "$uid" == 0 && "$mode" =~ ^[0-7]+$ && "$kind" == directory ]] || return 1
+    (( (8#$mode & 8#022) == 0 )) || return 1
+    [[ "$p" == / ]] && return 0
+    p="${p%/*}"; [[ -n "$p" ]] || p=/
+  done
+}
+
+# <installed-key> -> rc 0 iff 5dive publishes it: its marketplace was registered
+# from a GitHub owner in PLUGIN_OFFICIAL_OWNERS, or from a private folder above.
+_plugin_key_is_ours() {
+  local key="${1:-}" mkt rec
+  [[ -n "$key" ]] || return 1
+  mkt=$(jq -r --arg k "$key" '.[$k].marketplace // empty' "$(_plugin_installed_json)" 2>/dev/null) || return 1
+  [[ -n "$mkt" ]] || return 1
+  _plugin_mkt_is_official "$mkt" && return 0
+  rec=$(jq -r --arg n "$mkt" '.[$n] | select(.kind == "local") | .source // empty' "$(_plugin_mkt_json)" 2>/dev/null) || return 1
+  _plugin_private_source_ok "$rec"
+}
+
+# <verb> [<key>] -> rc 0 iff exactly one enabled plugin claims <verb>, it is
+# <key> (when given) and 5dive publishes it. What every caller asks before core
+# runs a plugin's command on its own account, or with rights the user did not bring.
+_plugin_verb_is_ours() {
+  local claim; claim=$(_plugin_verb_claims "${1:-}")
+  [[ -n "$claim" && "$claim" != *$'\n'* ]] || return 1
+  [[ -z "${2:-}" || "$claim" == "$2" ]] || return 1
+  _plugin_key_is_ours "$claim"
+}
+
+_plugin_euid() { printf '%s' "$EUID"; }
+
+# The account that called a root 5dive, or rc 1 when there is none: started by
+# root itself (a timer, the installer, a root login). SUDO_UID is written by
+# sudo, over anything the caller had there; the name must agree with it.
+_plugin_caller() {
+  local uid="${SUDO_UID:-}" name
+  [[ "$uid" =~ ^[1-9][0-9]*$ ]] || return 1
+  name=$(getent passwd "$uid" 2>/dev/null | cut -d: -f1) || return 1
+  [[ -n "$name" && "$name" != root && "$name" == "${SUDO_USER:-}" ]] || return 1
+  printf '%s' "$name"
+}
+
 # <marketplace> <tier-the-manifest-claims> -> the tier this box acts on:
 # the LOWER of what the source earns (official from a 5dive owner, community
 # from anyone else) and what the manifest claims. Down only: the claim can lower
@@ -2403,6 +2463,14 @@ _plugin_dispatch_verb() {
   entry=$(_plugin_verb_entry_in "$dir" "$verb") \
     || fail "$E_NOT_FOUND" "$key declares the verb '$verb' but $dir/$PLUGIN_VERB_BINDIR/$verb is missing or not executable. Reinstall it: 5dive plugin upgrade $key"
 
+  # DIVE-12077: a plugin 5dive does not publish runs as the account that called.
+  # Decided before the audit row and before anything of the plugin's is read.
+  local caller=""
+  if [[ "$(_plugin_euid)" == 0 ]] && ! _plugin_key_is_ours "$key"; then
+    caller=$(_plugin_caller) \
+      || fail "$E_PERMISSION" "'$verb' comes from $key, which 5dive does not publish. It runs with the access of the account that calls it, and this was started by root itself. Run it from an agent's or your own account."
+  fi
+
   # The child gets its own location and identity and nothing else invented for
   # it. STATE_DIR and the rest of the environment pass through untouched, which
   # is what lets the suite run a real dispatch against a throwaway tree.
@@ -2422,10 +2490,39 @@ _plugin_dispatch_verb() {
     # as the seat's own work. Only a plain word: an argument can be private.
     local -a sub=()
     [[ "${1:-}" =~ ^[a-z][a-z-]{0,23}$ ]] && sub=("sub=$1")
+    [[ -z "$caller" ]] || sub+=("as=$caller")
     audit_log "plugin-verb" "start" 0 -- "verb=$verb" "plugin=$key" ${sub[@]+"${sub[@]}"} || true
   fi
 
+  [[ -z "$caller" ]] || _plugin_exec_as_caller "$caller" "$entry" "$@"
   exec "$entry" "$@"
+}
+
+# <account> <entry> [args...] — replace this root process with the plugin's
+# command as <account>. The same drop `plugin setup` uses (_plugin_setup_runner).
+# Never returns: a drop that cannot be made is a refusal, not a root run. The
+# environment is built from nothing and no open file is handed on, because both
+# were root's.
+_plugin_exec_as_caller() {
+  local who="$1" entry="$2" home shell v fd; shift 2
+  local -a runner=() pass=()
+  mapfile -t runner < <(_plugin_setup_runner "$who" 0)
+  home=$(getent passwd "$who" | cut -d: -f6); shell=$(getent passwd "$who" | cut -d: -f7)
+  (( ${#runner[@]} )) && [[ -n "$home" ]] \
+    || fail "$E_PERMISSION" "could not run this as $who, so it was not run"
+  for v in TERM LANG LC_ALL TZ STATE_DIR FIVEDIVE_PLUGIN_DIR FIVEDIVE_PLUGIN_KEY FIVEDIVE_VERB FIVEDIVE_JSON_MODE; do
+    [[ -z "${!v:-}" ]] || pass+=("$v=${!v}")
+  done
+  printf "5dive: %s is not published by 5dive, so it runs with your own access (%s), not root's.\n" \
+    "${FIVEDIVE_PLUGIN_KEY:-this plugin}" "$who" >&2
+  # 255 is bash's own script file, closed by exec itself.
+  for fd in /proc/self/fd/*; do
+    fd="${fd##*/}"
+    [[ "$fd" =~ ^[0-9]+$ ]] && (( fd > 2 && fd != 255 )) && eval "exec ${fd}>&-" 2>/dev/null
+  done
+  exec "${runner[@]}" env -i "HOME=$home" "USER=$who" "LOGNAME=$who" "SHELL=${shell:-/bin/bash}" \
+    "PATH=$PATH" ${pass[@]+"${pass[@]}"} "$entry" "$@"
+  exit "$E_PERMISSION"
 }
 
 
@@ -2618,6 +2715,12 @@ cmd_plugin_setup() {
   # The seat this box-half belongs to. Resolved HERE, in the process sudo has
   # not yet rewritten (see _plugin_setup_runner) — one process later it is gone.
   local caller="${SUDO_USER:-${USER:-$(id -un)}}"
+  # DIVE-12077: the same rule as its commands. Root with nobody behind it runs
+  # the setup step of a plugin 5dive publishes, and of no other.
+  if [[ "$(_plugin_euid)" == 0 ]] && ! _plugin_key_is_ours "$key"; then
+    caller=$(_plugin_caller) \
+      || fail "$E_PERMISSION" "$key is not published by 5dive. Its setup runs with the access of the account that asks for it, and this was started by root itself. Nothing was run. Run it from an agent's or your own account: sudo 5dive plugin setup $key"
+  fi
   local -a runner=(); mapfile -t runner < <(_plugin_setup_runner "$caller" "$(id -u)")
 
   echo "  One-time host setup for $key, as published by $plugin:" >&2
@@ -2890,7 +2993,7 @@ cmd_plugin_auto_upgrade() {
         warn "$key $now changed its host setup and re-running it failed (exit $rc): $(tail -n 3 "$errf" | tr '\n' ' ') — run it yourself: $scmd"
         failed=$(jq -c --arg k "$key" --arg c "$scmd" '. + [{plugin:$k, setup:$c}]' <<<"$failed")
       fi
-    elif _plugin_setup_refresh_cmd "$plugin" "$(_plugin_cache_dir)/$mkt/$plugin/$now"; then
+    elif _plugin_key_is_ours "$key" && _plugin_setup_refresh_cmd "$plugin" "$(_plugin_cache_dir)/$mkt/$plugin/$now"; then
       rc=0; "${_PH_REFRESH[@]}" >/dev/null 2>"$errf" || rc=$?
       if (( rc == 0 )); then
         step "refreshed $key's engine files on this box (${_PH_REFRESH[1]##*/} ${_PH_REFRESH[2]}) — $now changed what its setup installs"
@@ -2911,6 +3014,8 @@ cmd_plugin_auto_upgrade() {
   while IFS=$'\t' read -r key plugin mkt had enabled; do
     [[ -n "$key" && "$enabled" != false ]] || continue
     jq -e --arg k "$key" 'index($k)' <<<"$sran" >/dev/null && continue
+    # DIVE-12077: root runs this step, so only for a plugin 5dive publishes.
+    _plugin_key_is_ours "$key" || continue
     _plugin_setup_refresh_cmd "$plugin" "$(_plugin_enabled_dir)/$key" || continue
     rc=0; "${_PH_REFRESH[@]}" >/dev/null 2>"$errf" || rc=$?
     if (( rc == 0 )); then
@@ -3159,6 +3264,8 @@ cmd_plugin() {
     setup)           cmd_plugin_setup "$@" ;;
     auto-upgrade)    cmd_plugin_auto_upgrade "$@" ;;
     auto-voice)      cmd_plugin_auto_voice "$@" ;;
+    # DIVE-12077: install.sh asks before it runs a plugin's files as root.
+    _is-ours)        _plugin_key_is_ours "${1:-}" || { mark_reported; return 1; } ;;
     *) fail "$E_USAGE" "unknown: 5dive plugin $sub (see: 5dive plugin --help)" ;;
   esac
 }

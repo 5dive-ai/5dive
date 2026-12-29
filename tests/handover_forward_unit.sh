@@ -40,6 +40,8 @@ lazy_need() { :; }
 _hb_log() { printf '%s\n' "$*" >>"$TMP/log"; }
 CLAIM="hosted@5dive-plugins"
 _plugin_verb_claims() { [[ "$1" == handover ]] && [[ -n "$CLAIM" ]] && printf '%s\n' "$CLAIM"; }
+# The source test itself: tests/plugin_caller_access_unit.sh K and H.
+_plugin_verb_is_ours() { [[ "$(_plugin_verb_claims "$1")" == "$2" ]]; }
 PLUGIN_SAYS="gave the handover to the first hire ada"; PLUGIN_RC=0
 _plugin_dispatch_verb() {
   local stdin; stdin=$(cat)

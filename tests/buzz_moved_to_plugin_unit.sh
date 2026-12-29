@@ -100,7 +100,9 @@ printf '%s\n' "\$*" >>"$sd/argv"
 EOF
   chmod +x "$dir/bin/buzz"
   ln -sfn "$dir" "$sd/plugins/enabled/$key"
-  jq -n --arg k "$key" '{($k): {plugin:"buzz", enabled:true, capabilities:["channel","verb"], verbs:[{name:"buzz"}]}}' \
+  # DIVE-12077: the source on record, not the name, makes it 5dive's.
+  jq -n --arg m "$mkt" --arg s "${3:-5dive-ai/5dive-plugins}" '{($m): {source:$s, kind:"git"}}' >"$sd/plugins/marketplaces.json"
+  jq -n --arg k "$key" --arg m "$mkt" '{($k): {plugin:"buzz", marketplace:$m, enabled:true, capabilities:["channel","verb"], verbs:[{name:"buzz"}]}}' \
     >"$sd/plugins/installed.json"
   : >"$sd/argv"
 }
@@ -115,6 +117,12 @@ out=$(run buzz pair --timeout=5); rc=$?
 [[ "$rc" == 0 && "$(tail -1 "$SD/argv")" == "pair --timeout=5" ]] \
   && ok_t "F \`buzz pair\` reaches the plugin's verb" \
   || bad_t "F \`buzz pair\` reaches the plugin's verb" "rc=$rc out=[$out] argv=[$(cat "$SD/argv")]"
+
+SD="$WORK/state-borrowed"; mk_plugin "$SD" "buzz@5dive-plugins" "someone/else"
+out=$(run agent buzz whois abc); rc=$?
+[[ "$rc" == 2 && ! -s "$SD/argv" ]] \
+  && ok_t "F the same names from another source are refused for \`agent buzz\`" \
+  || bad_t "F the same names from another source are refused for \`agent buzz\`" "rc=$rc out=[$out] argv=[$(cat "$SD/argv")]"
 
 # --- G. NEGATIVE: another plugin claiming `buzz` never gets `agent buzz` ------
 # The seat grant runs `agent buzz inbound *` as root; handing that to whatever

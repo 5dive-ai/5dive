@@ -74,6 +74,10 @@ Put the plugin in its own directory, not at the repository root. `.5dive-plugin/
   dispatched exactly like a name and needs its own `bin/<alias>`. Use it to rename a
   verb. Keep the old name in `name`, because a 5dive CLI older than the field reads
   only `name` and will still install the plugin under it.
+  A verb runs with the access of the account that calls it, with or without `sudo`,
+  and so does `fivedive.setup`. Called through `sudo`, 5dive prints one line saying so.
+  Started by root itself (a timer, a root login) it is refused: call it from an
+  agent's or your own account. Plugins published by 5dive keep the rights 5dive has.
 - **`fivedive.grants`** lists the host resources the plugin needs:
   `telegram-token`, `audio-io`, `agent-credentials`, `fs-home`, `network`,
   `browser-profiles`. These appear in plain English on the consent screen. If you

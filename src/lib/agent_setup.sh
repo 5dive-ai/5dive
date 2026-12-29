@@ -309,6 +309,7 @@ default_agent_skill_specs() {
 box_has_call_minutes() {
   local self="${FIVE_CALLS_SELF:-/usr/local/bin/5dive}" out
   [[ -e "${STATE_DIR:-/var/lib/5dive}/plugins/enabled/hosted@5dive-plugins" && -x "$self" ]] || return 1
+  declare -F _plugin_verb_is_ours >/dev/null 2>&1 && _plugin_verb_is_ours calls hosted@5dive-plugins || return 1
   out=$(timeout 15 "$self" calls allowance --json </dev/null 2>/dev/null) || return 1
   [[ "$(jq -r '.data.status? // empty' <<<"$out" 2>/dev/null)" == ready ]]
 }

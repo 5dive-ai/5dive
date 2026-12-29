@@ -3186,7 +3186,7 @@ _resolve_inherit_sources() {
 # no restart is owed. Best-effort: without it the seat has the ordinary door.
 agent_mail_settings_for_new_seat() {  # <name> <inbound: open|""> <sites: a,b|"">
   [[ -n "$2$3" ]] || return 0
-  declare -F _plugin_verb_claims >/dev/null 2>&1 && [[ -n "$(_plugin_verb_claims email 2>/dev/null)" ]] || return 0
+  declare -F _plugin_verb_is_ours >/dev/null 2>&1 && _plugin_verb_is_ours email || return 0
   local bin="${BIN_DIR:-/usr/local/bin}/5dive" sites=()
   if [[ "$2" == open ]]; then
     IN_REGISTRY_LOCK="${IN_REGISTRY_LOCK:-0}" timeout 30 "$bin" email gate "$1" inbound off </dev/null >&2 \
@@ -3214,7 +3214,7 @@ agent_mail_settings_for_new_seat() {  # <name> <inbound: open|""> <sites: a,b|""
 agent_mail_for_new_seat() {  # <name>
   local conf="${FIVEDIVE_MAIL_ETC:-/etc/5dive/mail}/server.json"
   [[ -r "$conf" ]] && jq -e '.signer' "$conf" >/dev/null 2>&1 || return 0
-  declare -F _plugin_verb_claims >/dev/null 2>&1 && [[ -n "$(_plugin_verb_claims email 2>/dev/null)" ]] || return 0
+  declare -F _plugin_verb_is_ours >/dev/null 2>&1 && _plugin_verb_is_ours email || return 0
   local bin="${BIN_DIR:-/usr/local/bin}/5dive" rc=0
   step "Giving agent-$1 its email address at $(jq -r .domain "$conf") before it starts"
   # DIVE-10576: create/import hold the registry lock (main.sh), and the email
@@ -3527,8 +3527,8 @@ seed_inherited_memory() {
 seed_browser_store_for_seat() {  # <name> <isolation>
   local name="$1" isolation="${2:-standard}"
   local seat="agent-$1" group="${AGENT_SHARED_GROUP:-claude}" out rc=0
-  if ! declare -F _plugin_verb_claims >/dev/null 2>&1 \
-     || [[ -z "$(_plugin_verb_claims browser)" ]]; then
+  if ! declare -F _plugin_verb_is_ours >/dev/null 2>&1 \
+     || ! _plugin_verb_is_ours browser; then
     echo absent; return 0
   fi
   if [[ "$isolation" == "sandboxed" ]]; then

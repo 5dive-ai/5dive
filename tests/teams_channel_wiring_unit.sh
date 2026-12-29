@@ -107,7 +107,7 @@ done <"${TMPDIR:-/tmp}/teams_lo.$$"
 rm -f "${TMPDIR:-/tmp}/teams_lo.$$"
 
 # 9
-grep -qE '_plugin_verb_claims teams 2>/dev/null\)" == "teams@5dive-plugins"' "$SRC/main.sh" \
+grep -qE 'if _plugin_verb_is_ours teams teams@5dive-plugins; then' "$SRC/main.sh" \
   && ok_t "agent teams dispatches to the official plugin only" || bad_t "agent teams dispatches to the official plugin only"
 grep -qE 'Microsoft Teams is a plugin: sudo 5dive plugin install teams' "$SRC/main.sh" \
   && ok_t "without the plugin, agent teams says how to get it" || bad_t "without the plugin, agent teams says how to get it"

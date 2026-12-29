@@ -69,8 +69,10 @@ chmod +x "$STATE_DIR/plugins/enabled/$KEY/bin/browser"
 
 record() {  # record <enabled true|false>
   jq -n --arg k "$KEY" --argjson e "$1" \
-    '{($k): {enabled:$e, capabilities:["verb"], verbs:[{name:"browser"}]}}' \
+    '{($k): {enabled:$e, marketplace:($k | split("@")[1]), capabilities:["verb"], verbs:[{name:"browser"}]}}' \
     > "$STATE_DIR/plugins/installed.json"
+  # DIVE-12077: whose plugin it is comes from the recorded source.
+  jq -n --arg m "${KEY#*@}" '{($m): {source:"5dive-ai/5dive-browser", kind:"git"}}' > "$STATE_DIR/plugins/marketplaces.json"
 }
 OUT=""; ERR=""; RC=0
 run() {

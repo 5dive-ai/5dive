@@ -253,6 +253,10 @@ says '{"ok":true,"data":{"status":"ready","left_minutes":30}}'
 t_eq "no hosted plugin: nothing added" "$(default_agent_skill_specs)" "$list_now"
 t_eq "and the minutes are not asked for" "$(cat "$TMP/calls.log")" ""
 mkdir -p "$STATE_DIR/plugins/enabled/hosted@5dive-plugins"
+_plugin_verb_is_ours() { return 1; }   # DIVE-12077: the name alone is not enough
+t_eq "a plugin of that name from another source: nothing added" "$(default_agent_skill_specs)" "$list_now"
+t_eq "and it is not run" "$(cat "$TMP/calls.log")" ""
+_plugin_verb_is_ours() { [[ "$*" == "calls hosted@5dive-plugins" ]]; }
 t_eq "minutes ready: the list gains phone-assistant" "$(default_agent_skill_specs)" "$(printf '%s\n%s' "$list_now" "$phone")"
 t_eq "asked exactly once, as calls allowance" "$(cat "$TMP/calls.log")" "calls allowance --json"
 : >"$TMP/seeded"

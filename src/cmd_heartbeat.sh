@@ -8600,7 +8600,7 @@ _HB_COUNCIL_ROT="${COUNCIL_ROT_TRIAGE:-off}"
 _hb_council_rot_sweep() {
   [[ "$_HB_COUNCIL_ROT" == "on" || "$_HB_COUNCIL_ROT" == "1" ]] || return 0
   [[ -f "${STATE_DIR}/council/genesis.json" ]] || return 0   # no seeded council -> nothing to convene
-  [[ -n "$(_plugin_verb_claims council 2>/dev/null)" ]] || return 0   # no council plugin -> nothing to convene
+  _plugin_verb_is_ours council || return 0   # no council plugin of 5dive's -> nothing to convene
   # Fleet-wide throttle: skip if a rot sweep ran within the last 6h.
   local last; last="$(db "SELECT value FROM task_prefs WHERE key='council_rot_swept_at';" 2>/dev/null)"
   if [[ -n "$last" ]]; then
@@ -12015,8 +12015,8 @@ _hb_handover_tick() {
   local d="$STATE_DIR/helper" out
   [[ -e "$d/handed-over" || -e "$d/welcomed" ]] && return 0
   [[ -s "$AUTH_PROFILES_DIR/demo-ai/combined.env" ]] || return 0
-  lazy_need _plugin_verb_claims _plugin_dispatch_verb
-  [[ "$(_plugin_verb_claims handover 2>/dev/null)" == "hosted@5dive-plugins" ]] || return 0
+  lazy_need _plugin_verb_is_ours _plugin_dispatch_verb
+  _plugin_verb_is_ours handover hosted@5dive-plugins || return 0
   out=$( (AUDIT_LOG=""; _plugin_dispatch_verb handover _tick) </dev/null 2>&1 ) || true
   [[ -z "$out" ]] || _hb_log "[handover] $(tr '\n' ';' <<<"$out")"
   return 0

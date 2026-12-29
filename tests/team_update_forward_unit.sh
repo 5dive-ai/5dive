@@ -41,6 +41,7 @@ bad_t() { fail=$((fail+1)); printf 'FAIL - %s\n   %s\n' "$1" "${2:-}"; }
 tu() {
   local claims="$1"; shift; rm -f "$TMP/dispatch"
   ( _plugin_verb_claims() { [[ "$1" == premium-team ]] && printf '%s' "$claims"; }
+    _plugin_verb_is_ours() { [[ -n "$claims" && "$(_plugin_verb_claims "$1")" == "$2" ]]; }
     _plugin_dispatch_verb() { printf '%s\n' "$@" >"$TMP/dispatch"; exit 0; }
     cmd_team update "$@" ) >"$TMP/out" 2>"$TMP/err"; RC=$?
 }
@@ -69,7 +70,7 @@ grep -qE '^    update\)  _team_update_forward "\$@"' src/cmd_compose.sh \
   && ok_t "W1 the team arm forwards; the API fetch and the producer are gone from core" || bad_t "W1 wiring" ""
 
 # ── NC1: F2 can go red ───────────────────────────────────────────────────────
-sed 's/if \[\[ "$(_plugin_verb_claims premium-team 2>\/dev\/null)" == "hosted@5dive-plugins" \]\]; then/if [[ -n "$(_plugin_verb_claims premium-team 2>\/dev\/null)" ]]; then/' "$FWD" >"$TMP/fwd.mut"
+sed 's/if _plugin_verb_is_ours premium-team hosted@5dive-plugins; then/if [[ -n "$(_plugin_verb_claims premium-team 2>\/dev\/null)" ]]; then/' "$FWD" >"$TMP/fwd.mut"
 if cmp -s "$FWD" "$TMP/fwd.mut"; then bad_t "NC1 mutation did not apply" ""
 else
   # shellcheck source=/dev/null
