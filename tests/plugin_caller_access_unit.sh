@@ -93,7 +93,7 @@ no_t  "K4 another GitHub owner is not"                        _plugin_key_is_our
 no_t  "K5 a local folder spelled like our repo is not"        _plugin_key_is_ours claim@claims
 no_t  "K6 a plugin whose source is not on record is not"      _plugin_key_is_ours orphan@gone
 
-caller() { ( _own_rights_at_root() { return 0; }; SUDO_UID="$1" SUDO_USER="$2"; _plugin_caller ); }
+caller() { ( _gate_is_root() { return 0; }; _own_rights_at_root() { return 0; }; SUDO_UID="$1" SUDO_USER="$2"; _plugin_caller ); }
 got=$(caller "$MYUID" "$ME")
 [[ "$got" == "$ME" ]] && ok_t "C1 sudo's stamp names the caller" || bad_t "C1 caller" "$got"
 no_t "C2 no stamp: nobody"                      caller "" ""
@@ -111,7 +111,7 @@ chmod +x "$TMP/bin/runuser"
 # as_root <SUDO_UID> <SUDO_USER> <verb> [args] — dispatch as if 5dive were root
 as_root() {
   local u="$1" n="$2"; shift 2; : >"$TMP/drops"
-  ( _plugin_euid() { echo 0; }; _own_rights_at_root() { return 0; }; PATH="$TMP/bin:$PATH"; SUDO_UID="$u"; SUDO_USER="$n"; AUDIT_LOG=""
+  ( _plugin_euid() { echo 0; }; _gate_is_root() { return 0; }; _own_rights_at_root() { return 0; }; PATH="$TMP/bin:$PATH"; SUDO_UID="$u"; SUDO_USER="$n"; AUDIT_LOG=""
     export ROOT_ONLY=x; exec 9</dev/null; _plugin_dispatch_verb "$@" ) >"$TMP/out" 2>"$TMP/err"; RC=$?
   OUT=$(cat "$TMP/out"); ERR=$(cat "$TMP/err"); DROPS=$(cat "$TMP/drops")
 }
@@ -134,7 +134,7 @@ as_root "$MYUID" "$ME" minev
 
 setup_as_root() {
   : >"$TMP/drops"
-  ( _plugin_euid() { echo 0; }; _own_rights_at_root() { return 0; }; id() { if [[ "$*" == -u ]]; then echo 0; else command id "$@"; fi; }
+  ( _plugin_euid() { echo 0; }; _gate_is_root() { return 0; }; _own_rights_at_root() { return 0; }; id() { if [[ "$*" == -u ]]; then echo 0; else command id "$@"; fi; }
     PATH="$TMP/bin:$PATH"; SUDO_UID="$1"; SUDO_USER="$2"; USER=root; _plugin_ensure_store() { :; }
     cmd_plugin_setup "$3" --yes ) >"$TMP/out" 2>"$TMP/err"; RC=$?
   ERR=$(cat "$TMP/err"); DROPS=$(cat "$TMP/drops")

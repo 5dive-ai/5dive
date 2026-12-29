@@ -321,7 +321,7 @@ _own_rights_at_root() { [[ $EUID -eq 0 ]]; }
 # root itself. SUDO_UID is written by sudo, over anything the caller had there;
 # the name must agree with it. Below root it is a plain variable: nobody.
 _sudo_caller() {
-  _own_rights_at_root || return 1
+  _gate_is_root || return 1
   local uid="${SUDO_UID:-}" name
   [[ "$uid" =~ ^[1-9][0-9]*$ ]] || return 1
   name=$(getent passwd "$uid" 2>/dev/null | cut -d: -f1) || return 1

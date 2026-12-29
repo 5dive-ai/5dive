@@ -200,18 +200,9 @@ is_clean "$ctl_fixed" \
 #   `sudo_uid=` so a decision cannot hide under this reason.
 #   main.sh / usage, cmd_whoami.sh / cmd_whoami, tasks_db.sh / _tasks_schema — help
 #   heredocs, a single-quoted display label and an SQL comment. Text, never read.
-#   board_hop.sh / _sudo_caller — the reader every "run it as the account that called
-#   sudo" goes through. It IS root-guarded, by _own_rights_at_root (a function, so a
-#   test can stand in for root). Shape-asserted on both halves: the guard comes before
-#   the read, and that function is the EUID check and nothing else.
-_su_caller_guarded() {   # <file>
-  [[ "$(fn_body "$1" _sudo_caller | sed -n 2p)" == "  _own_rights_at_root || return 1" ]] \
-    && grep -qxF '_own_rights_at_root() { [[ $EUID -eq 0 ]]; }' "$1"
-}
 sudo_uid_exempt() {   # <file> <fn> <code-line> -> 0 if a named exemption covers it
   case "$1:$2" in
     src/task/answer.sh:cmd_task_answer) [[ "$3" == *'sudo_uid='* ]] ;;
-    src/lib/board_hop.sh:_sudo_caller) _su_caller_guarded "$1" ;;
     src/main.sh:usage|src/cmd_whoami.sh:cmd_whoami|src/lib/tasks_db.sh:_tasks_schema) return 0 ;;
     *) return 1 ;;
   esac
@@ -238,12 +229,6 @@ done < <(grep -rnE '\$\{?SUDO_UID' src/ 2>/dev/null)
 [[ -z "$_su_unclassified" ]] \
   && ok "SUDO_UID: every read is root-guarded (${_su_guarded}), the sanctioned reader (${_su_sanctioned}), or a named exemption (${_su_exempt}) — no unargued reader" \
   || no "SUDO_UID read with no root guard, outside actor_routing_agent, and covered by no named exemption — it owes a corroboration argument: ${_su_unclassified}"
-
-_su_ctl=$(mktemp); grep -vxF '  _own_rights_at_root || return 1' src/lib/board_hop.sh >"$_su_ctl"
-_su_caller_guarded src/lib/board_hop.sh && ! _su_caller_guarded "$_su_ctl" \
-  && ok "CONTROL: _sudo_caller without its root guard loses its exemption" \
-  || no "CONTROL FAILED — the _sudo_caller exemption does not depend on its root guard"
-rm -f "$_su_ctl"
 
 # And the classifier must be able to FAIL: a bare unguarded read in an ordinary
 # function is the thing it exists to catch, so prove it catches one.

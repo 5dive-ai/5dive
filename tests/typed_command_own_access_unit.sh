@@ -46,14 +46,14 @@ runuser() { printf '%s\n' "$2" >>"$TMP/drops"; shift 3; OWN=1 "$@"; }
 # at_root <SUDO_UID> <SUDO_USER> <cmd...>: as if 5dive were root, started by that account
 at_root() {
   local u="$1" n="$2"; shift 2; : >"$TMP/drops"
-  ( _own_rights_at_root() { return 0; }; SUDO_UID="$u"; SUDO_USER="$n"; "$@" ) >"$TMP/out" 2>"$TMP/err" </dev/null; RC=$?
+  ( _gate_is_root() { return 0; }; _own_rights_at_root() { return 0; }; SUDO_UID="$u"; SUDO_USER="$n"; "$@" ) >"$TMP/out" 2>"$TMP/err" </dev/null; RC=$?
   OUT=$(cat "$TMP/out"); ERR=$(cat "$TMP/err"); DROPS=$(sort -u "$TMP/drops")
 }
 mine()   { at_root "$MYUID" "$ME" "$@"; }
 nobody() { at_root "" "" "$@"; }
 
 # ── H the helpers ────────────────────────────────────────────────────────────
-who() { ( _own_rights_at_root() { return 0; }; SUDO_UID="$1" SUDO_USER="$2"; _sudo_caller 2>/dev/null ) || echo none; }
+who() { ( _gate_is_root() { return 0; }; _own_rights_at_root() { return 0; }; SUDO_UID="$1" SUDO_USER="$2"; _sudo_caller 2>/dev/null ) || echo none; }
 [[ "$(who "$MYUID" "$ME")" == "$ME" ]] && ok_t "H1 sudo's stamp names the caller" || bad_t "H1 caller"
 [[ "$(who "" "") $(who 0 root) $(who "$MYUID" other) $(who '1;id' "$ME")" == "none none none none" ]] \
   && ok_t "H2 no stamp, root, a name that does not match or a bad number: nobody" || bad_t "H2 nobody"
@@ -79,7 +79,8 @@ mine staged
 # ── K typed commands ─────────────────────────────────────────────────────────
 add() { local who="$1"; shift; ( actor_seam_as "$who"; cmd_task_add "$@" 2>/dev/null | jq -r '.data.ident // empty' ); }
 # The seat seam blanks sudo's stamp, so put it back: the board sees the seat, the drop the caller.
-seat() { local who="$1" u="$SUDO_UID" n="$SUDO_USER"; shift; actor_seam_as "$who"; SUDO_UID="$u" SUDO_USER="$n"; "$@"; }
+# The seat has the caller's number, so root's reading of the stamp finds the same seat.
+seat() { local who="$1" u="$SUDO_UID" n="$SUDO_USER" _ACTOR_SEAM_UID="$MYUID"; shift; actor_seam_as "$who"; SUDO_UID="$u" SUDO_USER="$n"; "$@"; }
 W="$TMP/w"; CMD="printf %s \"\${OWN:-0}\" >'$W'"
 kind() {  # <label> <cmd...>: as the caller it runs dropped; with nobody behind it, it does not run
   local l="$1"; shift
