@@ -433,6 +433,27 @@ _refresh_summary() {
 }
 # <<< DIVE-4867 a failed claude plugin step is logged and counted
 
+# >>> DIVE-12024 new plugin code is closed to other seats before the restart
+# The plugin's own `bun install`, which `claude plugin update` starts, writes its
+# packages at mode 666 whatever the umask and the folder's default ACL say
+# (measured 2026-12-29: 3608 files at 666 and one at 777, the same under umask
+# 0022 and 0002). The launcher closes them at the seat's next start, but keeps
+# whatever another seat wrote into them until then, and the seat loads that code.
+# As the seat, never as root: a planted link can only reach the seat's own files.
+_close_plugin_code() { # <user> <home>
+  local user="${1:-}" home="${2:-}" left
+  [[ -n "$user" && -d "$home/.claude/plugins" ]] || return 0
+  # shellcheck disable=SC2016  # $1 and $EUID belong to the seat's own shell
+  left=$(sudo -u "$user" -H bash -c '
+    open=("$1" -xdev -uid "$EUID" ! -type l -perm /022)
+    find "${open[@]}" -exec chmod go-w {} + 2>/dev/null
+    find "${open[@]}" -print 2>/dev/null | wc -l' _ "$home/.claude/plugins") || left="unknown"
+  [[ "$left" == 0 ]] && return 0
+  echo "    WARN: plugin code of $user is still writable by other accounts (files left open: $left)" >&2
+  return 1
+}
+# <<< DIVE-12024 new plugin code is closed to other seats before the restart
+
 refresh_agent() {
   local ag="$1"
   local user="agent-$ag"
@@ -495,6 +516,8 @@ refresh_agent() {
     fi
     _claude_step "$user" "plugin $verb $key" "$verb" "$key" || seat_failed=1
   done <<<"$all_keys"
+  # DIVE-12024: after the last `claude plugin` step, also when one failed.
+  _close_plugin_code "$user" "$home" || seat_failed=1
   (( seat_failed )) && FAILED_AGENTS="${FAILED_AGENTS:+$FAILED_AGENTS }$ag"
 
   # DIVE-4852: AFTER the last `claude plugin` invocation for this seat and before

@@ -152,6 +152,9 @@ fork_stage_one() {
       cp -f "$tmp/bun.lock" "$dest/bun.lock.staged" 2>/dev/null || true
       if command -v bun >/dev/null 2>&1; then
         ( cd "$dest" && bun install --silent >/dev/null 2>&1 ) || echo "  WARN: $rt — bun install failed" >&2
+        # DIVE-12024: bun writes packages at 666 whatever the umask; five agents run this.
+        find "$dest" -xdev ! -type l -perm /022 -exec chmod go-w {} + 2>/dev/null \
+          || echo "  WARN: $rt — could not close the staged packages to other accounts" >&2
       fi
     fi
     echo changed

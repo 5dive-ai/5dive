@@ -1476,6 +1476,10 @@ install_channel_plugin_for_agent() {
   local install_rc=0
   if ! { declare -f marketplace_checkout_settled plugin_deps_complete; cat <<'AGENT_PLUGIN_INSTALL'; } | "${seat_sh[@]}" >&2; then
 set -euo pipefail
+# DIVE-12024: `plugin install` runs `bun install`, which writes packages at mode 666
+# whatever the umask, and this seat may not restart (where the launcher closes them)
+# for hours. On EXIT, so a failed or cut-off install is closed too.
+trap 'find "$HOME/.claude/plugins" -xdev -uid "$EUID" ! -type l -perm /022 -exec chmod go-w {} + 2>/dev/null || true' EXIT
 unset CLAUDE_CONFIG_DIR
 export NVM_DIR="/home/claude/.nvm"
 # shellcheck disable=SC1091

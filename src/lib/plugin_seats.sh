@@ -170,6 +170,10 @@ plugin_seat_register_claude() { # <name> <plugin> <marketplace> [want-version]
   plugin_seat_run_as "$user" PLUGIN="$plugin" MARKETPLACE="$mkt" MKT_REPO="$repo" MKT_LOCAL="$from_dir" UPDATE="$update" \
     >&2 <<'SEAT_PLUGIN_REGISTER' || true
 set -uo pipefail
+# DIVE-12024: `plugin install` runs `bun install`, which writes packages at mode 666
+# whatever the umask, and this seat may not restart (where the launcher closes them)
+# for hours. On EXIT, so a failed or cut-off install is closed too.
+trap 'find "$HOME/.claude/plugins" -xdev -uid "$EUID" ! -type l -perm /022 -exec chmod go-w {} + 2>/dev/null || true' EXIT
 # NOT a login shell, and this unset is the whole reason (see the header).
 unset CLAUDE_CONFIG_DIR
 export NVM_DIR="/home/claude/.nvm"
