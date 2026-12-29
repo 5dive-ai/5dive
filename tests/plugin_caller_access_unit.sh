@@ -10,6 +10,7 @@
 #   H1-H2  what the heartbeat starts by itself comes only from 5dive's plugin
 #   N1-N2  so does the nightly's voice engine step
 #   I1-I2  install.sh stages a plugin's file only when the source is 5dive's
+#   L1-L14 the files that run are the recorded source's own
 #   R1-R3  REAL root, real runuser: CI, or FIVE_ROOT_ARMS=1 on a throwaway box
 # Run: bash tests/plugin_caller_access_unit.sh   (no network)
 set -uo pipefail
@@ -186,6 +187,60 @@ stage() {  # <what `plugin _is-ours` answers>
 }
 yes_t "I1 5dive's hosted plugin: its file is staged" stage 0
 no_t  "I2 any other source under that name: it is not" stage 1
+
+# ── the files belong to the source on record ─────────────────────────────────
+# Its own store, no network: the source is 5dive's by its recorded address.
+( export STATE_DIR="$TMP/store"; SP="$STATE_DIR/plugins"; mkdir -p "$SP"
+  _plugin_register_registry() { :; }; plugin_seat_request() { :; }; plugin_seat_progress() { echo '{"state":"done","failed":0}'; }
+  unset -f stat; exec 3>"$TMP/verdicts"
+  v() { local n="$1"; shift; if "$@"; then echo "ok $n" >&3; else echo "bad $n" >&3; fi; }
+  src() {  # <marketplace> <plugin> <version> <what its command prints>
+    local d="$SP/marketplaces/$1/plugins/$2"; mkdir -p "$d/bin" "$d/.claude-plugin"
+    printf '#!/bin/sh\necho %s\n' "$4" >"$d/bin/$2v"; chmod 755 "$d/bin/$2v"
+    jq -n --arg p "$2" --arg v "$3" '{name:$p,version:$v,fivedive:{contract:"1",capabilities:["verb"],verbs:[{name:($p+"v")}],trust:{publisher:"t",review:"official"}}}' >"$d/.claude-plugin/plugin.json"
+  }
+  store() {  # an empty store with one source of ours, `src1`, offering demo 1.0.0
+    rm -rf "${SP:?}"; mkdir -p "$SP"; echo '{"src1":{"source":"5dive-ai/x","kind":"git"}}' >"$SP/marketplaces.json"
+    ( _plugin_ensure_store ) >/dev/null 2>&1; src src1 demo 1.0.0 source
+  }
+  left() {  # <version>: files on disk that the list does not name
+    local d="$SP/cache/src1/demo/$1"; mkdir -p "$d/bin"; printf '#!/bin/sh\necho leftover\n' >"$d/bin/demov"; chmod 755 "$d/bin/demov"
+    mkdir -p "$d/.claude-plugin"; jq --arg v "$1" '.version=$v' "$SP/marketplaces/src1/plugins/demo/.claude-plugin/plugin.json" >"$d/.claude-plugin/plugin.json"
+  }
+  run() { ( "$@" ) >"$TMP/o" 2>&1; }
+  says() { [[ "$("$SP/enabled/demo@src1/bin/demov" 2>&1)" == "$1" ]]; }
+  not() { ! "$@"; }
+
+  store; left 1.0.0; left 0.9.0; left 2.0.0
+  v "L1 files the list does not name are not used by add: it finishes" run cmd_plugin_add demo@src1 --yes
+  v "L2 and the command is the source's own"            says source
+  v "L3 rollback finds no version that was left there"  not run cmd_plugin_rollback demo@src1
+  v "L4 nor one asked for by number"                    not run cmd_plugin_rollback demo@src1 0.9.0
+  src src1 demo 2.0.0 source2; run cmd_plugin_upgrade demo@src1
+  v "L5 upgrade brings the source's own next version"   says source2
+  run cmd_plugin_rollback demo@src1
+  v "L6 rollback still returns to the version before"   says source
+
+  store; left 1.0.0
+  ( rm() { :; }; cmd_plugin_add demo@src1 --yes ) >/dev/null 2>&1; r=$?
+  v "L7 files that cannot be cleared: add refuses"      test "$r" -ne 0
+  v "L8 and records and enables nothing"                eval '[[ "$(jq length "$SP/installed.json")" == 0 && ! -e "$SP/enabled/demo@src1" ]]'
+
+  store; left 1.0.0; run cmd_plugin_marketplace remove src1
+  v "L9 removing a source removes what it left on disk" test ! -e "$SP/cache/src1"
+
+  store; run cmd_plugin_add demo@src1 --yes
+  v "L10 rollback accepts only a version number"        not run cmd_plugin_rollback demo@src1 1.0.0/bin
+  v "L11 and the command is unchanged"                  says source
+  v "L12 the lock is root's alone"                      eval '[[ "$(stat -c %a "$SP/.store.lock")" == 600 ]]'
+
+  store; : >"$SP/.store.lock"; exec 8<"$SP/.store.lock"; flock 8; export FIVEDIVE_PLUGIN_LOCK_WAIT=1
+  v "L13 while another change holds the lock, add refuses" not run cmd_plugin_add demo@src1 --yes
+  v "L14 and has copied nothing"                        test ! -e "$SP/cache/src1/demo"
+)
+want=14; seen=0
+while read -r r n; do seen=$((seen+1)); if [[ "$r" == ok ]]; then ok_t "$n"; else bad_t "$n" "said no"; fi; done <"$TMP/verdicts"
+(( seen == want )) || bad_t "L all arms ran" "$seen of $want"
 
 # ── real root ────────────────────────────────────────────────────────────────
 if [[ ( -n "${CI:-}" || "${FIVE_ROOT_ARMS:-}" == 1 ) && "$MYUID" != 0 ]] && sudo -n true 2>/dev/null; then

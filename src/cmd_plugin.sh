@@ -75,20 +75,47 @@ _plugin_publish_json() {
   chmod 644 "$dest"
 }
 
+# The one lock on what is installed: the files in cache/ and the list that names
+# them change together under it. The file is root's alone (0600), so no other
+# account can hold it. Refused when it cannot be had; released by _plugin_unlock
+# or by the process ending. Not for anything slow: others wait 60s, then give up.
+_PL_LOCK_FD=""
+_plugin_lock() {
+  [[ -z "$_PL_LOCK_FD" ]] || return 0
+  command -v flock >/dev/null 2>&1 || return 0
+  local f fd=""; f="$(_plugin_root)/.store.lock"
+  { ( umask 077; : >>"$f" ) && exec {fd}>>"$f"; } 2>/dev/null \
+    || fail "$E_GENERIC" "could not lock the list of installed plugins ($f)"
+  flock -w "${FIVEDIVE_PLUGIN_LOCK_WAIT:-60}" "$fd" \
+    || { exec {fd}>&-; fail "$E_GENERIC" "another plugin change is still writing — try again in a minute"; }
+  _PL_LOCK_FD="$fd"
+}
+_plugin_unlock() {
+  [[ -n "$_PL_LOCK_FD" ]] || return 0
+  exec {_PL_LOCK_FD}>&-; _PL_LOCK_FD=""
+}
+
+# _plugin_cache_clear <marketplace> [<plugin>] — every version on disk goes, or
+# this refuses. Looked at after the rm: a copy can belong to another account.
+_plugin_cache_clear() {
+  local d; d="$(_plugin_cache_dir)/${1:?}${2:+/$2}"
+  rm -rf -- "$d" 2>/dev/null || true
+  [[ ! -e "$d" && ! -L "$d" ]] \
+    || fail "$E_GENERIC" "could not clear the old files in $d, so this stopped there. Try again."
+}
+
 # _plugin_installed_update <jq args…> <filter> — the only way installed.json
 # changes. Read, changed and replaced under one lock, so two adds at the same
 # moment both land: each used to write back a copy it had read before the other
 # finished, and the later one dropped the earlier plugin (DIVE-11761).
 _plugin_installed_update() {
-  local f tmp fd="" rc=0; f="$(_plugin_installed_json)"
-  if command -v flock >/dev/null 2>&1 && { exec {fd}>"$(_plugin_root)/.installed.lock"; } 2>/dev/null; then
-    flock -w 60 "$fd" || { exec {fd}>&-; fail "$E_GENERIC" "another plugin change is still writing — try again in a minute"; }
-  fi
+  local f tmp mine="" rc=0; f="$(_plugin_installed_json)"
+  [[ -n "${_PL_LOCK_FD:-}" ]] || { _plugin_lock; mine=1; }
   # Beside the file, so the replace is one rename: a cut-off write leaves the old list.
   tmp=$(mktemp "$(_plugin_root)/.installed.XXXXXX") || rc=1
   if (( rc == 0 )) && jq "$@" "$f" > "$tmp"; then _plugin_publish_json "$tmp" "$f" || rc=1; else rc=1; fi
   (( rc == 0 )) || rm -f "$tmp"
-  [[ -z "$fd" ]] || exec {fd}>&-
+  [[ -z "$mine" ]] || _plugin_unlock
   (( rc == 0 )) || fail "$E_GENERIC" "could not update the list of installed plugins ($f)"
 }
 
@@ -1173,15 +1200,21 @@ _plugin_mkt_remove() {
   jq -e --arg n "$name" 'has($n)' "$(_plugin_mkt_json)" >/dev/null \
     || fail "$E_NOT_FOUND" "no marketplace '$name'"
 
+  _plugin_lock
   # Refuse while something installed still came from here. Removing the source
   # of an installed plugin would leave an entry whose origin cannot be resolved,
   # which breaks `upgrade` later with an error that points at the wrong thing.
   local still; still=$(jq -r --arg m "$name" '[to_entries[] | select(.value.marketplace==$m) | .key] | join(", ")' "$(_plugin_installed_json)")
   [[ -z "$still" ]] || fail "$E_CONFLICT" "still installed from '$name': $still — remove those first"
 
+  # A copy an unfinished add left behind goes with its source: the name can be
+  # used again for another one.
+  _plugin_valid_mkt_name "$name" || fail "$E_VALIDATION" "'$name' is not a marketplace name"
+  _plugin_cache_clear "$name"
   rm -rf "$(_plugin_mkt_dir)/$name"
   local tmp; tmp=$(mktemp)
   jq --arg n "$name" 'del(.[$n])' "$(_plugin_mkt_json)" > "$tmp" && _plugin_publish_json "$tmp" "$(_plugin_mkt_json)"
+  _plugin_unlock
   ok "marketplace '$name' removed" '{marketplace:$n}' --arg n "$name"
 }
 
@@ -1524,7 +1557,7 @@ cmd_plugin_add() {
   # sees "OK", and never wonders why the fix is not running. So this path is
   # loud. It is not an error (re-running add is not a mistake), it is a sentence
   # that names the cause.
-  # On disk but not in the list is an add a restart cut off: finish it.
+  # On disk but not in the list is an add a restart cut off: copied again below.
   if [[ -d "$dest" ]] && jq -e --arg k "$key" 'has($k)' "$(_plugin_installed_json)" >/dev/null 2>&1; then
     echo "  $key is already installed at version $version — nothing was fetched." >&2
     echo "  The install path is keyed on the version, so a change that did not bump" >&2
@@ -1546,6 +1579,14 @@ cmd_plugin_add() {
 
   # §3: install is a COPY of the whole directory, node_modules and all. Not a
   # symlink into the marketplace — see _plugin_mkt_add for why.
+  #
+  # Not in the list: whatever is on disk under this name was never recorded, so
+  # nothing says where it came from. All of it goes, every version, and the
+  # source is copied again. Files and list change under one lock.
+  _plugin_lock
+  if ! jq -e --arg k "$key" --arg m "$mkt" '.[$k].marketplace == $m' "$(_plugin_installed_json)" >/dev/null 2>&1; then
+    _plugin_cache_clear "$mkt" "$plugin"
+  fi
   [[ -d "$dest" ]] || _plugin_copy_version "$srcdir" "$dest" \
     || fail "$E_GENERIC" "could not copy $srcdir to $dest"
 
@@ -1567,6 +1608,7 @@ cmd_plugin_add() {
                publisher:$pub, capabilities:$caps, grants:$grants, verbs:$verbs,
                installed_at:$t}
       | (if $setup == null then . else .[$k].setup = $setup end)'
+  _plugin_unlock
 
   if [[ -z "$caps" ]]; then
     echo "  Note: $plugin declares no 5dive capabilities, so it registers no surfaces." >&2
@@ -1787,9 +1829,11 @@ cmd_plugin_remove() {
   # root. Cheap here, unrecoverable if wrong.
   [[ -n "$plugin" && -n "$mkt" && "$plugin" != "null" && "$mkt" != "null" ]] \
     || fail "$E_GENERIC" "refusing to remove: '$key' has no plugin/marketplace recorded"
+  _plugin_lock
+  _plugin_cache_clear "$mkt" "$plugin"
   rm -f  "$(_plugin_enabled_dir)/$key"
-  rm -rf "$(_plugin_cache_dir)/$mkt/$plugin"
   _plugin_installed_update --arg k "$key" 'del(.[$k])'
+  _plugin_unlock
   # A set-up still running reads the list again before each seat, so it stops here.
   rm -rf "${STATE_DIR:?}/plugins/seats/$key"
   # DIVE-4522, the reverse of the walk in `add`. §3 says uninstall is TOTAL, and
@@ -1954,6 +1998,9 @@ cmd_plugin_upgrade() {
     '(.[$k].verbs // []) | map((.name? // empty), ((.aliases? // [])[]? | strings))[]' <<<"$j" 2>/dev/null) || _old_verbs=""
 
   local dest; dest="$(_plugin_cache_dir)/$mkt/$plugin/$new"
+  _plugin_lock
+  jq -e --arg k "$key" 'has($k)' "$(_plugin_installed_json)" >/dev/null 2>&1 \
+    || fail "$E_NOT_FOUND" "$key was removed while this upgrade was starting"
   if [[ ! -d "$dest" ]]; then
     _plugin_copy_version "$srcdir" "$dest" || fail "$E_GENERIC" "could not copy $srcdir to $dest"
   fi
@@ -1966,6 +2013,7 @@ cmd_plugin_upgrade() {
      --argjson grants "$(jq -c '(.fivedive.grants // [])' <<<"$nj")" --arg r "$review" \
      --argjson verbs "$(jq -c '(.fivedive.verbs // [])' <<<"$nj")" \
      '.[$k].version = $v | .[$k].capabilities = $caps | .[$k].grants = $grants | .[$k].verbs = $verbs | .[$k].review = $r | .[$k].upgraded_at = $t'
+  _plugin_unlock
   if [[ " $(jq -r '((.fivedive.capabilities // []) | join(" "))' <<<"$nj") " == *" verb "* ]]; then
     local _v
     while IFS= read -r _v; do
@@ -2070,6 +2118,8 @@ cmd_plugin_rollback() {
   cur=$(jq -r --arg k "$key" '.[$k].version' <<<"$j")
 
   local base="$(_plugin_cache_dir)/$mkt/$plugin"
+  # A version is a folder of this plugin, never a path.
+  [[ -z "$want" || "$want" =~ ^[0-9][0-9A-Za-z.+-]*$ ]] || fail "$E_VALIDATION" "'$want' is not a version number"
   if [[ -z "$want" ]]; then
     # `|| want=""` is load-bearing, not defensive noise. With exactly ONE version
     # on disk `grep -vFx "$cur"` matches nothing and exits 1; under header.sh's
