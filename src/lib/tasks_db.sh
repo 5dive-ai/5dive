@@ -943,6 +943,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   -- was pasting a live token into chat. Now both-NULL is unfilable and
   -- unanswerable; the legacy shape survives only when CHOSEN via --out-of-band.
   secret_oob          TEXT,
+  -- DIVE-12039: --agents on a secret gate, comma-separated names. The gate's
+  -- connector is then agents-<this row's id>, which is how the write finds it.
+  secret_agents       TEXT,
   -- OSS-11 (DIVE-976) decision-memory precedent prefill. ask_shape is the
   -- normalized "shape key" of the ask (idents/nums/amounts/dates/hosts/names
   -- collapsed to typed placeholders) computed at gate-file time; precedent_ref
@@ -2269,7 +2272,7 @@ _TASKS_ADDITIVE_COLUMNS=(
   # _gate_restore_status_sql COALESCEs it back to 'todo', so the backfill is a
   # no-op. See the CREATE TABLE comment.
   'gate_prev_status TEXT'
-  'secret_key TEXT' 'connector TEXT' 'secret_oob TEXT' 'human_nonce_hash TEXT'
+  'secret_key TEXT' 'connector TEXT' 'secret_agents TEXT' 'secret_oob TEXT' 'human_nonce_hash TEXT'
   'ask_shape TEXT' 'precedent_ref INTEGER' 'precedent_kind TEXT'
   'needs_capability TEXT'
   'gate_rubber_stamp TEXT'
@@ -4911,8 +4914,17 @@ _secret_key_landed() { # <KEY>[,<KEY>...] <connector>
   # shared tools.sh, as `export KEY='value'` (DIVE-5370); `project-<app>` is that
   # app's own .env/.env.local (DIVE-5664). Same question, the file the write used.
   if [[ "$conn" == tools ]]; then
+    # DIVE-12039: a key the owner limited is replaced where it is.
+    if [[ -f "${cdir}/keys/${key}.sh" ]]; then [[ -r "${cdir}/keys/${key}.sh" ]] && return 0; return 2; fi
     [[ -e "${cdir}/tools.sh" && ! -r "${cdir}/tools.sh" ]] && return 2
     grep -qE "^export ${key}='[^']" "${cdir}/tools.sh" 2>/dev/null
+    return
+  fi
+  # DIVE-12039: a gate for named agents. Its key is the box's one copy, limited.
+  if [[ "$conn" == agents-* ]]; then
+    local kf="${cdir}/keys/${key}.sh"
+    [[ -e "$kf" && ! -r "$kf" ]] && return 2
+    grep -qE "^export ${key}(_FILE)?='[^']" "$kf" 2>/dev/null
     return
   fi
   # DIVE-10041: one team's logins, teams/<key>.sh, same line shape as tools.sh.

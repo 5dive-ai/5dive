@@ -32,6 +32,7 @@ done
 
 # The box, in TMP. Every path the verbs read is pointed here.
 export STATE_DIR="$TMP/state"; TASKS_DIR="$STATE_DIR/tasks"; TASKS_DB="$TASKS_DIR/tasks.db"
+REGISTRY="$STATE_DIR/agents.json"   # never the host's: a real agent's gate goes to its team (DIVE-12039)
 mkdir -p "$TASKS_DIR"
 export CONNECTORS_DIR="$TMP/connectors"
 SECRET_DROP_DIR="$STATE_DIR/secret-drop"
@@ -67,6 +68,9 @@ require_root() { :; }
 # DIVE-6205: who asks for a link. Empty = the box or a person (the app's card);
 # an agent name = an agent seat. The harness user is whatever CI runs as.
 _secret_link_agent_caller() { printf '%s' "${LINK_CALLER:-}"; }
+# DIVE-12039: run from an agent's seat, the seat's own-key path crossed the real
+# sudo and saved this file's fixture keys into the HOST's tools.sh.
+_seat_secret_eligible() { return 1; }
 JSON_MODE=1
 set +e
 
@@ -233,6 +237,7 @@ SECRET_VAULT_KEY="$SECRET_VAULT_KEY"
 TOOLS_ENV_FILE="$TOOLS_ENV_FILE"; TOOLS_WRITE_LOCK="$TOOLS_WRITE_LOCK"; SECRET_PROJECTS_DIR="$SECRET_PROJECTS_DIR"
 PATH="$MOCKBIN:\$PATH"; export MOCK5DIVE_LOG="$MOCK5DIVE_LOG"
 require_root() { :; }
+_seat_secret_eligible() { return 1; }; REGISTRY="$REGISTRY"   # DIVE-12039: never the host's
 shift   # the page calls "<bundle> secret <sub> ..."
 args=(); for a in "\$@"; do [[ "\$a" == --json ]] && JSON_MODE=1 || args+=("\$a"); done
 cmd_secret "\${args[@]}"

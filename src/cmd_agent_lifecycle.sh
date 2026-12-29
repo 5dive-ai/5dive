@@ -303,6 +303,8 @@ cmd_rm() {
                          WHERE x.team=team_members.team AND x.agent=$(sqlq "$name"))
       WHERE reports_to=$(sqlq "$name");
       DELETE FROM team_members WHERE agent=$(sqlq "$name");" 2>/dev/null || true
+  # DIVE-12039: and its keys: a later agent of this name must not inherit them.
+  key_readers_forget_agent "$name" || warn "could not take '$name' off the lists of who can use each key (5dive tool ls shows them)"
   # DIVE-9206: and its work. Its schedules (a Proactive check-in among them)
   # kept firing for a seat that was gone, into open rows no seat could take, and
   # the client's Tasks showed them under a name no longer on the team. Cancel

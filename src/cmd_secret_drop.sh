@@ -159,7 +159,7 @@ _secret_drop_burn_task() {
 # ---- secret link -----------------------------------------------------------
 
 _secret_link() {
-  local ref="" ttl="$SECRET_DROP_TTL_MIN" start=1 again=0 save="" pair=0 card=0 sig=0 doc=0 tool=""
+  local ref="" ttl="$SECRET_DROP_TTL_MIN" start=1 again=0 save="" pair=0 card=0 sig=0 doc=0 tool="" tool_agents=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --ttl=*)     ttl="${1#*=}" ;;
@@ -169,6 +169,7 @@ _secret_link() {
       --signature) sig=1 ;;    # DIVE-10570: a signature picture + the name under it
       --document)  doc=1 ;;    # DIVE-10699: a PDF or a photo (company papers, an ID, a contract)
       --tool=*)    tool="${1#*=}" ;;   # DIVE-10569: a catalog tool's key, no task
+      --agents=*)  tool_agents="${1#*=}"; [[ -n "$tool_agents" ]] || fail "$E_USAGE" "--agents names who can use the key: --agents=<agent>[,<agent>...], or --agents=all" ;;   # DIVE-12039
       --again)     again=1 ;;   # DIVE-6205: mint although a link for the gate is live
       --no-start)  start=0 ;;   # tests / a box whose page is supervised elsewhere
       --*)         fail "$E_USAGE" "unknown flag: $1" ;;
@@ -177,7 +178,8 @@ _secret_link() {
     shift
   done
   require_root secret link
-  [[ -n "$ref" || -n "$save" || -n "$tool" ]] || fail "$E_USAGE" "usage: 5dive secret link <TASK-N> [--ttl=<minutes>] [--again] [--json] | --save=<name> | --tool=<id>"
+  [[ -n "$ref" || -n "$save" || -n "$tool" ]] || fail "$E_USAGE" "usage: 5dive secret link <TASK-N> [--ttl=<minutes>] [--again] [--json] | --save=<name> | --tool=<id> [--agents=a,b|all]"
+  [[ -z "$tool_agents" || -n "$tool" ]] || fail "$E_USAGE" "--agents goes with --tool=<id>; a task's gate already says who its key is for (task need --agents)"
   [[ -z "$ref" || -z "$save" ]] || fail "$E_USAGE" "a link is for a task's gate OR a saved value (--save), not both"
   [[ -z "$tool" || ( -z "$ref" && -z "$save" && $pair == 0 && $card == 0 && $sig == 0 && $doc == 0 ) ]] \
     || fail "$E_USAGE" "a link is for a tool's key (--tool) alone, not with a task, --save, --pair, --card, --signature or --document"
@@ -197,6 +199,17 @@ _secret_link() {
     _tool_link_ok "$tool" \
       || fail "$E_VALIDATION" "'${tool:0:40}' is not a tool with a key (one of: $(_tool_link_ids))"
     key="${TOOL_ENV[$tool]// /,}"; connector="tools"
+    # DIVE-12039: the app's own link (no agent asking) is for every agent. One an
+    # AGENT mints is a key it asks for: its team's, unless it says --agents, and
+    # unless the tool has a key already, whose readers a new value keeps.
+    local asker v saved=0; asker=$(_secret_link_agent_caller) || asker=""
+    for v in ${TOOL_ENV[$tool]}; do [[ " $(_tool_set_vars | tr '\n' ' ') " != *" $v "* ]] || saved=1; done
+    if [[ -n "$tool_agents" ]]; then
+      _key_agents_resolve "$tool_agents"; tool_agents="${_KEY_AGENTS// /,}"
+    elif [[ -n "$asker" ]] && (( ! saved )); then
+      tool_agents=$(_key_agents_filter "$(_team_secret_members "$(_secret_default_team "$asker")" | paste -sd, -)")
+      [[ -n "$tool_agents" ]] || fail "$E_NOT_FOUND" "cannot tell which agents $asker works with; say who can use the key: --agents=$asker"
+    fi
   elif [[ -n "$save" ]]; then
     _saved_name_ok "$save" \
       || fail "$E_VALIDATION" "'$save' is not a usable name: lowercase letters, digits and dashes, starting with a letter, up to 40 (linkedin-password)"
@@ -213,6 +226,8 @@ _tool_link_ok() { [[ "$1" =~ ^[a-z][a-z0-9-]{0,31}$ && -n "${TOOL_ENV[$1]+x}" ]]
 _tool_link_ids() { local IFS=' '; printf '%s' "${TOOL_IDS[*]}"; }
 # The tool a link saves a key for, or empty.
 _secret_drop_tool_of() { sed -n 's/^tool=//p' "$1" | head -n 1; }
+# DIVE-12039: who it is for, comma-separated; empty when the link does not say.
+_secret_drop_agents_of() { sed -n 's/^agents=//p' "$1" | head -n 1; }
 # Burn every live link for one tool: its key saved through one makes the rest stale.
 _secret_drop_burn_tool() {
   local id="$1" f
@@ -278,6 +293,7 @@ _secret_link_mint() {
     (( ! card )) || printf 'card=1\n' >> "$SECRET_DROP_DIR/$hash"
     (( ! sig )) || printf 'signature=1\n' >> "$SECRET_DROP_DIR/$hash"
     (( ! doc )) || printf 'document=1\n' >> "$SECRET_DROP_DIR/$hash"
+    [[ -z "${tool_agents:-}" ]] || printf 'agents=%s\n' "$tool_agents" >> "$SECRET_DROP_DIR/$hash"
     [[ -z "$tool" ]] || printf 'tool=%s\n' "$tool" >> "$SECRET_DROP_DIR/$hash" ) \
     || fail "$E_GENERIC" "cannot store the link"
 
@@ -318,10 +334,13 @@ _secret_link_mint() {
 not ready yet: the secure page is still getting its certificate. If the link does not open, wait a minute and open it again (it stays valid)."
   local lands="the value lands as ${key} in ${connector}.env and clears ${ident}"
   [[ "$key" == *,* ]] && lands="the page has one box for each of $(_secret_keys_words "$key"); they land in ${connector}.env and clear ${ident}"
+  # DIVE-12039: the stores only some agents read are not a <connector>.env.
+  [[ "$connector" != team-* && "$connector" != agents-* ]] \
+    || lands="$(_secret_keys_words "$key") is saved for $(_secret_who "$connector") only and clears ${ident}"
   [[ -n "$save" ]] && lands="the value is saved as ${save}, for agents to type into a site"
   (( pair )) && lands="the login, password and optional 2FA key are saved as ${save}, for agents to sign in with"
   (( card )) && lands="the card is saved as ${save}, for agents to pay with; the page asks for a separate virtual card with a low limit"
-  [[ -n "$tool" ]] && lands="the ${tool} key is saved as $(_secret_keys_words "$key") in tools.sh, as \`tool set ${tool}\` saves it, for every agent"
+  [[ -n "$tool" ]] && lands="the ${tool} key is saved as $(_secret_keys_words "$key") as \`tool set ${tool}\` saves it, for $([[ "${tool_agents:-all}" == all ]] && echo "every agent" || echo "${tool_agents//,/, }")"
   (( sig )) && lands="the signature is saved as ${save}; agents sign with it only after the owner approves each document"
   (( doc )) && lands="the document (a PDF or a photo, up to 20 MB) is saved encrypted as ${save}; agents use it only after the owner approves each use"
   # DIVE-7128: the url reaches jq through the environment, not argv, which any
@@ -391,8 +410,8 @@ _secret_drop_peek() {
     # TOOL_VAR_LABEL); a tool without them shows its id and variable names.
     local v labels="" us=$'\x1f'
     for v in ${key//,/ }; do labels+="${labels:+$us}${TOOL_VAR_LABEL[$v]:-$v}"; done
-    ok "tool $tool" '{task: "", tool: $t, name: $n, key: $k, keys: ($k | split(",")), labels: ($l | split("\u001f")), connector: $c, ask: "", agent: "", expires: ($x|tonumber), rule: $r}' \
-       --arg t "$tool" --arg n "${TOOL_NAME[$tool]:-$tool}" --arg l "$labels" --arg k "$key" --arg c "$connector" --arg x "$exp" \
+    ok "tool $tool" '{task: "", tool: $t, name: $n, key: $k, keys: ($k | split(",")), labels: ($l | split("\u001f")), connector: $c, ask: "", agent: "", expires: ($x|tonumber), rule: $r, who: $w}' \
+       --arg w "$(_secret_drop_agents_of "$f" | sed 's/^all$//; s/,/, /g')" --arg t "$tool" --arg n "${TOOL_NAME[$tool]:-$tool}" --arg l "$labels" --arg k "$key" --arg c "$connector" --arg x "$exp" \
        --arg r "${TOOL_KEY_HINT[$tool]:-$(_secret_drop_rule "$connector" 0 "$multi")}"
     return 0
   fi
@@ -420,8 +439,8 @@ _secret_drop_peek() {
   # box's routing may move the row), which made the page name the wrong agent.
   agent=$(db "SELECT COALESCE(NULLIF(gate_filed_by,''),assignee,'') FROM tasks WHERE id=${id};")
   local multi=0; [[ "$key" == *,* ]] && multi=1
-  ok "$ident $key" '{task: $i, key: $k, keys: ($k | split(",")), connector: $c, ask: $a, agent: $g, expires: ($x|tonumber), rule: $r}' \
-     --arg i "$ident" --arg k "$key" --arg c "$connector" --arg a "$ask" --arg g "$agent" --arg x "$exp" \
+  ok "$ident $key" '{task: $i, key: $k, keys: ($k | split(",")), connector: $c, ask: $a, agent: $g, expires: ($x|tonumber), rule: $r, who: $w}' \
+     --arg w "$(_secret_who "$connector")" --arg i "$ident" --arg k "$key" --arg c "$connector" --arg a "$ask" --arg g "$agent" --arg x "$exp" \
      --arg r "$(_secret_drop_rule "$connector" 0 "$multi")"
 }
 
@@ -440,14 +459,14 @@ _secret_drop_rule() { # <connector> [<pair: 1 | card | signature | document>] [<
   # DIVE-7184: one box per key, each one line; all are checked before any is saved.
   if [[ "${3:-0}" == 1 ]]; then
     case "$1" in
-      tools|team-*) printf '%s' "Every box must be filled, each with one line: no spaces and no ' mark, only plain keyboard letters, digits and symbols. Nothing is saved until all of them fit." ;;
+      tools|team-*|agents-*) printf '%s' "Every box must be filled, each with one line: no spaces and no ' mark, only plain keyboard letters, digits and symbols. Nothing is saved until all of them fit." ;;
       project-*) printf '%s' 'Every box must be filled, each with only letters, digits and these marks: _ . / : + = @ , ~ - (no spaces, quotes, $, # or line breaks). Nothing is saved until all of them fit.' ;;
       *) printf '%s' "Every box must be filled, each with one line. Nothing is saved until all of them are." ;;
     esac
     return
   fi
   case "$1" in
-    team-*) printf '%s' "Paste one line with no spaces and no ' mark, or the whole key file, starting from its first { or -----BEGIN line." ;;
+    team-*|agents-*) printf '%s' "Paste one line with no spaces and no ' mark, or the whole key file, starting from its first { or -----BEGIN line." ;;
     tools) printf '%s' "It must be one line, with no spaces and no ' mark: only plain keyboard letters, digits and symbols, at most 4096 of them." ;;
     saved) printf '%s' "It must be one line: it is typed into one field of a page." ;;
     project-*) printf '%s' 'It may hold only letters, digits and these marks: _ . / : + = @ , ~ - (no spaces, quotes, $, # or line breaks).' ;;
@@ -475,6 +494,7 @@ _secret_drop_where() {
   case "$2" in
     tools) printf 'every agent'"'"'s environment, as $%s' "$1" ;;
     team-*) printf 'the environment of team %s'"'"'s agents, as $%s (a key file: its path is $%s_FILE)' "${2#team-}" "$1" "$1" ;;
+    agents-*) printf 'the environment of %s, as $%s (a key file: its path is $%s_FILE)' "$(_secret_gate_agents "$2" | sed 's/,/, /g')" "$1" "$1" ;;
     project-*) printf 'the %s app'"'"'s env file' "${2#project-}" ;;
     *) printf '%s/%s.env' "${CONNECTORS_DIR:-/etc/5dive/connectors}" "$2" ;;
   esac
@@ -550,7 +570,12 @@ _secret_drop_redeem() {
       || { rm -f "$f"; fail "$E_CONFLICT" "link is malformed"; }
     local _multi=0; [[ "$key" == *,* ]] && _multi=1
     local _out _rc=0 _acct=""
-    _out=$( ( JSON_MODE=1 _TOOL_ENV_ARG="" _TOOL_ENV_GIVEN=0; _tool_set "$tool" ) 2>/dev/null ) || _rc=$?
+    local _ag; _ag=$(_secret_drop_agents_of "$f")
+    [[ -z "$_ag" || "$_ag" == all ]] || _ag=$(_key_agents_filter "$_ag")
+    _out=$( ( JSON_MODE=1 _TOOL_ENV_ARG="" _TOOL_ENV_GIVEN=0 _TOOL_AGENTS_ARG="$_ag" _TOOL_AGENTS_GIVEN=0
+      # A link for some agents never saves for everyone: none of them left is a refusal.
+      ! grep -q '^agents=' "$f" || _TOOL_AGENTS_GIVEN=1
+      _tool_set "$tool" ) 2>/dev/null ) || _rc=$?
     # DIVE-11410: the vendor turned the key down (or could not be asked): the page
     # shows that sentence, one of _tool_check's own, which never carry the key.
     (( _rc != E_AUTH_REQUIRED )) \
@@ -1501,8 +1526,12 @@ def keys_form(d, who, ask):
             "<form method=post autocomplete=off class=pair>" + boxes +
             "<button type=submit>Save on the server</button></form>"
             "<p><small>This page is served by your own server. The values go only there, "
-            "in <code>%s</code>, and this link then stops working. Expires at %s UTC.</small></p>"
-            % (html.escape(d["connector"]), time.strftime("%H:%M", time.gmtime(int(d["expires"])))))
+            "%s, and this link then stops working. Expires at %s UTC.</small></p>"
+            % (landing(d, "in <code>%s</code>" % html.escape(d["connector"])), time.strftime("%H:%M", time.gmtime(int(d["expires"])))))
+
+# DIVE-12039: a key for some agents says for whom, not which file it lands in.
+def landing(d, where):
+    return "for %s only" % html.escape(d["who"]) if d.get("who") else where
 
 # DIVE-10569: a tool's key from the app's Tools (lodar 12-13: «all new add should
 # open secure links on their own server»). No task and no agent: one box per
@@ -1523,7 +1552,8 @@ def tool_form(d):
     else:
         form = "<form method=post autocomplete=off>" + FIELD % ("value", "secret", 2, "required autofocus", "Paste the key")
     return ("<h1>Connect <b>%s</b></h1>" % html.escape(d.get("name") or d["tool"]) +
-            "<p>Paste your key. Every agent on your server can use it. Nobody can see it again.</p>" +
+            "<p>Paste your key. %s can use it. Nobody can see it again.</p>"
+            % ("Only " + html.escape(d["who"]) if d.get("who") else "Every agent on your server") +
             ("<p><small>%s</small></p>" % html.escape(d["rule"]) if d.get("labels") and d.get("labels") != keys and d.get("rule") else "") +
             form + "<button type=submit>Save on the server</button></form>"
             "<p><small>This page is served by your own server. The key goes only there, and this "
@@ -1554,8 +1584,9 @@ def link_form(d):
             "required autofocus aria-label='Paste the value'></textarea>"
             "<button type=submit>Save on the server</button></form>"
             "<p><small>This page is served by your own server. The value goes only there, "
-            "saved as <code>%s</code> in <code>%s.env</code>, and this link then stops working. "
-            "Expires at %s UTC.</small></p>" % (html.escape(d["key"]), html.escape(d["connector"]),
+            "saved as <code>%s</code> %s, and this link then stops working. "
+            "Expires at %s UTC.</small></p>" % (html.escape(d["key"]),
+            landing(d, "in <code>%s.env</code>" % html.escape(d["connector"])),
             time.strftime("%H:%M", time.gmtime(int(d["expires"])))))
     return "Provide %s" % d["key"], body
 

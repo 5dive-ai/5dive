@@ -111,7 +111,7 @@ _loop_answer_is_bounce() {
 _secret_gate_provided_msg() {
   local ident="$1" _ping_sk="$2" _ping_conn="$3" pingmsg _ping_pf
   local _ping_dir="${CONNECTORS_DIR:-/etc/5dive/connectors}"
-  if [[ ( "$_ping_conn" == tools || "$_ping_conn" == team-* ) && -n "$_ping_sk" ]]; then
+  if [[ ( "$_ping_conn" == tools || "$_ping_conn" == team-* || "$_ping_conn" == agents-* ) && -n "$_ping_sk" ]]; then
     # DIVE-10041: a team's logins reach this team's agents the same way.
     # DIVE-5370: the tools store is every agent's environment (BASH_ENV).
     pingmsg="${ident} secret gate provided — \$${_ping_sk} is set in your environment from your next command. Resume the task and use it from there, NOT from the task."

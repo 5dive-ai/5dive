@@ -1305,11 +1305,77 @@ connectors_reach_reconcile() {
     (( r == 0 )) && fixed+=("$f (now $(_sp_mode "$f") $(_sp_owner "$f"):$(_sp_file_group "$f"))")
     (( r == 2 )) && rc=1
   fi
+  # DIVE-12039: the two folders of keys only some agents read. A seat that cannot
+  # ENTER one is locked out of its own key without a word (the shim is silent).
+  local sub
+  for sub in teams keys; do
+    [[ -d "$d/$sub" && ! -L "$d/$sub" ]] || continue
+    _sp_reach_fix "$d/$sub" rx; r=$?
+    (( r == 0 )) && fixed+=("$d/$sub (now $(_sp_mode "$d/$sub") $(_sp_owner "$d/$sub"):$(_sp_file_group "$d/$sub"))")
+    (( r == 2 )) && rc=1
+  done
   SP_REACH=${#fixed[@]}
   (( SP_REACH == 0 )) || printf 'connectors reach (DIVE-10050): reopened to group %s so every agent can read its tool keys: %s\n' \
     "$(_sp_shared_group)" "${fixed[*]}"
   (( rc == 0 )) || warn "could not reopen $d to group $(_sp_shared_group); agents cannot read the tool keys in $f (DIVE-10050)"
   return "$rc"
+}
+
+# ── DIVE-12039: a key only the agents the owner named can use ───────────────
+#   keys/<KEY>.sh      640 root:root, one `export KEY='v'` line, one ACL per reader
+#   keys/<KEY>.d/<KEY> the same, for a key that is a file ($KEY_FILE names it)
+#   keys/readers.json  640 root:claude, {"<KEY>": ["<agent>", ...]}: names only
+# The file existing is what makes a key limited; readers.json says to whom. The
+# ACLs are derived from it, on every write and on every posture pass, so nothing
+# that resets a mode or an ACL can widen a key or lock its readers out for long.
+_key_dir()          { printf '%s/keys' "$(_sp_connectors_dir)"; }
+_key_file()         { printf '%s/%s.sh' "$(_key_dir)" "$1"; }
+_key_readers_file() { printf '%s/readers.json' "$(_key_dir)"; }
+_key_named()        { [[ -f "$(_key_file "$1")" ]]; }
+# _key_readers <KEY> — its named agents, one per line; rc 1 when the list cannot be read.
+_key_readers() {
+  jq -er --arg k "$1" '(.[$k] // []) | if type == "array" then "ok", .[] else error("shape") end' \
+    "$(_key_readers_file)" 2>/dev/null | { IFS= read -r _ && cat; }
+}
+# _key_readers_store <jq filter> [jq args...] — rewrite the list, atomically.
+_key_readers_store() {
+  local filter="$1" f tmp cur='{}'; shift
+  f=$(_key_readers_file)
+  if [[ -e "$f" ]]; then
+    cur=$(jq -ce 'select(type == "object")' "$f" 2>/dev/null) \
+      || { warn "$f does not read as a list of who can use each key; nothing was changed"; return 1; }
+  fi
+  tmp=$(umask 077; mktemp "$f.XXXXXX") || return 1
+  jq -c "$@" "$filter" <<<"$cur" >"$tmp" || { unlink "$tmp"; return 1; }
+  chown root:"$(_sp_shared_group)" "$tmp" 2>/dev/null || true
+  chmod 640 "$tmp" && mv -f "$tmp" "$f"
+}
+# key_readers_forget_agent <agent> — it left the box: a later agent of the same
+# name must not inherit its keys.
+key_readers_forget_agent() {
+  [[ -f "$(_key_readers_file)" ]] || return 0
+  _key_readers_store 'map_values(map(select(. != $a)))' --arg a "$1" || return 1
+  key_readers_reconcile
+}
+# key_readers_reconcile — root. Re-derives every limited key's ACLs from the
+# list where they differ (a stat and a getfacl per key when nothing does).
+key_readers_reconcile() {
+  local d f k want have m n=0
+  d=$(_key_dir)
+  [[ -d "$d" && ! -L "$d" ]] || return 0
+  command -v getfacl >/dev/null 2>&1 || return 0
+  declare -F _scoped_key_grant >/dev/null || return 0
+  _sp_reach_fix "$(_key_readers_file)" r || true
+  for f in "$d"/*.sh; do
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    k="${f##*/}"; k="${k%.sh}"
+    want=$(_key_readers "$k") || { warn "cannot read who may use $k ($(_key_readers_file)); its readers were left as they are"; continue; }
+    want=$(while IFS= read -r m; do [[ -n "$m" ]] && _sp_user_exists "agent-$m" && printf 'agent-%s\n' "$m"; done <<<"$want" | sort)
+    have=$(getfacl -cp "$f" 2>/dev/null | sed -nE 's/^user:([^:]+):r.*/\1/p; s/^(group:[^:]+):r.*/\1/p' | sort)
+    [[ "$want" == "$have" && "$(_sp_mode "$f")" == 640 && "$(_sp_file_group "$f")" == root ]] && continue
+    _scoped_key_grant "$f" root "$k" < <(_key_readers "$k"); n=$((n+1))
+  done
+  (( n == 0 )) || printf 'key readers (DIVE-12039): %d key(s) set back to the agents the owner chose\n' "$n"
 }
 
 # connectors_reach_blocker <path> — as the CALLER: the first path component
@@ -1533,6 +1599,7 @@ secrets_posture_reconcile() {
 
   # DIVE-10050: the dir every seat must enter to reach tools.sh (BASH_ENV).
   connectors_reach_reconcile || true
+  key_readers_reconcile || true
 
   # DIVE-5805: here, so every root heartbeat tick and every install carries it
   # to every box, not only a box someone runs doctor on.

@@ -36,6 +36,7 @@ done
   || printf 'gate seam: UNRESOLVED (tests/lib/gate_seam.sh not reachable)\n' >&2
 
 export STATE_DIR="$TMP/state"; TASKS_DIR="$STATE_DIR/tasks"; TASKS_DB="$TASKS_DIR/tasks.db"
+REGISTRY="$STATE_DIR/agents.json"   # never the host's: a real agent's gate goes to its team (DIVE-12039)
 mkdir -p "$TASKS_DIR"
 export CONNECTORS_DIR="$TMP/connectors"
 SECRET_DROP_DIR="$STATE_DIR/secret-drop"

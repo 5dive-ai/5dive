@@ -50,6 +50,7 @@ REGISTRY="$STATE_DIR/agents.json"; TASKS_DIR="$STATE_DIR/tasks"; TASKS_DB="$TASK
 TOOLS_WRITE_LOCK="$TMP/tool.lock"; SECRET_WRITE_LOCK="$TMP/secret.lock"
 JSON_MODE=0
 require_root() { :; }
+_seat_secret_eligible() { return 1; }   # never the host's own-key path (DIVE-12039)
 P=0; F=0
 pass(){ P=$((P+1)); printf 'ok   %s\n' "$1"; }
 nope(){ F=$((F+1)); printf 'FAIL %s\n' "$1" >&2; }

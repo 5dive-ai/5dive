@@ -30,6 +30,11 @@ TOOL_GCLOUD_CONFIG="$TMP/gcloud"   # never the host's real gcloud login (DIVE-59
 require_root() { :; }
 JSON_MODE=1
 set +e
+# DIVE-12039: run on an agent's seat, this harness inherited the box's REAL keys,
+# failed three arms on them and printed one. None of them belong in here.
+for v in $(compgen -e); do
+  if [[ "$v" =~ _(KEY|TOKEN|SECRET|PASSWORD)$ || " ${TOOL_ENV[*]} " == *" $v "* ]]; then unset "$v"; fi
+done
 
 PASS=0; FAIL=0
 ok_t()  { PASS=$((PASS+1)); printf 'ok   - %s\n' "$1"; }

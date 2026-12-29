@@ -48,7 +48,7 @@ JSON_MODE=0
 require_root() { :; }
 AUTH_PROFILES_DIR="$TMPD/profiles"
 TOOLS_ENV_FILE="$TMPD/tools.sh"
-eval "$(sed -n '/^_tool_set_vars() {/,/^}/p' src/cmd_tool.sh)"
+eval "$(sed -n '/^_tool_set_vars() {/,/^}/p; /^_tool_shared_vars() {/,/^}/p' src/cmd_tool.sh)"
 printf "export GITHUB_TOKEN='x'\nexport OPENAI_API_KEY='y'\n" >"$TOOLS_ENV_FILE"
 printf 'FIVEDIVE_CUSTOM_HARNESS=claude\nFIVEDIVE_CUSTOM_BASE_URL=http://gpu.office:11434\nFIVEDIVE_CUSTOM_MODEL=qwen3\n' >"$TMPD/profiles/office-ai/combined.env"
 printf 'CLAUDE_CODE_OAUTH_TOKEN=z\n' >"$TMPD/profiles/claude-main/combined.env"
@@ -249,7 +249,7 @@ cd "$PWD"
 export FIVE_LOCAL_CHAT_ROOT="$FIVE_LOCAL_CHAT_ROOT" FIVE_PANEL_CLI="$FIVE_PANEL_CLI"
 for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh cmd_local_chat.sh cmd_local_panel.sh; do source "src/\$f"; done
 set +e; require_root() { :; }; AUTH_PROFILES_DIR="$TMPD/profiles"; TOOLS_ENV_FILE="$TOOLS_ENV_FILE"
-$(declare -f _tool_set_vars)
+$(declare -f _tool_set_vars _tool_shared_vars)
 systemctl() { return 1; }                                   # no update unit running
 _lp_spawn_update() { ( _lp_update_run ) >/dev/null 2>&1; }  # the transient unit, run in place
 _lp_exec --socket

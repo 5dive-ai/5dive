@@ -36,6 +36,7 @@ done
 . "$(dirname "${BASH_SOURCE[0]}")/lib/gate_seam.sh" \
   || printf 'gate seam: UNRESOLVED (tests/lib/gate_seam.sh not reachable); a refusal inside cmd_task_need will abort this harness\n' >&2
 STATE_DIR="$TMP"; TASKS_DIR="$STATE_DIR/tasks"; TASKS_DB="$TASKS_DIR/tasks.db"
+REGISTRY="$STATE_DIR/agents.json"   # never the host's: a real agent's gate goes to its team (DIVE-12039)
 JSON_MODE=1
 mkdir -p "$TASKS_DIR"; set +e
 
@@ -85,8 +86,11 @@ out=$(cmd_task_need DIVE-903 --type=approval --ask="x" --secret-key=K --connecto
   || bad_t "T3a target rejected on non-secret gate" "rc=$rc out=$out"
 
 out=$(cmd_task_need DIVE-903 --type=secret --ask="x" --secret-key=PYPI_TOKEN 2>&1); rc=$?
-[[ $rc -ne 0 && "$out" == *"must be given together"* ]] && ok_t "T3b key without connector rejected" \
-  || bad_t "T3b key without connector rejected" "rc=$rc out=$out"
+[[ $rc -eq 0 && "$(db "SELECT connector FROM tasks WHERE ident='DIVE-903';")" == tools ]] && ok_t "T3b key without connector: no agent asking, so the box's shared store (DIVE-12039)" \
+  || bad_t "T3b key without connector lands in tools" "rc=$rc out=$out"
+out=$(cmd_task_need DIVE-903 --type=secret --ask="x" --connector=c 2>&1); rc=$?
+[[ $rc -ne 0 && "$out" == *"--connector goes with --secret-key"* ]] && ok_t "T3c connector without key rejected" \
+  || bad_t "T3c connector without key rejected" "rc=$rc out=$out"
 
 out=$(cmd_task_need DIVE-903 --type=secret --ask="x" --secret-key="bad-lower" --connector=pypi 2>&1); rc=$?
 [[ $rc -ne 0 && "$out" == *"invalid --secret-key"* ]] && ok_t "T3c bad secret-key charset rejected" \

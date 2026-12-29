@@ -63,9 +63,15 @@ _secret_usage() {
       An agent seat with no root runs the same line without sudo for
       --connector=tools: it may add a new key, or replace one it saved itself,
       never one the owner or another seat saved (DIVE-7168).
+      --agents=a,b (instead of --connector) saves it for those agents only: they
+      see $KEY from their next command, the others see nothing (a key file is
+      fine: its path is $KEY_FILE). `5dive tool ls` shows who can use each key;
+      `5dive tool grant|revoke` changes it. This does not stop an agent with full
+      root, which can read any key on the server.
       --connector=tools is the one store every agent reads: the key lands in
       /etc/5dive/connectors/tools.sh and agents see $KEY from their next command
-      (one line, no spaces or quotes). Every other connector file is root-only.
+      (one line, no spaces or quotes); a key already limited to some agents stays
+      limited. Every other connector file is root-only.
       --connector=team-<team> is for ONE team's agents (DIVE-10041): the key
       lands in /etc/5dive/connectors/teams/<team>.sh, which only that team's
       agents read (from their next command). <team> is a team import's name, or
@@ -94,11 +100,12 @@ _secret_usage() {
       name already saved replaces it and never shows the old value. Saved values
       are encrypted with this box's key, /etc/5dive/vault.key, which no export
       or copy carries: on a new box, save them again.
-  5dive secret link --tool=<id> [--ttl=<minutes>]
+  5dive secret link --tool=<id> [--agents=a,b|all] [--ttl=<minutes>]
       A one-time link for a tool's key (DIVE-10569), the way the app adds one:
       the owner pastes it on this box's own page, never in the app, and it is
       saved as `5dive tool set <id>` saves it, for every agent. <id> is one of
-      the tool catalog's (`5dive tool --help`).
+      the tool catalog's (`5dive tool --help`). With --agents=a,b only those can
+      use it; a link an AGENT asks for is for its own team unless it says so.
   5dive secret saved [ls] [--json]      each name, its login (a card: its last 4
                                         digits) and its last use; never a
                                         password, a card number or a value.
@@ -912,7 +919,7 @@ _secret_keep_posture() { # <existing target> <new temp file>
 }
 
 _secret_write() {
-  local key="" connector="" task=""
+  local key="" connector="" task="" agents=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --connector=*) connector="${1#*=}" ;;
@@ -922,19 +929,26 @@ _secret_write() {
       # the credential. Optional: a plain `secret write` (no drop) omits it.
       --task=*)      task="${1#*=}" ;;
       --task)        task="${2:-}"; shift ;;
+      # DIVE-12039: who can use it: named agents, or "all".
+      --agents=*)    agents="${1#*=}"; [[ -n "$agents" ]] || fail "$E_USAGE" "--agents names who can use the key: --agents=<agent>[,<agent>...], or --agents=all" ;;
       --*)           fail "$E_USAGE" "unknown flag: $1" ;;
       *)             [[ -z "$key" ]] && key="$1" || fail "$E_USAGE" "unexpected argument: $1" ;;
     esac
     shift
   done
 
+  if [[ -n "$agents" ]]; then
+    [[ -z "$connector" || "$connector" == tools ]] \
+      || fail "$E_USAGE" "--agents says who can use the key, so it goes without --connector=$connector"
+    connector=tools
+  fi
   # DIVE-7184: several keys at once (one gate's link, or the terminal line it prints).
   if [[ "$key" == *,* ]]; then
-    _secret_write_many "$key" "$connector" "$task"; return
+    _secret_write_many "$key" "$connector" "$task" "$agents"; return
   fi
   # DIVE-7168: a standard seat saves a key it made itself (tools only, a new
   # name or one it saved before) through its own grant; see _seat_secret_write.
-  if [[ "$connector" == tools && -z "$task" ]] && _seat_secret_eligible; then
+  if [[ "$connector" == tools && -z "$task$agents" ]] && _seat_secret_eligible; then
     _seat_secret_cross "$key"
   fi
   require_root secret write
@@ -942,6 +956,14 @@ _secret_write() {
   [[ -n "$connector" ]] || fail "$E_USAGE" "--connector=<name> is required"
   _valid_env_key "$key"       || fail "$E_USAGE" "invalid KEY '$key' (env-var name: ^[A-Z_][A-Z0-9_]*\$)"
   _valid_connector "$connector" || fail "$E_USAGE" "invalid --connector '$connector' (^[a-z0-9][a-z0-9-]*\$)"
+  # DIVE-12039: a gate filed with --agents names itself (agents-<task id>); the
+  # list is on its row. From here on it is a tools key for those agents.
+  local gconn="$connector"
+  if [[ "$connector" == agents-* ]]; then
+    agents=$(_secret_gate_agents "$connector") || fail "$E_NOT_FOUND" "$connector names no gate with a list of agents. Nothing was saved"
+    connector=tools
+  fi
+  [[ -z "$agents" ]] || { _key_agents_resolve "$agents"; agents="$_KEY_AGENTS"; }
   # Before stdin is read: a refused name never asks for its value.
   if [[ "$connector" == tools ]] && _tools_var_reserved "$key"; then
     fail "$E_VALIDATION" "$key is not allowed for --connector=tools: every agent loads tools.sh, so it takes only a key name (ending _KEY, _TOKEN, _SECRET or _PASSWORD, and not a seat's own such as ANTHROPIC_API_KEY); anything else could override $key for every seat on the box. Use the tool's own variable name (e.g. ELEVENLABS_API_KEY), or --connector=project-<app> for one app's variable. Nothing was saved"
@@ -1030,11 +1052,17 @@ _secret_write() {
   local action="created" where="${connector}.env"
   if [[ "$connector" == tools ]]; then
     [[ " $(_tool_set_vars | tr '\n' ' ') " == *" $key "* ]] && action="updated"
-    _tool_put_var "$key" "$value"
+    _tool_put_var "$key" "$value" "$agents"
     # DIVE-7168: the owner's write makes it the owner's key; no seat may replace it.
     [[ -f "$SEAT_SECRET_WRITERS" ]] && _seat_secret_forget "$key"
-    where="every agent's environment, as \$${key}"
-    _secret_write_done "$key" "$connector" "$action" "$TOOLS_ENV_FILE" "$where" "$task"
+    if [[ "$_KEY_AGENTS" == all ]]; then
+      where="every agent's environment, as \$${key}"
+      _secret_write_done "$key" "$gconn" "$action" "$TOOLS_ENV_FILE" "$where" "$task"
+    else
+      where="the environment of $(_key_words "$_KEY_AGENTS"), as \$${key}"
+      _team_value_is_file "$value" && where+=" (a key file: its path is \$${key}_FILE)"
+      _secret_write_done "$key" "$gconn" "$action" "$(_key_file "$key")" "$where" "$task"
+    fi
     return 0
   fi
 
@@ -1168,6 +1196,38 @@ _secret_write() {
 # after tools.sh, so a team's key wins over a box-wide one of the same name.
 # A sandboxed seat cannot reach /etc/5dive at all and gets none (as tools.sh).
 TEAM_SECRETS_DIR="${CONNECTORS_DIR}/teams"
+
+# _secret_default_team <agent> — the team a key this agent asks for goes to
+# (DIVE-12039): its own; pack-<lead> (itself and the helpers it hired) when it is
+# in none, in several, or in one whose name no connector can hold.
+_secret_default_team() {
+  local me="$1" ks lead
+  ks=$(_team_secret_keys_of "$me" 2>/dev/null | sed '/^$/d')
+  if [[ -z "$ks" || "$ks" == *$'\n'* || ! "team-$ks" =~ ^[a-z0-9][a-z0-9-]{0,63}$ ]]; then
+    lead=$(registry_read 2>/dev/null | jq -r --arg n "$me" '.agents[$n].helperOf // $n' 2>/dev/null)
+    ks="${HELPER_FAMILY_PREFIX:-pack-}${lead:-$me}"
+  fi
+  printf '%s' "$ks"
+}
+# _secret_who <connector> — who will be able to use the key, in words an owner
+# reads ("carol, bob"); empty when that is every agent, or not agents at all.
+_secret_who() {
+  case "$1" in
+    agents-*) _secret_gate_agents "$1" | sed 's/,/, /g' ;;
+    team-*) _team_secret_members "${1#team-}" | sed '/^$/d' | paste -sd, - | sed 's/,/, /g' ;;
+  esac
+}
+
+# _secret_gate_agents <agents-<task id>> — who a gate filed with --agents is for
+# (DIVE-12039), comma-separated; rc 1 when that row names nobody.
+_secret_gate_agents() {
+  local id="${1#agents-}" a
+  [[ "$id" =~ ^[0-9]+$ ]] || return 1
+  a=$(db "SELECT COALESCE(secret_agents,'') FROM tasks WHERE id=${id};" 2>/dev/null)
+  # One that left since is dropped; the rest still get their key.
+  a=$(_key_agents_filter "$a")
+  [[ -n "$a" ]] && printf '%s' "$a"
+}
 _team_secret_file() { printf '%s/%s.sh' "$TEAM_SECRETS_DIR" "$1"; }
 
 # A team file takes the names tools.sh takes, plus the login half of a pair
@@ -1206,11 +1266,20 @@ _team_secret_keys_of() {
 
 # _team_secret_grant <key> — the team file's readers are exactly its members.
 _team_secret_grant() {
-  local key="$1" f grp m
+  local key="$1" f grp
   f=$(_team_secret_file "$key")
   [[ -f "$f" && ! -L "$f" ]] || return 0
   grp=$(_team_handoff_group "$key")
   _sp_group_exists "$grp" || _sp_groupadd "$grp" || true
+  _scoped_key_grant "$f" "$grp" "team '$key''s logins" < <(_team_secret_members "$key")
+}
+
+# _scoped_key_grant <file.sh> <group> <what> — the readers named on stdin (one
+# agent per line) become the ONLY agents that read <file.sh> and its key files.
+# Shared by the team store and the named-reader store (DIVE-12039).
+_scoped_key_grant() {
+  local f="$1" grp="$2" what="$3" m
+  [[ -f "$f" && ! -L "$f" ]] || return 0
   # DIVE-11332: the team's key files and their folder get the same readers.
   local d="${f%.sh}.d" p; local -a ps=("$f")
   if [[ -d "$d" && ! -L "$d" ]]; then
@@ -1225,53 +1294,75 @@ _team_secret_grant() {
   for p in "${ps[@]}"; do setfacl -b "$p" 2>/dev/null || true; done
   while IFS= read -r m; do
     [[ -n "$m" ]] && _sp_user_exists "agent-${m}" || continue
-    setfacl -m "u:agent-${m}:r" "$f" 2>/dev/null || warn "could not let $m read team '$key''s logins"
+    setfacl -m "u:agent-${m}:r" "$f" 2>/dev/null || warn "could not let $m read $what"
     for p in "${ps[@]:1}"; do
       if [[ -d "$p" ]]; then setfacl -m "u:agent-${m}:rx" "$p" 2>/dev/null || true
-      else setfacl -m "u:agent-${m}:r" "$p" 2>/dev/null || warn "could not let $m read team '$key''s key file"; fi
+      else setfacl -m "u:agent-${m}:r" "$p" 2>/dev/null || warn "could not let $m read $what (the key file)"; fi
     done
-  done < <(_team_secret_members "$key")
+  done
 }
 
 # _team_secret_put <key> <VAR> <value> — one line into the team's file.
 _team_value_is_file() { [[ "$1" == *$'\n'* || "$1" == "{"* ]]; }
 _team_secret_put() {
-  local key="$1" var="$2" value="$3" f tmp vdir vfile="" vtmp=""
-  f=$(_team_secret_file "$key"); vdir="${f%.sh}.d"
+  local key="$1"
+  _scoped_key_put "$(_team_secret_file "$key")" "team '$key''s logins" \
+    "# 5dive team logins for team $key (DIVE-10041). Read by this team's agents only, through BASH_ENV." "$2" "$3"
+  _team_secret_grant "$key"
+}
+
+# _scoped_key_put <file.sh> <what> <header line> <VAR> <value> — the line into a
+# file only some agents read. It stays 600 root until the caller grants readers.
+_scoped_key_put() {
+  local f="$1" what="$2" header="$3" var="$4" value="$5" tmp vdir vfile="" vtmp="" dir="${1%/*}"
+  vdir="${f%.sh}.d"
   # DIVE-11332: a key that is a FILE (BigQuery's service-account JSON, a PEM key)
   # has line breaks, spaces and quotes no export line can hold. It lands whole in
   # teams/<key>.d/<KEY>, same readers as the .sh, which names it as $<KEY>_FILE.
   if _team_value_is_file "$value"; then vfile="$vdir/$var"; fi
   [[ -n "$vfile" ]] || _tool_value_ok "$value" \
     || fail "$E_VALIDATION" "$var must be one line of printable characters, no spaces or quotes. Nothing was saved"
-  [[ -d "$TEAM_SECRETS_DIR" ]] || install -d -m 750 -g claude "$TEAM_SECRETS_DIR" 2>/dev/null || mkdir -p "$TEAM_SECRETS_DIR"
-  chmod 750 "$TEAM_SECRETS_DIR" 2>/dev/null || true
+  [[ -d "$dir" ]] || install -d -m 750 -g claude "$dir" 2>/dev/null || mkdir -p "$dir"
+  chmod 750 "$dir" 2>/dev/null || true
   [[ -L "$f" || -L "$vdir" ]] && fail "$E_GENERIC" "$f is a link; nothing was saved"
   exec 9>"$SECRET_WRITE_LOCK" || fail "$E_GENERIC" "cannot open secret-write lock"
   flock 9 || fail "$E_GENERIC" "cannot acquire secret-write lock"
-  tmp=$(umask 077; mktemp "${f}.XXXXXX") || fail "$E_GENERIC" "could not stage team '$key''s logins"
+  tmp=$(umask 077; mktemp "${f}.XXXXXX") || fail "$E_GENERIC" "could not stage $what"
   if [[ -n "$vfile" ]]; then
     # The key file first, so the .sh never names a file that is not there.
     { [[ -d "$vdir" ]] || mkdir -m 750 "$vdir"; } \
       && vtmp=$(umask 077; mktemp "$vdir/.${var}.XXXXXX") \
       && printf '%s\n' "$value" > "$vtmp" && mv -f "$vtmp" "$vfile" \
-      || { unlink "$tmp" 2>/dev/null; [[ -z "$vtmp" ]] || unlink "$vtmp" 2>/dev/null; fail "$E_GENERIC" "could not save team '$key''s key file"; }
+      || { unlink "$tmp" 2>/dev/null; [[ -z "$vtmp" ]] || unlink "$vtmp" 2>/dev/null; fail "$E_GENERIC" "could not save $what (the key file)"; }
   fi
   {
     if [[ -f "$f" ]]; then
       grep -vE "^export ${var}(_FILE)?=" "$f" || true
     else
-      printf '# 5dive team logins for team %s (DIVE-10041). Read by this team'"'"'s agents only, through BASH_ENV.\n' "$key"
+      printf '%s\n' "$header"
     fi
     if [[ -n "$vfile" ]]; then printf "export %s_FILE='%s'\n" "$var" "$vfile"
     else printf "export %s='%s'\n" "$var" "$value"; fi
   } > "$tmp"
   chmod 600 "$tmp"
-  mv -f "$tmp" "$f" || { unlink "$tmp" 2>/dev/null; fail "$E_GENERIC" "could not save team '$key''s logins"; }
+  mv -f "$tmp" "$f" || { unlink "$tmp" 2>/dev/null; fail "$E_GENERIC" "could not save $what"; }
   # One line replacing a key file: the old file is no longer named.
   [[ -n "$vfile" || ! -f "$vdir/$var" ]] || unlink "$vdir/$var" 2>/dev/null || true
   exec 9>&-
-  _team_secret_grant "$key"
+}
+
+# _scoped_key_drop <file.sh> <VAR> — forget VAR in one scoped file (its key file too).
+_scoped_key_drop() {
+  local f="$1" var="$2" tmp
+  [[ -f "$f" && ! -L "$f" ]] || return 0
+  exec 9>"$SECRET_WRITE_LOCK" || fail "$E_GENERIC" "cannot open secret-write lock"
+  flock 9 || fail "$E_GENERIC" "cannot acquire secret-write lock"
+  tmp=$(umask 077; mktemp "${f}.XXXXXX") || fail "$E_GENERIC" "could not stage $f"
+  grep -vE "^export ${var}(_FILE)?=" "$f" > "$tmp" || true
+  _secret_keep_posture "$f" "$tmp"
+  mv -f "$tmp" "$f" || { unlink "$tmp" 2>/dev/null; fail "$E_GENERIC" "could not save $f"; }
+  [[ ! -f "${f%.sh}.d/$var" || -L "${f%.sh}.d/$var" ]] || unlink "${f%.sh}.d/$var" 2>/dev/null || true
+  exec 9>&-
 }
 
 # The tail both stores share: clear the gate, then report where the value is.
@@ -1362,8 +1453,8 @@ _seat_secret_put() {  # <seat> <key> <value>
 # order, or one hidden prompt each at a terminal. Every value is checked against
 # its store's rule before the first is written, so a refusal saves nothing and
 # the owner's retry is whole. Each key then goes through the one-key path above.
-_secret_write_many() { # <K1,K2,...> <connector> <task>
-  local keys="$1" connector="$2" task="$3" k i
+_secret_write_many() { # <K1,K2,...> <connector> <task> [<agents>]
+  local keys="$1" connector="$2" task="$3" agents="${4:-}" k i
   require_root secret write
   _valid_env_keys "$keys" \
     || fail "$E_USAGE" "invalid KEY list '$keys' (up to $SECRET_KEYS_MAX env-var names, comma-separated, none twice)"
@@ -1371,7 +1462,11 @@ _secret_write_many() { # <K1,K2,...> <connector> <task>
   [[ "$connector" == "$SECRET_SAVED_CONNECTOR" ]] \
     && fail "$E_USAGE" "a saved value is one name; for a login use: secret link --save=<name> --pair"
   local -a ks=() vals=(); IFS=, read -ra ks <<<"$keys"
-  if [[ "$connector" == tools ]]; then
+  if [[ "$connector" == agents-* ]]; then
+    agents=$(_secret_gate_agents "$connector") || fail "$E_NOT_FOUND" "$connector names no gate with a list of agents. Nothing was saved"
+  fi
+  [[ -z "$agents" ]] || _key_agents_resolve "$agents"
+  if [[ "$connector" == tools || "$connector" == agents-* ]]; then
     for k in "${ks[@]}"; do
       _tools_var_reserved "$k" && fail "$E_VALIDATION" "$k is not allowed for --connector=tools (a tools key ends _KEY, _TOKEN, _SECRET or _PASSWORD and is not a seat's own). Nothing was saved"
     done
@@ -1405,20 +1500,23 @@ _secret_write_many() { # <K1,K2,...> <connector> <task>
   for i in "${!ks[@]}"; do
     [[ -n "${vals[$i]}" ]] || { vals=(); fail "$E_VALIDATION" "${ks[$i]} is empty. Nothing was saved"; }
     case "$connector" in
-      tools|team-*) _tool_value_ok "${vals[$i]}" ;;
+      tools|team-*|agents-*) _tool_value_ok "${vals[$i]}" ;;
       project-*) [[ "${vals[$i]}" =~ ^[A-Za-z0-9_./:+=@,~-]+$ ]] ;;
       *) true ;;
     esac || { vals=(); fail "$E_VALIDATION" "${ks[$i]}: $(_secret_drop_rule "$connector") Nothing was saved"; }
   done
   for i in "${!ks[@]}"; do
     # printf is a builtin: the value never reaches an argv.
-    printf '%s' "${vals[$i]}" | ( _secret_write "${ks[$i]}" --connector="$connector" ) >/dev/null 2>&1 \
+    local to="--connector=$connector"; [[ -z "$agents" ]] || to="--agents=$agents"
+    printf '%s' "${vals[$i]}" | ( _secret_write "${ks[$i]}" "$to" ) >/dev/null 2>&1 \
       || { vals=(); fail "$E_GENERIC" "could not save ${ks[$i]}; $(( i )) of ${#ks[@]} were saved before it. Run the same command again"; }
   done
   vals=()
   local where="$connector"
   case "$connector" in
-    tools) where="every agent's environment" ;;
+    tools|agents-*)
+      where="every agent's environment"
+      [[ -z "$agents" || "$agents" == all ]] || where="the environment of ${agents//,/, }" ;;
     team-*) where="team ${connector#team-}'s agents' environment" ;;
     project-*) where="$(_secret_project_file "$connector")" ;;
     *) where="${CONNECTORS_DIR}/${connector}.env" ;;
