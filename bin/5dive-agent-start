@@ -49,8 +49,10 @@ _seat_home_close() { # <home>
   me=$(id -u)
   [[ "$me" != 0 && "$(id -un)" != claude ]] || return 0
   local -a foreign=(-type d ! -uid "$me" ! -uid 0 -prune -o)
-  find "$h" -xdev "${foreign[@]}" -uid "$me" ! -type l -perm /022 \
-    \( -type d -perm -1000 ! -samefile "$h" -exec chmod o-w {} + -o -exec chmod g-w,o-w {} + \) 2>/dev/null || true
+  # From /, because GNU find runs no -exec when it cannot come back to the folder
+  # it was started in, and root's cron starts the update in /root (DIVE-12069).
+  ( cd / && find "$h" -xdev "${foreign[@]}" -uid "$me" ! -type l -perm /022 \
+    \( -type d -perm -1000 ! -samefile "$h" -exec chmod o-w {} + -o -exec chmod g-w,o-w {} + \) ) 2>/dev/null || true
   if command -v setfacl >/dev/null 2>&1; then
     # Only dirs that lack it, so a healed home costs one walk and one getfacl.
     # A named entry (a copied shared checkout has g:claude:rwx) is capped by the
@@ -84,11 +86,25 @@ _seat_home_close() { # <home>
   fi
   return 0
 }
+# How many of the seat's own files and folders another account can still write.
+# A sticky drop folder open to the group only is meant to be open (see above).
+_seat_home_open() { # <home>
+  local h="$1" me; me=$(id -u)
+  { find "$h" -xdev -type d ! -uid "$me" ! -uid 0 -prune -o -uid "$me" ! -type l -perm /022 \
+      ! \( -type d -perm -1000 ! -perm /002 ! -samefile "$h" \) -print 2>/dev/null || true; } | wc -l
+}
 _seat_home_close "${HOME:-}" || true
 # <<< DIVE-10952
 # The update runs this for every seat, stopped ones too, as that seat: a script
-# in a stopped seat's home can still be on its crontab.
-[[ "${1:-}" != --close-home ]] || exit 0
+# in a stopped seat's home can still be on its crontab. It fails when something
+# is still open, so the update names that seat instead of saying all are closed.
+if [[ "${1:-}" == --close-home ]]; then
+  [[ -d "${HOME:-}" && -O "$HOME" ]] || { echo "warn: ${HOME:-HOME} is not this account's own folder; nothing closed" >&2; exit 1; }
+  _left=$(_seat_home_open "$HOME")
+  [[ "$_left" != 0 ]] || exit 0
+  echo "warn: other accounts can still write $_left files or folders in $HOME" >&2
+  exit 1
+fi
 
 NAME="${1:-${AGENT_NAME:-}}"
 [[ -n "$NAME" ]] || { echo "usage: 5dive-agent-start <name>" >&2; exit 2; }

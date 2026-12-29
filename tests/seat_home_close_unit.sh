@@ -185,6 +185,20 @@ HC="$TMP/homec"; mk_home "$HC"
 if [[ $EUID -ne 0 ]]; then
   HOME="$HC" bash "$L" --close-home >/dev/null 2>&1; t 'H8 --close-home exits 0' 0 "$?"
   t 'H8 and closed the home' '755 644' "$(mode "$HC/drop") $(mode "$HC/drop/note")"
+  # H10 (DIVE-12069) from a folder the seat cannot enter, as root's cron starts the
+  # update in /root: GNU find ran no -exec there, and the exit code still said 0.
+  AL="$PWD/$L"; mkdir "$TMP/noentry"
+  from_closed() { ( cd "$TMP/noentry" && chmod 000 . && "$@" ); local rc=$?; chmod 700 "$TMP/noentry"; return "$rc"; }
+  HR="$TMP/homer"; mk_home "$HR"
+  HOME="$HR" from_closed bash "$AL" --close-home >/dev/null 2>&1; t 'H10 from a closed folder it exits 0' 0 "$?"
+  t 'H10 and closed the home' '755 644' "$(mode "$HR/drop") $(mode "$HR/drop/note")"
+  sed 's/( cd \/ && find /( find /' "$L" > "$TMP/nocd"; HR="$TMP/homer2"; mk_home "$HR"
+  out=$(HOME="$HR" from_closed bash "$TMP/nocd" --close-home 2>&1); t 'M2 mutation (no cd /): it exits 1' 1 "$?"
+  t 'M2 and says how much is open' 1 "$(grep -c "can still write [1-9][0-9]* files or folders in $HR" <<<"$out")"
+  t 'M2 and the home did stay open' '775 664' "$(mode "$HR/drop") $(mode "$HR/drop/note")"
+  # H11 a group drop folder is meant to be open, so it does not count.
+  HR="$TMP/homer3"; mk_home "$HR"; mkdir "$HR/inbox"; chmod 1775 "$HR/inbox"
+  HOME="$HR" bash "$L" --close-home >/dev/null 2>&1; t 'H11 a sticky drop folder does not make it fail' '0 1775' "$? $(mode "$HR/inbox")"
 fi
 t 'H8 the update runs it, as the seat, after the launcher is in place' 1 \
   "$(awk '/replace_by_rename "\$BIN_DIR\/5dive-agent-start"/ {a=NR} /runuser -u "\$_hc_user" .*--close-home/ && a {print 1; exit}' install.sh)"
