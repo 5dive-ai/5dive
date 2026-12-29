@@ -320,12 +320,12 @@ cmd_route_export() {
   fi
   out="${_RA_OUT:-$PWD/$name.app.tar.gz}"
   [[ -d "$out" ]] && out="${out%/}/$name.app.tar.gz"
-  if ! tar -czf "$out" -C "$stage" manifest.json apps 2>/dev/null; then
-    rm -rf "$stage"; rm -f "$out"; fail "$E_GENERIC" "could not write $out"
+  local made="$stage/.app.tar.gz"
+  if ! tar -czf "$made" -C "$stage" manifest.json apps 2>/dev/null || ! _own_rights_write "$out" 022 644 <"$made"; then
+    rm -rf "$stage"; fail "$E_GENERIC" "could not write $out (it is written with your own access)"
   fi
-  chmod 644 "$out"
   local files bytes
-  files=$(jq '.files | length' "$stage/manifest.json"); bytes=$(stat -c %s "$out")
+  files=$(jq '.files | length' "$stage/manifest.json"); bytes=$(stat -c %s "$made")
   rm -rf "$stage"
   ok "app '$name' exported: $out ($files file(s), $(_pack_app_human_size "$bytes")$([[ -n "$note" ]] && printf ', with its note'); data/ left out). Install it: sudo 5dive route import $out" \
     '{name:$n, path:$o, files:$f, bytes:$b, by:$by, note:($note != ""), entry:$e}' \

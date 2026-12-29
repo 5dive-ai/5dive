@@ -3541,12 +3541,17 @@ cmd_export() {
   # DIVE-2565: same stage, different container. Renders AFTER the tripwire above,
   # so the single-file export can never carry something the tarball would refuse.
   if [[ "$format" == "agents-md" ]]; then
-    [[ -n "$out" ]] || out="/tmp/${name}-AGENTS.md"
-    if ! _agents_md_render "$stage" > "$out"; then
-      rm -f "$out"; rm -rf "$stage" "$mem_tmp"
+    # The default file may be there from an earlier export by another account.
+    [[ -n "$out" ]] || { out="/tmp/${name}-AGENTS.md"; rm -f -- "/tmp/${name}-AGENTS.md"; }
+    local made tool_refs; made=$(mktemp) || { rm -rf "$stage" "$mem_tmp"; fail "$E_GENERIC" "no temp file"; }
+    if ! _agents_md_render "$stage" > "$made"; then
+      rm -rf "$made" "$stage" "$mem_tmp"
       fail "$E_GENERIC" "failed to render the single-file export"
     fi
-    chmod 644 "$out"
+    tool_refs=$(_agents_md_tool_refs "$made")
+    _own_rights_write "$out" 022 644 <"$made" \
+      || { rm -rf "$made" "$stage" "$mem_tmp"; fail "$E_GENERIC" "could not write $out (it is written with your own access)"; }
+    rm -f "$made"
     local n_hooks; n_hooks=$(jq -r '(.hooks // {}) | length' "$stage/manifest.json" 2>/dev/null || echo 0)
     local has_demo=0; [[ -d "$stage/demo" ]] && has_demo=1
     rm -rf "$stage"; [[ -n "$mem_tmp" ]] && rm -rf "$mem_tmp"
@@ -3580,7 +3585,6 @@ cmd_export() {
     # is structural (any MCP tool, any harness), the named set is the Claude
     # pickers that actually show up in persona bodies. A silent pass here means
     # "none of the shapes we look for", never "portable".
-    local tool_refs; tool_refs=$(_agents_md_tool_refs "$out")
     [[ -n "$tool_refs" ]] && warn "the body names harness-bound tool reference(s) and does not declare them as such: ${tool_refs} — these are identifiers of THIS seat's harness, they travel verbatim, and an importing harness that lacks them will not error, it will believe them (DIVE-2575). Verify each exists where you import, or edit the body. Detection covers mcp__* plus common native pickers and is NOT exhaustive"
     local skill_n; skill_n=$(jq -r 'length' <<<"$skills" 2>/dev/null || echo 0)
     # DIVE-2583: same correction as the rendered section — the FILE carries no
@@ -3596,9 +3600,12 @@ cmd_export() {
     return 0
   fi
 
-  [[ -n "$out" ]] || out="/tmp/${name}-pack-v${PACK_FORMAT_VERSION}.tar.gz"
-  tar -czf "$out" -C "$stage" . 2>/dev/null || { rm -rf "$stage" "$mem_tmp"; fail "$E_GENERIC" "failed to write pack tarball"; }
-  chmod 644 "$out"
+  [[ -n "$out" ]] || { out="/tmp/${name}-pack-v${PACK_FORMAT_VERSION}.tar.gz"; rm -f -- "/tmp/${name}-pack-v${PACK_FORMAT_VERSION}.tar.gz"; }
+  local made; made=$(mktemp) || { rm -rf "$stage" "$mem_tmp"; fail "$E_GENERIC" "no temp file"; }
+  tar -czf "$made" -C "$stage" . 2>/dev/null || { rm -rf "$made" "$stage" "$mem_tmp"; fail "$E_GENERIC" "failed to write pack tarball"; }
+  _own_rights_write "$out" 022 644 <"$made" \
+    || { rm -rf "$made" "$stage" "$mem_tmp"; fail "$E_GENERIC" "could not write $out (it is written with your own access)"; }
+  rm -f "$made"
   rm -rf "$stage"
   [[ -n "$mem_tmp" ]] && rm -rf "$mem_tmp"
 

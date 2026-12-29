@@ -1153,10 +1153,13 @@ _memory_check() {
   local resolved; resolved=$(_memory_resolve_roots "$store" "$agent" "$roots")
   [ -n "$resolved" ] || fail "$E_NOT_FOUND" "no memory roots to check (--roots/--store/--agent narrowed everything away)"
 
-  local out rc=0
-  out=$(FIVEDIVE_MC_TIMEOUT="$timeout_s" FIVEDIVE_MC_WRITE="$write" \
-        FIVEDIVE_MC_SLUGS="$(printf '%s\n' ${slugs+"${slugs[@]}"})" \
-        python3 - "$resolved" <<'MCPY'
+  # DIVE-12083: a check is a line in a file somebody wrote, so the pass (the runs
+  # and the stamps) has the access of the account that asked for it.
+  _own_rights_need "memory check"
+  local out rc=0 _OWN_RIGHTS_PASS="FIVEDIVE_MC_TIMEOUT FIVEDIVE_MC_WRITE FIVEDIVE_MC_SLUGS"
+  out=$(export FIVEDIVE_MC_TIMEOUT="$timeout_s" FIVEDIVE_MC_WRITE="$write" \
+        FIVEDIVE_MC_SLUGS="$(printf '%s\n' ${slugs+"${slugs[@]}"})"
+        _own_rights_run python3 - "$resolved" <<'MCPY'
 import json, os, re, subprocess, sys, datetime
 
 roots = [r for r in sys.argv[1].split(",") if r]
@@ -2188,6 +2191,10 @@ _memory_consolidate() {
   # next one — a bad pass can then be undone without losing the hand edits.
   [ "$dry" -eq 1 ] || _memory_hist_commit "$dir" "before consolidate: edits since the last snapshot" >/dev/null 2>&1 || true
 
+  # DIVE-12083: a --distiller runs with the access of the account that typed it;
+  # so does the built-in one, which reads settings from the folder it starts in.
+  local -a _dist_run=(_own_rights_or_direct)
+  if [ -n "$distiller" ]; then _own_rights_need "--distiller"; _dist_run=(_own_rights_run); fi
   if [ -z "$distiller" ]; then
     distiller="${FIVEDIVE_MEMORY_DISTILLER:-}"
   fi
@@ -2231,7 +2238,7 @@ _memory_consolidate() {
     # captured first, then matched: `grep -q` exits on the first hit, so a writer
     # still streaming into it (a pipe or a process substitution) can die of SIGPIPE.
     local _help
-    _help="$(env "${_qa[@]}" "$_cl" --help </dev/null 2>/dev/null)" || true
+    _help="$(_own_rights_or_direct env "${_qa[@]}" "$_cl" --help </dev/null 2>/dev/null)" || true
     if grep -qF -- '--no-session-persistence' <<<"$_help"; then
       distiller+=" --no-session-persistence"
     fi
@@ -2326,7 +2333,7 @@ _memory_consolidate() {
     [ -n "$preface" ] && preface+=$'\n' || :
     local rawf; rawf=$(mktemp "${TMPDIR:-/tmp}/5dive-mem-distill.XXXXXX") || continue
     printf '%s\n\n%s---- TRANSCRIPT ----\n%s\n' "$_MEM_CONSOLIDATE_PROMPT" "$preface" "$excerpt" \
-      | eval "$distiller" > "$rawf" 2>/dev/null || :
+      | "${_dist_run[@]}" bash -c "$distiller" > "$rawf" 2>/dev/null || :
     # `x=$(cmd); rc=$?` ABORTS under the bundle's `set -euo pipefail` — errexit
     # fires on the assignment before $? is ever read. The harness runs `set +e`
     # (corpus convention) and so is structurally blind to this; measured against
@@ -2705,6 +2712,7 @@ _memory_router() {
   # `memory consolidate` — a re-invoke that regenerated to a different number
   # than a hand run would is two controls, not one.
   [ -n "$budget" ] || budget=$(_memory_router_budget)
+  local _named="$root"
   if [ -z "$root" ]; then
     # Own (or --agent's) primary store = the one with the most atoms.
     local cand best="" bestn=-1 n
@@ -2717,7 +2725,11 @@ _memory_router() {
     root="$best"
   fi
   [ -n "$root" ] && [ -d "$root" ] || fail "$E_NOT_FOUND" "no memory store found${agent:+ for agent '$agent'} — pass --root=<dir>"
-  [ -w "$root" ] || [ "$write" -eq 0 ] || fail "$E_PERMISSION" "can't write $root/MEMORY.md (per-user 0600 — run as that agent, or as root)"
+  # DIVE-12083: a folder the caller named is written with the caller's access. This
+  # account's own stores, and --agent's, are not the caller's choice of path.
+  local -a _rt_run=(command)
+  [[ -z "$_named" || ",$(_memory_own_roots "$agent")," == *",$root,"* ]] || _rt_run=(_own_rights_or_direct)
+  "${_rt_run[@]}" test -w "$root" || [ "$write" -eq 0 ] || fail "$E_PERMISSION" "can't write $root/MEMORY.md (per-user 0600 — run as that agent, or as root)"
 
   local js; js="$(mktemp -t 5dive-memrouter.XXXXXX.mjs)" || fail "$E_GENERIC" "mktemp failed"
   # shellcheck disable=SC2064
@@ -2908,10 +2920,11 @@ if (WRITE) {
 MEMROUTERJS
   local truth=0; _memory_truth_on && truth=1
   local rrc=0
-  node "$js" --root="$root" --budget="$budget" --recent="$recent" --write="$write" \
+  chmod 644 "$js"   # the generator, no data: the account it runs as must read it
+  "${_rt_run[@]}" node "$js" --root="$root" --budget="$budget" --recent="$recent" --write="$write" \
     --truth="$truth" --annotate-only="$annotate_only" || rrc=$?
   # DIVE-9741: a rewritten index is an edit like any other.
-  if [ "$rrc" -eq 0 ] && [ "$write" -eq 1 ]; then
+  if [ "$rrc" -eq 0 ] && [ "$write" -eq 1 ] && { [ "${_rt_run[0]}" = command ] || ! _own_rights_at_root; }; then
     _memory_hist_commit "$root" "router: MEMORY.md rebuilt" >/dev/null 2>&1 || true
   fi
   return "$rrc"
@@ -3087,9 +3100,10 @@ _memory_size() {
 _memory_truth() {
   local sub="${1:-status}"; [ $# -gt 0 ] && shift
   local log="" dry=0 timeout_s=20
+  local -a _log_run=(command)   # a --log is written with the caller's access (DIVE-12083)
   while [ $# -gt 0 ]; do
     case "$1" in
-      --log=*)     log="${1#*=}" ;;
+      --log=*)     log="${1#*=}"; _log_run=(_own_rights_or_direct) ;;
       --timeout=*) timeout_s="${1#*=}" ;;
       --dry-run)   dry=1 ;;
       --json)      JSON_MODE=1 ;;
@@ -3130,7 +3144,7 @@ _memory_truth() {
   [ -n "$roots" ] || fail "$E_NOT_FOUND" "no memory store found under ~/.claude/projects/*/memory"
   # Refuse BEFORE touching anything if the line cannot be written: a pass that
   # backfilled and lost its log line is the one outcome the pilot cannot read.
-  if [ "$dry" -eq 0 ] && ! { [ -w "$log" ] || { [ ! -e "$log" ] && [ -w "$(dirname "$log")" ]; }; }; then
+  if [ "$dry" -eq 0 ] && ! { "${_log_run[@]}" test -w "$log" || { "${_log_run[@]}" test ! -e "$log" && "${_log_run[@]}" test -w "$(dirname "$log")"; }; }; then
     fail "$E_PERMISSION" "memory truth: cannot append to $log — create its dir writable by $(id -un) (e.g. install -d -m 2775 -g claude $(dirname "$log")), or pass --log=<path>"
   fi
 
@@ -3238,7 +3252,7 @@ TRUTHPY
   local line
   line="$(date -u +%FT%TZ) seat=$seat atoms=$(jq '.atoms' <<<"$cnt") fresh=$fresh stale=$stale unknown=$unknown expired=$(jq '.expired' <<<"$cnt") no_check=$(jq '.no_check' <<<"$cnt") dated=$(jq '.dated' <<<"$cnt") swept=$(jq '.swept' <<<"$sweep") no_frontmatter=$(jq '.no_frontmatter' <<<"$cnt") index_flagged=$flagged"
   if [ "$dry" -eq 0 ]; then
-    printf '%s\n' "$line" >> "$log" || fail "$E_PERMISSION" "memory truth: could not append to $log"
+    printf '%s\n' "$line" | "${_log_run[@]}" bash -c 'cat >>"$1"' _ "$log" || fail "$E_PERMISSION" "memory truth: could not append to $log"
   fi
   if (( JSON_MODE )); then
     jq -nc --arg line "$line" --arg log "$log" --argjson dry "$([ "$dry" -eq 1 ] && echo true || echo false)" \

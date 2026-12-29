@@ -3811,7 +3811,9 @@ _task_stored_check_at_close() {  # <id> <ident> <actor>
   # DIVE-11187: whose rights it runs with. The closer's own words of the exact
   # command (--check-cmd=) make it the closer's command.
   local -a runner=(_own_rights_run)
-  if [[ "${_TASK_CHECK_CMD_GIVEN:-}" != "$cmd" ]]; then
+  if [[ "${_TASK_CHECK_CMD_GIVEN:-}" == "$cmd" ]]; then
+    _own_rights_need "--check-cmd"
+  else
     _task_stored_check_or_refuse runner "$id" "$ident" "$cmd" \
       "The row stays open until it passes. Read it, and if it is safe to run as you, close again with it: 5dive task done $ident --check-cmd=\"<that command>\". If it is not, send the row back: 5dive task reject $ident --feedback=\"FINDING/FIX/VERIFY\"."
   fi
@@ -3836,21 +3838,29 @@ _task_stored_check_at_close() {  # <id> <ident> <actor>
 #     owner's own login)       -> run as the caller: the author could already
 #   anyone else, caller is root -> run as the author's own user
 #   anyone else                 -> refused: the caller reads it and passes it
+# DIVE-12083: "the caller" of a root 5dive is the account that called sudo. Root
+# with nobody behind it (a timer, the dashboard) runs an admin seat's check as
+# that seat and the owner's as the box's admin account, never as root.
 # The author is the MEASURED seat, never the --from claim.
 _TASK_CHECK_RUNNER=(); _TASK_CHECK_REFUSE=""
 _task_stored_check_runner() {  # <id>
-  local author me user
+  local author me user own=0
   _TASK_CHECK_RUNNER=(_own_rights_run); _TASK_CHECK_REFUSE=""
   author=$(db "SELECT COALESCE(verify_command_by, derived_actor, '?') FROM tasks WHERE id=${1};" 2>/dev/null) || author="?"
   [[ -n "$author" ]] || author="?"
   me=$(task_actor "")
-  [[ "$author" == cli ]] && return 0
   [[ "$author" == "$me" ]] && ! _gate_is_root && return 0
-  case "$(agent_tier "$author")" in admin|beyond-admin) return 0 ;; esac
+  if [[ "$author" == cli ]]; then own=1
+  else case "$(agent_tier "$author")" in admin|beyond-admin) own=1 ;; esac; fi
+  if (( own )); then
+    if ! _gate_is_root || _sudo_caller >/dev/null; then return 0; fi
+    [[ "$author" != cli ]] || author=claude
+  fi
   if _gate_is_root && user=$(_loop_seat_user "$author") && [[ "$user" != root ]]; then
     _TASK_CHECK_RUNNER=(_task_run_as_seat "$user"); return 0
   fi
-  if [[ "$author" == "?" ]]; then _TASK_CHECK_REFUSE="who wrote it is not on record"
+  if (( own )); then _TASK_CHECK_REFUSE="this box has no '${author}' account to run it as"
+  elif [[ "$author" == "?" ]]; then _TASK_CHECK_REFUSE="who wrote it is not on record"
   else _TASK_CHECK_REFUSE="'${author}' wrote it, not you"; fi
 }
 
@@ -3872,10 +3882,7 @@ _task_stored_check_or_refuse() {
 # _task_run_as_seat <unix user> <argv...>: as root, run argv as that user in the
 # current directory, with none of root's environment.
 _task_run_as_seat() {
-  local user="$1" home; shift
-  home=$(getent passwd "$user" | cut -d: -f6); [[ -n "$home" ]] || home=/
-  runuser -u "$user" -- env -i HOME="$home" USER="$user" LOGNAME="$user" \
-    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 "$@"
+  _own_rights_as "$@"
 }
 
 # _task_result_stamped_pass <result> <cmd> — 0 when the LAST verify record in the

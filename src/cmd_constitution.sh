@@ -255,6 +255,17 @@ _constitution_init() {
 #          `council verify` work identically. --principal names the solo authority the first time
 #          (default human:<you>); re-seals inherit it from the existing genesis.
 # Both write paths are root-owned (COUNCIL_DIR + constitution.yaml) => sudo (inherited from init/amend).
+# <file>: let the caller edit it. Through sudo the editor runs as the account that
+# called, on that account's own copy, which is then read back with its access.
+_constitution_edit_copy() {
+  if ! _own_rights_at_root || ! _sudo_caller >/dev/null; then "${EDITOR:-vi}" "$1"; return; fi
+  local copy rc=0
+  copy=$(_own_rights_run mktemp -t 5dive-constitution.XXXXXX) || return 1
+  _own_rights_write "$copy" 077 <"$1" && _own_rights_run "${EDITOR:-vi}" "$copy" \
+    && _own_rights_run cat -- "$copy" >"$1" || rc=1
+  _own_rights_run rm -f -- "$copy" || :
+  return "$rc"
+}
 _constitution_set() {
   local verb="${1:-set}"; [[ $# -gt 0 ]] && shift
   require_node "constitution $verb"
@@ -284,7 +295,7 @@ _constitution_set() {
     cur="$(_constitution_path)"; scratch="$dir/constitution.yaml"
     if [[ -f "$cur" ]]; then cp "$cur" "$scratch"; else node "$dir/constitution-cli.mjs" constitution-render > "$scratch"; fi
     before="$(sha256sum < "$scratch" | awk '{print $1}')"
-    "${EDITOR:-vi}" "$scratch" || fail "$E_GENERIC" "editor exited non-zero — constitution unchanged"
+    _constitution_edit_copy "$scratch" || fail "$E_GENERIC" "editor exited non-zero — constitution unchanged"
     after="$(sha256sum < "$scratch" | awk '{print $1}')"
     [[ "$before" != "$after" ]] || { echo "constitution edit: no changes — nothing to seal" >&2; return 0; }
     file="$scratch"

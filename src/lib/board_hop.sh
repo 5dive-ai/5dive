@@ -286,7 +286,7 @@ _root_neutralise_caller_repo() {
 # primary one, so this goes through sudo, which rebuilds the whole group list
 # from the user database: same uid, group `claude`, no board group.
 #
-# EVERY caller-supplied command goes through _own_rights_run;
+# EVERY caller-supplied command goes through _own_rights_run (or _or_direct, below);
 # tests/own_rights_unit.sh fails on a new `bash -c "$var"` that does not.
 
 # 0 = this process holds the board group only because of the hop. Pure bash:
@@ -303,12 +303,93 @@ _board_in_group() {
   [[ ",$members," != *",$(id -un 2>/dev/null),"* ]]
 }
 
+# -------- DIVE-12083: ...and so does one typed after `sudo 5dive` --------
+#
+# At root the caller is the account that called sudo, and its command runs as
+# that account. Three entry points, by where the text came from:
+#   _own_rights_run        text typed on the command line. Root with nobody behind
+#                          it (a timer, a root login) does not run it (126); call
+#                          _own_rights_need first, so that is said before any work.
+#   _own_rights_or_direct  text from this process's own environment, or a program
+#                          5dive picked. Root with nobody behind it runs it.
+#   _own_rights_write      stdin to a path the caller named, the same way.
+
+# A function and not a variable, so nothing in the environment can answer it.
+_own_rights_at_root() { [[ $EUID -eq 0 ]]; }
+
+# The account that called a root 5dive, or rc 1 when there is none: started by
+# root itself. SUDO_UID is written by sudo, over anything the caller had there;
+# the name must agree with it. Below root it is a plain variable: nobody.
+_sudo_caller() {
+  _own_rights_at_root || return 1
+  local uid="${SUDO_UID:-}" name
+  [[ "$uid" =~ ^[1-9][0-9]*$ ]] || return 1
+  name=$(getent passwd "$uid" 2>/dev/null | cut -d: -f1) || return 1
+  [[ -n "$name" && "$name" != root && "$name" == "${SUDO_USER:-}" ]] || return 1
+  printf '%s' "$name"
+}
+
+# _own_rights_as <account> <argv...>: as root, run argv as <account> in the
+# current directory. The environment is rebuilt and no open file above stderr is
+# handed on, because both were root's. A caller that has one more variable to give
+# names it in _OWN_RIGHTS_PASS; it goes in the environment, never in an argv.
+_OWN_RIGHTS_PASS=""
+_own_rights_as() {
+  local who="$1" home; shift
+  home=$(getent passwd "$who" 2>/dev/null | cut -d: -f6)
+  [[ -n "$who" && "$who" != root ]] || return 126
+  (
+    keep=" TERM LANG LC_ALL TZ ${_OWN_RIGHTS_PASS:-} "
+    while IFS= read -r v; do [[ "$keep" == *" $v "* ]] || export -n "${v?}"; done < <(compgen -e)
+    while read -r _ _ v; do export -nf "${v?}"; done < <(declare -Fx)
+    export HOME="${home:-/}" USER="$who" LOGNAME="$who" LANG="${LANG:-C.UTF-8}" \
+      PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    for fd in /proc/self/fd/*; do
+      fd="${fd##*/}"
+      # 255 is bash's own script file, closed by exec itself.
+      [[ "$fd" =~ ^[0-9]+$ ]] && (( fd > 2 && fd != 255 )) && eval "exec ${fd}>&-" 2>/dev/null
+    done
+    runuser -u "$who" -- "$@"
+  )
+}
+
+# _own_rights_need <what>: refuse now when _own_rights_run would.
+_own_rights_need() {
+  _own_rights_at_root || return 0
+  _sudo_caller >/dev/null && return 0
+  fail "$E_PERMISSION" "$1 runs with the access of the account that types it, and this was started by root itself. Nothing was run. Run it from an agent's or your own account."
+}
+
+_own_rights_or_direct() {
+  if _own_rights_at_root && ! _sudo_caller >/dev/null; then command "$@"; return; fi
+  _own_rights_run "$@"
+}
+
+# _own_rights_write <path> [<umask>] [<mode>]: stdin to <path>. _OWN_STAGE_OUT is
+# the one path 5dive itself chose, inside its own stage (an export made as a part
+# of a bigger one); it is set in this process only.
+_OWN_STAGE_OUT=""
+_own_rights_write() {
+  if [[ -n "$_OWN_STAGE_OUT" && "$1" == "$_OWN_STAGE_OUT" ]]; then cat >"$1"; return; fi
+  # shellcheck disable=SC2016  # expanded by the shell that writes
+  _own_rights_or_direct bash -c 'umask "$2"; cat >"$1" || exit 1; [[ -z "$3" ]] || chmod "$3" -- "$1" 2>/dev/null || :' \
+    _ "$1" "${2:-022}" "${3:-}"
+}
+
 # _own_rights_run <argv...>: run it with the caller's own groups; stdin, stdout,
 # cwd and exit status are the command's. Outside the board group it just runs.
 # A box that cannot drop the group does NOT run the command (126, said on
 # stderr): put `timeout` in the argv, not around this, since a seat cannot
 # signal sudo.
 _own_rights_run() {
+  if _own_rights_at_root; then
+    local who
+    if ! who=$(_sudo_caller); then
+      printf 'not run: started by root itself, with no account to run it as (DIVE-12083)\n' >&2
+      return 126
+    fi
+    _own_rights_as "$who" "$@"; return
+  fi
   _board_in_group || { command "$@"; return; }
   if ! sudo -n -g claude -- "$FIVEDIVE_OWN_RIGHTS_PATH" -c : own-rights >/dev/null 2>&1 </dev/null; then
     printf 'not run: this box cannot start a command with your own rights yet (DIVE-11187). Once, as root: sudo 5dive task init\n' >&2

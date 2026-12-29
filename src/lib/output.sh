@@ -1,3 +1,7 @@
+# A harness that sources one command file still needs the caller-access helpers it
+# writes and runs through (DIVE-12083). In the bundle they are already there.
+declare -F _own_rights_write >/dev/null 2>&1 || . "$(dirname "${BASH_SOURCE[0]}")/board_hop.sh"
+
 
 err_class_for() {
   case "$1" in
