@@ -647,12 +647,7 @@ _plugin_verb_is_ours() {
 # sudo, over anything the caller had there; below root it is a plain variable
 # anyone can set, so it is not read there. The name must agree with it.
 _plugin_caller() {
-  _gate_is_root || return 1
-  local uid="${SUDO_UID:-}" name
-  [[ "$uid" =~ ^[1-9][0-9]*$ ]] || return 1
-  name=$(getent passwd "$uid" 2>/dev/null | cut -d: -f1) || return 1
-  [[ -n "$name" && "$name" != root && "$name" == "${SUDO_USER:-}" ]] || return 1
-  printf '%s' "$name"
+  _sudo_caller
 }
 
 # <marketplace> <tier-the-manifest-claims> -> the tier this box acts on:

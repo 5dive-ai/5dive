@@ -225,6 +225,7 @@ _reflex_login_marker() {
     builtin|fake:first) ;;
     fake:*) fail "$E_VALIDATION" "unknown fake backend: $backend (fake:first)" ;;
     "") fail "$E_VALIDATION" "--backend is empty" ;;
+    *) _own_rights_need "--backend" ;;
   esac
   local hand_out="" hand_in=""
   if [[ -n "$compare" ]]; then
@@ -352,7 +353,7 @@ _reflex_login_marker() {
 
   if [[ -n "$out" ]]; then
     if jq -e '.adapter != null' <<<"$report" >/dev/null; then
-      jq '.adapter' <<<"$report" >"$out" || fail "$E_GENERIC" "could not write $out"
+      jq '.adapter' <<<"$report" | _own_rights_write "$out" || fail "$E_GENERIC" "could not write $out"
     fi
   fi
   if [[ "${JSON_MODE:-0}" == 1 ]]; then printf '%s\n' "$report"; return 0; fi

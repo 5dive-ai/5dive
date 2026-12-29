@@ -2924,7 +2924,7 @@ HELP
   yaml=$(printf '%s' "$doc" | python3 -c 'import sys,yaml,json; print("# 5dive.yaml v2 — exported fleet\n# note: role instructions are not round-tripped; re-add per role as needed.\n" + yaml.safe_dump(json.load(sys.stdin), sort_keys=False, default_flow_style=False))') \
     || fail "$E_GENERIC" "yaml serialisation failed"
   if [[ -n "$out" ]]; then
-    printf '%s' "$yaml" > "$out" || fail "$E_GENERIC" "cannot write $out"
+    printf '%s' "$yaml" | _own_rights_write "$out" || fail "$E_GENERIC" "cannot write $out (it is written with your own access)"
     ok "exported ${#names[@]} agents to $out" '{file:$f, agents:($n|tonumber)}' --arg f "$out" --arg n "${#names[@]}"
   else
     printf '%s' "$yaml"

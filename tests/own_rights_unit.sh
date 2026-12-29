@@ -162,7 +162,7 @@ ${runner[@]+"${runner[@]}"} bash -c "$setup_cmd"
 LINT
 lint() {  # <file...> -> offending lines
   grep -nHE '(^|[^[:alnum:]_-])(ba|da)?sh -l?c +"?\$' "$@" | grep -vE '^[^:]+:[0-9]+: *#' \
-    | grep -vE '_own_rights_run|"\$\{(as_author|runner)\[@\]\}"|sudo (-n )?-u|runuser -u|_rights_as ' \
+    | grep -vE '_own_rights_(run|or_direct|write)|"\$\{(as_author|runner|_dist_run)\[@\]\}"|sudo (-n )?-u|runuser -u|_rights_as ' \
     | grep -vF -f "$LINT_OK"
 }
 mapfile -t SRCS < <(find src -name '*.sh')

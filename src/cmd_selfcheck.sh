@@ -1170,7 +1170,7 @@ cmd_selfcheck() {
       for i in "${!v_id[@]}"; do
         printf '%s\t%s\t%s\n' "${v_verdict[$i]}" "${v_id[$i]}" "${v_reason[$i]}"
       done
-    } > "$report" || fail "$E_GENERIC" "selfcheck: could not write report to $report"
+    } | _own_rights_write "$report" || fail "$E_GENERIC" "selfcheck: could not write report to $report"
   fi
 
   if [[ "$json" == "1" ]]; then

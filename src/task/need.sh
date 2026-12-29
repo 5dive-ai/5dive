@@ -2783,6 +2783,7 @@ cmd_task_need() {
   # probe can't be expressed for every kind of block).
   if [[ -n "$probe" ]]; then
     [[ "$type" == "access" ]] || fail "$E_VALIDATION" "--probe only applies to --type=access"
+    _own_rights_need "--probe"
     if _own_rights_run bash -c "$probe" >/dev/null 2>&1; then
       fail "$E_CONFLICT" "self-check passed (\`$probe\` succeeded) — you already have this access; re-check the real blocker"
     fi

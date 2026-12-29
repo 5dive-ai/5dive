@@ -279,7 +279,7 @@ _loop_improve_ai() {
   if [[ -z "$cmd" ]]; then
     local _cl; _cl=$(command -v claude 2>/dev/null) || return 3
     cmd="$_cl --print --output-format json --strict-mcp-config --max-turns 1 --model ${FIVEDIVE_LOOP_IMPROVE_MODEL:-haiku}"
-    local _help; _help="$(_own_rights_run "$_cl" --help </dev/null 2>/dev/null)" || true
+    local _help; _help="$(_own_rights_or_direct "$_cl" --help </dev/null 2>/dev/null)" || true
     grep -qF -- '--no-session-persistence' <<<"$_help" && cmd+=" --no-session-persistence"
   fi
   # A seat's tool shell does not carry the sign-in its unit started with (systemd
@@ -291,10 +291,14 @@ _loop_improve_ai() {
   (
     if [[ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}${ANTHROPIC_API_KEY:-}${ANTHROPIC_AUTH_TOKEN:-}" ]]; then
       local seat="${AGENT_NAME:-$(id -un 2>/dev/null)}" f line
+      # Through sudo the command runs as the caller: the caller's sign-in, and only
+      # from files the caller can read itself.
+      if _own_rights_at_root && _sudo_caller >/dev/null; then seat=$(_sudo_caller); fi
       seat="${seat#agent-}"
       for f in "${CONNECTORS_DIR:-/etc/5dive/connectors}/anthropic.env" \
                "/var/lib/5dive/agents.d/${seat}.env" "/var/lib/5dive/agents.d/${seat}-auth.env"; do
         [[ -r "$f" ]] || continue
+        ! _own_rights_at_root || _own_rights_or_direct test -r "$f" || continue
         while IFS= read -r line; do
           [[ "$line" =~ ^(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_BASE_URL)=(.*)$ ]] || continue
           local v="${BASH_REMATCH[2]}"; v="${v#\"}"; v="${v%\"}"; v="${v#\'}"; v="${v%\'}"
@@ -302,7 +306,8 @@ _loop_improve_ai() {
         done <"$f"
       done
     fi
-    _own_rights_run timeout "${FIVEDIVE_LOOP_IMPROVE_TIMEOUT:-180}" bash -c "$cmd" 2>/dev/null
+    _OWN_RIGHTS_PASS="CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL"
+    _own_rights_or_direct timeout "${FIVEDIVE_LOOP_IMPROVE_TIMEOUT:-180}" bash -c "$cmd" 2>/dev/null
   )
 }
 

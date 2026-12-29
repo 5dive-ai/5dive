@@ -492,6 +492,7 @@ _reflex_replay() {
     rm -rf "$tmp"; fail "$E_GENERIC" "could not build replay cases from ${TASKS_DB}"
   fi
   jq -c '.request' "$tmp/cases.jsonl" >"$tmp/req.jsonl"
+  [[ "$backend" == fake:* ]] || _own_rights_need "--backend"
   _reflex_run_backend "$backend" "$tmp/req.jsonl" "$to" >"$tmp/resp.jsonl"
   # Pair case i with response line i. A missing or unparseable line is null, and
   # null is invalid, so a backend that dies halfway scores its tail as fallbacks
@@ -544,7 +545,7 @@ _reflex_replay() {
   if [[ -n "$dump" ]]; then
     # The per-case record, for anyone who wants to dig past the summary. Labels,
     # ids and counts only, same as a receipt.
-    cp "$tmp/paired.jsonl" "$dump" 2>/dev/null || warn "could not write --dump file: $dump"
+    _own_rights_write "$dump" <"$tmp/paired.jsonl" 2>/dev/null || warn "could not write --dump file: $dump"
   fi
   rm -rf "$tmp"
   _reflex_record_last_replay "$report"

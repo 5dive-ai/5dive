@@ -821,11 +821,11 @@ cmd_bug() {
       && fail "$E_USAGE" "refusing to save: --what/--argv carries a token-shaped string, and this file is meant to leave the box. Remove it and re-run."
     local sp
     sp=$(_bug_render_payload "$verb" "$exit_code" "$include_probes" "$what" "$argv")
-    if ! ( umask 077; printf '%s' "$sp" > "$save" ) 2>/dev/null; then
+    if ! printf '%s' "$sp" | _own_rights_write "$save" 077 2>/dev/null; then
       fail "$E_PERMISSION" "could not write ${save}"
     fi
     ok "Support file saved to ${save}. Attach it in Support in the 5dive app from any computer with internet. Nothing was sent." \
-      '{saved:true, path:$f, bytes:$n}' --arg f "$save" --argjson n "$(wc -c < "$save")"
+      '{saved:true, path:$f, bytes:$n}' --arg f "$save" --argjson n "$(printf '%s' "$sp" | wc -c)"
     return 0
   fi
 

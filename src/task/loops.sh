@@ -1624,6 +1624,7 @@ cmd_task_verify() {
   # runnable acceptance test, so the only way in was to contrive one — manufacturing
   # a green to satisfy a gate, which is the anti-pattern the row exists to name.
   local ran_cmd=1; local -a as_author=(_own_rights_run)
+  [[ -z "$cmd" ]] || _own_rights_need "--cmd"
   if [[ -z "$cmd" ]]; then
     cmd=$(db "SELECT COALESCE(verify_command,'') FROM tasks WHERE id=${id};")
     if [[ -z "$cmd" ]]; then

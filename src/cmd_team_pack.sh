@@ -322,7 +322,7 @@ HELP
       fi
     fi
     # cmd_export refuses by `fail` (exit); a subshell brings that back as a reason.
-    if ! err=$( (JSON_MODE=0; cmd_export "$n" "${exp_args[@]}" -o "$stage/packs/$n.tar.gz") 2>&1 >/dev/null ); then
+    if ! err=$( (JSON_MODE=0; _OWN_STAGE_OUT="$stage/packs/$n.tar.gz"; cmd_export "$n" "${exp_args[@]}" -o "$stage/packs/$n.tar.gz") 2>&1 >/dev/null ); then
       rm -rf "$stage"
       fail "$E_GENERIC" "team '$team' was not exported: packing '$n' was refused: $(printf '%s' "$err" | grep -v '^==>' | tail -3 | tr '\n' ' ')"
     fi
@@ -350,8 +350,9 @@ print(yaml.safe_dump(json.load(sys.stdin), sort_keys=False, allow_unicode=True, 
         --argjson mem "$( (( with_memory )) && echo true || echo false)" \
         --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson a "$(printf '%s\n' "${names[@]}" | jq -R . | jq -s .)" \
         '{kind:$k, format:$f, team:$t, agents:$a, memory:$mem, exported_at:$at}' >"$stage/manifest.json"
-  if ! tar -czf "$out" -C "$stage" manifest.json team.5dive.yaml packs 2>/dev/null; then
-    rm -rf "$stage"; fail "$E_GENERIC" "cannot write $out"
+  if ! tar -czf "$stage/team.tar.gz" -C "$stage" manifest.json team.5dive.yaml packs 2>/dev/null \
+     || ! _own_rights_write "$out" <"$stage/team.tar.gz"; then
+    rm -rf "$stage"; fail "$E_GENERIC" "cannot write $out (it is written with your own access)"
   fi
   rm -rf "$stage"
   ok "exported team '$team' (${#names[@]} agents$( (( with_memory )) && echo ', with memory')) to $out — import it with: 5dive team import $out" \
