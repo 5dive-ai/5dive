@@ -184,11 +184,23 @@ got="$(o8 1000 1234 git status; o8 0 0 git status)"
 awk '/^if \[\[ "\$\{BASH_SOURCE\[0\]-\}" == "\$0" \]\]; then/{t=1} t&&/_root_neutralise_caller_repo/{f=1} END{exit !f}' src/lib/board_hop.sh \
   && ok_t "O8 every run of the CLI sets it, before any verb" || bad_t "O8 the top level never calls it"
 # A line root can reach. _disk_as and the skill installers' scripts run as the agent.
-o8_lint() { grep -rnE 'timeout [^#|;&]*\b(git|gh) ' "$1" --include=*.sh | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#|-u SUDO_UID|_disk_as|https://github.com/\$SOURCE.git'; }
+# A command continued with a trailing backslash is read as one line, under its first line's number.
+o8_lint() { find "$1" -name '*.sh' -print0 | xargs -0 awk '
+  FNR==1 { buf="" }
+  buf=="" { if ($0 ~ /^[[:space:]]*#/) next; at=FNR }
+  { l=$0; if (sub(/\\$/,"",l)) { buf=buf l " "; next } l=buf l; buf="" }
+  l ~ /_disk_as|https:\/\/github\.com\/\$SOURCE\.git/ { next }
+  { t=l; gsub(/timeout [^#|;&]*env -u SUDO_UID (git|gh) /,"",t); if (t ~ /timeout [^#|;&]*[ \/"](git|gh) /) print FILENAME ":" at ":" l }'; }
 got="$(o8_lint src)"
 [[ -z "$got" ]] && ok_t "O8 LINT: no \`timeout N git\` that keeps SUDO_UID" || bad_t "O8 LINT: write \`timeout N env -u SUDO_UID git\`" "$got"
-mkdir -p "$TMP/o8/src"; printf '  x=$(timeout 5 git ls-remote "$u")\n' >"$TMP/o8/src/new.sh"
-[[ -n "$(o8_lint "$TMP/o8/src")" ]] && ok_t "O8 LINT: a new one is caught" || bad_t "O8 LINT: a new one gets past"
+o8_new() { rm -rf "$TMP/o8/src"; mkdir -p "$TMP/o8/src"; printf "$1" >"$TMP/o8/src/new.sh"; o8_lint "$TMP/o8/src"; }
+[[ -n "$(o8_new '  x=$(timeout 5 git ls-remote "$u")\n')" ]] && ok_t "O8 LINT: a new one is caught" || bad_t "O8 LINT: a new one gets past"
+got="$(o8_new 'x\n  A=0 timeout "${T:-10}" \\\\\n     git -C "$d" fetch\n')"
+[[ "$got" == *new.sh:2:* ]] && ok_t "O8 LINT: …and one continued on the next line" || bad_t "O8 LINT: a continued one gets past" "$got"
+got="$(o8_new '  timeout 5 env -u SUDO_UID git a && timeout 5 \\\\\n  git b\n')"
+[[ -n "$got" ]] && ok_t "O8 LINT: …and one beside a call that is written right" || bad_t "O8 LINT: a right call hides a wrong one"
+got="$(o8_new '  timeout 5 \\\\\n   env -u SUDO_UID git a\n  # timeout 5 git b\n')"
+[[ -z "$got" ]] && ok_t "O8 LINT: a right one and a comment are left alone" || bad_t "O8 LINT: flagged a right one" "$got"
 
 printf 'x() {\n  out=$(timeout 5 bash -c "$cmd" 2>&1)\n}\n' >"$TMP/new.sh"
 [[ -n "$(lint "$TMP/new.sh")" ]] && ok_t "O6 the lint catches a new one" || bad_t "O6 the lint is blind"
