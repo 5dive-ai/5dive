@@ -20,6 +20,8 @@ fi
 FAIL=0
 ok_t()  { printf 'ok   - R %s\n' "$1"; }
 bad_t() { FAIL=$((FAIL+1)); printf 'FAIL - R %s\n       %s\n' "$1" "${2:-}"; }
+# Only the throwaway repo's config counts here, whatever the host's own git settings are.
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null; unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
 U=$(getent passwd "$SUDO_UID" | cut -d: -f1)
 TMP=$(mktemp -d /tmp/root-git.XXXXXX) || exit 1; chmod 755 "$TMP"
 as() { runuser -u "$U" -- env HOME="$TMP/home" "$@"; }
