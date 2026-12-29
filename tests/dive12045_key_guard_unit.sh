@@ -147,7 +147,7 @@ grep -qF 'cmd_agent_wire_key_guard "$@" ;;' src/main.sh && ok_t "W2 the verb is 
 st=$(grep -n '"$LIB_DIR/mod.new" "$LIB_DIR/mod"' install.sh | cut -d: -f1); wi=$(grep -n '"$BIN_DIR/5dive" agent _wire_key_guard >' install.sh | cut -d: -f1)
 [[ -n "$st" && -n "$wi" && $st -lt $wi ]] && ok_t "W3 every update stages it, then wires it" || bad_t "W3" "$st $wi"
 kg=$(grep -n '_cph_extra+=("key-guard=$_kg_dir")' "$START" | cut -d: -f1); sy=$(grep -n 'codex_plugin_hooks_sync "$AGENT_CODEX_HOME/config.toml"' "$START" | cut -d: -f1)
-[[ -n "$kg" && -n "$sy" && $kg -lt $sy ]] && sed -n "$((kg-3)),$((kg))p" "$START" | tr -d '\n' | grep -q 'codex_dispatcher_enabled.*mod_seat.*!= on' \
+[[ -n "$kg" && -n "$sy" && $kg -lt $sy ]] && grep -q 'codex_dispatcher_enabled.*mod_seat.*!= on' <<<"$(sed -n "$((kg-3)),$((kg))p" "$START" | tr -d '\n')" \
   && ok_t "W4 every codex boot behind a channel wires it, not beside the whole guard" || bad_t "W4" "$kg $sy"
 
 # ── M ───────────────────────────────────────────────────────────────────────

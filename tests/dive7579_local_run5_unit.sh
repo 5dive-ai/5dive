@@ -184,7 +184,7 @@ plugin_subtrees "file://$TMPD/lone/payload/plugins.tar.gz" "$d" dashboard; r=$?
 check 'D5e a file:// tarball with no unpacked copy beside it: unpacked whole, then taken' '(( r == 0 )) && [[ -f "$d/plugins/dashboard/node_modules/accepts/index.js" ]]'
 d="$TMPD/new3"; mkdir -p "$d"
 check 'D5f a plugin the file does not carry fails the step (it is not silently empty)' '! plugin_subtrees "file://$S/payload/plugins.tar.gz" "$d" telegram-nope'
-check 'D5g all five root-staged plugin steps use it; no filtered tarball pipe is left' '(( $(grep -c "if plugin_subtrees \"\$[A-Z]*_PLUGIN_TARBALL\"" install.sh) == 5 )) && ! grep -qE "curl -fsSL \"\\\$[A-Z]+_PLUGIN_TARBALL\"" install.sh'
+check 'D5g all six root-staged plugin steps use it; no filtered tarball pipe is left' '(( $(grep -c "if plugin_subtrees \"\$[A-Z]*_PLUGIN_TARBALL\"" install.sh) == 6 )) && ! grep -qE "curl -fsSL \"\\\$[A-Z]+_PLUGIN_TARBALL\"" install.sh'
 
 # ── D6. an update re-stages the office chat ─────────────────────────────────
 systemctl() { printf '%s\n' "$*" >>"$TMPD/sc.log"; return 0; }
