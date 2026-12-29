@@ -139,7 +139,7 @@ t "E1 both are in the list"          "demo@fx two@fx" "$(jq -r 'keys|join(" ")' 
 t "E2 every agent has both"          "8 8" "$(carried demo) $(carried two)"
 writes() { local i; for ((i=0;i<12;i++)); do ( _plugin_installed_update --arg k "p$i" '.[$k]={}' ) & done; wait; jq '[keys[]|select(startswith("p"))]|length' "$(_plugin_installed_json)"; }
 t "E3 twelve writers at once all land" "12" "$(writes)"
-m=$(declare -f _plugin_installed_update | sed 's/flock -w 60 "$fd"/true/; s/if (( rc == 0 )) && jq "$@" "$f" > "$tmp"/if jq "$@" "$f" > "$tmp" \&\& sleep 0.2/')
+m=$(echo '_plugin_lock() { :; }'; declare -f _plugin_installed_update | sed 's/if (( rc == 0 )) && jq "$@" "$f" > "$tmp"/if jq "$@" "$f" > "$tmp" \&\& sleep 0.2/')
 jq 'with_entries(select(.key|startswith("p")|not))' "$(_plugin_installed_json)" > "$TMP/j"; cp "$TMP/j" "$(_plugin_installed_json)"
 t "E4 MUTANT without the lock, writes are lost (E3 can fail)" "lost" "$(eval "$m"; n=$(writes); (( n < 12 )) && echo lost || echo "$n")"
 

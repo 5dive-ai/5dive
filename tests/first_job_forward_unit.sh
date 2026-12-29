@@ -107,6 +107,7 @@ sed -n '/^_first_job_forward() {/,/^}/p' src/main.sh >"$FWD"
 f() {
   local claims="$1"; shift
   ( _plugin_verb_claims() { [[ "$1" == first-job ]] && printf '%s' "$claims"; }
+    _plugin_verb_is_ours() { [[ -n "$claims" && "$(_plugin_verb_claims "$1")" == "$2" ]]; }
     _plugin_dispatch_verb() { printf '%s\n' "$@" >"$TMP/dispatch"; exit 0; }
     # shellcheck source=/dev/null
     source "$FWD"; _first_job_forward "$@" ) >"$TMP/out" 2>"$TMP/err"; RC=$?
@@ -137,7 +138,7 @@ fj_arm=$(grep -A2 -E '^        first-job\)' <<<"$arm"); fjr_arm=$(grep -A2 -E '^
 grep -q '^  5dive agent first-job <name> --token=' src/main.sh && ok_t "W3 the agent usage keeps the API's spelling" || bad_t "W3 usage" ""
 
 # ── NC1: F3 can go red ───────────────────────────────────────────────────────
-sed 's/if \[\[ "$(_plugin_verb_claims first-job 2>\/dev\/null)" == "hosted@5dive-plugins" \]\]; then/if [[ -n "$(_plugin_verb_claims first-job 2>\/dev\/null)" ]]; then/' "$FWD" >"$TMP/fwd.mut"
+sed 's/if _plugin_verb_is_ours first-job hosted@5dive-plugins; then/if [[ -n "$(_plugin_verb_claims first-job 2>\/dev\/null)" ]]; then/' "$FWD" >"$TMP/fwd.mut"
 if cmp -s "$FWD" "$TMP/fwd.mut"; then bad_t "NC1 mutation did not apply" ""
 else
   FWD_REAL="$FWD"; FWD="$TMP/fwd.mut"

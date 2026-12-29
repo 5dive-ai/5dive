@@ -50,6 +50,7 @@ sed -n '/^# >>> DIVE-9324 hosted plugin/,/^# <<< DIVE-9324 hosted plugin/p' inst
 mkdir -p "$TMP/bin"
 cat >"$TMP/bin/5dive" <<'STUB'
 #!/usr/bin/env bash
+[[ "$1 ${2:-}" == "plugin _is-ours" ]] && exit 0   # DIVE-12077: has _plugin_key_is_ours, so it is asked
 printf '%s\n' "$*" >>"$STUB_DIR/calls"
 case "$1 ${2:-}" in
   "partner "*) exit "${STUB_PARTNER_RC:-1}" ;;

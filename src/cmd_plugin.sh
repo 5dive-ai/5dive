@@ -75,20 +75,47 @@ _plugin_publish_json() {
   chmod 644 "$dest"
 }
 
+# The one lock on what is installed: the files in cache/ and the list that names
+# them change together under it. The file is root's alone (0600), so no other
+# account can hold it. Refused when it cannot be had; released by _plugin_unlock
+# or by the process ending. Not for anything slow: others wait 60s, then give up.
+_PL_LOCK_FD=""
+_plugin_lock() {
+  [[ -z "$_PL_LOCK_FD" ]] || return 0
+  command -v flock >/dev/null 2>&1 || return 0
+  local f fd=""; f="$(_plugin_root)/.store.lock"
+  { ( umask 077; : >>"$f" ) && exec {fd}>>"$f"; } 2>/dev/null \
+    || fail "$E_GENERIC" "could not lock the list of installed plugins ($f)"
+  flock -w "${FIVEDIVE_PLUGIN_LOCK_WAIT:-60}" "$fd" \
+    || { exec {fd}>&-; fail "$E_GENERIC" "another plugin change is still writing — try again in a minute"; }
+  _PL_LOCK_FD="$fd"
+}
+_plugin_unlock() {
+  [[ -n "$_PL_LOCK_FD" ]] || return 0
+  exec {_PL_LOCK_FD}>&-; _PL_LOCK_FD=""
+}
+
+# _plugin_cache_clear <marketplace> [<plugin>] — every version on disk goes, or
+# this refuses. Looked at after the rm: a copy can belong to another account.
+_plugin_cache_clear() {
+  local d; d="$(_plugin_cache_dir)/${1:?}${2:+/$2}"
+  rm -rf -- "$d" 2>/dev/null || true
+  [[ ! -e "$d" && ! -L "$d" ]] \
+    || fail "$E_GENERIC" "could not clear the old files in $d, so this stopped there. Try again."
+}
+
 # _plugin_installed_update <jq args…> <filter> — the only way installed.json
 # changes. Read, changed and replaced under one lock, so two adds at the same
 # moment both land: each used to write back a copy it had read before the other
 # finished, and the later one dropped the earlier plugin (DIVE-11761).
 _plugin_installed_update() {
-  local f tmp fd="" rc=0; f="$(_plugin_installed_json)"
-  if command -v flock >/dev/null 2>&1 && { exec {fd}>"$(_plugin_root)/.installed.lock"; } 2>/dev/null; then
-    flock -w 60 "$fd" || { exec {fd}>&-; fail "$E_GENERIC" "another plugin change is still writing — try again in a minute"; }
-  fi
+  local f tmp mine="" rc=0; f="$(_plugin_installed_json)"
+  [[ -n "${_PL_LOCK_FD:-}" ]] || { _plugin_lock; mine=1; }
   # Beside the file, so the replace is one rename: a cut-off write leaves the old list.
   tmp=$(mktemp "$(_plugin_root)/.installed.XXXXXX") || rc=1
   if (( rc == 0 )) && jq "$@" "$f" > "$tmp"; then _plugin_publish_json "$tmp" "$f" || rc=1; else rc=1; fi
   (( rc == 0 )) || rm -f "$tmp"
-  [[ -z "$fd" ]] || exec {fd}>&-
+  [[ -z "$mine" ]] || _plugin_unlock
   (( rc == 0 )) || fail "$E_GENERIC" "could not update the list of installed plugins ($f)"
 }
 
@@ -566,6 +593,66 @@ _plugin_mkt_is_official() {
   fi
   [[ "$mkt" == "$(_plugin_registry_name)" && -n "${FIVEDIVE_PLUGIN_REGISTRY:-}" \
      && "$src" == "$FIVEDIVE_PLUGIN_REGISTRY" ]]
+}
+
+# ---- whose rights a plugin's command runs with (DIVE-12077) -----------------
+#
+# A plugin's command runs with the access of the account that called it. Only a
+# plugin 5dive publishes keeps the rights 5dive itself was started with. Asked
+# at run time, of the SOURCE on record, the same answer as the review tier.
+
+# <source> -> rc 0 iff it is a folder directly under $STATE_DIR/private-plugins
+# (where a 5dive-run server keeps the plugins 5dive lists nowhere) that only
+# root can write: the folder and everything above it real directories, root's,
+# with no group or world write bit. Any doubt is a no.
+_plugin_private_source_ok() {
+  local src="${1:-}" root="${STATE_DIR:-/var/lib/5dive}/private-plugins" p meta uid mode kind
+  [[ "$root" == /* && "$src" == "$root"/* ]] || return 1
+  _plugin_valid_mkt_name "${src#"$root"/}" || return 1
+  p="$src"
+  while :; do
+    meta=$(stat -c '%u %a %F' -- "$p" 2>/dev/null) || return 1
+    read -r uid mode kind <<<"$meta" || return 1
+    [[ "$uid" == 0 && "$mode" =~ ^[0-7]+$ && "$kind" == directory ]] || return 1
+    (( (8#$mode & 8#022) == 0 )) || return 1
+    [[ "$p" == / ]] && return 0
+    p="${p%/*}"; [[ -n "$p" ]] || p=/
+  done
+}
+
+# <installed-key> -> rc 0 iff 5dive publishes it: its marketplace was registered
+# from a GitHub owner in PLUGIN_OFFICIAL_OWNERS, or from a private folder above.
+_plugin_key_is_ours() {
+  local key="${1:-}" mkt rec
+  [[ -n "$key" ]] || return 1
+  mkt=$(jq -r --arg k "$key" '.[$k].marketplace // empty' "$(_plugin_installed_json)" 2>/dev/null) || return 1
+  [[ -n "$mkt" ]] || return 1
+  _plugin_mkt_is_official "$mkt" && return 0
+  rec=$(jq -r --arg n "$mkt" '.[$n] | select(.kind == "local") | .source // empty' "$(_plugin_mkt_json)" 2>/dev/null) || return 1
+  _plugin_private_source_ok "$rec"
+}
+
+# <verb> [<key>] -> rc 0 iff exactly one enabled plugin claims <verb>, it is
+# <key> (when given) and 5dive publishes it. What every caller asks before core
+# runs a plugin's command on its own account, or with rights the user did not bring.
+_plugin_verb_is_ours() {
+  local claim; claim=$(_plugin_verb_claims "${1:-}")
+  [[ -n "$claim" && "$claim" != *$'\n'* ]] || return 1
+  [[ -z "${2:-}" || "$claim" == "$2" ]] || return 1
+  _plugin_key_is_ours "$claim"
+}
+
+# The account that called a root 5dive, or rc 1 when there is none: started by
+# root itself (a timer, the installer, a root login). SUDO_UID is written by
+# sudo, over anything the caller had there; below root it is a plain variable
+# anyone can set, so it is not read there. The name must agree with it.
+_plugin_caller() {
+  _gate_is_root || return 1
+  local uid="${SUDO_UID:-}" name
+  [[ "$uid" =~ ^[1-9][0-9]*$ ]] || return 1
+  name=$(getent passwd "$uid" 2>/dev/null | cut -d: -f1) || return 1
+  [[ -n "$name" && "$name" != root && "$name" == "${SUDO_USER:-}" ]] || return 1
+  printf '%s' "$name"
 }
 
 # <marketplace> <tier-the-manifest-claims> -> the tier this box acts on:
@@ -1115,15 +1202,21 @@ _plugin_mkt_remove() {
   jq -e --arg n "$name" 'has($n)' "$(_plugin_mkt_json)" >/dev/null \
     || fail "$E_NOT_FOUND" "no marketplace '$name'"
 
+  _plugin_lock
   # Refuse while something installed still came from here. Removing the source
   # of an installed plugin would leave an entry whose origin cannot be resolved,
   # which breaks `upgrade` later with an error that points at the wrong thing.
   local still; still=$(jq -r --arg m "$name" '[to_entries[] | select(.value.marketplace==$m) | .key] | join(", ")' "$(_plugin_installed_json)")
   [[ -z "$still" ]] || fail "$E_CONFLICT" "still installed from '$name': $still — remove those first"
 
+  # A copy an unfinished add left behind goes with its source: the name can be
+  # used again for another one.
+  _plugin_valid_mkt_name "$name" || fail "$E_VALIDATION" "'$name' is not a marketplace name"
+  _plugin_cache_clear "$name"
   rm -rf "$(_plugin_mkt_dir)/$name"
   local tmp; tmp=$(mktemp)
   jq --arg n "$name" 'del(.[$n])' "$(_plugin_mkt_json)" > "$tmp" && _plugin_publish_json "$tmp" "$(_plugin_mkt_json)"
+  _plugin_unlock
   ok "marketplace '$name' removed" '{marketplace:$n}' --arg n "$name"
 }
 
@@ -1466,7 +1559,7 @@ cmd_plugin_add() {
   # sees "OK", and never wonders why the fix is not running. So this path is
   # loud. It is not an error (re-running add is not a mistake), it is a sentence
   # that names the cause.
-  # On disk but not in the list is an add a restart cut off: finish it.
+  # On disk but not in the list is an add a restart cut off: copied again below.
   if [[ -d "$dest" ]] && jq -e --arg k "$key" 'has($k)' "$(_plugin_installed_json)" >/dev/null 2>&1; then
     echo "  $key is already installed at version $version — nothing was fetched." >&2
     echo "  The install path is keyed on the version, so a change that did not bump" >&2
@@ -1488,6 +1581,14 @@ cmd_plugin_add() {
 
   # §3: install is a COPY of the whole directory, node_modules and all. Not a
   # symlink into the marketplace — see _plugin_mkt_add for why.
+  #
+  # Not in the list: whatever is on disk under this name was never recorded, so
+  # nothing says where it came from. All of it goes, every version, and the
+  # source is copied again. Files and list change under one lock.
+  _plugin_lock
+  if ! jq -e --arg k "$key" --arg m "$mkt" '.[$k].marketplace == $m' "$(_plugin_installed_json)" >/dev/null 2>&1; then
+    _plugin_cache_clear "$mkt" "$plugin"
+  fi
   [[ -d "$dest" ]] || _plugin_copy_version "$srcdir" "$dest" \
     || fail "$E_GENERIC" "could not copy $srcdir to $dest"
 
@@ -1509,6 +1610,7 @@ cmd_plugin_add() {
                publisher:$pub, capabilities:$caps, grants:$grants, verbs:$verbs,
                installed_at:$t}
       | (if $setup == null then . else .[$k].setup = $setup end)'
+  _plugin_unlock
 
   if [[ -z "$caps" ]]; then
     echo "  Note: $plugin declares no 5dive capabilities, so it registers no surfaces." >&2
@@ -1729,9 +1831,11 @@ cmd_plugin_remove() {
   # root. Cheap here, unrecoverable if wrong.
   [[ -n "$plugin" && -n "$mkt" && "$plugin" != "null" && "$mkt" != "null" ]] \
     || fail "$E_GENERIC" "refusing to remove: '$key' has no plugin/marketplace recorded"
+  _plugin_lock
+  _plugin_cache_clear "$mkt" "$plugin"
   rm -f  "$(_plugin_enabled_dir)/$key"
-  rm -rf "$(_plugin_cache_dir)/$mkt/$plugin"
   _plugin_installed_update --arg k "$key" 'del(.[$k])'
+  _plugin_unlock
   # A set-up still running reads the list again before each seat, so it stops here.
   rm -rf "${STATE_DIR:?}/plugins/seats/$key"
   # DIVE-4522, the reverse of the walk in `add`. §3 says uninstall is TOTAL, and
@@ -1896,6 +2000,9 @@ cmd_plugin_upgrade() {
     '(.[$k].verbs // []) | map((.name? // empty), ((.aliases? // [])[]? | strings))[]' <<<"$j" 2>/dev/null) || _old_verbs=""
 
   local dest; dest="$(_plugin_cache_dir)/$mkt/$plugin/$new"
+  _plugin_lock
+  jq -e --arg k "$key" 'has($k)' "$(_plugin_installed_json)" >/dev/null 2>&1 \
+    || fail "$E_NOT_FOUND" "$key was removed while this upgrade was starting"
   if [[ ! -d "$dest" ]]; then
     _plugin_copy_version "$srcdir" "$dest" || fail "$E_GENERIC" "could not copy $srcdir to $dest"
   fi
@@ -1908,6 +2015,7 @@ cmd_plugin_upgrade() {
      --argjson grants "$(jq -c '(.fivedive.grants // [])' <<<"$nj")" --arg r "$review" \
      --argjson verbs "$(jq -c '(.fivedive.verbs // [])' <<<"$nj")" \
      '.[$k].version = $v | .[$k].capabilities = $caps | .[$k].grants = $grants | .[$k].verbs = $verbs | .[$k].review = $r | .[$k].upgraded_at = $t'
+  _plugin_unlock
   if [[ " $(jq -r '((.fivedive.capabilities // []) | join(" "))' <<<"$nj") " == *" verb "* ]]; then
     local _v
     while IFS= read -r _v; do
@@ -2013,6 +2121,8 @@ cmd_plugin_rollback() {
   cur=$(jq -r --arg k "$key" '.[$k].version' <<<"$j")
 
   local base="$(_plugin_cache_dir)/$mkt/$plugin"
+  # A version is a folder of this plugin, never a path.
+  [[ -z "$want" || "$want" =~ ^[0-9][0-9A-Za-z.+-]*$ ]] || fail "$E_VALIDATION" "'$want' is not a version number"
   if [[ -z "$want" ]]; then
     # `|| want=""` is load-bearing, not defensive noise. With exactly ONE version
     # on disk `grep -vFx "$cur"` matches nothing and exits 1; under header.sh's
@@ -2406,6 +2516,14 @@ _plugin_dispatch_verb() {
   entry=$(_plugin_verb_entry_in "$dir" "$verb") \
     || fail "$E_NOT_FOUND" "$key declares the verb '$verb' but $dir/$PLUGIN_VERB_BINDIR/$verb is missing or not executable. Reinstall it: 5dive plugin upgrade $key"
 
+  # DIVE-12077: a plugin 5dive does not publish runs as the account that called.
+  # Decided before the audit row and before anything of the plugin's is read.
+  local caller=""
+  if _gate_is_root && ! _plugin_key_is_ours "$key"; then
+    caller=$(_plugin_caller) \
+      || fail "$E_PERMISSION" "'$verb' comes from $key, which 5dive does not publish. It runs with the access of the account that calls it, and this was started by root itself. Run it from an agent's or your own account."
+  fi
+
   # The child gets its own location and identity and nothing else invented for
   # it. STATE_DIR and the rest of the environment pass through untouched, which
   # is what lets the suite run a real dispatch against a throwaway tree.
@@ -2425,10 +2543,39 @@ _plugin_dispatch_verb() {
     # as the seat's own work. Only a plain word: an argument can be private.
     local -a sub=()
     [[ "${1:-}" =~ ^[a-z][a-z-]{0,23}$ ]] && sub=("sub=$1")
+    [[ -z "$caller" ]] || sub+=("as=$caller")
     audit_log "plugin-verb" "start" 0 -- "verb=$verb" "plugin=$key" ${sub[@]+"${sub[@]}"} || true
   fi
 
+  [[ -z "$caller" ]] || _plugin_exec_as_caller "$caller" "$entry" "$@"
   exec "$entry" "$@"
+}
+
+# <account> <entry> [args...] — replace this root process with the plugin's
+# command as <account>. The same drop `plugin setup` uses (_plugin_setup_runner).
+# Never returns: a drop that cannot be made is a refusal, not a root run. The
+# environment is built from nothing and no open file is handed on, because both
+# were root's.
+_plugin_exec_as_caller() {
+  local who="$1" entry="$2" home shell v fd; shift 2
+  local -a runner=() pass=()
+  mapfile -t runner < <(_plugin_setup_runner "$who" 0)
+  home=$(getent passwd "$who" | cut -d: -f6); shell=$(getent passwd "$who" | cut -d: -f7)
+  (( ${#runner[@]} )) && [[ -n "$home" ]] \
+    || fail "$E_PERMISSION" "could not run this as $who, so it was not run"
+  for v in TERM LANG LC_ALL TZ STATE_DIR FIVEDIVE_PLUGIN_DIR FIVEDIVE_PLUGIN_KEY FIVEDIVE_VERB FIVEDIVE_JSON_MODE; do
+    [[ -z "${!v:-}" ]] || pass+=("$v=${!v}")
+  done
+  printf "5dive: %s is not published by 5dive, so it runs with your own access (%s), not root's.\n" \
+    "${FIVEDIVE_PLUGIN_KEY:-this plugin}" "$who" >&2
+  # 255 is bash's own script file, closed by exec itself.
+  for fd in /proc/self/fd/*; do
+    fd="${fd##*/}"
+    [[ "$fd" =~ ^[0-9]+$ ]] && (( fd > 2 && fd != 255 )) && eval "exec ${fd}>&-" 2>/dev/null
+  done
+  exec "${runner[@]}" env -i "HOME=$home" "USER=$who" "LOGNAME=$who" "SHELL=${shell:-/bin/bash}" \
+    "PATH=$PATH" ${pass[@]+"${pass[@]}"} "$entry" "$@"
+  exit "$E_PERMISSION"
 }
 
 
@@ -2621,6 +2768,12 @@ cmd_plugin_setup() {
   # The seat this box-half belongs to. Resolved HERE, in the process sudo has
   # not yet rewritten (see _plugin_setup_runner) — one process later it is gone.
   local caller="${SUDO_USER:-${USER:-$(id -un)}}"
+  # DIVE-12077: the same rule as its commands. Root with nobody behind it runs
+  # the setup step of a plugin 5dive publishes, and of no other.
+  if _gate_is_root && ! _plugin_key_is_ours "$key"; then
+    caller=$(_plugin_caller) \
+      || fail "$E_PERMISSION" "$key is not published by 5dive. Its setup runs with the access of the account that asks for it, and this was started by root itself. Nothing was run. Run it from an agent's or your own account: sudo 5dive plugin setup $key"
+  fi
   local -a runner=(); mapfile -t runner < <(_plugin_setup_runner "$caller" "$(id -u)")
 
   echo "  One-time host setup for $key, as published by $plugin:" >&2
@@ -2893,7 +3046,7 @@ cmd_plugin_auto_upgrade() {
         warn "$key $now changed its host setup and re-running it failed (exit $rc): $(tail -n 3 "$errf" | tr '\n' ' ') — run it yourself: $scmd"
         failed=$(jq -c --arg k "$key" --arg c "$scmd" '. + [{plugin:$k, setup:$c}]' <<<"$failed")
       fi
-    elif _plugin_setup_refresh_cmd "$plugin" "$(_plugin_cache_dir)/$mkt/$plugin/$now"; then
+    elif _plugin_key_is_ours "$key" && _plugin_setup_refresh_cmd "$plugin" "$(_plugin_cache_dir)/$mkt/$plugin/$now"; then
       rc=0; "${_PH_REFRESH[@]}" >/dev/null 2>"$errf" || rc=$?
       if (( rc == 0 )); then
         step "refreshed $key's engine files on this box (${_PH_REFRESH[1]##*/} ${_PH_REFRESH[2]}) — $now changed what its setup installs"
@@ -2914,6 +3067,8 @@ cmd_plugin_auto_upgrade() {
   while IFS=$'\t' read -r key plugin mkt had enabled; do
     [[ -n "$key" && "$enabled" != false ]] || continue
     jq -e --arg k "$key" 'index($k)' <<<"$sran" >/dev/null && continue
+    # DIVE-12077: root runs this step, so only for a plugin 5dive publishes.
+    _plugin_key_is_ours "$key" || continue
     _plugin_setup_refresh_cmd "$plugin" "$(_plugin_enabled_dir)/$key" || continue
     rc=0; "${_PH_REFRESH[@]}" >/dev/null 2>"$errf" || rc=$?
     if (( rc == 0 )); then
@@ -3162,6 +3317,8 @@ cmd_plugin() {
     setup)           cmd_plugin_setup "$@" ;;
     auto-upgrade)    cmd_plugin_auto_upgrade "$@" ;;
     auto-voice)      cmd_plugin_auto_voice "$@" ;;
+    # DIVE-12077: install.sh asks before it runs a plugin's files as root.
+    _is-ours)        _plugin_key_is_ours "${1:-}" || { mark_reported; return 1; } ;;
     *) fail "$E_USAGE" "unknown: 5dive plugin $sub (see: 5dive plugin --help)" ;;
   esac
 }

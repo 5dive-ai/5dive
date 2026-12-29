@@ -17,6 +17,8 @@
 #   M5  no box token                                       -> no call at all
 #   M6  offline update                                     -> no call at all
 #   M7  email already enabled -> no add; setup --if-needed still runs (new agents, a missed setup)
+#   M7b email under that name from another source           -> warns, its setup is not run
+#   M7c a CLI released before the source question          -> not asked, setup runs as before
 #   M8  email installed but disabled by the owner          -> left alone
 #   M9  a failed add warns, sets nothing up, returns 0
 #   M10 a failed setup warns and returns 0 (never blocks an upgrade)
@@ -56,6 +58,7 @@ STATE="$TMP/state"
 mkdir -p "$TMP/bin" "$STATE/plugins/enabled" "$TMP/cache/email"
 cat >"$TMP/bin/5dive" <<'STUB'
 #!/usr/bin/env bash
+[[ "$1 ${2:-}" == "plugin _is-ours" ]] && exit "${STUB_OURS_RC:-0}"   # DIVE-12077: has _plugin_key_is_ours, so it is asked; not a call to count
 printf '%s\n' "$*" >>"$STUB_DIR/calls"
 case "$1 ${2:-}" in
   "plugin add") [[ "${STUB_ADD_RC:-0}" == 0 ]] || { echo "add failed"; exit "$STUB_ADD_RC"; }
@@ -128,6 +131,15 @@ FIVEDIVE_OFFLINE_UPDATE=1 STUB_API=$NAMED case_run 1 1
 [[ -z "$CALLS" && -z "$CURLS" && $RC -eq 0 ]] && ok_t "M6 an offline update: nothing" || bad_t "M6 offline" "calls=$CALLS"
 disable; ln -sfn "$TMP/cache/email" "$STATE/plugins/enabled/email@5dive-email"; STUB_API=$NAMED case_run 1 1
 [[ "$CALLS" == "$SETUP" && $RC -eq 0 ]] && ok_t "M7 email already enabled: no add; setup --if-needed still runs" || bad_t "M7 enabled" "calls=$CALLS"
+disable; ln -sfn "$TMP/cache/email" "$STATE/plugins/enabled/email@5dive-email"; STUB_OURS_RC=1 STUB_API=$NAMED case_run 1 1
+[[ -z "$CALLS" && $RC -eq 0 && "$ERR" == *"not from 5dive"* ]] && ok_t "M7b a plugin of that name from another source: its setup is not run" || bad_t "M7b source" "calls=$CALLS err=$ERR"
+# M7c: install.sh is live at merge, the CLI's `plugin _is-ours` at the next release. Until then it answers "unknown", rc 2.
+cp "$TMP/bin/5dive" "$TMP/5dive.new"
+sed 's/^\[\[ .*_is-ours.*$/[[ "$1 ${2:-}" == "plugin _is-ours" ]] \&\& { echo "asked" >>"$STUB_DIR\/calls"; echo unknown >\&2; exit 2; }/' "$TMP/5dive.new" >"$TMP/bin/5dive"
+disable; ln -sfn "$TMP/cache/email" "$STATE/plugins/enabled/email@5dive-email"; STUB_API=$NAMED case_run 1 1
+! grep -q _plugin_key_is_ours "$TMP/bin/5dive" && [[ "$CALLS" == "$SETUP" && $RC -eq 0 && "$ERR" != *"not from 5dive"* ]] \
+  && ok_t "M7c a CLI without the source question is not asked: setup runs, no warning" || bad_t "M7c older CLI" "calls=$CALLS err=$ERR"
+cp "$TMP/5dive.new" "$TMP/bin/5dive"
 disable; printf '{"email@5dive-email":{"plugin":"email","enabled":false}}\n' >"$STATE/plugins/installed.json"; STUB_API=$NAMED case_run 1 1
 [[ -z "$CALLS" && $RC -eq 0 ]] && ok_t "M8 email installed but disabled by the owner: left alone" || bad_t "M8 disabled" "calls=$CALLS"
 disable; STUB_ADD_RC=1 STUB_API=$NAMED case_run 1 1
@@ -197,14 +209,14 @@ exit "${STUB_RC:-0}"
 STUB
 chmod +x "$TMP/abin/5dive"
 export STUB_LOG="$TMP/ran"
-out=$( step() { echo "step $*"; }; warn() { echo "warn $*"; }; _plugin_verb_claims() { echo email@5dive-email; }
+out=$( step() { echo "step $*"; }; warn() { echo "warn $*"; }; _plugin_verb_is_ours() { [[ "$1" == email ]]; }
        systemd-run() { echo "SCHEDULED $*"; }; sleep() { echo "SLEPT $*"; }
        # shellcheck source=/dev/null
        source "$FN"; BIN_DIR="$TMP/abin" FIVEDIVE_MAIL_ETC="$TMP/mail" agent_mail_for_new_seat max 2>&1 )
 [[ -z "$out" && ! -s "$TMP/ran" ]] && ok_t "A2 a box whose mail is not signed by 5dive: nothing run" || bad_t "A2 own mail" "$out"
 printf '{"domain":"great-flint.5dive.app","signer":{"api":"x"},"agents":{}}\n' >"$TMP/mail/server.json"
 rc=0
-out=$( step() { echo "step $*"; }; warn() { echo "warn $*"; }; _plugin_verb_claims() { echo email@5dive-email; }
+out=$( step() { echo "step $*"; }; warn() { echo "warn $*"; }; _plugin_verb_is_ours() { [[ "$1" == email ]]; }
        systemd-run() { echo "SCHEDULED $*"; }; sleep() { echo "SLEPT $*"; }
        # shellcheck source=/dev/null
        source "$FN"; BIN_DIR="$TMP/abin" FIVEDIVE_MAIL_ETC="$TMP/mail" agent_mail_for_new_seat max 2>&1 ) || rc=$?
@@ -215,7 +227,7 @@ ran=$(cat "$TMP/ran" 2>/dev/null)
   && ok_t "A3 a 5dive-signed mail server: setup --if-needed runs now, nothing is scheduled, config's queued try-restart is waited out" \
   || bad_t "A3 runs now" "rc=$rc ran=$ran out=$out"
 : >"$TMP/ran"; rc=0
-out=$( step() { :; }; warn() { echo "warn $*"; }; _plugin_verb_claims() { echo email@5dive-email; }
+out=$( step() { :; }; warn() { echo "warn $*"; }; _plugin_verb_is_ours() { [[ "$1" == email ]]; }
        systemd-run() { echo "SCHEDULED $*"; }; sleep() { :; }
        # shellcheck source=/dev/null
        source "$FN"; STUB_RC=7 BIN_DIR="$TMP/abin" FIVEDIVE_MAIL_ETC="$TMP/mail" agent_mail_for_new_seat max 2>&1 ) || rc=$?
@@ -242,7 +254,7 @@ STUB
 chmod +x "$TMP/abin/5dive"
 : >"$TMP/ran"; rc=0
 t0=$SECONDS
-out=$( step() { :; }; warn() { echo "warn $*"; }; _plugin_verb_claims() { echo email@5dive-email; }
+out=$( step() { :; }; warn() { echo "warn $*"; }; _plugin_verb_is_ours() { [[ "$1" == email ]]; }
        sleep() { :; }
        # shellcheck source=/dev/null
        . "$TMP/lockseams.sh"
@@ -267,7 +279,7 @@ exit "${STUB_RC:-0}"
 STUB
 for a7rc in 0 7; do
   : >"$TMP/ran"; rc=0
-  out=$( step() { :; }; warn() { :; }; _plugin_verb_claims() { echo email@5dive-email; }
+  out=$( step() { :; }; warn() { :; }; _plugin_verb_is_ours() { [[ "$1" == email ]]; }
          sleep() { :; }; seat_claude_dir_ensure() { echo "ENSURED $*" >>"$STUB_LOG"; }
          # shellcheck source=/dev/null
          source "$FN"; STUB_RC=$a7rc BIN_DIR="$TMP/abin" FIVEDIVE_MAIL_ETC="$TMP/mail" agent_mail_for_new_seat max 2>&1 ) || rc=$?

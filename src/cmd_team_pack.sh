@@ -171,7 +171,7 @@ _team_premium_update_from() {
 # what it applies. install.sh adds the plugin on every box with a box token and
 # a premium team (_hosted_plugin_ensure).
 _team_update_forward() {
-  if [[ "$(_plugin_verb_claims premium-team 2>/dev/null)" == "hosted@5dive-plugins" ]]; then
+  if _plugin_verb_is_ours premium-team hosted@5dive-plugins; then
     _plugin_dispatch_verb premium-team update "$@" || true
   fi
   fail "$E_NOT_INSTALLED" "team update is not installed on this box: it comes with plugin hosted@5dive-plugins (sudo 5dive plugin add hosted@5dive-plugins). Offline: 5dive team import <newer file>"

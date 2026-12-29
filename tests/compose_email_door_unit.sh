@@ -40,7 +40,7 @@ bad 'E3 a site is a domain, not a shell word' 'agents: { desk: { type: claude, e
 bad 'E4 a site list is a list'                'agents: { desk: { type: claude, email_notices: booking.com } }'
 
 mkdir -p "$TMP/bin"; printf '#!/bin/sh\necho "$*" >>"%s/ran"\nexit ${STUB_RC:-0}\n' "$TMP" >"$TMP/bin/5dive"; chmod +x "$TMP/bin/5dive"
-seat() { : >"$TMP/ran"; OUT=$( warn() { echo "warn $*"; }; [[ "${NOPLUG:-}" ]] || _plugin_verb_claims() { echo email@5dive-email; }; . "$TMP/seat.sh"; BIN_DIR="$TMP/bin" agent_mail_settings_for_new_seat "$@" 2>&1 ); RC=$?; RAN=$(paste -sd'|' "$TMP/ran"); }
+seat() { : >"$TMP/ran"; OUT=$( warn() { echo "warn $*"; }; [[ "${NOPLUG:-}" ]] || _plugin_verb_is_ours() { [[ "$1" == email ]]; }; . "$TMP/seat.sh"; BIN_DIR="$TMP/bin" agent_mail_settings_for_new_seat "$@" 2>&1 ); RC=$?; RAN=$(paste -sd'|' "$TMP/ran"); }
 seat desk open booking.com,airbnb.com
 is 'C1 the plugin is told both, and nothing restarts' '0 email gate desk inbound off|email notices desk booking.com airbnb.com ' "$RC $RAN $OUT"
 seat theo "" "";          is 'C2 nothing asked: nothing run' '0 ' "$RC $RAN$OUT"

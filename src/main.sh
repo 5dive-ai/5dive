@@ -969,7 +969,7 @@ _agent_verb_dispatch() {
         # root with seat-chosen arguments. Before the move that code was core's;
         # it must not become any plugin that happens to claim the verb.
         buzz)
-          if [[ "$(_plugin_verb_claims buzz 2>/dev/null)" == "buzz@5dive-plugins" ]]; then
+          if _plugin_verb_is_ours buzz buzz@5dive-plugins; then
             _plugin_dispatch_verb buzz agent "$@" || true
           fi
           _buzz_moved_refusal ;;
@@ -977,7 +977,7 @@ _agent_verb_dispatch() {
         # plugin. Official plugin only, for the same reason as buzz: connect
         # runs as root and writes an agent's credentials.
         teams)
-          if [[ "$(_plugin_verb_claims teams 2>/dev/null)" == "teams@5dive-plugins" ]]; then
+          if _plugin_verb_is_ours teams teams@5dive-plugins; then
             _plugin_dispatch_verb teams agent "$@" || true
           fi
           fail "$E_NOT_INSTALLED" "Microsoft Teams is a plugin: sudo 5dive plugin install teams" ;;
@@ -1278,7 +1278,7 @@ _buzz_moved_refusal() {
 # install/upgrade adds or upgrades the plugin on every 5dive-built box in the
 # same run (install.sh _hosted_plugin_ensure).
 _first_job_forward() {
-  if [[ "$(_plugin_verb_claims first-job 2>/dev/null)" == "hosted@5dive-plugins" ]]; then
+  if _plugin_verb_is_ours first-job hosted@5dive-plugins; then
     _plugin_dispatch_verb first-job "$@" || true
   fi
   fail "$E_NOT_INSTALLED" "first-job is not installed on this box. It comes with a 5dive-built box (plugin hosted@5dive-plugins)."
