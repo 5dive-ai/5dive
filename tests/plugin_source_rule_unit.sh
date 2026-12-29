@@ -26,7 +26,7 @@ TMP="$(mktemp -d)"; export STATE_DIR="$TMP/state" GH_ORG=5dive-ai; unset _GH_ORG
 G="$TMP/github"; gh_fixture_seam "$G"
 
 FAKE_EUID=0
-_host_euid() { printf '%s' "$FAKE_EUID"; }
+_gate_is_root() { [[ "$FAKE_EUID" == 0 ]]; }
 _host_source_rule_file() { printf '%s/rule' "$TMP"; }
 _host_account_uid() { case "$1" in limited) echo 7001 ;; full) echo 7002 ;; mute) echo 7003 ;; *) return 1 ;; esac; }
 getent() { case "$2" in 7001) echo "limited:x:7001:" ;; 7002) echo "full:x:7002:" ;; 7003) echo "mute:x:7003:" ;; *) return 2 ;; esac; }

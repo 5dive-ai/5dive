@@ -1442,7 +1442,7 @@ cmd_self_update() {
     esac
   done
   [[ -n "$from" || "$allow_down" == 0 ]] || fail "$E_USAGE" "--allow-downgrade only applies to --from=<file>"
-  (( ! allow_down )) || [[ "${SUDO_UID:-0}" == 0 ]] || _host_source_rule_check "Installing an older 5dive"
+  (( ! allow_down )) || _host_source_rule_check "Installing an older 5dive"
   command -v curl >/dev/null 2>&1 || fail "$E_NOT_FOUND" "curl is required for 5dive self-update"
 
   local installer="" stage="" old_ver="${FIVE_VERSION:-}" signed_tag="" st_rc=0

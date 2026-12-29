@@ -364,11 +364,11 @@ _host_account_class() {
 # The account is the one sudo names, read only as root: off root SUDO_UID is a plain
 # variable. No account behind the sudo (a timer, root's own shell) is not refused.
 _host_source_rule_file() { printf '/etc/5dive/plugin-sources-admin-only'; }
-_host_euid() { printf '%s' "$EUID"; }
 
 # _host_source_rule_check <what was asked, as "adding a plugin source">
 _host_source_rule_check() {
-  [[ "$(_host_euid)" == 0 && "${SUDO_UID:-0}" != 0 ]] || return 0
+  _gate_is_root || return 0
+  [[ "${SUDO_UID:-0}" != 0 ]] || return 0
   [[ -e "$(_host_source_rule_file)" ]] || return 0
   local who class
   who=$(getent passwd "$SUDO_UID" 2>/dev/null | cut -d: -f1) || who=""

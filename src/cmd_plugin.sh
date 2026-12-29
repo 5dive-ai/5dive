@@ -946,7 +946,7 @@ _plugin_mkt_add() {
   done
   [[ -n "$src" ]] || fail "$E_USAGE" "usage: 5dive plugin marketplace add <local-path|owner/repo[@ref]|git-url> [--as=<name>]"
   # Every way to a new source ends here, `plugin add <owner>/<repo>` too (DIVE-11640).
-  [[ "${SUDO_UID:-0}" == 0 ]] || _host_source_rule_check "Adding a plugin source"
+  _host_source_rule_check "Adding a plugin source"
   _plugin_ensure_store
 
   [[ -n "$name" ]] || name=$(_plugin_mkt_default_name "$src")
@@ -2002,7 +2002,7 @@ cmd_plugin_disable() { [[ -n "${1:-}" ]] || fail "$E_USAGE" "usage: 5dive plugin
 cmd_plugin_rollback() {
   local ref="${1:-}" want="${2:-}"
   [[ -n "$ref" ]] || fail "$E_USAGE" "usage: 5dive plugin rollback <plugin>[@<marketplace>] [<version>]"
-  [[ "${SUDO_UID:-0}" == 0 ]] || _host_source_rule_check "Rolling a plugin back"
+  _host_source_rule_check "Rolling a plugin back"
   _plugin_ensure_store
   local j; j=$(cat "$(_plugin_installed_json)")
   local key; _plugin_resolve_installed_key "$ref" "$j"; key="$_PL_KEY"
