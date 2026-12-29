@@ -3,7 +3,7 @@
 #
 #   S1-S9  the private-folder test: real root-only directories only, by path
 #   K1-K6  whose plugin it is comes from the recorded source, never from a name
-#   C1-C5  the calling account: sudo's stamp, or nobody
+#   C1-C6  the calling account: sudo's stamp, or nobody
 #   D1-D9  the dispatcher, started as root: who the command runs as, what it
 #          inherits, and that it is not run at all when nobody can be named
 #   P1-P3  `plugin setup` follows the same rule
@@ -23,7 +23,7 @@ cd "$(dirname "$0")/.." || exit 2
 ROOT="$PWD"; TMP="$(mktemp -d)"
 export STATE_DIR="$TMP/state"
 # shellcheck source=/dev/null
-for f in lib/error_codes lib/output header cmd_plugin; do source "src/$f.sh"; done
+for f in lib/error_codes lib/output header lib/actor cmd_plugin; do source "src/$f.sh"; done
 set +e -o pipefail
 require_root() { :; }
 
@@ -40,13 +40,17 @@ ln -s "$PRIV/ours" "$PRIV/linked"
 
 # This run is not root, so `stat` answers root's 755 for every directory it is
 # asked about, except the ones a case marks. The file TYPE stays the real one.
-LOOSE="$PRIV/loose"; FOREIGN="$PRIV/foreign"
-stat() {
-  local p="${*: -1}" kind
-  [[ "$*" == *'%u %a %F'* ]] || { command stat "$@"; return; }
-  kind=$(command stat -c %F -- "$p" 2>/dev/null) || return 1
-  case "$p" in "$LOOSE") echo "0 775 $kind" ;; "$FOREIGN") echo "1234 755 $kind" ;; *) echo "0 755 $kind" ;; esac
-}
+# A program first in PATH, not a function: a function of that name here makes
+# epipe_corpus_guard_unit count every loop in the tree that reads from stat.
+export LOOSE="$PRIV/loose" FOREIGN="$PRIV/foreign"
+REAL_PATH="$PATH"; REAL_STAT="$(command -v stat)"; mkdir -p "$TMP/statbin"
+cat >"$TMP/statbin/stat" <<STUB
+#!/usr/bin/env bash
+[[ "\$*" == *'%u %a %F'* ]] || exec "$REAL_STAT" "\$@"
+p="\${*: -1}"; kind=\$("$REAL_STAT" -c %F -- "\$p" 2>/dev/null) || exit 1
+case "\$p" in "\$LOOSE") echo "0 775 \$kind" ;; "\$FOREIGN") echo "1234 755 \$kind" ;; *) echo "0 755 \$kind" ;; esac
+STUB
+chmod +x "$TMP/statbin/stat"; PATH="$TMP/statbin:$PATH"
 
 yes_t "S1 a folder only root can write counts"          _plugin_private_source_ok "$PRIV/ours"
 no_t  "S2 a group-writable folder does not"             _plugin_private_source_ok "$PRIV/loose"
@@ -93,13 +97,15 @@ no_t  "K4 another GitHub owner is not"                        _plugin_key_is_our
 no_t  "K5 a local folder spelled like our repo is not"        _plugin_key_is_ours claim@claims
 no_t  "K6 a plugin whose source is not on record is not"      _plugin_key_is_ours orphan@gone
 
-caller() { ( SUDO_UID="$1" SUDO_USER="$2"; _plugin_caller ); }
+caller() { ( _gate_is_root() { return 0; }; SUDO_UID="$1" SUDO_USER="$2"; _plugin_caller ); }
 got=$(caller "$MYUID" "$ME")
 [[ "$got" == "$ME" ]] && ok_t "C1 sudo's stamp names the caller" || bad_t "C1 caller" "$got"
 no_t "C2 no stamp: nobody"                      caller "" ""
 no_t "C3 root is nobody"                        caller 0 root
 no_t "C4 a name that does not match the number" caller "$MYUID" somebody-else
 no_t "C5 a number that is not one"              caller '1;id' "$ME"
+unrooted() { ( _gate_is_root() { return 1; }; SUDO_UID="$MYUID" SUDO_USER="$ME"; _plugin_caller ); }
+no_t "C6 below root the stamp is not read"      unrooted
 
 # The drop itself, recorded: this runuser notes who it was asked for and runs it.
 cat >"$TMP/bin/runuser" <<STUB
@@ -111,7 +117,7 @@ chmod +x "$TMP/bin/runuser"
 # as_root <SUDO_UID> <SUDO_USER> <verb> [args] — dispatch as if 5dive were root
 as_root() {
   local u="$1" n="$2"; shift 2; : >"$TMP/drops"
-  ( _plugin_euid() { echo 0; }; PATH="$TMP/bin:$PATH"; SUDO_UID="$u"; SUDO_USER="$n"; AUDIT_LOG=""
+  ( _gate_is_root() { return 0; }; PATH="$TMP/bin:$PATH"; SUDO_UID="$u"; SUDO_USER="$n"; AUDIT_LOG=""
     export ROOT_ONLY=x; exec 9</dev/null; _plugin_dispatch_verb "$@" ) >"$TMP/out" 2>"$TMP/err"; RC=$?
   OUT=$(cat "$TMP/out"); ERR=$(cat "$TMP/err"); DROPS=$(cat "$TMP/drops")
 }
@@ -134,7 +140,7 @@ as_root "$MYUID" "$ME" minev
 
 setup_as_root() {
   : >"$TMP/drops"
-  ( _plugin_euid() { echo 0; }; id() { if [[ "$*" == -u ]]; then echo 0; else command id "$@"; fi; }
+  ( _gate_is_root() { return 0; }; id() { if [[ "$*" == -u ]]; then echo 0; else command id "$@"; fi; }
     PATH="$TMP/bin:$PATH"; SUDO_UID="$1"; SUDO_USER="$2"; USER=root; _plugin_ensure_store() { :; }
     cmd_plugin_setup "$3" --yes ) >"$TMP/out" 2>"$TMP/err"; RC=$?
   ERR=$(cat "$TMP/err"); DROPS=$(cat "$TMP/drops")
@@ -182,7 +188,7 @@ chmod 755 "$d" "$d/lib"; chmod 644 "$d/lib/push-notify.sh"
 stage() {  # <what `plugin _is-ours` answers>
   printf '#!/bin/sh\n[ "$1 $2 $3" = "plugin _is-ours hosted@5dive-plugins" ] || exit 9\nexit %s\n' "$1" >"$TMP/bin/5dive"; chmod +x "$TMP/bin/5dive"
   # shellcheck source=/dev/null
-  ( unset -f stat; BIN_DIR="$TMP/bin"; LIB_DIR="$TMP/lib-$1"; source "$TMP/stage.sh"; _hosted_push_notify_stage ) >/dev/null 2>&1
+  ( PATH="$REAL_PATH"; BIN_DIR="$TMP/bin"; LIB_DIR="$TMP/lib-$1"; source "$TMP/stage.sh"; _hosted_push_notify_stage ) >/dev/null 2>&1
   [[ -e "$TMP/lib-$1/push-notify.sh" ]]
 }
 yes_t "I1 5dive's hosted plugin: its file is staged" stage 0
@@ -192,7 +198,7 @@ no_t  "I2 any other source under that name: it is not" stage 1
 # Its own store, no network: the source is 5dive's by its recorded address.
 ( export STATE_DIR="$TMP/store"; SP="$STATE_DIR/plugins"; mkdir -p "$SP"
   _plugin_register_registry() { :; }; plugin_seat_request() { :; }; plugin_seat_progress() { echo '{"state":"done","failed":0}'; }
-  unset -f stat; exec 3>"$TMP/verdicts"
+  PATH="$REAL_PATH"; exec 3>"$TMP/verdicts"
   v() { local n="$1"; shift; if "$@"; then echo "ok $n" >&3; else echo "bad $n" >&3; fi; }
   src() {  # <marketplace> <plugin> <version> <what its command prints>
     local d="$SP/marketplaces/$1/plugins/$2"; mkdir -p "$d/bin" "$d/.claude-plugin"
@@ -242,6 +248,7 @@ want=14; seen=0
 while read -r r n; do seen=$((seen+1)); if [[ "$r" == ok ]]; then ok_t "$n"; else bad_t "$n" "said no"; fi; done <"$TMP/verdicts"
 (( seen == want )) || bad_t "L all arms ran" "$seen of $want"
 
+PATH="$REAL_PATH"
 # ── real root ────────────────────────────────────────────────────────────────
 if [[ ( -n "${CI:-}" || "${FIVE_ROOT_ARMS:-}" == 1 ) && "$MYUID" != 0 ]] && sudo -n true 2>/dev/null; then
   RSUF="${TMP##*.}"; RDIR="/var/lib/5dive-caller-access.${RSUF:?}"
@@ -251,7 +258,7 @@ if [[ ( -n "${CI:-}" || "${FIVE_ROOT_ARMS:-}" == 1 ) && "$MYUID" != 0 ]] && sudo
     sudo -n ln -sfn "$RDIR/plugins/cache/${k#*@}/${k%@*}/1.0.0" "$RDIR/plugins/enabled/$k"
   done
   cat >"$TMP/drive.sh" <<DRIVE
-cd "$ROOT"; for f in lib/error_codes lib/output header cmd_plugin; do source "src/\$f.sh"; done
+cd "$ROOT"; for f in lib/error_codes lib/output header lib/actor cmd_plugin; do source "src/\$f.sh"; done
 AUDIT_LOG=""; if ! _plugin_dispatch_verb "\$@"; then echo unclaimed; fi
 DRIVE
   drive() { "${@:2}" env STATE_DIR="$RDIR" bash "$TMP/drive.sh" "$1" 2>/dev/null; }

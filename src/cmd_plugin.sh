@@ -642,12 +642,12 @@ _plugin_verb_is_ours() {
   _plugin_key_is_ours "$claim"
 }
 
-_plugin_euid() { printf '%s' "$EUID"; }
-
 # The account that called a root 5dive, or rc 1 when there is none: started by
 # root itself (a timer, the installer, a root login). SUDO_UID is written by
-# sudo, over anything the caller had there; the name must agree with it.
+# sudo, over anything the caller had there; below root it is a plain variable
+# anyone can set, so it is not read there. The name must agree with it.
 _plugin_caller() {
+  _gate_is_root || return 1
   local uid="${SUDO_UID:-}" name
   [[ "$uid" =~ ^[1-9][0-9]*$ ]] || return 1
   name=$(getent passwd "$uid" 2>/dev/null | cut -d: -f1) || return 1
@@ -2516,7 +2516,7 @@ _plugin_dispatch_verb() {
   # DIVE-12077: a plugin 5dive does not publish runs as the account that called.
   # Decided before the audit row and before anything of the plugin's is read.
   local caller=""
-  if [[ "$(_plugin_euid)" == 0 ]] && ! _plugin_key_is_ours "$key"; then
+  if _gate_is_root && ! _plugin_key_is_ours "$key"; then
     caller=$(_plugin_caller) \
       || fail "$E_PERMISSION" "'$verb' comes from $key, which 5dive does not publish. It runs with the access of the account that calls it, and this was started by root itself. Run it from an agent's or your own account."
   fi
@@ -2767,7 +2767,7 @@ cmd_plugin_setup() {
   local caller="${SUDO_USER:-${USER:-$(id -un)}}"
   # DIVE-12077: the same rule as its commands. Root with nobody behind it runs
   # the setup step of a plugin 5dive publishes, and of no other.
-  if [[ "$(_plugin_euid)" == 0 ]] && ! _plugin_key_is_ours "$key"; then
+  if _gate_is_root && ! _plugin_key_is_ours "$key"; then
     caller=$(_plugin_caller) \
       || fail "$E_PERMISSION" "$key is not published by 5dive. Its setup runs with the access of the account that asks for it, and this was started by root itself. Nothing was run. Run it from an agent's or your own account: sudo 5dive plugin setup $key"
   fi
