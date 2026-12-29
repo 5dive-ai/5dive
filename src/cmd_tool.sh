@@ -23,6 +23,8 @@
 
 TOOLS_ENV_FILE="${CONNECTORS_DIR}/tools.sh"
 TOOLS_WRITE_LOCK="/run/5dive-tool-write.lock"
+# DIVE-12039: --agents / --only, set by cmd_tool; a direct _tool_set has neither.
+_TOOL_AGENTS_ARG="" _TOOL_AGENTS_GIVEN=0 _TOOL_ONLY=0
 
 # id -> the env vars it fills, in the order the values arrive on stdin. Higgsfield
 # is its REST key + secret (HF_API_KEY/HF_API_SECRET, what its SDK reads): its
@@ -149,9 +151,23 @@ _tool_usage() {
   cat >&2 <<'EOF'
 5dive tool — keys for the tools your agents use (GitHub, Vercel, Stripe, ...)
 
-  5dive tool ls [--json]       which tools have a key (never the key)
-  5dive tool set <tool>        save its key; values on STDIN, one line per field
+  5dive tool ls [--json]       which tools have a key and who can use it (never the key)
+  5dive tool set <tool> [--agents=a,b]
+                               save its key; values on STDIN, one line per field.
+                               With --agents only those agents can use it. A key
+                               already limited stays limited when it is replaced;
+                               --agents=all opens it to everyone.
   5dive tool rm <tool>         forget its key
+  5dive tool grant <tool|KEY> --agents=a,b [--only]
+                               let these agents use it too; --only makes them the
+                               only ones; --agents=all is every agent
+  5dive tool revoke <tool|KEY> --agents=a,b
+                               these agents stop getting it. It names each one that
+                               still holds it: a running agent keeps the value it
+                               started with until it is restarted.
+
+  Limiting a key keeps it out of the other agents' environments. It does not stop
+  an agent with full root (5dive agent list: admin): that one can read any key here.
 
   Tools and the variables each fills, in stdin order:
     github GH_TOKEN · vercel VERCEL_TOKEN · stripe STRIPE_API_KEY
@@ -185,8 +201,8 @@ _tool_usage() {
     5dive tool rm <id> --env="APP_LOGIN APP_TOKEN"
     5dive tool ls --tool=<id>:APP_LOGIN,APP_TOKEN    (repeatable)
 
-  Every agent's commands see them as environment variables, from their next
-  command on. set and rm are root-only.
+  Agents' commands see them as environment variables, from their next command
+  on. set, rm, grant and revoke are root-only.
 
   Google signs in instead of taking a key, through Google's own Workspace CLI
   (one sign-in serves every agent). First make your own free sign-in file at
@@ -229,18 +245,25 @@ EOF
 cmd_tool() {
   local sub="${1:-}"; shift || true
   local a rest=()
-  _TOOL_ENV_ARG="" _TOOL_ENV_GIVEN=0 _TOOL_LS_EXTRA=()
+  _TOOL_ENV_ARG="" _TOOL_ENV_GIVEN=0 _TOOL_LS_EXTRA=() _TOOL_AGENTS_ARG="" _TOOL_AGENTS_GIVEN=0 _TOOL_ONLY=0
   for a in "$@"; do
     case "$a" in
       --json) JSON_MODE=1 ;;
       # Commas or spaces: a remote caller sends one argv word with no space in it.
       --env=*) _TOOL_ENV_ARG="${a#--env=}"; _TOOL_ENV_ARG="${_TOOL_ENV_ARG//,/ }"; _TOOL_ENV_GIVEN=1 ;;
       --tool=*) _TOOL_LS_EXTRA+=("${a#--tool=}") ;;
+      --agents=*) _TOOL_AGENTS_ARG="${a#--agents=}"; _TOOL_AGENTS_GIVEN=1 ;;
+      --only) _TOOL_ONLY=1 ;;
       *) rest+=("$a") ;;
     esac
   done
+  # Only these three take --agents: anywhere else it would be dropped unsaid.
+  (( ! _TOOL_AGENTS_GIVEN && ! _TOOL_ONLY )) || [[ "$sub" == set || "$sub" == grant || "$sub" == revoke ]] \
+    || fail "$E_USAGE" "--agents and --only go with tool set, grant or revoke"
   case "$sub" in
     ls|list|"") _tool_ls ;;
+    # DIVE-12039: who can use a saved key.
+    grant|revoke) _tool_readers "$sub" "${rest[@]}" ;;
     set) _tool_set "${rest[@]}" ;;
     rm|remove) _tool_rm "${rest[@]}" ;;
     google) _tool_google "${rest[@]}" ;;
@@ -258,7 +281,7 @@ cmd_tool() {
     # DIVE-11410: hidden, root. The plugin a just-saved tool needs (TOOL_PLUGIN).
     _install_plugin) _tool_install_plugin "${rest[@]}" ;;
     -h|--help|help) _tool_usage ;;
-    *) fail "$E_USAGE" "unknown tool command: $sub (ls|set|rm|google|quickbooks|xero|ledger-refresh|phone|live-key)" ;;
+    *) fail "$E_USAGE" "unknown tool command: $sub (ls|set|rm|grant|revoke|google|quickbooks|xero|ledger-refresh|phone|live-key)" ;;
   esac
 }
 
@@ -281,10 +304,10 @@ _tool_live_key() {
   require_root tool live-key
   (( $# == 0 )) || fail "$E_USAGE" "usage: 5dive tool live-key --json"
   local key="" openai=""
-  if [[ -r "$TOOLS_ENV_FILE" ]]; then
-    key=$(sed -nE "s/^export ${TOOL_LIVE_KEY_VAR}='([^']*)'\$/\1/p" "$TOOLS_ENV_FILE" | tail -n 1)
-    openai=$(sed -nE "s/^export ${TOOL_LIVE_OPENAI_KEY_VAR}='([^']*)'\$/\1/p" "$TOOLS_ENV_FILE" | tail -n 1)
-  fi
+  _key_index
+  _key_value "$TOOL_LIVE_KEY_VAR" && key="$_KEY_VALUE"
+  _key_value "$TOOL_LIVE_OPENAI_KEY_VAR" && openai="$_KEY_VALUE"
+  _KEY_VALUE=""
   if (( JSON_MODE )); then
     # One line each on stdin (a key never holds a newline: the set path refuses one).
     printf '%s\n%s\n' "$key" "$openai" | jq -Rsc 'split("\n") as $l
@@ -355,11 +378,265 @@ _tool_keys_blocker() {
   connectors_reach_blocker "$TOOLS_ENV_FILE"
 }
 
+# Every box key saved in the owner's store: for everyone, or for named agents.
 _tool_set_vars() {
+  local f
+  _tool_shared_vars
+  for f in "$(_key_dir)"/*.sh; do [[ -f "$f" ]] && { f="${f##*/}"; printf '%s\n' "${f%.sh}"; }; done
+  return 0
+}
+# The ones every agent loads (tools.sh).
+_tool_shared_vars() {
   [[ -r "$TOOLS_ENV_FILE" ]] || return 0
   { grep -oE "^export [A-Z_][A-Z0-9_]*='[^']" "$TOOLS_ENV_FILE" 2>/dev/null || true; } \
     | sed -E "s/^export ([A-Z0-9_]+)=.*/\1/"
 }
+
+# ── DIVE-12039: who can use a key ───────────────────────────────────────────
+# A key is for everyone (tools.sh), for one team (teams/<team>.sh, DIVE-10041),
+# or for the agents the owner named (keys/<KEY>.sh, lib/validation.sh). Same
+# file shape and the same writer for the last two (_scoped_key_put/_grant in
+# cmd_secret.sh); the BASH_ENV shim sources whichever this seat can read.
+#
+# It keeps a key away from an agent that has no business with it, and out of
+# the environment that agent might print. It is not a wall against an agent
+# with full root, which reads every file on the box; the help says so.
+
+# _key_agents_resolve <a,b | all> — sets _KEY_AGENTS to "all" or the names,
+# space-separated. A name that is no agent here, or a sandboxed one (it cannot
+# reach /etc/5dive at all), is refused before anything is written.
+_key_agents_resolve() {
+  local n reg; local -a ns=()
+  _KEY_AGENTS=""
+  read -ra ns <<<"${1//,/ }"
+  (( ${#ns[@]} )) || fail "$E_USAGE" "--agents names who can use the key: --agents=<agent>[,<agent>...], or --agents=all"
+  if [[ "${ns[*]}" == all ]]; then _KEY_AGENTS=all; return 0; fi
+  reg=$(registry_read 2>/dev/null) || fail "$E_GENERIC" "cannot read the list of agents, so --agents cannot be checked. Nothing was changed"
+  for n in "${ns[@]}"; do
+    [[ "$n" != all ]] || fail "$E_USAGE" "--agents takes agent names or 'all', not both"
+    valid_name "$n" && jq -e --arg n "$n" '.agents[$n] != null' <<<"$reg" >/dev/null 2>&1 \
+      || fail "$E_NOT_FOUND" "no agent named '${n:0:40}' on this server (5dive agent list). Nothing was changed"
+    [[ "$(jq -r --arg n "$n" '.agents[$n].isolation // "standard"' <<<"$reg")" != sandboxed ]] \
+      || fail "$E_VALIDATION" "$n is sandboxed: it can read no saved key at all. Nothing was changed"
+    [[ " $_KEY_AGENTS " == *" $n "* ]] || _KEY_AGENTS+="${_KEY_AGENTS:+ }$n"
+  done
+}
+# _key_agents_filter <a,b> — the ones that are here and can read a key at all.
+_key_agents_filter() {
+  registry_read 2>/dev/null | jq -r --arg a "$1" '.agents as $r | [$a | split(",")[]
+    | select($r[.] != null and ($r[.].isolation // "standard") != "sandboxed")] | join(",")' 2>/dev/null
+}
+# Every agent a box-wide key reaches, space-separated.
+_key_everyone() {
+  registry_read 2>/dev/null | jq -r '[.agents // {} | to_entries[] | select((.value.isolation // "standard") != "sandboxed") | .key] | join(" ")' 2>/dev/null
+}
+# _key_scope_for <KEY> <all | names | ""> — who a save of KEY is for: what was
+# asked, else what it is now, so replacing a key never widens it. rc 1 with a
+# reason when the current list cannot be read.
+_key_scope_for() {
+  local names
+  if [[ -n "$2" ]]; then printf '%s' "$2"; return 0; fi
+  _key_named "$1" || { printf all; return 0; }
+  names=$(_key_readers "$1") || { printf 'cannot read who can use %s now (%s)' "$1" "$(_key_readers_file)"; return 1; }
+  printf '%s' "${names//$'\n'/ }"
+}
+_key_words() { [[ -n "$1" ]] && printf '%s' "${1// /, }" || printf 'no agent'; }
+
+# _key_index — reads every store once, names only, into:
+#   _KX_SCOPE[KEY]   all | named | team      _KX_TEAMS[KEY]  the teams that have it
+#   _KX_READERS[KEY] who, unless all          _KX_MINE[KEY]   set when THIS seat reads it
+declare -gA _KX_SCOPE=()
+declare -gA _KX_READERS=()
+declare -gA _KX_TEAMS=()
+declare -gA _KX_MINE=()
+_key_index() {
+  local v names f t m d vars
+  _KX_SCOPE=(); _KX_READERS=(); _KX_TEAMS=(); _KX_MINE=()
+  vars=$(_tool_shared_vars) || true
+  for v in $vars; do _KX_SCOPE[$v]=all; _KX_MINE[$v]=1; done
+  for f in "$(_key_dir)"/*.sh; do
+    [[ -f "$f" ]] || continue
+    v="${f##*/}"; v="${v%.sh}"
+    [[ -z "${_KX_SCOPE[$v]:-}" ]] || continue
+    _KX_SCOPE[$v]=named; [[ -r "$f" ]] && _KX_MINE[$v]=1
+    names=$(_key_readers "$v") || names="?"
+    _KX_READERS[$v]="${names//$'\n'/ }"
+  done
+  d="${CONNECTORS_DIR}/teams"
+  for f in "$d"/*.sh; do
+    [[ -f "$f" && -r "$f" ]] || continue
+    t="${f##*/}"; t="${t%.sh}"; names=""
+    declare -F _team_secret_members >/dev/null && names=$(_team_secret_members "$t" 2>/dev/null)
+    while IFS= read -r v; do
+      [[ -n "$v" ]] || continue
+      _KX_TEAMS[$v]+="${_KX_TEAMS[$v]:+ }$t"
+      [[ -z "${_KX_SCOPE[$v]:-}" || "${_KX_SCOPE[$v]}" == team ]] || continue
+      _KX_SCOPE[$v]=team; _KX_MINE[$v]=1
+      for m in $names; do
+        [[ " ${_KX_READERS[$v]:-} " == *" $m "* ]] || _KX_READERS[$v]+="${_KX_READERS[$v]:+ }$m"
+      done
+    done < <(sed -nE "s#^export ([A-Z_][A-Z0-9_]*)_FILE='${f%.sh}\.d/\1'\$#\1#p; t; s/^export ([A-Z_][A-Z0-9_]*)='[^'].*/\1/p" "$f" 2>/dev/null)
+  done
+}
+
+# _key_value <KEY> — its value into _KEY_VALUE (never printed), from the store
+# _key_index found it in. rc 1 when there is none.
+_key_value() {
+  local v="$1" f line t="${_KX_TEAMS[$1]:-}"
+  _KEY_VALUE=""
+  case "${_KX_SCOPE[$v]:-}" in
+    all) f="$TOOLS_ENV_FILE" ;;
+    named) f=$(_key_file "$v") ;;
+    team) f="${CONNECTORS_DIR}/teams/${t%% *}.sh" ;;
+    *) return 1 ;;
+  esac
+  if [[ -f "${f%.sh}.d/$v" ]] && grep -qxF "export ${v}_FILE='${f%.sh}.d/$v'" "$f"; then
+    _KEY_VALUE=$(<"${f%.sh}.d/$v")
+  else
+    while IFS= read -r line; do
+      [[ "$line" == "export ${v}='"*"'" ]] && { _KEY_VALUE="${line#*\'}"; _KEY_VALUE="${_KEY_VALUE%\'}"; }
+    done <"$f"
+  fi
+  [[ -n "$_KEY_VALUE" ]]
+}
+
+# _key_put_named <KEY> <value> <names> — save it for exactly these agents. The
+# list goes first: a crash in between leaves a file nobody but root can read.
+_key_put_named() {
+  local v="$1" value="$2" names="$3"
+  command -v setfacl >/dev/null 2>&1 \
+    || fail "$E_NOT_INSTALLED" "this server has no setfacl (package acl), so a key cannot be limited to some agents. Nothing was changed"
+  _team_value_is_file "$value" || _tool_value_ok "$value" \
+    || fail "$E_VALIDATION" "$v must be one line of printable characters, no spaces or quotes. Nothing was saved"
+  _key_dir_ensure
+  _key_set_readers "$v" "$names" || fail "$E_GENERIC" "could not record who can use $v. Nothing was saved"
+  _scoped_key_put "$(_key_file "$v")" "$v" "# 5dive key (DIVE-12039). Read by the agents its owner named only (5dive tool ls), through BASH_ENV." "$v" "$value"
+  _key_apply "$v"
+}
+_key_dir_ensure() {
+  local d; d=$(_key_dir)
+  [[ ! -L "$d" ]] || fail "$E_GENERIC" "$d is a link; nothing was saved"
+  [[ -d "$d" ]] || install -d -m 750 -g claude "$d" 2>/dev/null || mkdir -p "$d"
+  connectors_reach_reconcile >/dev/null 2>&1 || true
+}
+_key_set_readers() { _key_readers_store '.[$k] = ($n | split(" ") | map(select(. != "")))' --arg k "$1" --arg n "$2"; }
+# The file's readers become the recorded ones.
+_key_apply() { _scoped_key_grant "$(_key_file "$1")" root "$1" < <(_key_readers "$1"); }
+# Forget the named copy of <KEY>, its key file and its list.
+_key_forget() {
+  local v="$1" f; f=$(_key_file "$v")
+  if [[ -f "$f" ]]; then
+    [[ ! -f "${f%.sh}.d/$v" ]] || { unlink "${f%.sh}.d/$v"; rmdir "${f%.sh}.d" 2>/dev/null || true; }
+    unlink "$f" || fail "$E_GENERIC" "could not remove $f"
+  fi
+  [[ ! -f "$(_key_readers_file)" ]] || _key_readers_store 'del(.[$k])' --arg k "$v"
+}
+
+# _key_holders <KEY> <agent>... — which of these agents still have KEY in a
+# running process. A saved file is read by each new command, so a removal
+# reaches the next command only for a key the agent did not START with: the
+# launcher sourced the file once and every child inherits it (DIVE-7974).
+# Names only: the environment is matched, never printed. Root.
+_key_holders() {
+  local v="$1" a uid path; shift
+  local -A by=() hit=()
+  for a in "$@"; do uid=$(id -u "agent-$a" 2>/dev/null) && by[$uid]="$a"; done
+  (( ${#by[@]} )) || return 0
+  while read -r uid path; do
+    a="${by[$uid]:-}"
+    [[ -n "$a" && -z "${hit[$a]:-}" ]] || continue
+    grep -qzE "^${v}(_FILE)?=." "$path/environ" 2>/dev/null && { hit[$a]=1; printf '%s\n' "$a"; }
+  done < <(stat -c '%u %n' "${KEY_PROC_DIR:-/proc}"/[0-9]* 2>/dev/null)
+  return 0
+}
+
+# _tool_readers grant|revoke <tool | KEY> — change who can use a saved key. The
+# value is never asked for again and never printed.
+_tool_readers() {
+  local verb="$1" id="${2:-}" v scope want new cur lost="" held="" n
+  require_root tool "$verb"
+  [[ -n "$id" && $# -eq 2 ]] && (( _TOOL_AGENTS_GIVEN )) \
+    || fail "$E_USAGE" "usage: 5dive tool $verb <tool | KEY> --agents=<agent>[,<agent>...]$([[ "$verb" == grant ]] && printf ' [--only] (or --agents=all)')"
+  [[ "$verb" == grant || "$_TOOL_ONLY" == 0 ]] || fail "$E_USAGE" "--only goes with tool grant: it makes the named agents the only ones"
+  local -a vars=() todo=()
+  if _valid_tool_key "$id"; then
+    declare -F _tool_ledger_var >/dev/null && _tool_ledger_var "$id" \
+      && fail "$E_USAGE" "$id belongs to a sign-in every agent shares; it cannot be limited"
+    vars=("$id")
+  else
+    _tool_resolve "$id" "$_TOOL_ENV_ARG" "$_TOOL_ENV_GIVEN"
+    read -ra vars <<<"$_TOOL_VARS"
+  fi
+  _key_index
+  for v in "${vars[@]}"; do [[ -n "${_KX_SCOPE[$v]:-}" ]] && todo+=("$v"); done
+  (( ${#todo[@]} )) || fail "$E_NOT_FOUND" "no key is saved for $id on this server (5dive tool ls)"
+  if [[ "$verb" == revoke ]]; then
+    # A name that has left the box may still be on a list: check the shape only.
+    want=$(tr ',' ' ' <<<"$_TOOL_AGENTS_ARG")
+    for n in $want; do
+      [[ "$n" != all ]] || fail "$E_USAGE" "to take a key from every agent, remove it: 5dive tool rm $id"
+      valid_name "$n" || fail "$E_USAGE" "'${n:0:40}' is not an agent's name"
+    done
+    [[ -n "${want// /}" ]] || fail "$E_USAGE" "--agents names who stops using the key"
+  else
+    _key_agents_resolve "$_TOOL_AGENTS_ARG"; want="$_KEY_AGENTS"
+  fi
+  # Everything that can refuse, refuses before the first change.
+  for v in "${todo[@]}"; do
+    [[ "${_KX_SCOPE[$v]}" != team || "${_KX_TEAMS[$v]}" != *" "* ]] \
+      || fail "$E_CONFLICT" "$v is saved separately for several teams (${_KX_TEAMS[$v]// /, }), so there is no one key to share. Save it for the agents you want: 5dive secret write $v --agents=<agent>,..."
+    [[ "${_KX_READERS[$v]:-}" != "?" ]] || fail "$E_GENERIC" "cannot read who can use $v now ($(_key_readers_file)). Nothing was changed"
+    _key_value "$v" || fail "$E_GENERIC" "could not read the saved $v. Nothing was changed"
+    if [[ "$want" == all && "${_KX_SCOPE[$v]}" != all ]]; then
+      _tool_value_ok "$_KEY_VALUE" || fail "$E_VALIDATION" "$v is a key file, and only a one-line key can go to every agent. Name the agents instead"
+      ! _tools_var_reserved "$v" || _tool_custom_var_ok "$v" \
+        || fail "$E_VALIDATION" "$v is not a name every agent may load (it is a login's). Name the agents instead"
+    fi
+    _KEY_VALUE=""
+  done
+  for v in "${todo[@]}"; do
+    scope="${_KX_SCOPE[$v]}"
+    cur="${_KX_READERS[$v]:-}"; [[ "$scope" != all ]] || cur=$(_key_everyone)
+    if [[ "$verb" == revoke ]]; then
+      new=""; for n in $cur; do [[ " $want " == *" $n "* ]] || new+="${new:+ }$n"; done
+      [[ "$new" != "$cur" || "$scope" != all ]] || new=all
+    elif [[ "$want" == all ]]; then new=all
+    elif (( _TOOL_ONLY )); then new="$want"
+    elif [[ "$scope" == all ]]; then new=all
+    else new="$cur"; for n in $want; do [[ " $new " == *" $n "* ]] || new+="${new:+ }$n"; done
+    fi
+    if [[ "$new" == all ]]; then
+      if [[ "$scope" != all ]]; then
+        _key_value "$v"; _tool_rewrite "$v" "export ${v}='${_KEY_VALUE}'"$'\n'; _KEY_VALUE=""
+      fi
+    elif [[ "$scope" == named ]]; then
+      _key_set_readers "$v" "$new" || fail "$E_GENERIC" "could not record who can use $v"
+      _key_apply "$v"
+    elif [[ "$scope" != team || "$new" != "$cur" ]]; then
+      _key_value "$v"; _key_put_named "$v" "$_KEY_VALUE" "$new"; _KEY_VALUE=""
+      [[ "$scope" != all ]] || _tool_rewrite "$v" ""
+    fi
+    # It lives in one place: the copy it came from goes.
+    if [[ "$scope" == team && ( "$new" == all || "$new" != "$cur" ) ]]; then
+      _scoped_key_drop "${CONNECTORS_DIR}/teams/${_KX_TEAMS[$v]}.sh" "$v"
+    fi
+    [[ "$new" != all || "$scope" != named ]] || _key_forget "$v"
+    if [[ "$new" != all ]]; then
+      # On a revoke, an agent named again still counts: it may never have restarted.
+      for n in $cur $([[ "$verb" != revoke ]] || printf '%s' "$want"); do
+        [[ " $new " == *" $n "* || " $lost " == *" $n "* ]] || lost+="${lost:+ }$n"
+      done
+      [[ -z "$lost" ]] || held+="${held:+ }$(_key_holders "$v" $lost | tr '\n' ' ')"
+    fi
+  done
+  held=$(tr ' ' '\n' <<<"$held" | sed '/^$/d' | sort -u | paste -sd' ' -)
+  local msg names="${todo[*]}"; names="${names// /, }"
+  [[ "$new" == all ]] && msg="every agent can use $names" || msg="who can use $names now: $(_key_words "$new")"
+  [[ -z "$held" ]] || msg+=$'\n'"$(_key_words "$held") still holds it until restarted: $(for n in $held; do printf 'sudo 5dive agent restart %s; ' "$n"; done | sed 's/; $//')"
+  ok "$msg" '{target: $t, env: ($e | split(" ")), agents: (if $a == "all" then null else ($a | split(" ") | map(select(. != ""))) end), still_held_by: ($h | split(" ") | map(select(. != "")))}' \
+    --arg t "$id" --arg e "${todo[*]}" --arg a "$new" --arg h "$held"
+}
+_valid_tool_key() { [[ "$1" =~ ^[A-Z][A-Z0-9_]{0,63}$ ]]; }
 
 # DIVE-11410: whose account a checked key opens (the hotel's name), kept beside
 # the keys so `tool ls` can show it. A name only, never a key: {"<id>": "<name>"}.
@@ -454,7 +731,7 @@ _tool_install_plugin() {  # <id>
 }
 
 _tool_ls() {
-  local have id v connected out="[]" spec ids=() envs=() i
+  local id v connected out="[]" spec ids=() envs=() i
   for id in "${TOOL_IDS[@]}"; do ids+=("$id"); envs+=("${TOOL_ENV[$id]}"); done
   for spec in "${_TOOL_LS_EXTRA[@]}"; do
     id="${spec%%:*}"
@@ -464,18 +741,30 @@ _tool_ls() {
     _tool_resolve "$id" "${v//,/ }" 1
     ids+=("$id"); envs+=("$_TOOL_VARS")
   done
-  have=" $(_tool_set_vars | tr '\n' ' ') "
+  # DIVE-12039: connected = this caller's commands get it (root: some agent's do),
+  # whichever store it is in. "restricted" = saved, but not for this agent.
+  _key_index
+  local readers r m found
   # DIVE-10050: a seat that cannot read the key file does not know whether a
   # key is saved. Saying "not connected" there sent agents to ask the owner for
   # a key the box already had; say "unreadable" (connected: null) instead.
   local blocker acct; blocker=$(_tool_keys_blocker)
   for i in "${!ids[@]}"; do
-    connected=true
-    for v in ${envs[$i]}; do [[ "$have" == *" $v "* ]] || connected=false; done
+    connected=true; found=1; readers=all
+    for v in ${envs[$i]}; do
+      [[ -n "${_KX_MINE[$v]:-}" ]] || connected=false
+      [[ -n "${_KX_SCOPE[$v]:-}" ]] || { found=0; continue; }
+      [[ "${_KX_SCOPE[$v]}" != all ]] || continue
+      # Two fields limited differently: an agent needs both to use the tool.
+      if [[ "$readers" == all ]]; then readers="${_KX_READERS[$v]:-}"
+      else r=""; for m in $readers; do [[ " ${_KX_READERS[$v]:-} " == *" $m "* ]] && r+="${r:+ }$m"; done; readers="$r"; fi
+    done
     [[ -z "$blocker" ]] || connected=null
     acct=""; [[ "$connected" == true ]] && acct=$(_tool_account_of "${ids[$i]}")
-    out=$(jq -c --arg id "${ids[$i]}" --arg env "${envs[$i]}" --argjson c "$connected" --arg a "$acct" \
-      '. + [{id: $id, kind: "key", env: ($env | split(" ")), connected: $c} + (if $c == null then {unreadable: true} else {} end) + (if $a == "" then {} else {account: $a} end)]' <<<"$out")
+    out=$(jq -c --arg id "${ids[$i]}" --arg env "${envs[$i]}" --argjson c "$connected" --arg a "$acct" --argjson f "$found" --arg r "$readers" \
+      '. + [{id: $id, kind: "key", env: ($env | split(" ")), connected: $c}
+        + (if $f == 1 and $c != null then {agents: (if $r == "all" then null else ($r | split(" ") | map(select(. != ""))) end)} else {} end)
+        + (if $f == 1 and $c == false then {restricted: true} else {} end) + (if $c == null then {unreadable: true} else {} end) + (if $a == "" then {} else {account: $a} end)]' <<<"$out")
   done
   [[ -z "$blocker" ]] || warn "this agent cannot read the saved tool keys ($blocker is closed to $(id -un 2>/dev/null || echo it)), so it cannot tell which tools are connected. That is a server permission problem, not a missing key: 'sudo 5dive tool ls' shows the real state, and 'sudo 5dive _secrets_posture' reopens it (DIVE-10050)"
   # Tailscale (DIVE-7996): the box itself on the owner's private network, not a
@@ -501,10 +790,19 @@ _tool_ls() {
   out=$(jq -c --arg id "$TOOL_GOOGLE_ID" --arg a "$account" --argjson c "$connected" \
     --argjson cl "$client" --argjson lg "$legacy" \
     '. + [{id: $id, kind: "signin", env: [], connected: $c, account: $a, client: $cl, legacy: $lg}]' <<<"$out")
+  # Every saved key by its own name, the ones no tool above claims included.
+  local keys="[]"
+  if (( ${#_KX_SCOPE[@]} )); then
+    keys=$(for v in "${!_KX_SCOPE[@]}"; do printf '%s\t%s\t%s\t%s\n' "$v" "${_KX_SCOPE[$v]}" "${_KX_READERS[$v]:-}" "${_KX_TEAMS[$v]:-}"; done | sort \
+      | jq -Rsc 'split("\n") | map(select(. != "") | split("\t") | {key: .[0], scope: .[1],
+          agents: (if .[1] == "all" then null else (.[2] | split(" ") | map(select(. != ""))) end)}
+          + (if .[1] == "team" then {teams: (.[3] | split(" "))} else {} end))')
+  fi
   if (( JSON_MODE )); then
-    jq -cn --argjson t "$out" --arg b "$blocker" '{ok:true, data:({tools:$t} + (if $b == "" then {} else {keys_unreadable: $b} end))}'
+    jq -cn --argjson t "$out" --argjson k "$keys" --arg b "$blocker" '{ok:true, data:({tools:$t, keys:$k} + (if $b == "" then {} else {keys_unreadable: $b} end))}'
   else
-    jq -r '.[] | "\(.id)\t\(if .connected == null then "unreadable" elif .connected then "connected" else "-" end)\t\(if .kind == "signin" then (.account // "") else (.env | join(" ")) end)"' <<<"$out"
+    jq -r '.[] | "\(.id)\t\(if .connected == null then "unreadable" elif .connected then "connected" elif .restricted then "not for you" else "-" end)\t\(if .kind == "signin" then (.account // "") else (.env | join(" ")) end)"' <<<"$out"
+    jq -r 'if length == 0 then empty else "\nWho can use each saved key:", (.[] | "\(.key)\t\(if .agents == null then "everyone" elif .agents == [] then "no agent" else (.agents | join(", ")) end)\(if .teams then " (team \(.teams | join(", ")))" else "" end)") end' <<<"$keys"
   fi
 }
 
@@ -512,6 +810,7 @@ _tool_ls() {
 # the same dir + rename) and serialized, as `secret write` does.
 _tool_rewrite() {
   local drop="$1" add="$2" tmp v pat=""
+  [[ -n "$add" || -f "$TOOLS_ENV_FILE" ]] || return 0
   for v in $drop; do pat+="${pat:+|}$v"; done
   [[ -d "$CONNECTORS_DIR" ]] || install -d -m 750 -g claude "$CONNECTORS_DIR" 2>/dev/null || mkdir -p "$CONNECTORS_DIR"
   exec 9>"$TOOLS_WRITE_LOCK" || fail "$E_GENERIC" "cannot open the tool-key lock"
@@ -537,11 +836,21 @@ _tool_rewrite() {
 # One var into the shared file, for `secret write --connector=tools` (DIVE-5370):
 # a key the owner pastes through a secret gate's one-time link lands where every
 # agent reads it, under the same quote rule. The caller is root and holds the value.
+# DIVE-12039: [agents] = "all" or names; none given keeps a limited key limited.
+# Sets _KEY_AGENTS to who can use it now.
 _tool_put_var() {
-  local key="$1" value="$2"
-  _tool_value_ok "$value" \
-    || fail "$E_VALIDATION" "$key must be one line of printable characters, no spaces or quotes. Nothing was saved"
-  _tool_rewrite "$key" "export ${key}='${value}'"$'\n'
+  local key="$1" value="$2" agents="${3:-}"
+  agents=$(_key_scope_for "$key" "$agents") || fail "$E_GENERIC" "$agents. Nothing was saved"
+  if [[ "$agents" == all ]]; then
+    _tool_value_ok "$value" \
+      || fail "$E_VALIDATION" "$key must be one line of printable characters, no spaces or quotes. Nothing was saved"
+    _tool_rewrite "$key" "export ${key}='${value}'"$'\n'
+    ! _key_named "$key" || _key_forget "$key"
+  else
+    _key_put_named "$key" "$value" "$agents"
+    _tool_rewrite "$key" ""
+  fi
+  _KEY_AGENTS="$agents"
   # DIVE-11410: this path checks nothing with the vendor, so a name an earlier
   # key was checked under may no longer be this one's.
   local id
@@ -560,7 +869,8 @@ _tool_set() {
     return 0
   fi
   _tool_resolve "$id" "$_TOOL_ENV_ARG" "$_TOOL_ENV_GIVEN"
-  local env="$_TOOL_VARS"
+  local env="$_TOOL_VARS" agents=""
+  if (( _TOOL_AGENTS_GIVEN )); then _key_agents_resolve "$_TOOL_AGENTS_ARG"; agents="$_KEY_AGENTS"; fi
   [[ -t 0 ]] && fail "$E_USAGE" "the key goes on stdin, one line per field: $env"
   local vars=($env) vals=() line i add=""
   while IFS= read -r line || [[ -n "$line" ]]; do
@@ -577,19 +887,27 @@ _tool_set() {
       || fail "$E_VALIDATION" "${TOOL_KEY_HINT[$id]} Nothing was saved"
     [[ -z "${TOOL_VAR_RE[${vars[$i]}]:-}" || "${vals[$i]}" =~ ${TOOL_VAR_RE[${vars[$i]}]} ]] \
       || fail "$E_VALIDATION" "${TOOL_KEY_HINT[$id]:-${vars[$i]} is not in its expected shape.} Nothing was saved"
-    add+="export ${vars[$i]}='${vals[$i]}'"$'\n'
+  done
+  local -a scopes=(); local who=all
+  for i in "${!vars[@]}"; do
+    scopes[i]=$(_key_scope_for "${vars[$i]}" "$agents") || fail "$E_GENERIC" "${scopes[i]}. Nothing was saved"
+    [[ "${scopes[i]}" == all ]] && add+="export ${vars[$i]}='${vals[$i]}'"$'\n' || who="${scopes[i]}"
   done
   # DIVE-11410: E_AUTH_REQUIRED is this check's alone here, so the one-time page
   # can show the owner its sentence instead of the paste rule.
   local account=""
   account=$(_tool_check "$id" "${vals[0]}") || fail "$E_AUTH_REQUIRED" "$account Nothing was saved"
+  # The limited copies first, then the shared file in one write, then the limited
+  # copies of a key that is for everyone again.
+  for i in "${!vars[@]}"; do [[ "${scopes[i]}" == all ]] || _key_put_named "${vars[$i]}" "${vals[$i]}" "${scopes[i]}"; done
   _tool_rewrite "$env" "$add"
+  for i in "${!vars[@]}"; do [[ "${scopes[i]}" != all ]] || ! _key_named "${vars[$i]}" || _key_forget "${vars[$i]}"; done
   _tool_account_put "$id" "$account"
   _tool_skills_detach $env
   _tool_plugin_detach "$id"
-  ok "$id key saved${account:+ ($account)}; agents see $env from their next command" \
-     '{tool: $t, env: ($e | split(" ")), connected: true} + (if $a == "" then {} else {account: $a} end)' \
-     --arg t "$id" --arg e "$env" --arg a "$account"
+  ok "$id key saved${account:+ ($account)}; $([[ "$who" == all ]] && echo agents || _key_words "$who") see $env from their next command" \
+     '{tool: $t, env: ($e | split(" ")), connected: true, agents: (if $w == "all" then null else ($w | split(" ") | map(select(. != ""))) end)} + (if $a == "" then {} else {account: $a} end)' \
+     --arg t "$id" --arg e "$env" --arg a "$account" --arg w "$who"
 }
 
 # DIVE-9740: a tool some skill drives (TOOL_AGENT_SKILLS in lib/agent_setup.sh,
@@ -658,9 +976,23 @@ _tool_rm() {
     return 0
   fi
   _tool_resolve "$id" "$_TOOL_ENV_ARG" "$_TOOL_ENV_GIVEN"
-  [[ -f "$TOOLS_ENV_FILE" ]] && _tool_rewrite "$_TOOL_VARS" ""
+  # DIVE-12039: the owner's own copy goes first (for everyone, or for named
+  # agents). A copy an agent asked for on behalf of its team is another key: it
+  # goes only when it is all that is left, so one tap never removes two keys.
+  local v t own=0 left=""
+  _key_index
+  for v in $_TOOL_VARS; do [[ "${_KX_SCOPE[$v]:-team}" == team ]] || own=1; done
+  _tool_rewrite "$_TOOL_VARS" ""
+  for v in $_TOOL_VARS; do
+    ! _key_named "$v" || _key_forget "$v"
+    for t in ${_KX_TEAMS[$v]:-}; do
+      if (( own )); then [[ " $left " == *" $t "* ]] || left+="${left:+ }$t"
+      else _scoped_key_drop "${CONNECTORS_DIR}/teams/$t.sh" "$v"; fi
+    done
+  done
   _tool_account_put "$id" ""
-  ok "$id key removed" '{tool: $t, connected: false}' --arg t "$id"
+  ok "$id key removed${left:+; team ${left// /, } still has its own (run it again to remove that too)}" \
+    '{tool: $t, connected: ($l != "")} + (if $l == "" then {} else {teams_left: ($l | split(" "))} end)' --arg t "$id" --arg l "$left"
 }
 
 # ── Google: a sign-in through Google's own Workspace CLI (DIVE-5934, DIVE-10474) ─
@@ -1472,7 +1804,7 @@ _tool_phone_agent() {
 # The phone tools with a key on this box, as a JSON array (Twilio once it is a tool).
 _tool_phone_tools() {
   local have id v on out=()
-  have=" $(_tool_set_vars | tr '\n' ' ') "
+  _key_index; have=" ${!_KX_MINE[*]} "
   for id in "${TOOL_PHONE_PLATFORMS[@]}"; do
     _tool_known "$id" || continue
     on=1

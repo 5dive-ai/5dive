@@ -86,6 +86,7 @@ GATE_SEAM_INPROCESS=1
 . "$(dirname "${BASH_SOURCE[0]}")/lib/gate_seam.sh" \
   || printf 'gate seam: UNRESOLVED (tests/lib/gate_seam.sh not reachable); a refusal inside cmd_task_need will abort this harness\n' >&2
 STATE_DIR="$TMP"; TASKS_DIR="$STATE_DIR/tasks"; TASKS_DB="$TASKS_DIR/tasks.db"
+REGISTRY="$STATE_DIR/agents.json"   # never the host's: a real agent's gate goes to its team (DIVE-12039)
 CONNECTORS_DIR="$TMP/connectors"; mkdir -p "$CONNECTORS_DIR"   # DIVE-6856: answers read the store
 JSON_MODE=1
 mkdir -p "$TASKS_DIR"; set +e

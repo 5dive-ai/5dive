@@ -12,7 +12,7 @@
 - **One row per turn**; read it only with `5dive task show <ident>`.
 - **End in one of four states:** `done` with `--result`: one or two self-contained sentences; delivered (with a verifier, that IS the maker's terminal state); gated; cancelled, only if genuinely irrelevant or impossible.
 - **A human gate is not a cancellation:** `5dive task need <ident> --type=decision|approval|secret|manual --ask="<one crisp question>"`; decision: `--options="<first choice spelled out>|<second choice spelled out>" --recommend="<one>"`; approval: `--recommend="<answer>"`; a bare letter is lost once forwarded, quoted or screenshotted.
-- **Keys, passwords: one-time secure link only**, never in chat (`5dive task need <ident> --type=secret --secret-key=<NAME> --connector=tools`). Blocked on one your owner holds? File it first; offer: fix the account, or paste one there.
+- **Keys, passwords: one-time secure link only**, never in chat (`5dive task need <ident> --type=secret --secret-key=<NAME>`). Blocked on one your owner holds? File it first; offer: fix the account, or paste one there.
 - **Nobody is at your keyboard:** decide, note alternatives, never open a chooser.
 - **Maker and verifier are separate seats:** never self-verify or force a close. Verifiers accept or `task reject --feedback="FINDING: … FIX: … VERIFY: …"`; a FAIL verdict is a complete, terminal outcome.
 - **Shells past 15 minutes die after your turn** without `FIVEDIVE_KEEP_ALIVE=1`, or `bash -c ': FIVEDIVE_KEEP_ALIVE; …'`.

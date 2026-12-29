@@ -33,6 +33,7 @@ for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh \
 done
 set +e
 STATE_DIR="$TMP"; TASKS_DIR="$TMP/tasks"; TASKS_DB="$TASKS_DIR/tasks.db"
+REGISTRY="$STATE_DIR/agents.json"   # never the host's: a real agent's gate goes to its team (DIVE-12039)
 mkdir -p "$TASKS_DIR"
 tasks_db_init; _tasks_db_migrate
 db "INSERT INTO agents_org (name,reports_to,role) VALUES ('main',NULL,'coordinator'),('dev','main',NULL);"

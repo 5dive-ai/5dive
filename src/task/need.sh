@@ -2207,6 +2207,56 @@ _gate_record_line() {
   fi
 }
 
+# _task_secret_scope <task id> — DIVE-12039: which store a secret gate's key goes
+# to. Reads and sets the caller's connector, secret_agents and _sk_default.
+#   --agents=a,b      those agents only (connector agents-<task id>, list on the row)
+#   --agents=all      every agent (tools), said on purpose
+#   nothing, or the old --connector=tools, from an AGENT: that agent's team, or
+#     itself and the helpers it hired. It used to be every agent on the server.
+#   the same from anyone who is no agent here (the owner, the box): tools.
+# Any other connector is left as it was given.
+_task_secret_scope() {
+  local id="$1" me reg ks k
+  if [[ -n "$secret_agents" ]]; then
+    [[ -z "$connector" || "$connector" == tools ]] \
+      || fail "$E_VALIDATION" "--agents says who can use the key, so it goes without --connector=$connector"
+    _key_agents_resolve "$secret_agents"
+    if [[ "$_KEY_AGENTS" == all ]]; then connector=tools; secret_agents=""; return 0; fi
+    # Its answer would replace the box's one copy and take it from whoever has it.
+    for k in ${secret_key//,/ }; do
+      [[ " $(_tool_set_vars | tr '\n' ' ') " != *" $k "* ]] \
+        || fail "$E_CONFLICT" "$k is already saved on this server (5dive tool ls shows for whom), and asking for it with --agents would take it from the agents that have it. To let an agent use the saved one, the owner's side runs: sudo 5dive tool grant $k --agents=<agent>. For a different key, use another name"
+    done
+    secret_agents="${_KEY_AGENTS// /,}"; connector="agents-${id}"
+    return 0
+  fi
+  [[ -z "$connector" || "$connector" == tools ]] || return 0
+  local given="$connector"
+  connector=tools
+  # A gate already waiting for this key keeps its place, and so its link.
+  [[ "$(db "SELECT COALESCE(connector,'') FROM tasks WHERE id=${id} AND need_type='secret' AND need_answered_at IS NULL AND secret_key=$(sqlq "${secret_key// /}");")" != tools ]] || return 0
+  me=$(task_actor "")
+  [[ ! -e "$REGISTRY" || -r "$REGISTRY" ]] \
+    || fail "$E_PERMISSION" "this agent cannot read the list of agents, so it cannot tell which team the key is for. Say who can use it: --agents=<agent>[,<agent>...]"
+  reg=$(registry_read 2>/dev/null) || reg='{}'
+  [[ -n "$me" ]] && jq -e --arg n "$me" '.agents[$n] != null' <<<"$reg" >/dev/null 2>&1 || return 0
+  for k in ${secret_key//,/ }; do
+    # A name no store takes: left on tools, whose refusal says what to use.
+    _team_var_reserved "$k" && return 0
+    # Limited by the owner: a new value goes to the same agents, and one of them
+    # must be asking, or the answer would never reach the asker.
+    if _key_named "$k"; then
+      grep -qxF -- "$me" <<<"$(_key_readers "$k")" \
+        || fail "$E_CONFLICT" "$k is saved on this server for other agents only (5dive tool ls), so a new one would not reach you either. Ask the owner to let you use it: sudo 5dive tool grant $k --agents=$me"
+      return 0
+    fi
+  done
+  ks=$(_secret_default_team "$me")
+  connector="team-$ks"; _sk_default=1
+  local who; who=$(_secret_who "$connector")
+  [[ -z "$given" ]] || warn "--connector=tools from an agent now saves the key for its own team, not for every agent on the server: ${who:-$me}. For every agent, say so: --agents=all"
+}
+
 cmd_task_need() {
   tasks_db_init
   local type="" ask="" options="" recommend="" from="" tier="" secret_key="" connector="" probe="" withdraw="" discusses="" needs="" oob="" rubber_stamp="" gate_mode="" ask_ok=""
@@ -2217,6 +2267,7 @@ cmd_task_need() {
   local browser_ask=""  # DIVE-7164
   local urgent=0        # DIVE-3474 arm 2
   local expires_in=""   # DIVE-4833: the approval action's deadline, unset = no deadline
+  local secret_agents="" _sk_default=0   # DIVE-12039
   local self_minted=0 escalate=0   # DIVE-4365 part 1
   # DIVE-2627: which flag supplied each prose value (see _read_prose_file).
   local ask_src="" recommend_src=""
@@ -2293,6 +2344,8 @@ cmd_task_need() {
       # Both together enable the burnable drop link in the gate message.
       --secret-key=*) secret_key="${1#*=}" ;;
       --connector=*)  connector="${1#*=}" ;;
+      # DIVE-12039: who can use the key: named agents, or "all".
+      --agents=*)     secret_agents="${1#*=}"; [[ -n "$secret_agents" ]] || fail "$E_USAGE" "--agents names who can use the key: --agents=<agent>[,<agent>...], or --agents=all" ;;
       # DIVE-2411: the explicit opt-in to out-of-band delivery, and it must NAME
       # the channel. A secret gate with no drop target used to be the DEFAULT
       # (both flags omitted) — see the refusal below.
@@ -2598,7 +2651,7 @@ cmd_task_need() {
               -- DIVE-2354: same reason as the park path — a withdrawn gate has no
               -- order to report, and the archive row above already carries it.
               gate_mode=NULL,
-              secret_key=NULL, connector=NULL, secret_oob=NULL, ask_shape=NULL,
+              secret_key=NULL, connector=NULL, secret_agents=NULL, secret_oob=NULL, ask_shape=NULL,
               precedent_ref=NULL, precedent_kind=NULL, routed_reviewer=NULL,
               needs_capability=NULL,
               -- DIVE-2615: a withdrawn gate has no tier, so it must not keep
@@ -2787,12 +2840,19 @@ cmd_task_need() {
   # generator, not just an author. Inheriting is not "defaulting into no delivery
   # path": it carries forward a path a filer CHOSE, and a row with nothing to
   # inherit still falls through to the refusal below.
+  # DIVE-12039: decided before the inheritance below, so a re-file that names
+  # nothing keeps the pending gate's own target.
+  [[ -z "$secret_agents" || ( "$type" == secret && -n "$secret_key" ) ]] \
+    || fail "$E_VALIDATION" "--agents goes with --type=secret --secret-key=<KEY>: it says who can use that key"
+  [[ "$type" != secret || -z "$secret_key" || -n "$oob" ]] || _task_secret_scope "$id"
   if [[ "$type" == "secret" && -z "$secret_key$connector$oob" ]]; then
     local _pv; _pv=$(db "SELECT COALESCE(secret_key,'')||x'1f'||COALESCE(connector,'')||x'1f'||COALESCE(secret_oob,'') FROM tasks WHERE id=${id};")
     local _pv_sk="${_pv%%$'\x1f'*}" _pv_rest="${_pv#*$'\x1f'}"
     local _pv_conn="${_pv_rest%%$'\x1f'*}" _pv_oob="${_pv_rest#*$'\x1f'}"
     if [[ -n "$_pv_sk" && -n "$_pv_conn" ]]; then
       secret_key="$_pv_sk"; connector="$_pv_conn"
+      # Checked when it was filed; the same target is not checked against the re-filer.
+      secret_agents=$(db "SELECT COALESCE(secret_agents,'') FROM tasks WHERE id=${id};"); _sk_default=1
       warn "$ident: re-filed secret gate inherits the existing drop target (${secret_key} -> ${connector}); pass --secret-key/--connector to change it (DIVE-2411)"
     elif [[ -n "$_pv_oob" ]]; then
       oob="$_pv_oob"
@@ -2810,7 +2870,7 @@ cmd_task_need() {
     [[ ${#oob} -ge 12 ]] \
       || fail "$E_VALIDATION" "--out-of-band must NAME where the value will land (e.g. \"already in my .env on this box\") — the human is shown it"
   elif [[ "$type" == "secret" && -z "$secret_key$connector" ]]; then
-    fail "$E_VALIDATION" "a secret gate must name a delivery path — pass --secret-key=<ENV> --connector=<stem>, or --out-of-band=\"<where>\""
+    fail "$E_VALIDATION" "a secret gate must name a delivery path — pass --secret-key=<ENV> (saved for you and your team; --agents=a,b for others, --connector=<stem> for another place), or --out-of-band=\"<where>\""
   fi
   # DIVE-4365 part 1: --self-minted is a claim about a SECRET'S VALUE, so it is
   # only meaningful where there is a secret. Refused, not ignored, on every other
@@ -2828,7 +2888,7 @@ cmd_task_need() {
   if [[ -n "$secret_key" || -n "$connector" ]]; then
     [[ "$type" == "secret" ]] || fail "$E_VALIDATION" "--secret-key/--connector only apply to --type=secret"
     [[ -n "$secret_key" && -n "$connector" ]] \
-      || fail "$E_VALIDATION" "--secret-key and --connector must be given together (both name the drop target)"
+      || fail "$E_VALIDATION" "--connector goes with --secret-key=<KEY> (both name the drop target)"
     # DIVE-7184: a key with several parts (X's four, AWS's id + secret) is ONE
     # gate, --secret-key=A,B,C: one link, one box per key on its page.
     secret_key="${secret_key// /}"
@@ -2858,7 +2918,7 @@ cmd_task_need() {
         connector="team-${_tks}"
       else
         _tk="${connector#team-}"
-        grep -qxF "$_tk" <<<"$_tks" \
+        (( _sk_default )) || grep -qxF "$_tk" <<<"$_tks" \
           || fail "$E_VALIDATION" "--connector=$connector: '$_tme' is not in team '$_tk'${_tks:+ (yours: $(paste -sd' ' <<<"$_tks"))}"
       fi
       for _sk1 in "${_sks[@]}"; do
@@ -4339,6 +4399,7 @@ db "BEGIN IMMEDIATE;
             recommend=$(sqlq_or_null "$recommend"),
             secret_key=$(sqlq_or_null "$secret_key"),
             connector=$(sqlq_or_null "$connector"),
+            secret_agents=$(sqlq_or_null "$secret_agents"),
             secret_oob=$(sqlq_or_null "$oob"),
             ask_shape=$(sqlq_or_null "$ask_shape"),
             precedent_ref=${precedent_ref:-NULL},

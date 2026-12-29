@@ -39,6 +39,7 @@ done
   || printf 'gate seam: UNRESOLVED (tests/lib/gate_seam.sh not reachable); a refusal inside cmd_task_need will abort this harness\n' >&2
 set +e
 STATE_DIR="$TMP"; TASKS_DIR="$STATE_DIR/tasks"; TASKS_DB="$TASKS_DIR/tasks.db"
+REGISTRY="$STATE_DIR/agents.json"   # never the host's: a real agent's gate goes to its team (DIVE-12039)
 mkdir -p "$TASKS_DIR"
 export FIVEDIVE_CHAT_ONLY_MARK="$TMP/chat-only" FIVEDIVE_CONNECTORD_ENV="$TMP/connectord.env"
 export FIVEDIVE_NO_HUMAN_SEND=1 FIVEDIVE_GATE_NOTIFY_LOG="$TMP/gate-notify.log"
@@ -112,7 +113,7 @@ file_gate
 check 'U7 a standard seat runs no sudo and prints no link' \
   '[[ ! -s "$SUDO_LOG" ]] && ! grep -q "$LINK" <<<"$OUT$ERR"' "sudo=$(cat "$SUDO_LOG") out=$OUT"
 check 'U8 the warning names why, an admin seat'"'"'s link, and the terminal line' \
-  'grep -q "no secure link in this alert — no chat channel.*5dive secret link $IDENT.*secret write X_API_KEY --connector=tools --task=$IDENT" <<<"$ERR"' "$ERR"
+  'grep -q "no secure link in this alert — no chat channel.*5dive secret link $IDENT.*secret write X_API_KEY --connector=team-pack-olivia --task=$IDENT" <<<"$ERR"' "$ERR"
 SEAT_TIER=admin
 
 echo '== "dashboard" only where there is one =='

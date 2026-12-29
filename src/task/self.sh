@@ -44,7 +44,7 @@ _team_self_flag_ok() {
     done:--result|done:--append-result|done:--no-pr) return 0 ;;
     cancel:--result|cancel:--append-result) return 0 ;;
     deliver:--result|deliver:--append-result|deliver:--pr|deliver:--no-pr) return 0 ;;
-    need:--type|need:--ask|need:--options|need:--recommend|need:--secret-key|need:--connector|need:--needs|need:--urgent|need:--withdraw|need:--expires-in|need:--quote) return 0 ;;
+    need:--type|need:--ask|need:--options|need:--recommend|need:--secret-key|need:--connector|need:--agents|need:--needs|need:--urgent|need:--withdraw|need:--expires-in|need:--quote) return 0 ;;
     add:--assignee|add:--body|add:--priority|add:--parent|add:--project|add:--already-blocked|add:--tell-me|add:--fresh|add:--no-fresh|add:--branch|add:--accept) return 0 ;;
     send:--urgent) return 0 ;;
   esac

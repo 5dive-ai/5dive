@@ -1323,7 +1323,8 @@ if [ -r /etc/5dive/connectors/tools.sh ]; then . /etc/5dive/connectors/tools.sh;
 # DIVE-10041: the logins of the team(s) this seat is in; a file of another team
 # is unreadable here, so it is skipped without a word. After tools.sh: a team's
 # key wins over a box-wide one of the same name. Builtins only (DIVE-6021).
-for _5d_team_env in /etc/5dive/connectors/teams/*.sh; do
+# DIVE-12039: then the keys the owner limited to named agents, the same way.
+for _5d_team_env in /etc/5dive/connectors/teams/*.sh /etc/5dive/connectors/keys/*.sh; do
   if [ -r "$_5d_team_env" ]; then . "$_5d_team_env"; fi
 done
 unset _5d_team_env
