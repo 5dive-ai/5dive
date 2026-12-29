@@ -756,7 +756,7 @@ _plugin_mkt_fetch() {
   local dir="$1" secs="${2:-}"
   _plugin_mkt_close "$dir"
   ( umask 022
-    ${secs:+timeout "$secs"} git -c core.hooksPath=/dev/null -c core.fsmonitor=false \
+    ${secs:+timeout "$secs"} env -u SUDO_UID git -c core.hooksPath=/dev/null -c core.fsmonitor=false \
       -C "$dir" fetch --quiet --depth 1 origin )
 }
 
