@@ -11,6 +11,8 @@
 #   P1  `5dive plugin install` on a running seat (SEAT_PLUGIN_REGISTER)
 #   P2  the channel install at setup, on a failed exit too, exit code kept
 #   F1  the fork stager, whose bun install has the same modes
+#   D*  the same from a folder the seat cannot enter, as root's cron starts in /root:
+#       GNU find runs no -exec there (DIVE-12069)
 #   M*  each arm goes red with its line removed
 # The real scripts run; sudo, id, getent, claude, bun and systemd-run are stubs.
 # Run: bash tests/plugin_code_closed_after_install_unit.sh   (no root, no network)
@@ -66,7 +68,9 @@ refresh() {
     AGENTS_REGISTRY="$W/none" BOX_PLUGINS_JSON="$W/none" FIVEDIVE_SIGNED_UPDATE=0 \
     bash "$1" --restart s1 2>&1
 }
-R=bin/5dive-refresh-plugins.sh
+R="$PWD/bin/5dive-refresh-plugins.sh"
+mkdir "$W/noentry"
+from_closed() { ( cd "$W/noentry" && chmod 000 . && "$@" ); local rc=$?; chmod 700 "$W/noentry"; return "$rc"; }
 
 # --- the nightly refresh
 seat; refresh "$R" >/dev/null
@@ -87,6 +91,14 @@ t "R5 and the seat counts as failed" "  refresh_failed_count: 1" "$(grep refresh
 grep -v '_close_plugin_code "\$user" "\$home"' "$R" > "$W/mutant.sh"
 seat; refresh "$W/mutant.sh" >/dev/null
 t "M1 without the call the code stays open" "666 777" "$(modes)"
+if [[ $EUID -ne 0 ]]; then
+  seat; out=$(from_closed refresh "$R")
+  t "D1 a refresh from a closed folder leaves it closed too" "644 755" "$(modes)"
+  t "D1 and no seat counts as failed" "  refresh_failed_count: 0" "$(grep refresh_failed_count <<<"$out")"
+  sed '/^    cd \/$/d' "$R" > "$W/mutant-cd.sh"
+  seat; from_closed refresh "$W/mutant-cd.sh" >/dev/null
+  t "M D1 without the cd the code stays open" "666 777" "$(modes)"
+else echo 'skip - D1/D2: root can enter any folder'; fi
 
 # --- the two seat scripts the CLI runs. $1 file, $2 heredoc tag
 body() { awk -v tag="$2" '!on && index($0, "<<\047" tag "\047") { on = 1; next } on && $0 == tag { exit } on' "$1"; }
@@ -104,6 +116,11 @@ for arm in "P1 SEAT_PLUGIN_REGISTER src/lib/plugin_seats.sh 0" "P2 AGENT_PLUGIN_
   t "$n its exit code is unchanged" "$want" "$rc"
   seat; run_body "$(grep -v '^trap .*chmod go-w' <<<"$b")" >/dev/null
   t "M $n without the line the code stays open" "666 777" "$(modes)"
+  [[ $EUID -ne 0 ]] || continue
+  seat; from_closed run_body "$b" >/dev/null
+  t "D2 $n from a closed folder leaves it closed too" "644 755" "$(modes)"
+  seat; from_closed run_body "${b/trap \'cd \/; /trap \'}" >/dev/null
+  t "M D2 $n without the cd the code stays open" "666 777" "$(modes)"
 done
 
 # --- the fork stager

@@ -73,6 +73,19 @@ l=$(loose "$R"/lib/* "$R/home/.local" "$R/home/.npm-global")
 run 1 nosweep
 [[ -n "$(loose "$R"/lib/*)" ]] && ok_t "CONTROL: without the final sweep that case goes red" || bad_t "CONTROL: the check cannot fail"
 
+# DIVE-12069: root's cron starts the update in /root, and GNU find runs no -exec
+# when it cannot come back to the folder it was started in.
+from_closed() { # <sweep text>: prints what is still loose
+  mkdir -p "$TMP/shared/d" "$TMP/noentry"; echo x >"$TMP/shared/d/f"; chmod 777 "$TMP/shared/d"; chmod 666 "$TMP/shared/d/f"
+  ( eval "$1"; cd "$TMP/noentry" && chmod 000 . && seal_shared "$TMP/shared/d" ) >/dev/null 2>&1
+  chmod 700 "$TMP/noentry"; loose "$TMP/shared/d"
+}
+if [[ $EUID -ne 0 ]]; then
+  l=$(from_closed "$sweep")
+  [[ -z "$l" ]] && ok_t "started from a folder the owner cannot enter, it still closes" || bad_t "left writable from a closed folder" "$l"
+  [[ -n "$(from_closed "${sweep/( cd \/ && /( }")" ]] && ok_t "CONTROL: without the cd that case goes red" || bad_t "CONTROL: the closed folder does not bite"
+fi
+
 refresh=$(awk '/^refresh_managed_files\(\) \{/{p=1} /^# --- Subcommand dispatch/{p=0} p' install.sh)
 grep -q '^  seal_shared_programs "\$LIB_DIR" /home/claude$' <<<"$refresh" \
   && ok_t "the sweep runs in refresh_managed_files (install and --upgrade)" || bad_t "the sweep is not called"

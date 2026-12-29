@@ -112,7 +112,9 @@ seal_shared() {  # <dir>...
     [[ -d "$d" && ! -L "$d" ]] || continue
     as=()
     [[ $EUID -eq 0 && "$(stat -c %U "$d")" == claude ]] && as=(runuser -u claude --)
-    ${as[@]+"${as[@]}"} find "$d" \( -type f -o -type d \) -perm /022 -exec chmod go-w {} + 2>/dev/null || true
+    # From /: root's cron starts in /root, which claude cannot enter, and GNU find
+    # runs no -exec when it cannot come back to where it started (DIVE-12069).
+    ( cd / && ${as[@]+"${as[@]}"} find "$d" \( -type f -o -type d \) -perm /022 -exec chmod go-w {} + ) 2>/dev/null || true
   done
 }
 # The whole set, one place. <lib dir> <claude's home>

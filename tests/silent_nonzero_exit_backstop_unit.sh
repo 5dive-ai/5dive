@@ -333,7 +333,7 @@ fi
 #     so calling it there would abort the hook on every commit the fleet makes.
 #     The census message's second option — classify it — is the correct one.
 #
-#   * `trap 'find "$HOME/.claude/plugins" ... chmod go-w ...' EXIT` — DIVE-12024,
+#   * `trap 'cd /; find "$HOME/.claude/plugins" ... chmod go-w ...' EXIT` — DIVE-12024,
 #     TWICE (SEAT_PLUGIN_REGISTER in lib/plugin_seats.sh, AGENT_PLUGIN_INSTALL in
 #     lib/agent_setup.sh), both in quoted heredocs a separate bash runs as the seat.
 #     It closes new plugin code to other seats, on a failed install too. Keep the
@@ -351,7 +351,7 @@ census_traps() {  # census_traps <bundle> — distinct EXIT-trap installs, C-col
     | sed 's/[[:space:]]*$//' | LC_ALL=C sort -u
 }
 # shellcheck disable=SC2016  # the literal text of the trap, never expanded here
-PLUGIN_CLOSE_TRAP='trap '"'"'find "$HOME/.claude/plugins" -xdev -uid "$EUID" ! -type l -perm /022 -exec chmod go-w {} + 2>/dev/null || true'"'"' EXIT'
+PLUGIN_CLOSE_TRAP='trap '"'"'cd /; find "$HOME/.claude/plugins" -xdev -uid "$EUID" ! -type l -perm /022 -exec chmod go-w {} + 2>/dev/null || true'"'"' EXIT'
 EXPECTED_TRAPS="$PLUGIN_CLOSE_TRAP"$'\ntrap \'rm -f "$tmp"\' EXIT\ntrap \'rm -rf "$TMPDIR"\' EXIT\ntrap on_exit_audit EXIT'
 FOUND_TRAPS=$(census_traps "$BIN")
 if [[ "$FOUND_TRAPS" == "$EXPECTED_TRAPS" ]]; then

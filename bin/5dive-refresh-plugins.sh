@@ -443,8 +443,11 @@ _refresh_summary() {
 _close_plugin_code() { # <user> <home>
   local user="${1:-}" home="${2:-}" left
   [[ -n "$user" && -d "$home/.claude/plugins" ]] || return 0
+  # From /: root's cron starts in /root, and GNU find runs no -exec when it cannot
+  # come back to the folder it was started in (DIVE-12069).
   # shellcheck disable=SC2016  # $1 and $EUID belong to the seat's own shell
   left=$(sudo -u "$user" -H bash -c '
+    cd /
     open=("$1" -xdev -uid "$EUID" ! -type l -perm /022)
     find "${open[@]}" -exec chmod go-w {} + 2>/dev/null
     find "${open[@]}" -print 2>/dev/null | wc -l' _ "$home/.claude/plugins") || left="unknown"
