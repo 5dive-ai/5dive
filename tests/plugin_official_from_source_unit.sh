@@ -43,6 +43,7 @@ source src/header.sh
 # shellcheck source=/dev/null
 source src/lib/plugin_seats.sh
 source src/cmd_plugin.sh
+source src/lib/actor.sh; source src/cmd_host.sh  # _host_source_rule_check (DIVE-11640)
 set +e -o pipefail   # header.sh turns errexit on; run() below needs it off
 
 require_root() { :; }

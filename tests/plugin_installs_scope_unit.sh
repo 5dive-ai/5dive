@@ -54,6 +54,7 @@ source src/lib/output.sh
 source src/header.sh
 # shellcheck source=/dev/null
 source src/cmd_plugin.sh
+source src/lib/actor.sh; source src/cmd_host.sh  # _host_source_rule_check (DIVE-11640)
 # shellcheck source=/dev/null
 source src/cmd_pack.sh
 

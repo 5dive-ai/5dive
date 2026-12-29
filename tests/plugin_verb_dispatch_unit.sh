@@ -29,7 +29,7 @@ source src/lib/output.sh
 source src/header.sh
 # shellcheck source=/dev/null
 source src/cmd_plugin.sh
-
+source src/lib/actor.sh; source src/cmd_host.sh  # _host_source_rule_check (DIVE-11640)
 # header.sh:14 is `set -euo pipefail`; sourcing it turns errexit on in THIS
 # shell, where the `( ... )` in run() would take the harness down with the first
 # refusal it is meant to grade. Same reason, same fix, as plugin_contract_unit.
