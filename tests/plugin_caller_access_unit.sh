@@ -10,6 +10,7 @@
 #   H1-H2  what the heartbeat starts by itself comes only from 5dive's plugin
 #   N1-N2  so does the nightly's voice engine step
 #   I1-I2  install.sh stages a plugin's file only when the source is 5dive's
+#   I3-I6  a CLI released before that question is not asked: staged, no warning
 #   L1-L14 the files that run are the recorded source's own
 #   R1-R3  REAL root, real runuser: CI, or FIVE_ROOT_ARMS=1 on a throwaway box
 # Run: bash tests/plugin_caller_access_unit.sh   (no network)
@@ -185,14 +186,22 @@ no_t  "N2 another plugin called voice: its step does not" nightly other
 sed -n '/^_hosted_push_notify_stage() {/,/^}/p' install.sh >"$TMP/stage.sh"
 d="$STATE_DIR/plugins/cache/5dive-plugins/hosted/1.0.0"; mkdir -p "$d/lib"; echo x >"$d/lib/push-notify.sh"
 chmod 755 "$d" "$d/lib"; chmod 644 "$d/lib/push-notify.sh"
-stage() {  # <what `plugin _is-ours` answers>
-  printf '#!/bin/sh\n[ "$1 $2 $3" = "plugin _is-ours hosted@5dive-plugins" ] || exit 9\nexit %s\n' "$1" >"$TMP/bin/5dive"; chmod +x "$TMP/bin/5dive"
+stage() {  # <what `plugin _is-ours` answers> [a name only a CLI with that verb carries]
+  printf '#!/bin/sh\n# %s\n[ "$1 $2 $3" = "plugin _is-ours hosted@5dive-plugins" ] || exit 9\nexit %s\n' "${2-_plugin_key_is_ours}" "$1" >"$TMP/bin/5dive"; chmod +x "$TMP/bin/5dive"
   # shellcheck source=/dev/null
-  ( PATH="$REAL_PATH"; BIN_DIR="$TMP/bin"; LIB_DIR="$TMP/lib-$1"; source "$TMP/stage.sh"; _hosted_push_notify_stage ) >/dev/null 2>&1
+  ( PATH="$REAL_PATH"; BIN_DIR="$TMP/bin"; LIB_DIR="$TMP/lib-$1"; source "$TMP/stage.sh"; _hosted_push_notify_stage ) >"$TMP/stage.out" 2>&1
   [[ -e "$TMP/lib-$1/push-notify.sh" ]]
 }
 yes_t "I1 5dive's hosted plugin: its file is staged" stage 0
+warned() { grep -q 'not from 5dive' "$TMP/stage.out"; }
 no_t  "I2 any other source under that name: it is not" stage 1
+yes_t "I3 and it says so" warned
+# install.sh is live at merge, the verb at the next release: until then the CLI answers rc 2.
+yes_t "I4 a CLI without the question: staged as before" stage 2 ""
+no_t  "I5 and no warning" warned
+# The name install.sh looks for is the one the CLI's verb runs, in both blocks.
+probe_name() { [[ "$(grep -c "grep -q '_plugin_key_is_ours' \"\$BIN_DIR/5dive\"" install.sh)" == 2 ]] && grep -qE '^ *_is-ours\) +_plugin_key_is_ours ' src/cmd_plugin.sh; }
+yes_t "I6 install.sh looks for the name the verb runs" probe_name
 
 # ── the files belong to the source on record ─────────────────────────────────
 # Its own store, no network: the source is 5dive's by its recorded address.
