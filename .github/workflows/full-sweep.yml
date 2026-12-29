@@ -872,6 +872,41 @@ jobs:
         if: always()
         with: { name: probe-slow, path: probe-slow.txt, if-no-files-found: error }
 
+  # DIVE-12055: A HARNESS CAN BE UNPROBED FOR WANT OF ROOT. key_readers_root.sh needs
+  # real users, real ACLs and a mount namespace, and exits 0 at its SKIP without them.
+  # Every other lane is unprivileged, so it was `not-reached` in all of them: the union
+  # went red (v0.179.0 was not cut) and no CI run had ever graded it. The harness has a
+  # verdict variable, so an allowlist entry would excuse coverage instead of adding it.
+  #
+  # Runs on a pull request too, unlike its siblings: it probes the harnesses named here
+  # and not the corpus, so it is not the second full pass DIVE-2789 keeps off PRs.
+  # No --assume-clean: no other job runs these as root, so the clean run happens here.
+  # The probe exits 0 on not-reached and already-red, hence the check for a `wired` row.
+  harness-verdict-root:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # Comma-separated, the probe's own --only format. The runner is disposable.
+      ROOT_HARNESSES: key_readers_root.sh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { fetch-depth: 0 }
+      - name: Build the bundle (harness precondition, not an accident of ordering)
+        run: ./build.sh
+      - name: Root-only harnesses must pass as root, and be able to FAIL
+        run: |
+          set -o pipefail
+          command -v setfacl >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq acl; }
+          for h in ${ROOT_HARNESSES//,/ }; do sudo -E bash "tests/$h"; done
+          sudo -E bash tests/meta/harness-verdict-probe.sh \
+            --only="$ROOT_HARNESSES" --label=root --report=probe-root.txt
+          for h in ${ROOT_HARNESSES//,/ }; do
+            grep -qxF "wired"$'\t'"$h" probe-root.txt || { echo "::error::$h was not probed as root"; exit 1; }
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with: { name: probe-root, path: probe-root.txt, if-no-files-found: error }
+
   # DIVE-2018: NOT-REACHED is correctly not a failure in any single run, so no single
   # run can establish that a harness has EVER been probed. On the control plane the
   # probe read 135 wired / 16 not-reached; on the pristine runner 151 wired / 0
@@ -885,7 +920,7 @@ jobs:
   # now a failure.
   harness-verdict-union:
     runs-on: ubuntu-latest
-    needs: [harness-verdict-pristine, harness-verdict-installed, harness-verdict-slow]
+    needs: [harness-verdict-pristine, harness-verdict-installed, harness-verdict-slow, harness-verdict-root]
     # DIVE-2789: NOT ON A PULL REQUEST. The PR trigger above puts the whole corpus
     # on a branch; it does not put a SECOND whole pass on one. The verdict probe
     # re-runs every harness once per injected mutation, so these four jobs roughly
@@ -909,7 +944,7 @@ jobs:
       # exists to close. Every report is named EXPLICITLY, not globbed, for the same
       # reason: a lane that died has to red this job rather than quietly drop back to
       # a smaller corpus than the one it used to cover.
-      # DIVE-3488: SEVEN reports now, still named one by one and still never globbed.
+      # DIVE-3488: EIGHT reports now, still named one by one and still never globbed.
       # The probe lanes are sharded; the union is not, and must not be — it is the
       # only place the whole-corpus claim is made, and it can only make it by reading
       # every shard of every environment. A missing name here is a shard whose death
@@ -919,7 +954,7 @@ jobs:
           bash tests/meta/harness-verdict-union.sh \
             probe-pristine-1.txt probe-pristine-2.txt probe-pristine-3.txt \
             probe-installed-1.txt probe-installed-2.txt probe-installed-3.txt \
-            probe-slow.txt
+            probe-slow.txt probe-root.txt
 
   # Build 3 of DIVE-2525: THE NUMBER, WHERE SOMEBODY WILL SEE IT. The runner already
   # prints it in each job's log, and a number in a log is what "visible for two weeks
