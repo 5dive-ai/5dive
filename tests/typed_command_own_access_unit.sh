@@ -169,7 +169,9 @@ bad=$(grep -nE '(>>?|-czf|-o|cp .*|rm -f|chmod [0-7]+) *"\$(out|save|dump|report
 # ── R real root ──────────────────────────────────────────────────────────────
 if [[ ( -n "${CI:-}" || "${FIVE_ROOT_ARMS:-}" == 1 ) && "$MYUID" != 0 ]] && sudo -n true 2>/dev/null; then
   chmod 755 "$TMP"; mkdir -m 777 "$TMP/r"
-  printf 'cd %q; . src/lib/actor.sh; . src/lib/board_hop.sh; "$@"\n' "$ROOT" >"$TMP/drive.sh"
+  # Not one printf: identity_stub_guard_unit A7 leaves printf lines alone, and would read a source line in one as this file's own.
+  { printf 'cd %q\n' "$ROOT"
+    echo '. src/lib/actor.sh; . src/lib/board_hop.sh; "$@"'; } >"$TMP/drive.sh"
   real() { sudo -n bash "$TMP/drive.sh" "$@" 2>"$TMP/err"; }
   got=$(real _own_rights_run id -u);              [[ "$got" == "$MYUID" ]] && ok_t "R1 REAL: a typed command prints the caller's id" || bad_t "R1" "$got $(<"$TMP/err")"
   got=$(sudo -n env -u SUDO_UID -u SUDO_USER bash "$TMP/drive.sh" _own_rights_run id -u 2>"$TMP/err"); rc=$?
