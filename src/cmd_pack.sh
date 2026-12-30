@@ -1766,7 +1766,10 @@ _pack_safe_extract() {
       [lh]*) return 2 ;;
     esac
   done <<<"$type_listing"
-  tar -xzf "$pack" -C "$stage" 2>/dev/null || return 1
+  # A "./" member carries the packer's folder mode, and tar would put it on the
+  # stage: mktemp's 700 became 755, open to every account while the import runs
+  # (DIVE-12085). --no-overwrite-dir keeps the stage's own mode throughout.
+  tar --no-overwrite-dir -xzf "$pack" -C "$stage" 2>/dev/null || return 1
 }
 
 # DIVE-995: `5dive agent inspect <pack|slug>` — read-only "look before you
