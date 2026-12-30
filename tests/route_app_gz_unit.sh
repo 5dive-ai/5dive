@@ -12,7 +12,10 @@ cd "$(dirname "$0")/.."
 SRC=src; TMP=$(mktemp -d /tmp/route-app-gz.XXXXXX)
 trap 'rc=$?; rm -rf "$TMP"; echo "HARNESS-RC=$rc"' EXIT
 export STATE_DIR="$TMP/state"
-mkdir -p "$STATE_DIR"
+# run() below is a subshell, so a refused import's own cleanup does not run:
+# its folders land in here and go with $TMP (DIVE-12085).
+export TMPDIR="$TMP/tmp"
+mkdir -p "$STATE_DIR" "$TMPDIR"
 for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh lib/state.sh lib/audit.sh \
   lib/registry.sh lib/agent_setup.sh cmd_pack.sh cmd_route.sh cmd_pack_apps.sh cmd_route_app.sh; do
   source "$SRC/$f" 2>/dev/null
