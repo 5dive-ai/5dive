@@ -225,6 +225,21 @@ _pack_safe_extract "$TZ_DIR/safe.tgz" "$SAFE_OUT"; rc=$?
 { (( rc == 0 )) && [[ -f "$SAFE_OUT/evil" ]]; } \
   && ok_t "safe pack extracts normally (rc 0)" || bad_t "safe rc" "got $rc"
 
+# ---- 5a. DIVE-12085: a "./" member must not open the private stage ----------
+# Packs are made with `tar -C dir .`, so they carry a "./" entry with that
+# folder's mode. The stage is mktemp's 700 and must still be 700 after.
+mkdir -p "$TZ_DIR/dot/sub"; echo hi > "$TZ_DIR/dot/sub/f"; chmod 755 "$TZ_DIR/dot"
+tar -czf "$TZ_DIR/dot.tgz" -C "$TZ_DIR/dot" .
+[[ "$(tar -tzf "$TZ_DIR/dot.tgz" | head -1)" == ./ ]] \
+  && ok_t "the fixture carries a ./ member" || bad_t "dot fixture" ""
+for um in 022 002; do
+  DOT_OUT=$(mktemp -d "$TZ_DIR/dotout.XXXXXX")
+  ( umask "$um"; _pack_safe_extract "$TZ_DIR/dot.tgz" "$DOT_OUT" ); rc=$?
+  mode=$(stat -c %a "$DOT_OUT")
+  { (( rc == 0 )) && [[ "$mode" == 700 && -f "$DOT_OUT/sub/f" ]]; } \
+    && ok_t "a ./ member leaves the stage at 700, files arrive (umask $um)" || bad_t "dot stage umask $um" "rc $rc mode $mode"
+done
+
 # ---- 5b. DIVE-1011: tar symlink-escape guard -------------------------------
 # A name-check can't see this: member 1 = symlink 'link -> <outside dir>' (name
 # 'link' passes), member 2 = 'link/pwned' (name also passes); on extraction tar
