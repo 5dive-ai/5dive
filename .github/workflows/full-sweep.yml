@@ -296,6 +296,7 @@ jobs:
       # checked out with actions/checkout, whose `path` cannot escape the workspace and
       # would leave a second git tree inside the one harness-tree-guard.sh grades.
       - name: Fetch 5dive-plugins (the dispatcher half of the DIVE-3963 seam)
+        env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           # DIVE-4452: PINNED, and the pin is the point. An unpinned clone made a merge
           # in ANOTHER repo turn 5dive@main red with zero commits here (main head e2d95b3e
@@ -306,10 +307,13 @@ jobs:
           git init --quiet "$RUNNER_TEMP/5dive-plugins"
           git -C "$RUNNER_TEMP/5dive-plugins" remote add origin https://github.com/5dive-ai/5dive-plugins
           # DIVE-11474: GitHub answers this fetch 403 now and then; try again before going red.
+          # DIVE-12100: one runner can get 403 on every anonymous try, so retries sign in.
           for wait_s in 10 30 60 0; do
             git -C "$RUNNER_TEMP/5dive-plugins" fetch --quiet --depth 1 origin "$PLUGINS_REF" && break
             [ "$wait_s" != 0 ] || exit 1
             echo "plugins fetch failed; trying again in ${wait_s}s" >&2; sleep "$wait_s"
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"; export GIT_CONFIG_VALUE_0
           done
           git -C "$RUNNER_TEMP/5dive-plugins" checkout --quiet FETCH_HEAD
           echo "TELEGRAM_CODEX_PLUGIN_DIR=$RUNNER_TEMP/5dive-plugins/plugins/telegram-codex" >> "$GITHUB_ENV"
@@ -389,6 +393,7 @@ jobs:
       # checked out with actions/checkout, whose `path` cannot escape the workspace and
       # would leave a second git tree inside the one harness-tree-guard.sh grades.
       - name: Fetch 5dive-plugins (the dispatcher half of the DIVE-3963 seam)
+        env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           # DIVE-4452: PINNED, and the pin is the point. An unpinned clone made a merge
           # in ANOTHER repo turn 5dive@main red with zero commits here (main head e2d95b3e
@@ -399,10 +404,13 @@ jobs:
           git init --quiet "$RUNNER_TEMP/5dive-plugins"
           git -C "$RUNNER_TEMP/5dive-plugins" remote add origin https://github.com/5dive-ai/5dive-plugins
           # DIVE-11474: GitHub answers this fetch 403 now and then; try again before going red.
+          # DIVE-12100: one runner can get 403 on every anonymous try, so retries sign in.
           for wait_s in 10 30 60 0; do
             git -C "$RUNNER_TEMP/5dive-plugins" fetch --quiet --depth 1 origin "$PLUGINS_REF" && break
             [ "$wait_s" != 0 ] || exit 1
             echo "plugins fetch failed; trying again in ${wait_s}s" >&2; sleep "$wait_s"
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"; export GIT_CONFIG_VALUE_0
           done
           git -C "$RUNNER_TEMP/5dive-plugins" checkout --quiet FETCH_HEAD
           echo "TELEGRAM_CODEX_PLUGIN_DIR=$RUNNER_TEMP/5dive-plugins/plugins/telegram-codex" >> "$GITHUB_ENV"
@@ -567,6 +575,7 @@ jobs:
       # checked out with actions/checkout, whose `path` cannot escape the workspace and
       # would leave a second git tree inside the one harness-tree-guard.sh grades.
       - name: Fetch 5dive-plugins (the dispatcher half of the DIVE-3963 seam)
+        env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           # DIVE-4452: PINNED, and the pin is the point. An unpinned clone made a merge
           # in ANOTHER repo turn 5dive@main red with zero commits here (main head e2d95b3e
@@ -577,10 +586,13 @@ jobs:
           git init --quiet "$RUNNER_TEMP/5dive-plugins"
           git -C "$RUNNER_TEMP/5dive-plugins" remote add origin https://github.com/5dive-ai/5dive-plugins
           # DIVE-11474: GitHub answers this fetch 403 now and then; try again before going red.
+          # DIVE-12100: one runner can get 403 on every anonymous try, so retries sign in.
           for wait_s in 10 30 60 0; do
             git -C "$RUNNER_TEMP/5dive-plugins" fetch --quiet --depth 1 origin "$PLUGINS_REF" && break
             [ "$wait_s" != 0 ] || exit 1
             echo "plugins fetch failed; trying again in ${wait_s}s" >&2; sleep "$wait_s"
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"; export GIT_CONFIG_VALUE_0
           done
           git -C "$RUNNER_TEMP/5dive-plugins" checkout --quiet FETCH_HEAD
           echo "TELEGRAM_CODEX_PLUGIN_DIR=$RUNNER_TEMP/5dive-plugins/plugins/telegram-codex" >> "$GITHUB_ENV"
@@ -674,6 +686,7 @@ jobs:
       # checked out with actions/checkout, whose `path` cannot escape the workspace and
       # would leave a second git tree inside the one harness-tree-guard.sh grades.
       - name: Fetch 5dive-plugins (the dispatcher half of the DIVE-3963 seam)
+        env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           # DIVE-4452: PINNED, and the pin is the point. An unpinned clone made a merge
           # in ANOTHER repo turn 5dive@main red with zero commits here (main head e2d95b3e
@@ -684,10 +697,13 @@ jobs:
           git init --quiet "$RUNNER_TEMP/5dive-plugins"
           git -C "$RUNNER_TEMP/5dive-plugins" remote add origin https://github.com/5dive-ai/5dive-plugins
           # DIVE-11474: GitHub answers this fetch 403 now and then; try again before going red.
+          # DIVE-12100: one runner can get 403 on every anonymous try, so retries sign in.
           for wait_s in 10 30 60 0; do
             git -C "$RUNNER_TEMP/5dive-plugins" fetch --quiet --depth 1 origin "$PLUGINS_REF" && break
             [ "$wait_s" != 0 ] || exit 1
             echo "plugins fetch failed; trying again in ${wait_s}s" >&2; sleep "$wait_s"
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"; export GIT_CONFIG_VALUE_0
           done
           git -C "$RUNNER_TEMP/5dive-plugins" checkout --quiet FETCH_HEAD
           echo "TELEGRAM_CODEX_PLUGIN_DIR=$RUNNER_TEMP/5dive-plugins/plugins/telegram-codex" >> "$GITHUB_ENV"
@@ -831,6 +847,7 @@ jobs:
       # checked out with actions/checkout, whose `path` cannot escape the workspace and
       # would leave a second git tree inside the one harness-tree-guard.sh grades.
       - name: Fetch 5dive-plugins (the dispatcher half of the DIVE-3963 seam)
+        env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           # DIVE-4452: PINNED, and the pin is the point. An unpinned clone made a merge
           # in ANOTHER repo turn 5dive@main red with zero commits here (main head e2d95b3e
@@ -841,10 +858,13 @@ jobs:
           git init --quiet "$RUNNER_TEMP/5dive-plugins"
           git -C "$RUNNER_TEMP/5dive-plugins" remote add origin https://github.com/5dive-ai/5dive-plugins
           # DIVE-11474: GitHub answers this fetch 403 now and then; try again before going red.
+          # DIVE-12100: one runner can get 403 on every anonymous try, so retries sign in.
           for wait_s in 10 30 60 0; do
             git -C "$RUNNER_TEMP/5dive-plugins" fetch --quiet --depth 1 origin "$PLUGINS_REF" && break
             [ "$wait_s" != 0 ] || exit 1
             echo "plugins fetch failed; trying again in ${wait_s}s" >&2; sleep "$wait_s"
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"; export GIT_CONFIG_VALUE_0
           done
           git -C "$RUNNER_TEMP/5dive-plugins" checkout --quiet FETCH_HEAD
           echo "TELEGRAM_CODEX_PLUGIN_DIR=$RUNNER_TEMP/5dive-plugins/plugins/telegram-codex" >> "$GITHUB_ENV"
