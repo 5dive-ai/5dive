@@ -127,7 +127,7 @@ serve "$TMP/5dive-slow"
 form "$TMP/h2" 'text=slow box'
 OUT="$(post "/hooks/amo/$LINK" "$TMP/h2")"
 chk "HTTP: a slow box answers 202 inside 2 seconds" "202 1" "$(cut -d' ' -f1,2 <<<"$OUT")"
-for _ in {1..150}; do [[ "$(sq "SELECT COUNT(*) FROM tasks WHERE title='slow box';")" == 0 ]] || break; sleep .2; done
+for _ in {1..150}; do [[ "$(sq "SELECT COUNT(*) FROM tasks WHERE title='slow box';")" -ge 1 ]] && break; sleep .2; done
 chk "HTTP: and still makes the task" 1 "$(sq "SELECT COUNT(*) FROM tasks WHERE title='slow box';")"
 stop
 

@@ -19,7 +19,8 @@ fixture_box_verify_policy always || exit 1
 mkdir -p "$STATE_DIR/tasks"
 "$FIVE" board --json >/dev/null 2>&1 || bail "could not initialize isolated task store"
 DB="$STATE_DIR/tasks/tasks.db"
-sq(){ sqlite3 "$DB" "$1"; }
+# Waits for a writer's lock: without it a locked read prints nothing (DIVE-12113).
+sq(){ sqlite3 -cmd '.timeout 10000' "$DB" "$1"; }
 sq "INSERT INTO agents_org(name,role,title) VALUES ('alpha','engineering','Alpha engineer');"
 tasks_now(){ sq 'SELECT COUNT(*) FROM tasks;'; }
 body_of(){ sq "SELECT body FROM tasks WHERE ident='$(jq -r '.data.task // empty' "$1")';"; }
