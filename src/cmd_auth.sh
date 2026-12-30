@@ -1527,7 +1527,8 @@ paperclip_seed_for_type() {
     codex|hermes)
       local src="${pdir}/auth.json"
       [[ -e "$src" ]] || return 0
-      install -d -m 2770 -o claude -g claude "/home/claude/.${type}"
+      # 2750: agents read the login from here, only claude writes (DIVE-12078).
+      install -d -m 2750 -o claude -g claude "/home/claude/.${type}"
       _paperclip_link_file "$src" "/home/claude/.${type}/auth.json"
       # hermes also pins model.provider/base_url/default in config.yaml;
       # without it the host CLI lands at the "hermes setup" first-run prompt.
@@ -1563,7 +1564,7 @@ TOML
       # no JSON — bound SILENTLY AS A NO-OP and the operator got a profile that
       # linked nothing. Gate on either being present, then link whichever exist.
       [[ -e "$ostore" || -e "$oauth" ]] || return 0
-      install -d -m 2770 -o claude -g claude \
+      install -d -m 2750 -o claude -g claude \
         /home/claude/.openclaw \
         /home/claude/.openclaw/agents \
         /home/claude/.openclaw/agents/main \
