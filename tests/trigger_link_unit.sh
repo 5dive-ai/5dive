@@ -17,6 +17,8 @@ trap 'rc=$?; [[ -n "${SRV_PID:-}" ]] && kill "$SRV_PID" 2>/dev/null; echo "HARNE
 cd "$(dirname "$0")/.." || exit 1
 # shellcheck disable=SC1091
 . tests/lib/trigger_link_fixture.sh
+# Set here too: CI's verdict probe looks for the counter in this file.
+P=0; F=0; S=0
 
 # --- add --------------------------------------------------------------------------
 add amo "$LINK" --auth=link > "$TMP/add.json" 2>/dev/null

@@ -13,6 +13,8 @@ trap 'rc=$?; rm -rf "${TMP:-}"; echo "HARNESS-RC=$rc"' EXIT
 cd "$(dirname "$0")/.." || exit 1
 # shellcheck disable=SC1091
 . tests/lib/trigger_link_fixture.sh
+# Set here too: CI's verdict probe looks for the counter in this file.
+P=0; F=0; S=0
 
 marks(){ sq "SELECT COUNT(*) FROM task_prefs WHERE key LIKE 'start\_now\_%' ESCAPE '\\';"; }
 flag(){ "$FIVE" trigger ls --json | jq -r --arg n "$1" '.data.triggers[]|select(.name==$n)|.start_now'; }
