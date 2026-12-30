@@ -445,7 +445,7 @@ cmd_agent_cos() {
     for a in "$@"; do case "$a" in --agent=*) agent="${a#--agent=}" ;; --avatar=*) avatar="${a#--avatar=}" ;; esac; done
     [[ -n "$agent" && -n "$avatar" ]] || fail "$E_USAGE" "usage: 5dive agent cos set-avatar --agent=<name> --avatar=<png path>"
     valid_name "$agent" || fail "$E_VALIDATION" "invalid --agent (lowercase letters/digits/hyphens, start letter, <=16 chars)"
-    [[ -r "$avatar" ]] || fail "$E_NOT_FOUND" "--avatar not readable: $avatar"
+    _own_rights_take avatar "$avatar" && [[ -r "$avatar" ]] || fail "$E_NOT_FOUND" "--avatar not readable: $avatar"
     local tok_env="$(dirname "$cos_env")/telegram-${agent}.env" atok
     tg_token_need_root "$tok_env" agent cos set-avatar   # DIVE-9491: another seat's token is root's
     [[ -r "$tok_env" ]] || fail "$E_NOT_FOUND" "no telegram token for agent '$agent' at $tok_env (is it a telegram agent?)"

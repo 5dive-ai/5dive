@@ -83,7 +83,7 @@ _agent_avatar_fetch() { # <src> <dst> [agent]
     _agent_avatar_as "$agent" head -c "$(( AGENT_AVATAR_MAX_BYTES + 1 ))" -- "$src" >"$dst" 2>/dev/null
   else
     [[ -f "$src" && -r "$src" ]] || return 1
-    cp -- "$src" "$dst" 2>/dev/null
+    _own_rights_cat "$src" >"$dst" 2>/dev/null   # DIVE-12087: with the caller's access
   fi
 }
 

@@ -83,7 +83,10 @@ _compose_default_file() {
 # Output JSON keeps the same {..., agents:{<name>:{merged spec}}} shape so the
 # v1 create path is untouched; team{}/defaults{}/version pass through for export.
 _compose_parse() {
-  local file="$1"
+  local file=""
+  # DIVE-12087: read with the access of the account that named it, as is every file
+  # the spec names in turn.
+  _own_rights_take file "$1" || { printf 'error: cannot open %s\n' "$1" >&2; return 4; }
   python3 - "$file" <<'PY'
 import yaml, json, sys, os, re
 try:
@@ -633,7 +636,7 @@ _compose_preflight_pack_urls() {
 # refused an absolute or climbing path; this refuses one that resolves outside
 # anyway (a symlinked folder) and a missing or non-pack file, naming the seat.
 _compose_preflight_pack_files() {
-  local spec="$1" spec_dir="$2" pairs seat rel abs base listing
+  local spec="$1" spec_dir="$2" pairs seat rel abs base listing src
   pairs=$(jq -r '.agents | to_entries[] | select((.value.pack_file // "") != "") | "\(.key)\t\(.value.pack_file)"' <<<"$spec" 2>/dev/null) || pairs=""
   [[ -n "$pairs" ]] || return 0
   base=$(realpath -e "$spec_dir" 2>/dev/null) || { printf 'the team folder %s cannot be read' "$spec_dir"; return 1; }
@@ -643,7 +646,7 @@ _compose_preflight_pack_files() {
     if [[ -z "$abs" || "$abs" != "$base"/* || ! -f "$abs" || -L "$base/$rel" ]]; then
       printf "the '%s' seat's pack %s is not in the team's folder" "$seat" "$rel"; return 1
     fi
-    listing=$(tar -tzf "$abs" 2>/dev/null) || listing=""
+    _own_rights_take src "$abs" && listing=$(tar -tzf "$src" 2>/dev/null) || listing=""
     if [[ $'\n'"$listing"$'\n' != *$'\n'manifest.json$'\n'* && $'\n'"$listing"$'\n' != *$'\n'./manifest.json$'\n'* ]]; then
       printf "the '%s' seat's pack %s is not a character pack (no manifest.json)" "$seat" "$rel"; return 1
     fi
@@ -675,7 +678,7 @@ _compose_write_role_md() {
     local ipath
     ipath=$(_compose_resolve_path "$ifile" "$spec_dir")
     if [[ -f "$ipath" ]]; then
-      instructions=$(cat "$ipath")
+      instructions=$(_own_rights_cat "$ipath") || { instructions=""; warn "[$name] instructions_file: your account cannot read $ipath"; }
     else
       warn "[$name] instructions_file not found: $ipath"
     fi
@@ -3167,7 +3170,7 @@ _teams_index_diag() {
 # Applied to a --path import too, not just a slug: the hazard is the FILE, and a
 # newer template handed over on disk is the same file.
 _team_schema_version() {
-  sed -n 's/^version:[[:space:]]*"\{0,1\}\([0-9][0-9]*\)"\{0,1\}[[:space:]]*$/\1/p' "$1" | head -1
+  sed -n 's/^version:[[:space:]]*"\{0,1\}\([0-9][0-9]*\)"\{0,1\}[[:space:]]*$/\1/p' <<<"$(_own_rights_cat "$1" 2>/dev/null)" | head -1
 }
 _team_assert_schema() {
   local file="$1" label="$2" v
@@ -3577,7 +3580,7 @@ _team_manifest_path() { printf '%s/teams/%s.5dive.yaml' "${STATE_DIR:-/var/lib/5
 # sandboxed seat already holds traverse on $STATE_DIR (DIVE-4730).
 _team_persist_manifest() {
   local key="$1" src="$2" dest dir
-  [[ -n "$key" && -f "$src" ]] || return 1
+  [[ -n "$key" && -f "$src" ]] && _own_rights_take src "$src" || return 1
   # DIVE-6088: a seat's pack_url is a signed, live link. The manifest is
   # world-readable and kept, so it is saved without them (comments kept when
   # the links sit one per line, as 5dive-api writes them). No clean copy, no save.
@@ -4038,6 +4041,7 @@ HELP
           ps_one_idx=$(_teams_registry_index) || { ps_rc=$(( 20 + $? )); _team_resolve_fail "$ps_ref" "$ps_rc"; }
         fi
         ps_file=$(_team_resolve_template "$ps_ref" "$ps_one_idx") || { ps_rc=$?; _team_resolve_fail "$ps_ref" "$ps_rc"; }
+        [[ "$ps_file" == "$ps_ref" ]] || _own_stage_trust "$ps_file"
         _team_assert_schema "$ps_file" "$ps_ref"
         ps_key=$(_team_slug_key "$ps_ref")
         [[ -n "$ps_one_idx" ]] && ps_key=$(_team_registry_key "$ps_ref" "$ps_one_idx")
@@ -4088,6 +4092,7 @@ HELP
           esac
           continue
         fi
+        _own_stage_trust "$ps_candidate"
         # A registry template this binary cannot read is skipped, not fatal: the
         # question here is "which rosters are installed", and one unreadable
         # template must not hide the ones that are.
@@ -4179,6 +4184,12 @@ HELP
     || fail "$E_USAGE" "unknown --lang: $lang (known: ru, en, zh)"
 
   local file="" resolve_rc=0 template_dir="" reg_idx="" premium_json="" COMPOSE_PREMIUM_UPDATE=""
+  # DIVE-12087: a team file or template the caller named is read with its access. What
+  # is unpacked or fetched from here on is 5dive's own.
+  local ref_file="$ref"
+  if [[ -z "$template_src" && -f "$ref" ]]; then
+    _own_rights_take ref_file "$ref" || fail "$E_NOT_FOUND" "cannot read $ref with your account"
+  fi
   if [[ -n "$template_src" ]]; then
     # DIVE-6088: the template is handed in (5dive-api reads it from a partner's
     # private registry, which this box has no credential for). The registry is
@@ -4193,18 +4204,19 @@ HELP
     if [[ "$template_src" == "-" ]]; then
       cat >"$file"
     elif [[ -f "$template_src" ]]; then
-      cat -- "$template_src" >"$file"
+      _own_rights_cat "$template_src" >"$file" \
+        || { rm -rf "$template_dir"; fail "$E_NOT_FOUND" "template file not found: $template_src"; }
     else
       rm -rf "$template_dir"; fail "$E_NOT_FOUND" "template file not found: $template_src"
     fi
     [[ -s "$file" ]] || { rm -rf "$template_dir"; fail "$E_USAGE" "the template is empty"; }
-  elif _team_is_bundle "$ref"; then
+  elif _team_is_bundle "$ref_file"; then
     # DIVE-9107: a team bundle (`team export`). It skipped registry signing, so
     # _team_bundle_unpack refuses traversal and link members before extracting.
     # Its manifest names the team; every seat's pack is a file inside it.
     local bundle_slug bundle_rc=0
     template_dir=$(mktemp -d) || fail "$E_GENERIC" "could not stage the team file"
-    bundle_slug=$(_team_bundle_unpack "$ref" "$template_dir") || bundle_rc=$?
+    bundle_slug=$(_team_bundle_unpack "$ref_file" "$template_dir") || bundle_rc=$?
     case "$bundle_rc" in
       0) : ;;
       2) rm -rf "$template_dir"; fail "$E_VALIDATION" "refusing $ref: it holds a path outside the file or a link — a team file never does. Nothing was imported." ;;
@@ -4234,6 +4246,8 @@ HELP
     fi
     file=$(_team_resolve_template "$ref" "$reg_idx") || { resolve_rc=$?; _team_resolve_fail "$ref" "$resolve_rc"; }
   fi
+  if [[ -n "$template_dir" ]]; then _own_stage_trust "$template_dir"
+  elif [[ "$file" != "$ref" ]]; then _own_stage_trust "${file%/*}"; fi
   # Refuse a template this binary cannot read BEFORE the parser sees it. A
   # half-parsed newer schema comes up as a roster missing whatever the new keys
   # wired, which is worse than not importing at all.

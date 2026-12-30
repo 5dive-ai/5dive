@@ -151,11 +151,15 @@ _read_prose_file() {
       || fail "$E_VALIDATION" "$flag: stdin was empty — refusing to record an empty value (an empty stdin is indistinguishable from the flag never being passed, which is the failure mode this flag exists to remove)"
     return 0
   fi
-  [[ -e "$path" ]] || fail "$E_USAGE" "$flag: no such file '$path'"
-  [[ -f "$path" || -p "$path" || -c "$path" ]] \
+  # DIVE-12087: read with the access of the account that named it.
+  local src="" rc=0
+  _own_rights_take src "$path" || rc=$?
+  (( rc != 1 )) || fail "$E_PERMISSION" "$flag: cannot read '$path'"
+  [[ "$rc" == 0 && -e "$src" ]] || fail "$E_USAGE" "$flag: no such file '$path'"
+  [[ -f "$src" || -p "$src" || -c "$src" ]] \
     || fail "$E_USAGE" "$flag: '$path' is not a readable file (regular file, fifo or character device)"
-  [[ -r "$path" ]] || fail "$E_PERMISSION" "$flag: cannot read '$path'"
-  IFS= read -r -d '' _PROSE_FILE_VALUE < "$path" || true
+  [[ -r "$src" ]] || fail "$E_PERMISSION" "$flag: cannot read '$path'"
+  IFS= read -r -d '' _PROSE_FILE_VALUE < "$src" || true
   [[ -n "$_PROSE_FILE_VALUE" ]] \
     || fail "$E_VALIDATION" "$flag: '$path' is empty — refusing to record an empty value (an empty file is indistinguishable from the flag never being passed, which is the failure mode this flag exists to remove)"
 }

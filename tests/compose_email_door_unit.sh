@@ -11,6 +11,7 @@ set +e -o pipefail
 # shellcheck disable=SC2154
 trap 'rc=$?; rm -rf "${TMP:-}"; echo "HARNESS-RC=$rc"' EXIT
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; SRC="$ROOT/src/cmd_compose.sh"; TMP="$(mktemp -d)"
+. "$ROOT/src/lib/board_hop.sh"   # DIVE-12087: how a named file is read
 pass=0; fail=0
 is() { if [[ "$2" == "$3" ]]; then printf 'ok   - %s\n' "$1"; pass=$((pass+1)); else printf 'FAIL - %s\n   want: %s\n   got:  %s\n' "$1" "$2" "$3"; fail=$((fail+1)); fi; }
 python3 -c 'import yaml' 2>/dev/null || { echo 'SKIP - PyYAML unavailable'; exit 0; }

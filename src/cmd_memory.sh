@@ -3716,8 +3716,33 @@ _memory_restore() {
   return 0
 }
 
+# DIVE-12087: through sudo, "my memory" is the caller's and a folder it names is read
+# with its access, so those calls run again as the caller. A call that names another
+# store (--agent, --all, --store=wiki) and every call root makes itself stay here.
+_memory_self() { realpath "${BASH_SOURCE[0]}"; }
+_memory_is_callers() { # <sub> <args...>
+  _own_rights_at_root && _sudo_caller >/dev/null || return 1
+  local sub="$1" a named=0 other=0; shift
+  for a in "$@"; do
+    case "$a" in --root=?*|--roots=?*) named=1 ;; --agent=?*|--all|--store=wiki) other=1 ;; esac
+  done
+  case "$sub" in
+    consolidate|distill) return 0 ;;
+    search|get|fetch|doctor|hygiene|size|index-size|history|log) (( named || ! other )) ;;
+    restore) (( named )) ;;
+    *) return 1 ;;
+  esac
+}
+
 cmd_memory() {
   local sub="${1:-}"; shift 2>/dev/null || true
+  if _memory_is_callers "$sub" "$@"; then
+    local rc=0 json=()
+    (( ${JSON_MODE:-0} )) && json=(--json)
+    _own_rights_run bash "$(_memory_self)" memory "$sub" "$@" ${json[@]+"${json[@]}"} || rc=$?
+    (( rc == 0 )) || mark_reported   # the run as the caller said why
+    return "$rc"
+  fi
   case "$sub" in
     search)      _memory_search "$@" ;;
     get|fetch)   _memory_get "$@" ;;

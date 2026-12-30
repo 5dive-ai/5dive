@@ -100,6 +100,23 @@ chk "HTTP: no secret, the same" "$UNKNOWN" "$(no "/hooks/amo")"
 chk "HTTP: a signed trigger's link, the same" "$UNKNOWN" "$(no "/hooks/signed/$LINK")"
 chk "HTTP: an unknown name, the same" "$UNKNOWN" "$(no "/hooks/nobody/$LINK")"
 stop
+# Started through sudo by someone who can open nothing of root's (DIVE-12087): a
+# file you name is read as you, and the receiver's own payload file must not be.
+# The copy says it is root, has a caller, and every read as that caller fails.
+sed -e 's/^_own_rights_at_root() {.*/_own_rights_at_root() { true; }/' \
+    -e 's/^_sudo_caller() {$/_sudo_caller() { printf caller; return 0;/' \
+    -e "s|^    runuser -u \"\$who\" -- \"\$@\"\$|    printf 'read as %s\\\\n' \"\$who\" >>\"$TMP/drops\"; exit 1|" \
+    "$TMP/5dive-patient" > "$TMP/5dive-sudo"; chmod +x "$TMP/5dive-sudo"
+chk "the sudo copy is patched in three places" 3 "$(diff "$TMP/5dive-patient" "$TMP/5dive-sudo" | grep -c '^>')"
+form "$TMP/h3" 'text=through sudo'
+: > "$TMP/drops"
+FIVE="$TMP/5dive-sudo" recv amo "$TMP/h3" "$LINK" > "$TMP/sudo.out" 2>&1
+chk "control: a payload the caller names is read as the caller, and refused" "1 read as caller" "$(has "$(cat "$TMP/sudo.out")" 'must name a readable') $(sort -u "$TMP/drops")"
+serve "$TMP/5dive-sudo"; : > "$TMP/drops"
+chk "HTTP: under sudo the receiver still opens its own payload" 202 "$(post "/hooks/amo/$LINK" "$TMP/h3" | cut -d' ' -f1)"
+chk "HTTP: and the task is made" 1 "$(sq "SELECT COUNT(*) FROM tasks WHERE title='through sudo';")"
+chk "HTTP: nothing was read as the caller" "" "$(cat "$TMP/drops")"
+stop
 # a slow box: the answer is on time, the task is still made
 printf '#!/usr/bin/env bash\n[[ "$2" == receive ]] && sleep 3\nexec %q "$@"\n' "$FIVE" > "$TMP/slow"; chmod +x "$TMP/slow"
 sed "/FIVE_TRIGGER_BIN:-/s|^  local self; self=.*|  local self=\"$TMP/slow\"|" "$FIVE" > "$TMP/5dive-slow"; chmod +x "$TMP/5dive-slow"

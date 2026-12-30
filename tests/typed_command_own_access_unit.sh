@@ -20,11 +20,12 @@ cd "$(dirname "$0")/.."; ROOT="$PWD"
 . tests/lib/actor_seam.sh
 TMP="$(mktemp -d /tmp/typed-own.XXXXXX)" || exit 1
 
-for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh \
+SRCS=(header.sh lib/error_codes.sh lib/output.sh lib/validation.sh \
          lib/agent_setup.sh lib/state.sh lib/broker.sh lib/audit.sh lib/registry.sh \
          lib/disk.sh lib/verify_policy.sh lib/tasks_db.sh lib/actor.sh lib/reflex.sh lib/limit_alerts.sh lib/box_token.sh \
          cmd_task.sh cmd_org.sh cmd_project.sh cmd_objective.sh cmd_reflex.sh cmd_reflex_login_marker.sh cmd_usage.sh \
-         cmd_constitution.sh cmd_memory.sh cmd_bug.sh cmd_compose.sh; do
+         cmd_constitution.sh cmd_memory.sh cmd_bug.sh cmd_compose.sh)
+for f in "${SRCS[@]}"; do
   # shellcheck source=/dev/null
   source "src/$f"
 done
@@ -112,6 +113,11 @@ kind "K9 a loop's outcome command" rootseat
 export HOME="$TMP/home"; P="$HOME/.claude/projects/-w"; mkdir -p "$P/memory"
 for i in 1 2 3 4 5 6; do jq -cn --arg t "a line of talk number $i, long enough to read" '{type:"user",message:{role:"user",content:$t}}'; done >"$P/s1.jsonl"
 touch -d '2 hours ago' "$P/s1.jsonl"
+# DIVE-12087: through sudo the command starts itself again as the caller, whose home this is.
+printf 'cd %q\nfor f in' "$ROOT" >"$TMP/self"; printf ' %q' "${SRCS[@]}" >>"$TMP/self"
+printf '%s\n' '; do . "src/$f"; done; set +e; AUDIT_LOG=""; [[ "$1" == memory ]] && shift && cmd_memory "${@/#--json/--force}"' >>"$TMP/self"
+_memory_self() { printf '%s' "$TMP/self"; }
+getent() { [[ "$*" == "passwd $ME" ]] && printf '%s:x:%s:%s::%s:/bin/bash\n' "$ME" "$MYUID" "$(id -g)" "$TMP/home" || command getent "$@"; }
 kind "K10 memory consolidate --distiller" cmd_memory consolidate --force --distiller="$CMD; echo '{\"atoms\":[]}'"
 
 # A check written in a memory file, in a folder the caller names.

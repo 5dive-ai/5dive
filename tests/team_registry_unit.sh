@@ -48,6 +48,7 @@ REG_BASE="$(_marketplace_raw_base)/"
 warn() { :; }
 step() { :; }
 
+. "$ROOT/src/lib/board_hop.sh"   # DIVE-12087: how a named file is read
 . "$ROOT/src/cmd_compose.sh" 2>/dev/null
 
 # A registry that exists, offline. $REG_RC drives the failure-class arms.

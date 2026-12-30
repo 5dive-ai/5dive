@@ -25,7 +25,7 @@ for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh \
 done
 source "$SRC/lib/pace.sh"
 _pace_open_meter(){ printf '{"agents":[{"account":"acct-ops","sevenDayPct":0,"sevenDayResetsAt":99999999999}]}'; }
-_PACE_USAGE_CMD=_pace_open_meter
+_PACE_USAGE_CMD=_pace_open_meter; _PACE_CACHE_FILE="$TMP/pace-usage.json"
 _merge_landed_probe(){ printf 'OPEN\x1fOPEN\n'; }
 
 STATE_DIR="$TMP"; TASKS_DIR="$STATE_DIR/tasks"; TASKS_DB="$TASKS_DIR/tasks.db"
@@ -50,6 +50,7 @@ _hb_claude_started()    { echo ""; }
 _hb_pane_fingerprint()  { echo "fp"; }
 _hb_mark_active_defer() { echo 0; }
 _hb_clear_active_defer(){ :; }
+eval "real_$(declare -f _hb_wake_budget_ok)"
 _hb_wake_budget_ok()    { return 0; }
 _hb_wake_budget_inc()   { :; }
 _hb_usage_limit_frozen(){ return 1; }
@@ -68,8 +69,10 @@ done
 
 
 _HB_START_NOW_POLL_SEC=0.1
-codex_signin_dead() { return 1; }
-seat_turn_trouble() { return 1; }
+SIGNIN_DEAD_RC=1; TROUBLE=""
+codex_signin_dead() { return "$SIGNIN_DEAD_RC"; }
+seat_started_epoch() { echo 0; }
+seat_turn_trouble() { [[ -n "$TROUBLE" ]] && printf '%s\tits words\n' "$TROUBLE"; }
 IDLE_RC=0
 _hb_agent_idle() { return "$IDLE_RC"; }
 WOKE=""; WAKE_RC=0
@@ -136,6 +139,50 @@ fresh; row T-1 medium trigger "$((NOW - 90000))" >/dev/null; cmd_heartbeat_start
 is 'L4 a mark older than a day does nothing' '' "$WOKE"
 fresh; W=$(row T-1 medium trigger "$NOW"); WAKE_RC=1; cmd_heartbeat_start_now jane
 is 'L5 a failed start is tried once, and the row and its mark stay for the tick' "$W/todo/1/0" "$WOKE/$(st "$W")/$(stamp "$W")/$(held)"
+
+# --- walls: what keeps the owner's money, and the tick's own hold ------------------
+# Each: nothing started, the row still todo with its mark for the tick, and the
+# reason in the log. Then the wall goes and the same row starts, so an arm cannot
+# pass because its setup starts nothing at all.
+reg_set() { jq "$1" "$REGISTRY" > "$TMP/r" && mv "$TMP/r" "$REGISTRY"; }
+walled() { # <label> <reason in the log>
+  cmd_heartbeat_start_now jane
+  is "$1" "/todo/1/0/1" "$WOKE/$(st "$W")/$(stamp "$W")/$(held)/$(grep -c "not started at once: $2" "$HB_LOG")"
+}
+starts() { cmd_heartbeat_start_now jane; is "$1" "$W/in_progress/0" "$WOKE/$(st "$W")/$(stamp "$W")"; }
+
+fresh; W=$(row T-1 medium trigger "$NOW"); _hb_dispatch_take jane
+( _HB_START_NOW_MAX_SEC=1; cmd_heartbeat_start_now jane )
+is 'W1 while the tick is starting the agent, the waiter keeps off and leaves the hold alone' "/todo/1/1" "$(cat "$TMP/woke")/$(st "$W")/$(stamp "$W")/$(held)"
+_hb_dispatch_drop jane; starts 'W2 the hold let go, it starts'
+
+fresh; W=$(row T-1 medium trigger "$NOW"); reg_set ".agents.jane.heartbeat.spendCap={at:$NOW}"
+walled 'W3 an account at its spending cap is not started' 'its account is at a spending cap'
+reg_set 'del(.agents.jane.heartbeat.spendCap)'; starts 'W4 the cap lifted, it starts'
+
+fresh; W=$(row T-1 medium trigger "$NOW")
+stub_budget=$(declare -f _hb_wake_budget_ok); _hb_wake_budget_ok() { real__hb_wake_budget_ok "$@"; }
+reg_set ".agents.jane.wake={mode:\"cold\",budget:{capPerDay:2,wakesToday:2,day:\"$(date +%F)\"}}"
+walled 'W5 a spent wake budget does not start it' 'its wake budget for today is spent'
+reg_set '.agents.jane.wake.budget.wakesToday=1'; starts 'W6 with one wake left, it starts'
+eval "$stub_budget"
+
+fresh; W=$(row T-1 medium trigger "$NOW")
+PCT=99
+_pace_acct_meter() { printf '{"agents":[{"account":"acct","sevenDayPct":%s,"sevenDayResetsAt":%s}]}' "$PCT" "$((NOW + 500000))"; }
+_PACE_USAGE_CMD=_pace_acct_meter; rm -f "$_PACE_CACHE_FILE"   # a reading is kept for minutes
+walled 'W7 an account over the pacing floor is not started' 'its account is over the pacing floor'
+PCT=0; rm -f "$_PACE_CACHE_FILE"; starts 'W8 back under the floor, it starts'
+
+fresh; W=$(row T-1 medium trigger "$NOW"); SIGNIN_DEAD_RC=0
+walled 'W9 an ended sign-in is not started' 'its sign-in has ended'
+SIGNIN_DEAD_RC=1; starts 'W10 signed in again, it starts'
+
+for TROUBLE in refused cannot-send; do
+  fresh; W=$(row T-1 medium trigger "$NOW")
+  walled "W11 a last turn that ended \"$TROUBLE\" does not start it" 'its last turn was refused by its AI account'
+done
+TROUBLE=""; starts 'W12 with no trouble, it starts'
 
 # --- the tick is the fallback -----------------------------------------------------
 fresh; U=$(row T-1 urgent main); W=$(row T-2 medium trigger "$NOW")

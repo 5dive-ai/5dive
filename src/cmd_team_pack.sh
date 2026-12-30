@@ -322,7 +322,7 @@ HELP
       fi
     fi
     # cmd_export refuses by `fail` (exit); a subshell brings that back as a reason.
-    if ! err=$( (JSON_MODE=0; _OWN_STAGE_OUT="$stage/packs/$n.tar.gz"; cmd_export "$n" "${exp_args[@]}" -o "$stage/packs/$n.tar.gz") 2>&1 >/dev/null ); then
+    if ! err=$( (JSON_MODE=0; _OWN_STAGE_OUT="$stage/packs/$n.tar.gz"; _own_stage_trust "$stage"; cmd_export "$n" "${exp_args[@]}" -o "$stage/packs/$n.tar.gz") 2>&1 >/dev/null ); then
       rm -rf "$stage"
       fail "$E_GENERIC" "team '$team' was not exported: packing '$n' was refused: $(printf '%s' "$err" | grep -v '^==>' | tail -3 | tr '\n' ' ')"
     fi

@@ -213,8 +213,17 @@ _reflex_login_marker() {
   [[ -n "$site" ]] || fail "$E_USAGE" "usage: 5dive reflex login-marker <site> --logged-out=<html> [--logged-in=<html>] [--url=<probe url>] [--spa] [--compare=<adapter.json>] [--backend=fake:first|<command>] [--out=<file>] [--json]"
   [[ "$site" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]] || fail "$E_VALIDATION" "site must be a host name like linkedin.com (got: $site)"
   [[ -n "$fo" ]] || fail "$E_USAGE" "--logged-out=<html> is required: the probe URL rendered by a signed-out browser (a throwaway profile)"
-  local f
+  local f i
   (( ${#fo_more[@]} <= 3 )) || fail "$E_USAGE" "at most four --logged-out renders"
+  # DIVE-12087: every render, and the adapter below, is read with the caller's access.
+  for f in "$fo" "${fo_more[@]}" ${fi_:+"$fi_"}; do
+    [[ -f "$f" ]] || fail "$E_NOT_FOUND" "render not readable or empty: $f"
+  done
+  _own_rights_take fo "$fo" || fail "$E_NOT_FOUND" "render not readable or empty: $fo"
+  for i in "${!fo_more[@]}"; do
+    _own_rights_take "fo_more[$i]" "${fo_more[$i]}" || fail "$E_NOT_FOUND" "render not readable or empty: ${fo_more[$i]}"
+  done
+  [[ -z "$fi_" ]] || _own_rights_take fi_ "$fi_" || fail "$E_NOT_FOUND" "render not readable or empty: $fi_"
   for f in "$fo" "${fo_more[@]}" ${fi_:+"$fi_"}; do
     [[ -f "$f" && -r "$f" && -s "$f" ]] || fail "$E_NOT_FOUND" "render not readable or empty: $f"
     (( $(wc -c <"$f") <= _REFLEX_LM_MAX_BYTES )) || fail "$E_VALIDATION" "render over ${_REFLEX_LM_MAX_BYTES} bytes: $f"
@@ -229,12 +238,13 @@ _reflex_login_marker() {
   esac
   local hand_out="" hand_in=""
   if [[ -n "$compare" ]]; then
-    [[ -r "$compare" ]] || fail "$E_NOT_FOUND" "--compare adapter not readable: $compare"
-    jq -e '.probe.logged_out_when_dom_matches | strings' "$compare" >/dev/null 2>&1 \
+    local cmp=""
+    _own_rights_take cmp "$compare" && [[ -r "$cmp" ]] || fail "$E_NOT_FOUND" "--compare adapter not readable: $compare"
+    jq -e '.probe.logged_out_when_dom_matches | strings' "$cmp" >/dev/null 2>&1 \
       || fail "$E_VALIDATION" "--compare needs an adapter with probe.logged_out_when_dom_matches: $compare"
-    hand_out=$(jq -r '.probe.logged_out_when_dom_matches' "$compare")
-    hand_in=$(jq -r '.probe.logged_in_when_dom_matches // empty | strings' "$compare")
-    [[ -n "$url" ]] || url=$(jq -r '.probe.url // empty | strings' "$compare")
+    hand_out=$(jq -r '.probe.logged_out_when_dom_matches' "$cmp")
+    hand_in=$(jq -r '.probe.logged_in_when_dom_matches // empty | strings' "$cmp")
+    [[ -n "$url" ]] || url=$(jq -r '.probe.url // empty | strings' "$cmp")
   fi
   [[ -n "$url" ]] || fail "$E_USAGE" "--url=<probe url> is required (the page both renders are of), unless --compare names an adapter that has one"
   [[ "$url" =~ ^https?://[^[:space:]]{1,500}$ ]] || fail "$E_VALIDATION" "--url must be an http(s) URL"

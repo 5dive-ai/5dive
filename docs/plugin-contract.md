@@ -99,6 +99,10 @@ says:
 | `official` | the repository belongs to `github.com/5dive-ai` |
 | `community` | any other owner, a fork of one of ours, or a local directory |
 
+A local directory is read with the access of the account that adds it, and again by
+that account at every refresh. A link that leads out of the plugin's own folder is left
+out of the copy.
+
 `fivedive.trust.review` in the manifest can **lower** a plugin's tier and never raise
 it. A manifest that says `"official"` from anywhere else installs as `community`.
 
