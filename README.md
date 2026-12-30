@@ -173,6 +173,19 @@ sudo -u agent-cmo 5dive browser auth github.com  # you sign in once, by hand
 
 [Browser guide →](https://github.com/5dive-ai/5dive-browser#readme)
 
+## Phone
+
+Your AI employee uses apps on a spare Android phone: it reads the screen, taps and types, and asks you before it pays.
+
+<a href="https://github.com/5dive-ai/5dive-phone"><img src="docs/phone.gif" alt="Animated example: an AI employee puts 12 cheeses on sale in a phone app, then messages the owner that it is done" width="560"></a>
+
+```sh
+sudo 5dive plugin add 5dive-ai/5dive-phone
+sudo 5dive phone setup    # then tell your AI employee "connect my phone"
+```
+
+[Phone guide →](https://github.com/5dive-ai/5dive-phone#readme)
+
 ## Plugins
 
 | Plugin | Function |
