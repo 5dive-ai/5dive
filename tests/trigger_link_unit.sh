@@ -80,12 +80,16 @@ port, path, f = sys.argv[1:]
 t = time.time()
 req = urllib.request.Request("http://127.0.0.1:%s%s" % (port, path), data=open(f, "rb").read(), method="POST")
 try:
-    with urllib.request.urlopen(req, timeout=20) as r: code, body = r.status, r.read().decode()
+    with urllib.request.urlopen(req, timeout=30) as r: code, body = r.status, r.read().decode()
 except urllib.error.HTTPError as e: code, body = e.code, e.read().decode()
 print("%d %d %s" % (code, time.time() - t < 2, body))
 PY
 }
-serve "$FIVE"
+# What each call is answered, not how fast: on a loaded runner a call can take
+# longer than the limit and hear "received". The slow arm below grades the limit.
+sed 's/^LINK_ANSWER_S = 1\.5$/LINK_ANSWER_S = 25/' "$FIVE" > "$TMP/5dive-patient"; chmod +x "$TMP/5dive-patient"
+chk "the patient copy is patched" 1 "$(grep -c '^LINK_ANSWER_S = 25$' "$TMP/5dive-patient")"
+serve "$TMP/5dive-patient"
 form "$TMP/h1" 'text=over http'
 chk "HTTP: the link makes a task" 202 "$(post "/hooks/amo/$LINK" "$TMP/h1" | cut -d' ' -f1)"
 chk "HTTP: sent again, 200 and no task" 200 "$(post "/hooks/amo/$LINK" "$TMP/h1" | cut -d' ' -f1)"
@@ -104,7 +108,7 @@ serve "$TMP/5dive-slow"
 form "$TMP/h2" 'text=slow box'
 OUT="$(post "/hooks/amo/$LINK" "$TMP/h2")"
 chk "HTTP: a slow box answers 202 inside 2 seconds" "202 1" "$(cut -d' ' -f1,2 <<<"$OUT")"
-for _ in {1..60}; do [[ "$(sq "SELECT COUNT(*) FROM tasks WHERE title='slow box';")" == 0 ]] || break; sleep .2; done
+for _ in {1..150}; do [[ "$(sq "SELECT COUNT(*) FROM tasks WHERE title='slow box';")" == 0 ]] || break; sleep .2; done
 chk "HTTP: and still makes the task" 1 "$(sq "SELECT COUNT(*) FROM tasks WHERE title='slow box';")"
 stop
 

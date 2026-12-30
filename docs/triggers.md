@@ -1,6 +1,6 @@
 # Signed event triggers
 
-`5dive trigger` turns an authenticated external event into an ordinary task. The receiver does not start an agent: it verifies the exact request bytes, records and deduplicates the delivery, evaluates the configured rule, and ends at the existing queue. Heartbeat routing, gates, verifier handoffs, and traces then work exactly as they do for any other task.
+`5dive trigger` turns an authenticated external event into an ordinary task. The receiver does not start an agent (unless a webhook asks for it, see [Start at once](#start-at-once)): it verifies the exact request bytes, records and deduplicates the delivery, evaluates the configured rule, and ends at the existing queue. Heartbeat routing, gates, verifier handoffs, and traces then work exactly as they do for any other task.
 
 ## Configure a GitHub trigger
 
@@ -92,6 +92,17 @@ Paste that one link into the other service. Anyone who has it can file tasks, so
 - On a 5dive server the web front must keep `/hooks/` addresses out of its logs first. `add --auth=link` refuses until a server update has set that up, and `trigger ls --json` lists `link` in `auth_modes` once it has. **Behind your own proxy, turn off its access log for `/hooks/`** (see below).
 
 In amoCRM, subscribe the link to incoming messages only. An outgoing-message event would make a task for each reply.
+
+### Start at once
+
+A new task normally waits for the agent's next queue check. For work someone is waiting on, make the webhook with `--start-now` (any kind of webhook, not GitHub):
+
+- **An idle agent starts on the task at once.** The sender is answered first.
+- **A busy agent is not interrupted.** The task is its next, ahead of its other work, urgent tasks included, and starts within seconds of the agent being free. An agent in the middle of a chat counts as busy.
+- **Several calls in a row** start one after the other, in the order they came.
+- An agent whose queue is paused, whose account has run out, or that is held by the pacing floor is not forced. The task waits, and is first when work resumes.
+
+`trigger ls --json` says `start_now` for each webhook, and `can_start_now` where the server knows the option. To change it, remove the webhook and make it again.
 
 ## Serve behind HTTPS
 

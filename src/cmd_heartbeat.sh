@@ -968,6 +968,7 @@ cmd_heartbeat() {
     ls|list|status)  cmd_heartbeat_ls "$@" ;;
     tick)            cmd_heartbeat_tick "$@" ;;
     wake-task)       cmd_heartbeat_wake_task "$@" ;;
+    start-now)       cmd_heartbeat_start_now "$@" ;;   # DIVE-12113: internal, a webhook made with --start-now
     held)            cmd_heartbeat_held "$@" ;;
     wake-mode)       cmd_heartbeat_wake_mode "$@" ;;
     install)         cmd_heartbeat_install "$@" ;;
@@ -3287,6 +3288,148 @@ _hb_merge_ready_count() {
             WHERE dd.task_id = t.id AND b.status NOT IN ('done','cancelled'));" 2>/dev/null || printf '0'
 }
 
+# DIVE-12113: A WEBHOOK TASK THAT STARTS AT ONCE.
+#
+# A webhook made with `trigger add webhook --start-now` is for work a customer is
+# waiting on. The cadence (30 min by default) and even the tick itself (cron,
+# every 5 min on most servers) are too slow for that. `trigger receive` stamps
+# the new row with task_prefs start_now_<id> and starts `heartbeat start-now
+# <agent>` in the background:
+#   - an idle agent is started on it now;
+#   - a busy one is left alone, and gets it when its current turn ends. One
+#     waiter per agent looks every few seconds, so several calls in a row make
+#     one waiter, never a second wake into a running turn;
+#   - whatever the waiter will not decide (paused, walled, held by the pacing
+#     floor, a failed wake) stays todo for the tick, which skips the cadence for
+#     a stamped row and picks it first.
+# A claim removes the stamp, so a row gets this once. A stamp older than a day no
+# longer counts. Only a row a trigger made qualifies: task_prefs is writable by
+# every agent, and a stamp must not move an agent's own row to the front.
+#
+# On alias t. NO BACKTICKS AND NO DOUBLE QUOTES inside the SQL (the picker's
+# reason, below).
+_HB_START_NOW_SQL="( t.created_by = 'trigger' AND EXISTS (SELECT 1 FROM task_prefs sn WHERE sn.key = 'start_now_' || t.id AND CAST(sn.value AS INTEGER) > CAST(strftime('%s','now') AS INTEGER) - 86400) )"
+_HB_START_NOW_POLL_SEC="${_HB_START_NOW_POLL_SEC:-3}"
+_HB_START_NOW_MAX_SEC="${_HB_START_NOW_MAX_SEC:-7200}"
+_HB_DISPATCH_HOLD_SEC=300
+
+# The row <agent> should be started on now, or nothing. It is the picker's own
+# first row, so gates, blockers and order are decided in one place.
+_hb_start_now_next() {
+  local id; id=$(_hb_pick_task "$1")
+  [[ "$id" =~ ^[0-9]+$ ]] || return 0
+  db "SELECT t.id FROM tasks t WHERE t.id=${id} AND ${_HB_START_NOW_SQL};" 2>/dev/null || true
+}
+
+# One dispatcher at a time per agent. The tick and the waiter are two processes,
+# and a wake takes several seconds between "is it idle" and the claim: without
+# this both could type a goal into the same agent. rc 0 taken, 1 someone else has
+# it, 2 the store could not say. A crashed holder's entry expires.
+_hb_dispatch_take() {
+  local now r; now=$(date +%s)
+  r=$(db "INSERT INTO task_prefs (key,value) VALUES ($(sqlq "dispatching_$1"), '${now}')
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=datetime('now')
+            WHERE CAST(task_prefs.value AS INTEGER) NOT BETWEEN $((now - _HB_DISPATCH_HOLD_SEC)) AND $((now + 60));
+          SELECT changes();" 2>/dev/null) || return 2
+  case "$r" in 1) return 0 ;; 0) return 1 ;; *) return 2 ;; esac
+}
+_hb_dispatch_drop() { db "DELETE FROM task_prefs WHERE key=$(sqlq "dispatching_$1");" 2>/dev/null || true; }
+
+# Rows that make <agent> busy, by the tick's own rule (a grade whose merge is
+# another seat's does not count, DIVE-4261).
+_hb_inprogress_count() {
+  db "SELECT COUNT(*) FROM tasks
+       WHERE assignee=$(sqlq "$1") AND status='in_progress'
+         AND NOT ( (${_TASKS_TFV_SQL}) AND $(_tasks_merge_owner_sql) <> $(sqlq "$1") );" 2>/dev/null || echo unknown
+}
+
+# Start <agent> on <task> if it is free. rc 0 started, 1 busy (look again soon),
+# 2 not ours to decide (the tick takes it).
+_hb_start_now_try() {
+  local name="$1" id="$2" ident reg now today why="" rc=0
+  ident=$(_hb_ident "$id"); now=$(date +%s); today=$(date +%F)
+  reg=$(registry_read 2>/dev/null) || return 2
+  jq -e --arg n "$name" '.agents[$n].heartbeat.enabled == true' <<<"$reg" >/dev/null 2>&1 \
+    || { _hb_log "[$name] ${ident} not started at once: this agent's queue is paused or was never switched on (DIVE-12113)"; return 2; }
+  [[ "$(_hb_inprogress_count "$name")" == "0" ]] || return 1
+
+  local cap; cap=$(_hb_spend_cap_at "$name" 2>/dev/null) || cap=0
+  if [[ "$cap" =~ ^[1-9][0-9]*$ ]]; then why="its account is at a spending cap"; fi
+  if [[ -z "$why" ]] && declare -F codex_signin_dead >/dev/null 2>&1 && codex_signin_dead "$name" >/dev/null; then
+    why="its sign-in has ended"
+  fi
+  if [[ -z "$why" ]] && declare -F seat_turn_trouble >/dev/null 2>&1; then
+    local trouble; trouble=$(seat_turn_trouble "$name" "$(seat_started_epoch "$name")") || trouble=""
+    case "${trouble%%$'\t'*}" in refused|cannot-send) why="its last turn was refused by its AI account" ;; esac
+  fi
+  if [[ -z "$why" ]] && ! _hb_wake_budget_ok "$name" "$today" "$reg"; then why="its wake budget for today is spent"; fi
+  if [[ -z "$why" ]] && declare -F _pace_band >/dev/null 2>&1 && declare -F _pace_usage_snapshot >/dev/null 2>&1; then
+    local acct prio prc=0
+    acct=$(jq -r --arg n "$name" '.agents[$n].authProfile // ("@self:" + $n)' <<<"$reg")
+    _pace_usage_snapshot 2>/dev/null | _pace_band "$acct" "$now" >/dev/null || prc=$?
+    if (( prc != 0 )); then
+      prio=$(db "SELECT COALESCE(NULLIF(priority,''),'medium') FROM tasks WHERE id=${id};" 2>/dev/null) || prio=""
+      _pace_admits "$prc" "$prio" standard || why="its account is over the pacing floor"
+    fi
+  fi
+  [[ -z "$why" ]] || { _hb_log "[$name] ${ident} not started at once: ${why}; left for the tick (DIVE-12113)"; return 2; }
+
+  # 1 mid-turn, 3 waiting on an answer: look again. 2 is no signal (a stopped
+  # agent, another runtime): start it, as the tick does.
+  _hb_agent_idle "$name" || rc=$?
+  (( rc != 1 && rc != 3 )) || return 1
+
+  _hb_dispatch_take "$name" || return 1
+  # Again, now that nobody else can dispatch: the tick may have just claimed one.
+  if [[ "$(_hb_inprogress_count "$name")" != "0" \
+        || "$(db "SELECT status FROM tasks WHERE id=${id};" 2>/dev/null)" != "todo" ]]; then
+    _hb_dispatch_drop "$name"; return 1
+  fi
+  local fresh; fresh=$(_hb_effective_fresh "$name" "$id")
+  if [[ "$fresh" == "true" ]]; then
+    _hb_fresh_downgrade_decide "$name"
+    [[ -z "${_HB_FRESH_DOWNGRADE_WHY:-}" ]] || fresh="false"
+  fi
+  rc=0; _hb_wake "$name" "$fresh" "$id" "$ident" || rc=$?
+  if (( rc == 0 )); then
+    # No _hb_mark_run: it moves the cadence, and a steady flow of calls would
+    # then push this agent's ordinary work back for good.
+    _hb_claim_task "$name" "$id" || _hb_log "[$name] WARN: ${ident} was started at once but the claim did not land (DIVE-12113)"
+    with_registry_lock _hb_wake_budget_inc "$name" "$today" >/dev/null 2>&1 || true
+    with_registry_lock _hb_mark_seen "$name" "$now" "started ${ident} at once" >/dev/null 2>&1 || true
+    _hb_log "[$name] ${ident} came by webhook: started at once (fresh=${fresh}) (DIVE-12113)"
+  elif (( rc == _HB_WAKE_RC_REFUSED )) && _hb_park_refused_wake "$name" "$id"; then
+    _hb_log "[$name] ${ident}: the model refused it (\"${_HB_SEND_REFUSED_LINE:0:160}\"), parked until ${_HB_REFUSED_PARK_WAKE} (DIVE-9484)"
+  elif (( rc != _HB_WAKE_RC_PARKED )); then
+    _hb_log "[$name] ${ident} not started at once: ${_HB_WAKE_FAIL_REASON:-no reason recorded}; left for the tick (DIVE-12113)"
+  fi
+  _hb_dispatch_drop "$name"
+  (( rc == 0 )) || return 2
+}
+
+# `heartbeat start-now <agent>`: start every stamped row of one agent, one after
+# the other, and end when none is left. Internal: `trigger receive` runs it.
+cmd_heartbeat_start_now() {
+  require_root
+  local name="${1:-}" fd id rc end
+  [[ $# -eq 1 && "$name" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || fail "$E_USAGE" "usage: 5dive heartbeat start-now <agent>"
+  tasks_db_init
+  exec {fd}>"${STATE_DIR}/start-now.${name}.lock" || fail "$E_GENERIC" "could not open the start-now lock"
+  # Someone is on it already and will see the row this call was made for: it was
+  # stamped first. The few seconds cover a waiter that is just ending.
+  flock -w 5 "$fd" || return 0
+  end=$(( $(date +%s) + _HB_START_NOW_MAX_SEC ))
+  while :; do
+    id=$(_hb_start_now_next "$name")
+    [[ -n "$id" ]] || break
+    rc=0; _hb_start_now_try "$name" "$id" || rc=$?
+    (( rc != 2 )) || break
+    (( $(date +%s) < end )) || { _hb_log "[$name] still busy after $((_HB_START_NOW_MAX_SEC / 60)) min; its webhook task is left for the tick (DIVE-12113)"; break; }
+    sleep "$_HB_START_NOW_POLL_SEC"
+  done
+  exec {fd}>&-
+}
+
 _hb_pick_tasks() {
   local name="$1" lim="${2:-1}" ready_since="${3:-}" ready_first='CASE WHEN 0 THEN 0 ELSE 1 END'
   # A non-numeric/zero limit must not become an unbounded scan.
@@ -3354,7 +3497,8 @@ _hb_pick_tasks() {
           -- owner expression is the board's, character for character.
           AND NOT ( (${_TASKS_TFV_SQL})
                     AND $(_tasks_merge_owner_sql t.) <> $(sqlq "$name") )
-        ORDER BY ${ready_first},
+        ORDER BY CASE WHEN ${_HB_START_NOW_SQL} THEN 0 ELSE 1 END,
+                 ${ready_first},
                  CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1
                                  WHEN 'medium' THEN 2 ELSE 3 END,
                  COALESCE(c.cp,0) DESC, t.id
@@ -4703,6 +4847,7 @@ _hb_claim_task() {
   # as a claim.
   n=$(db "SELECT COUNT(*) FROM tasks WHERE id=${id} AND status='in_progress' AND started_at IS NOT NULL;" 2>/dev/null) || return 1
   [[ "$n" == "1" ]] || return 1
+  db "DELETE FROM task_prefs WHERE key='start_now_${id}';" 2>/dev/null || true   # DIVE-12113: once per row
   # DIVE-2541: THE CLAIM IS A START, SO IT GOES ON THE LEDGER.
   #
   # DIVE-2244 moved the authoritative start from `task start` to this function, and
@@ -12297,7 +12442,9 @@ cmd_heartbeat_tick() {
       # wake is the other thing that must not wait out the cadence.
       local ready_merges=0
       [[ "${hot:-0}" != "0" ]] || ready_merges=$(_hb_merge_ready_count "$name" "$lastRun")
-      if [[ "${hot:-0}" != "0" ]]; then
+      if [[ -n "$(_hb_start_now_next "$name")" ]]; then
+        _hb_log "[$name] early wake — a webhook task that starts at once is waiting (DIVE-12113)"
+      elif [[ "${hot:-0}" != "0" ]]; then
         _hb_log "[$name] early wake — ${hot} urgent/high task(s) queued since last wake"
       elif [[ "${ready_merges:-0}" =~ ^[1-9][0-9]*$ ]]; then
         _hb_log "[$name] early wake — ${ready_merges} graded merge(s) this seat owes turned green since last wake (DIVE-10982)"
@@ -12658,7 +12805,9 @@ cmd_heartbeat_tick() {
        | select(.value.heartbeat.enabled == true)
        | (.value.authProfile // ("@self:" + .key))
        | select(. == $a)] | length' <<<"$reg")
-    if (( acct_count > 1 )); then
+    # DIVE-12113: not for a webhook task that starts at once. With three agents on
+    # one account and a 30-minute cadence the gap is ten minutes.
+    if (( acct_count > 1 )) && [[ "$(_hb_start_now_next "$name")" != "$task_id" ]]; then
       local acct_last gap
       acct_last=$(jq -r --arg a "$acct" --arg n "$name" '
         [.agents | to_entries[]
@@ -12952,8 +13101,17 @@ cmd_heartbeat_tick() {
     # throttled SKIPPED line and the tick's parked-skipped counter.
     # DIVE-4409: rc is initialised, never assumed — under `set -u` an unset rc on
     # the healthy path kills the tick (DIVE-4380's shape, same file family).
-    local _wake_rc=0
+    local _wake_rc=0 _take_rc=0
+    # DIVE-12113: `heartbeat start-now` dispatches too. An unreadable store (rc 2)
+    # does not stop the tick.
+    _hb_dispatch_take "$name" || _take_rc=$?
+    if (( _take_rc == 1 )) || { [[ "${inprog:-0}" == "0" ]] && [[ "$(_hb_inprogress_count "$name")" =~ ^[1-9] ]]; }; then
+      (( _take_rc != 0 )) || _hb_dispatch_drop "$name"
+      sk_active=$((sk_active + 1)); _hb_log "[$name] just started on a webhook task — skip this tick (DIVE-12113)"
+      continue
+    fi
     _hb_wake "$name" "$eff_fresh" "$task_id" "$task_ident" || _wake_rc=$?
+    (( _wake_rc == 0 )) || _hb_dispatch_drop "$name"
     if (( _wake_rc == _HB_WAKE_RC_PARKED )); then
       # NOT a wake and NOT a failure: the operator parked this seat. The row is
       # left todo and UNCLAIMED on purpose (see the fenced note above _hb_wake),
@@ -12991,6 +13149,7 @@ cmd_heartbeat_tick() {
       nudge_n=$(with_registry_lock _hb_mark_run "$name" "$now" "$task_id")
       # DIVE-2244: THE DISPATCHER CLAIMS. See _hb_claim_task.
       local _claimed=0; _hb_claim_task "$name" "$task_id" && _claimed=1
+      _hb_dispatch_drop "$name"
       woke=$((woke + 1))
       if (( _claimed == 1 )); then
         _hb_log "[$name] nudged (/goal ${task_ident}, nudge #${nudge_n:-?}) — claimed in_progress (DIVE-2244)"

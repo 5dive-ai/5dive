@@ -3,7 +3,8 @@
 #
 # A trigger does exactly five things: authenticate raw bytes, normalize bounded
 # metadata, deduplicate, apply a declarative rule, and create an ordinary task.
-# It never starts an agent and never creates a second workflow runtime.
+# It never creates a second workflow runtime, and it starts an agent only on a
+# webhook made with --start-now, through the heartbeat's own wake (DIVE-12113).
 
 readonly FIVE_TRIGGER_DEFAULT_PORT=8740
 readonly FIVE_TRIGGER_DEFAULT_MAX_BYTES=1048576
@@ -18,7 +19,7 @@ _trigger_usage() {
 
   sudo 5dive trigger add webhook --name=<slug> --event=<event.type>|'*' \
     --assignee=<agent>|--role=<role> --secret-from-stdin [--where='actor == "service"'] \
-    [--auth=bearer|link]
+    [--auth=bearer|link] [--start-now]
 
   5dive trigger ls
   5dive trigger show <name>
@@ -50,6 +51,10 @@ treat it like a password; `trigger rotate` ends the old link. The secret must be
 32-128 letters, digits, - or _ (openssl rand -hex 32). A call that carries no
 delivery id is known by its message id, else by its bytes, for 24 hours: a retry
 makes no second task.
+
+A webhook trigger made with --start-now does not wait for the agent's next queue
+check. An idle agent starts on the task at once. A busy one is not interrupted:
+the task is its next, ahead of its other work, and starts when it is free.
 
 A webhook trigger made with --event='*' takes any event; the event header is
 then optional and defaults to "webhook". A webhook body may be JSON, form-encoded or
@@ -161,14 +166,38 @@ _trigger_auth_of() {
   [[ ! -f "$path" ]] || mode=$(head -c 16 "$path" 2>/dev/null)
   case "$mode" in bearer|link) echo "$mode" ;; *) echo hmac ;; esac
 }
-# {name: mode} for `ls` and `show`, or {} for a caller that may not read the
-# root-only folder: the mode is then unknown (null), never guessed.
+# DIVE-12113: --start-now, kept the same way and for the same reason.
+_trigger_start_path() { printf '%s/%s.start' "$TRIGGER_SECRET_DIR" "$1"; }
+_trigger_starts_now() { [[ -f "$(_trigger_start_path "$1")" ]]; }
+
+# Start (or queue behind the current turn) the agent this new task is for, in the
+# background: the sender is answered first. Its own unit where systemd runs, so a
+# restart of whatever took the call does not end it. If it cannot run, the tick
+# still takes the stamped row first.
+_trigger_kick() {
+  local task_id="$1" agent self log=/dev/null
+  agent=$(db "SELECT COALESCE(assignee,'') FROM tasks WHERE id=$task_id AND status='todo';")
+  [[ "$agent" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || return 0
+  self="$(five_self_bundle || true)"; [[ -n "$self" ]] || return 0
+  if (( EUID == 0 )); then
+    log=/var/log/5dive-heartbeat.log
+    if [[ -d /run/systemd/system ]] && systemd-run --quiet --collect --setenv=HOME=/root --setenv=STATE_DIR="$STATE_DIR" \
+         --property=StandardOutput=append:"$log" --property=StandardError=append:"$log" \
+         "$self" heartbeat start-now "$agent" </dev/null >/dev/null 2>&1; then
+      return 0
+    fi
+  fi
+  STATE_DIR="$STATE_DIR" setsid -f "$self" heartbeat start-now "$agent" </dev/null >>"$log" 2>&1 || true
+}
+
+# {name: {auth, start_now}} for `ls` and `show`, or {} for a caller that may not read the
+# root-only folder: both are then unknown (null), never guessed.
 _trigger_auth_map() {
   local n
   [[ ! -d "$TRIGGER_SECRET_DIR" || -r "$TRIGGER_SECRET_DIR" && -x "$TRIGGER_SECRET_DIR" ]] || { echo '{}'; return; }
   db "SELECT name FROM event_triggers;" | while IFS= read -r n; do
-    _trigger_valid_name "$n" && printf '%s\t%s\n' "$n" "$(_trigger_auth_of "$n")"
-  done | jq -Rnc '[inputs | split("\t") | {(.[0]): .[1]}] | add // {}'
+    _trigger_valid_name "$n" && printf '%s\t%s\t%s\n' "$n" "$(_trigger_auth_of "$n")" "$(_trigger_starts_now "$n" && echo true || echo false)"
+  done | jq -Rnc '[inputs | split("\t") | {(.[0]): {auth:.[1], start_now:(.[2] == "true")}}] | add // {}'
 }
 
 _trigger_filter_json() {
@@ -215,7 +244,7 @@ cmd_trigger_add() {
   _trigger_init
   local source="${1:-}" name="" event="" repo="" assignee="" role="" title=""
   local secret_from_stdin=0 max_pending=50 on_overflow="park" max_bytes="$FIVE_TRIGGER_DEFAULT_MAX_BYTES"
-  local auth="hmac"
+  local auth="hmac" start_now=0
   local -a wheres=()
   [[ "$source" == "github" || "$source" == "webhook" ]] \
     || fail "$E_USAGE" "usage: 5dive trigger add github|webhook [flags]"
@@ -234,6 +263,7 @@ cmd_trigger_add() {
       --max-bytes=*) max_bytes="${1#*=}" ;;
       --secret-from-stdin) secret_from_stdin=1 ;;
       --auth=*) auth="${1#*=}" ;;
+      --start-now) start_now=1 ;;
       -h|--help) _trigger_usage; return 0 ;;
       *) fail "$E_USAGE" "unknown flag: $1" ;;
     esac
@@ -257,6 +287,8 @@ cmd_trigger_add() {
     || fail "$E_VALIDATION" "--auth must be bearer or link (or hmac, the default)"
   [[ "$auth" == "hmac" || "$source" == "webhook" ]] \
     || fail "$E_VALIDATION" "--auth=$auth is for webhook triggers only; GitHub always signs"
+  (( ! start_now )) || [[ "$source" == "webhook" ]] \
+    || fail "$E_VALIDATION" "--start-now is for webhook triggers only"
   # Frozen words: the API and the app read them as "update this server first".
   [[ "$auth" != "link" ]] || _trigger_link_ready \
     || fail "$E_VALIDATION" "link webhooks are not ready on this server: its web front would write the link to a log. Update the server first"
@@ -294,6 +326,10 @@ cmd_trigger_add() {
   _trigger_secret_ok_for "$auth" "$secret"
   _trigger_write_secret "$secret_ref" "$secret"
   _trigger_write_auth "$name" "$auth"
+  rm -f "$(_trigger_start_path "$name")"
+  if (( start_now )); then
+    ( umask 077; : > "$(_trigger_start_path "$name")" ) || fail "$E_GENERIC" "could not record --start-now"
+  fi
   if ! db "INSERT INTO event_triggers
       (name,source,event_pattern,source_scope,filter_json,target,task_title,max_pending,on_overflow,max_payload_bytes,secret_ref)
       VALUES ($(sqlq "$name"),$(sqlq "$source"),$(sqlq "$event"),$(sqlq_or_null "$repo"),
@@ -306,10 +342,11 @@ cmd_trigger_add() {
     bearer) also='; also takes Authorization: Bearer <secret>' ;;
     link)   also="; also takes POST /hooks/$name/<secret>, no signature needed" ;;
   esac
+  (( ! start_now )) || also+="; starts $target at once"
   ok "created signed $source trigger '$name' -> $target (POST /hooks/$name)$also" \
-    '{name:$n,source:$s,event:$e,repo:(if $r == "" then null else $r end),target:$t,endpoint:("/hooks/"+$n),enabled:true,auth:$a,max_pending:$m,max_payload_bytes:$b}' \
+    '{name:$n,source:$s,event:$e,repo:(if $r == "" then null else $r end),target:$t,endpoint:("/hooks/"+$n),enabled:true,auth:$a,start_now:$sn,max_pending:$m,max_payload_bytes:$b}' \
     --arg n "$name" --arg s "$source" --arg e "$event" --arg r "$repo" --arg t "$target" --arg a "$auth" \
-    --argjson m "$max_pending" --argjson b "$max_bytes"
+    --argjson m "$max_pending" --argjson b "$max_bytes" --argjson sn "$( (( start_now )) && echo true || echo false)"
 }
 
 cmd_trigger_ls() {
@@ -325,11 +362,12 @@ cmd_trigger_ls() {
       FROM event_triggers t LEFT JOIN event_deliveries d ON d.trigger_id=t.id
       GROUP BY t.id ORDER BY t.name;")
     [[ -n "$rows" ]] || rows='[]'
-    # auth_modes: what `add --auth=` takes on THIS server now.
+    # auth_modes: what `add --auth=` takes on THIS server now. can_start_now: it
+    # takes --start-now (an older CLI has no such key).
     local modes='["hmac","bearer"]'
     ! _trigger_link_ready || modes='["hmac","bearer","link"]'
     jq -cn --argjson rows "$rows" --argjson auth "$(_trigger_auth_map)" --argjson modes "$modes" \
-      '{ok:true,data:{triggers:($rows|map(. + {auth:($auth[.name] // null)})),auth_modes:$modes}}'
+      '{ok:true,data:{triggers:($rows|map(. + ($auth[.name] // {auth:null,start_now:null}))),auth_modes:$modes,can_start_now:true}}'
     return
   fi
   dbfmt -box "SELECT t.name,t.source,t.event_pattern AS event,COALESCE(t.source_scope,'-') AS scope,
@@ -351,7 +389,7 @@ cmd_trigger_show() {
       target,task_title,enabled,max_pending,on_overflow,max_payload_bytes,created_at,updated_at,
       1 AS secret_configured FROM event_triggers WHERE name=$(sqlq "$name");")
     jq -cn --argjson row "$row" --argjson auth "$(_trigger_auth_map)" \
-      '{ok:true,data:{trigger:($row[0] + {auth:($auth[$row[0].name] // null)})}}'
+      '{ok:true,data:{trigger:($row[0] + ($auth[$row[0].name] // {auth:null,start_now:null}))}}'
   else
     dbfmt -line "SELECT name,source,event_pattern AS event,COALESCE(source_scope,'-') AS scope,
       filter_json AS filters,target,COALESCE(task_title,'(generated)') AS task_title,
@@ -359,7 +397,8 @@ cmd_trigger_show() {
       max_payload_bytes,created_at,updated_at,'yes (root-side)' AS secret
       FROM event_triggers WHERE name=$(sqlq "$name");"
     printf 'endpoint = /hooks/%s\n' "$name"
-    printf 'auth = %s\n' "$(jq -r --arg n "$name" '.[$n] // "unknown (needs sudo)"' <<<"$(_trigger_auth_map)")"
+    printf 'auth = %s\n' "$(jq -r --arg n "$name" '.[$n].auth // "unknown (needs sudo)"' <<<"$(_trigger_auth_map)")"
+    printf 'starts at once = %s\n' "$(jq -r --arg n "$name" '.[$n] | if . == null then "unknown (needs sudo)" elif .start_now then "yes" else "no" end' <<<"$(_trigger_auth_map)")"
   fi
 }
 
@@ -440,8 +479,8 @@ cmd_trigger_rm() {
   _trigger_valid_name "$name" || fail "$E_USAGE" "usage: 5dive trigger rm <name>"
   shift || true
   (( $# == 0 )) || fail "$E_USAGE" "unknown flag: $1"
-  local secret_path="${TRIGGER_SECRET_DIR}/${name}.secret" auth_path
-  auth_path=$(_trigger_auth_path "$name")
+  local secret_path="${TRIGGER_SECRET_DIR}/${name}.secret" auth_path start_path
+  auth_path=$(_trigger_auth_path "$name"); start_path=$(_trigger_start_path "$name")
   mkdir -p "$TRIGGER_STATE_DIR"
   chmod 700 "$TRIGGER_STATE_DIR" 2>/dev/null || true
   local lock_fd
@@ -450,7 +489,7 @@ cmd_trigger_rm() {
   local trigger_id
   trigger_id=$(db "SELECT id FROM event_triggers WHERE name=$(sqlq "$name");")
   if [[ -z "$trigger_id" ]]; then
-    rm -f -- "$secret_path" "$auth_path"
+    rm -f -- "$secret_path" "$auth_path" "$start_path"
     flock -u "$lock_fd"
     ok "no trigger '$name'; nothing to remove" '{name:$n,removed:false,deliveries:0}' --arg n "$name"
     return 0
@@ -469,7 +508,7 @@ cmd_trigger_rm() {
   fi
   # DIVE-9689: the auth-mode file goes with the secret, or a later `add` of the
   # same name would inherit bearer mode it never asked for.
-  rm -f -- "$secret_path" "$auth_path"
+  rm -f -- "$secret_path" "$auth_path" "$start_path"
   local id
   for id in "${delivery_ids[@]}"; do
     [[ "$id" =~ ^[1-9][0-9]*$ ]] && rm -f -- "${TRIGGER_PAYLOAD_DIR}/${id}.json"
@@ -1028,9 +1067,19 @@ ${text_block}${marker}"
       fail "$E_GENERIC" "task creation returned no task identity"
     }
   fi
+  # DIVE-12113: stamped before the delivery is finished, so a crash in between is
+  # stamped by the retry. The tick honours the stamp if the kick below is lost.
+  local starts=0
+  if _trigger_starts_now "$name"; then
+    starts=1
+    db "DELETE FROM task_prefs WHERE key GLOB 'start_now_[0-9]*' AND CAST(value AS INTEGER) < CAST(strftime('%s','now') AS INTEGER) - 86400;
+        INSERT INTO task_prefs (key,value) SELECT 'start_now_' || id, strftime('%s','now') FROM tasks WHERE id=$task_id AND status='todo'
+          ON CONFLICT(key) DO NOTHING;" || warn "could not mark $task_ident to start at once; it waits for the next queue check"
+  fi
   _trigger_finish "$delivery_id" "$kind" valid accepted "" "$normalized" "$actual_event" "$task_id"
   flock -u "$lock_fd"; exec {lock_fd}>&-
-  ok "accepted delivery '$delivery' -> $task_ident (ordinary queue row)" \
+  (( ! starts )) || _trigger_kick "$task_id"
+  ok "accepted delivery '$delivery' -> $task_ident ($( (( starts )) && echo "starts at once, or next if the agent is busy" || echo "ordinary queue row"))" \
     '{outcome:"accepted",delivery_id:$id,task:$task}' --argjson id "$delivery_id" --arg task "$task_ident"
 }
 
