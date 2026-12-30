@@ -11,7 +11,8 @@
 #       scripts/net-retry.sh (a step dropped from the wrapper turns this red)
 #   W2  every curl in the install-contract job (its step and its script) retries (DIVE-11704)
 #   P1  every "Fetch 5dive-plugins" step in the workflows, run as written against a
-#       stub git: one 403 then clean passes, a 403 every time still fails (DIVE-11474)
+#       stub git: one 403 then clean passes, a 403 every time still fails (DIVE-11474),
+#       and a runner refused on every ANONYMOUS try passes once the retry signs in (DIVE-12100)
 #   H1  the Hermes recipe's own curl flags survive one 429 from a local server
 #   H2  MUTATION: the same flags without --retry fail on that same single 429, so
 #       H1 is green because of the flag, not because the server healed
@@ -115,31 +116,36 @@ cat > "$TMP/bin/git" <<EOF
 #!/usr/bin/env bash
 [[ " \$* " == *" fetch "* ]] || exit 0
 c=\$(( \$(cat "$TMP/p1.n" 2>/dev/null || echo 0) + 1 )); echo "\$c" > "$TMP/p1.n"
+want="AUTHORIZATION: basic \$(printf 'x-access-token:p1tok' | base64 -w0)"
+signed=0; [[ "\${GIT_CONFIG_COUNT:-0} \${GIT_CONFIG_KEY_0:-} \${GIT_CONFIG_VALUE_0:-}" == "1 http.https://github.com/.extraheader \$want" ]] && signed=1
+(( c > 1 || ! signed )) || { echo "first try must be anonymous" >&2; exit 99; }
+[[ "\$P1_BAD" != anon ]] || P1_BAD=\$(( signed ? 0 : 99 ))
 (( c > P1_BAD )) || { echo "fatal: The requested URL returned error: 403" >&2; exit 128; }
 EOF
 printf '#!/bin/sh\nexit 0\n' > "$TMP/bin/sleep"
 chmod +x "$TMP/bin/git" "$TMP/bin/sleep"
 for f in .github/workflows/*.yml; do
   awk -v pre="$TMP/p1/$(basename "$f" .yml)" '
-    /^      - / { if (out) close(out); out=""; if ($0 ~ /name: Fetch 5dive-plugins/) out=pre "." ++n; next }
-    out && /^          / { print substr($0, 11) > out }' "$f"
+    /^      - / { if (out) close(out); out=""; run=0; if ($0 ~ /name: Fetch 5dive-plugins/) out=pre "." ++n; next }
+    out && /^        run: \|/ { run=1; next }
+    out && run && /^          / { print substr($0, 11) > out }' "$f"
 done
 sites="$(grep -hE 'RUNNER_TEMP/5dive-plugins" fetch ' .github/workflows/*.yml | grep -c .)"
 steps=0; p1_bad=""
 for s in "$TMP"/p1/*; do
   [[ -f "$s" ]] || continue
   steps=$((steps+1))
-  for want in "1 0 2" "99 1 4"; do
+  for want in "0 0 1" "1 0 2" "99 1 4" "anon 0 2"; do
     read -r bad_n want_rc want_runs <<<"$want"
     rm -f "$TMP/p1.n"
     PATH="$TMP/bin:$PATH" P1_BAD="$bad_n" RUNNER_TEMP="$TMP" GITHUB_ENV=/dev/null \
-      PLUGINS_REF=x DEVTEAM_PLUGINS_REF=x bash -e "$s" >/dev/null 2>&1; rc=$?
+      PLUGINS_REF=x DEVTEAM_PLUGINS_REF=x GH_TOKEN=p1tok bash -e "$s" >/dev/null 2>&1; rc=$?
     [[ "$rc $(runs p1)" == "$want_rc $want_runs" ]] \
       || p1_bad+="$(basename "$s"): $bad_n bad fetches gave rc=$rc runs=$(runs p1), want rc=$want_rc runs=$want_runs"$'\n'
   done
 done
 if (( steps > 0 && steps == sites )) && [[ -z "$p1_bad" ]]; then
-  ok_t "P1 all $steps plugins fetch steps survive one 403 and still fail on a lasting one"
+  ok_t "P1 all $steps plugins fetch steps survive one 403, sign in to retry, and still fail on a lasting one"
 else bad_t "P1 plugins fetch steps ($steps run, $sites fetch lines)" "$p1_bad"; fi
 
 # H1/H2 — the Hermes download, with the recipe's own curl flags.
