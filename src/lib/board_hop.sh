@@ -376,6 +376,74 @@ _own_rights_write() {
     _ "$1" "${2:-022}" "${3:-}"
 }
 
+# -------- DIVE-12087: ...and a file it names is read the same way --------
+#
+#   _own_rights_cat <path>         its content on stdout.
+#   _own_rights_take <var> <path>  for a reader that needs a path: <var> becomes one
+#                                  this process can open. Through sudo that is a
+#                                  private copy, read once by the caller; otherwise
+#                                  it is <path> itself.
+# rc 2: the caller sees no such file. rc 1: it cannot be read, or is not a file.
+#
+# _OWN_STAGE_IN: ':'-separated paths 5dive made itself (an unpacked team, a fetched
+# template), read as they are. Exported, because a team import starts 5dive again for
+# each seat. sudo drops it from the caller's environment, and _own_rights_as does not
+# pass it on.
+_OWN_STAGE_IN="${_OWN_STAGE_IN:-}"
+_own_stage_trust() {
+  local d; d=$(realpath -m -- "$1") || return 1
+  _OWN_STAGE_IN+="${_OWN_STAGE_IN:+:}$d"; export _OWN_STAGE_IN
+}
+
+# 0 = <path> must be read as the caller. The path is resolved first, so neither
+# `..` nor a link leads out of a stage.
+_own_named() {
+  _own_rights_at_root && _sudo_caller >/dev/null || return 1
+  [[ -n "$_OWN_STAGE_IN" ]] || return 0
+  local real d; local -a own
+  real=$(realpath -m -- "$1") || return 0
+  IFS=: read -r -a own <<<"$_OWN_STAGE_IN"
+  for d in "${own[@]}"; do
+    [[ -n "$d" && ( "$real" == "$d" || "$real" == "$d"/* ) ]] && return 1
+  done
+  return 0
+}
+
+_own_rights_cat() {
+  if ! _own_named "$1"; then cat -- "$1"; return; fi
+  # shellcheck disable=SC2016  # expanded by the shell that reads
+  _own_rights_run bash -c '[[ -e "$1" ]] || exit 2
+    [[ -f "$1" || -p "$1" || -c "$1" ]] || exit 1
+    exec cat <"$1"' _ "$1" 2>/dev/null
+}
+
+# The copies live in one private folder per process. Its name holds $$, which a
+# subshell shares, so the exit handler (lib/output.sh) finds one a subshell made.
+_OWN_STAGE_DIR=""
+_own_stage_dir() {
+  [[ -n "$_OWN_STAGE_DIR" && -d "$_OWN_STAGE_DIR" ]] && return 0
+  _OWN_STAGE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/5dive-own.$$.XXXXXX") || return 1
+  _own_stage_trust "$_OWN_STAGE_DIR"
+}
+_own_stage_drop() {
+  _own_rights_at_root || return 0
+  local d
+  for d in "${TMPDIR:-/tmp}/5dive-own.$$."*; do
+    [[ -d "$d" && ! -L "$d" && -O "$d" ]] && rm -rf -- "$d"
+  done
+  return 0
+}
+
+_own_rights_take() {
+  local __d __rc=0
+  if ! _own_named "$2"; then printf -v "$1" '%s' "$2"; return 0; fi
+  _own_stage_dir && __d=$(mktemp -d "$_OWN_STAGE_DIR/XXXXXX") || return 1
+  __d+="/$(basename -- "$2")"
+  _own_rights_cat "$2" >"$__d" || __rc=$?
+  (( __rc == 0 )) || { rm -f -- "$__d"; return "$__rc"; }
+  printf -v "$1" '%s' "$__d"
+}
+
 # _own_rights_run <argv...>: run it with the caller's own groups; stdin, stdout,
 # cwd and exit status are the command's. Outside the board group it just runs.
 # A box that cannot drop the group does NOT run the command (126, said on

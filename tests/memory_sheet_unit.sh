@@ -28,6 +28,7 @@ registry_write() { cat > "$REG"; }
 chown() { :; }   # not root here
 export STATE_DIR="$TMP/state" AGENT_HOME_ROOT="$TMP/home"
 
+. src/lib/board_hop.sh   # DIVE-12087: how a named file is read
 . src/cmd_memory_sheet.sh
 run() { ( ok() { echo "OK: $1"; }; _memory_sheet "$@" ); }
 

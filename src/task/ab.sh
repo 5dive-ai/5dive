@@ -286,8 +286,8 @@ HELP
         shift
       done
       if [[ -n "$b_file" ]]; then
-        [[ -r "$b_file" ]] || fail "$E_VALIDATION" "cannot read --b-file: $b_file"
-        b=$(cat "$b_file"); have_b=1
+        b=$(_own_rights_cat "$b_file" 2>/dev/null) || fail "$E_VALIDATION" "cannot read --b-file: $b_file"
+        have_b=1
       fi
       (( have_b )) || fail "$E_USAGE" "$usage"
       [[ "$runs" =~ ^[1-9]$|^10$ ]] || fail "$E_VALIDATION" "--runs must be 1 to 10"

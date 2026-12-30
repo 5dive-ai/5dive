@@ -155,7 +155,7 @@ _route_app_fetch_slug() {
 _route_app_open() {
   local src="$1" stage="$2" file="" tmp="" rc=0
   if [[ -f "$src" ]]; then
-    file="$src"
+    _own_rights_take file "$src" || fail "$E_NOT_FOUND" "no app file $src that your account can read"
   elif [[ "$src" == https://* ]]; then
     tmp=$(_pack_fetch_url "$src") || fail "$E_GENERIC" "could not download the app from $(_pack_url_host "$src")"
     file="$tmp"
@@ -289,7 +289,7 @@ cmd_route_export() {
   local note=""
   if [[ -n "$_RA_NOTE" ]]; then
     [[ -f "$_RA_NOTE" ]] || fail "$E_NOT_FOUND" "no note file $_RA_NOTE"
-    note=$(cat -- "$_RA_NOTE")
+    note=$(_own_rights_cat "$_RA_NOTE") || fail "$E_NOT_FOUND" "no note file $_RA_NOTE that your account can read"
   else
     note=$(_route_app_note_read "$seat" "$name")
   fi

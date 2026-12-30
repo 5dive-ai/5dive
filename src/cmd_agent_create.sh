@@ -4353,7 +4353,7 @@ cmd_create() {
       valid_telegram_bot_username "$telegram_cos" \
         || fail "$E_VALIDATION" "--telegram-cos must be the child bot's username (5-32 chars, ends in 'bot')"
       if [[ -n "$telegram_cos_avatar" ]]; then
-        [[ -r "$telegram_cos_avatar" ]] \
+        _own_rights_take telegram_cos_avatar "$telegram_cos_avatar" && [[ -r "$telegram_cos_avatar" ]] \
           || fail "$E_NOT_FOUND" "--telegram-cos-avatar not readable: $telegram_cos_avatar"
       fi
       step "Claiming CoS-minted bot token for @$telegram_cos"

@@ -105,6 +105,8 @@ push_exit_handler() { _FIVE_EXIT_STACK+=("$1"); }
 # runs inside `$( )`, so a registration there would die with the subshell. The
 # paths depend only on `$$`, which is the top-level pid inside `$( )` too.
 push_exit_handler 'rm -f "${TMPDIR:-/tmp}/.5dive-gate-tok-trace.$$" "${TMPDIR:-/tmp}/.5dive-anon-outcome.$$" 2>/dev/null'
+# DIVE-12087: the private copies of files the caller named (lib/board_hop.sh).
+push_exit_handler '_own_stage_drop 2>/dev/null'
 
 # Drained into a local copy and cleared BEFORE anything runs, so a handler that
 # exits (or a second trip through the trap) cannot re-run the chain. The local

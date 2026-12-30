@@ -33,6 +33,7 @@ command -v column >/dev/null || { echo 'SKIP - column unavailable'; exit 0; }
 # Shared CLI helpers are replaced below only at their external seams.
 . "$ROOT/src/lib/marketplace.sh"   # THE registry constant; never re-spell the URL here
 . "$ROOT/src/cmd_compose.sh"
+. "$ROOT/src/lib/board_hop.sh"   # DIVE-12087: how a named file is read
 unset TEAM_TG_TOKEN
 SPEC=$(_compose_parse "$TPL" 2>"$TMP/parse.err"); parse_rc=$?
 if (( parse_rc == 0 )) && jq -e '.team.slug == "distribution"' <<<"$SPEC" >/dev/null; then

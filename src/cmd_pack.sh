@@ -1747,7 +1747,8 @@ _pack_disclosure_print() {
 # hardlinks. Modern GNU tar has its own symlink-replacement guard, so this is
 # defense-in-depth, but a name-check alone genuinely can't see it. Refuse any
 # pack that ships a link member outright — 5dive packs never contain links.
-# Returns: 0 ok, 1 unreadable/not-a-gzip, 2 unsafe member (traversal or link).
+# DIVE-12087: only files and folders are unpacked; a pack never holds anything else.
+# Returns: 0 ok, 1 unreadable/not-a-gzip, 2 unsafe member (traversal, link, device).
 _pack_safe_extract() {
   local pack="$1" stage="$2" member listing type_listing
   listing=$(tar -tzf "$pack" 2>/dev/null) || return 1
@@ -1758,18 +1759,39 @@ _pack_safe_extract() {
     esac
   done <<<"$listing"
   # Verbose listing: the leading char of each entry is the type flag —
-  # 'l' = symlink, 'h' = hardlink. Refuse the pack if any member is a link.
+  # '-' = file, 'd' = folder, 'l' = symlink, 'h' = hardlink, 'b'/'c'/'p' = device
+  # or pipe. Refuse the pack if any member is not one of the first two.
   type_listing=$(tar -tvzf "$pack" 2>/dev/null) || return 1
   while IFS= read -r member; do
     [[ -z "$member" ]] && continue
     case "$member" in
-      [lh]*) return 2 ;;
+      [!d-]*) return 2 ;;
     esac
   done <<<"$type_listing"
   # A "./" member carries the packer's folder mode, and tar would put it on the
   # stage: mktemp's 700 became 755, open to every account while the import runs
   # (DIVE-12085). --no-overwrite-dir keeps the stage's own mode throughout.
   tar --no-overwrite-dir -xzf "$pack" -C "$stage" 2>/dev/null || return 1
+}
+
+# <var>: the pack file the caller named in it, as one this process may open: read with
+# the caller's access (DIVE-12087). A slug, or a name no file has, stays as it is.
+_pack_take_named() {
+  [[ -f "${!1}" ]] || return 0
+  _own_rights_take "$1" "${!1}" || fail "$E_NOT_FOUND" "pack not found: ${!1} (or your account cannot read it)"
+}
+
+# <var> <dir>: the same for a folder of memory facts: its top-level .md files.
+_pack_take_named_facts() {
+  if ! _own_named "$2"; then printf -v "$1" '%s' "$2"; return 0; fi
+  local __d
+  _own_stage_dir && __d=$(mktemp -d "$_OWN_STAGE_DIR/XXXXXX") && mkdir "$__d/facts" || return 1
+  # shellcheck disable=SC2016  # expanded by the shell that reads
+  _own_rights_run bash -c 'set -o pipefail; cd -- "$1" || exit 1
+    find . -maxdepth 1 -name "*.md" -xtype f -print0 | tar -chzf - --null --no-recursion --verbatim-files-from -T -' \
+    _ "$2" >"$__d/facts.tgz" 2>/dev/null || return 1
+  _pack_safe_extract "$__d/facts.tgz" "$__d/facts" || return 1
+  printf -v "$1" '%s' "$__d/facts"
 }
 
 # DIVE-995: `5dive agent inspect <pack|slug>` — read-only "look before you
@@ -1780,6 +1802,7 @@ _pack_safe_extract() {
 cmd_inspect() {
   local pack="${1:-}"
   [[ -n "$pack" ]] || fail "$E_USAGE" "usage: 5dive agent inspect <pack.tar.gz|slug>"
+  _pack_take_named pack
   local resolved_tmp=""
   if [[ ! -f "$pack" ]]; then
     if [[ "$pack" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
@@ -3365,6 +3388,8 @@ cmd_export() {
       # no matter what dir is passed — even the agent's RAW memory dir, or a draft
       # the human re-added a private fact to. Human review edits CONTENT; the tool
       # always re-enforces the {reference,project}-only filter + secret tripwire.
+      _pack_take_named_facts approve_memory "$approve_memory" \
+        || fail "$E_NOT_FOUND" "--approve-memory dir not found, or your account cannot read all of it: $approve_memory"
       [[ -d "$approve_memory" ]] || fail "$E_NOT_FOUND" "--approve-memory dir not found: $approve_memory"
       grep -q . < <(find "$approve_memory" -maxdepth 1 -name '*.md' 2>/dev/null) \
         || fail "$E_VALIDATION" "--approve-memory has no .md facts: $approve_memory"
@@ -3967,6 +3992,7 @@ cmd_import() {
     shift
   done
   [[ -n "$as" ]]   || fail "$E_USAGE" "--as=<name> is required (the new agent's name)"
+  _pack_take_named pack
 
   # DIVE-5114: a pack by URL. 5dive-api hands a partner box a short-lived signed
   # link to a pack from the partner's PRIVATE registry, so the box fetches one
@@ -4002,11 +4028,13 @@ cmd_import() {
   local persona_tmp=""
   if [[ -n "$from_persona" ]]; then
     [[ -z "$pack" ]] || fail "$E_USAGE" "give a pack OR --from-persona, not both"
-    [[ -f "$from_persona" ]] || fail "$E_NOT_FOUND" "persona file not found: $from_persona"
+    local persona_named="$from_persona"
+    [[ -f "$from_persona" ]] && _own_rights_take from_persona "$from_persona" \
+      || fail "$E_NOT_FOUND" "persona file not found: $from_persona"
     local synth_type="${p_type:-claude}"
-    step "Synthesizing pack from OpenAgent persona '$from_persona' (type=$synth_type)"
+    step "Synthesizing pack from OpenAgent persona '$persona_named' (type=$synth_type)"
     persona_tmp=$(_persona_to_pack "$from_persona" "$synth_type" "$p_iso" "$p_model" "$p_effort") \
-      || fail "$E_VALIDATION" "could not build a pack from persona '$from_persona' (is it a valid OpenAgent persona?)"
+      || fail "$E_VALIDATION" "could not build a pack from persona '$persona_named' (is it a valid OpenAgent persona?)"
     pack="$persona_tmp"
   fi
   [[ -n "$pack" ]] || fail "$E_USAGE" "usage: 5dive agent import <pack>|--from-persona=<file.persona.yaml>|--from-url=<https-url> --as=<name> [--type=claude] [--isolation=admin|standard|sandboxed] [--channels=...] [--telegram-token=-] [--discord-token=-] [--auth-profile=...] [--workdir=...] [--human=<id>]"
@@ -5561,8 +5589,8 @@ cmd_agent_update() {
   if [[ "$from" == https://* ]]; then url="$from"
   elif [[ "$from" == */* || "$from" == *.tar.gz ]]; then
     # DIVE-9116: a pack file on this box — what a premium team update applies.
-    [[ -f "$from" ]] || fail "$E_NOT_FOUND" "no pack file at $from"
-    pfile=$(realpath -e -- "$from")
+    [[ -f "$from" ]] && _own_rights_take pfile "$from" || fail "$E_NOT_FOUND" "no pack file at $from"
+    pfile=$(realpath -e -- "$pfile")
   elif [[ -n "$from" ]]; then mslug="$from"
   elif ! jq -e --arg n "$name" '.agents[$n].pack.slug // empty' <<<"$reg" >/dev/null 2>&1; then
     fail "$E_VALIDATION" "'$name' was not hired from a pack — there is nothing to update it from (name one: --from-pack=<link|slug>)"

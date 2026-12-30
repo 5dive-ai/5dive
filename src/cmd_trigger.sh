@@ -650,7 +650,8 @@ cmd_trigger_receive() {
     shift
   done
   _trigger_valid_name "$name" || fail "$E_USAGE" "usage: 5dive trigger receive <name> --payload-file=<path> --signature=sha256=<hex> --event=<type> [--delivery-id=<id>]"
-  [[ -f "$payload" && -r "$payload" ]] || fail "$E_VALIDATION" "--payload-file must name a readable regular file"
+  [[ -f "$payload" ]] && _own_rights_take payload "$payload" && [[ -r "$payload" ]] \
+    || fail "$E_VALIDATION" "--payload-file must name a readable regular file"
   (( ${#signature} <= 80 && ${#delivery} <= 256 && ${#event_header} <= 128 )) \
     || fail "$E_VALIDATION" "delivery headers exceed their bounds"
   # DIVE-9570: the Authorization header's token, on stdin (argv is audited).
@@ -898,6 +899,7 @@ cmd_trigger_replay() {
   name=$(jq -r '.[0].name' <<<"$row"); delivery=$(jq -r '.[0].source_delivery_id' <<<"$row")
   event=$(jq -r '.[0].event_header // ""' <<<"$row"); payload="${TRIGGER_PAYLOAD_DIR}/${id}.json"
   [[ -n "$payload" && -r "$payload" ]] || fail "$E_CONFLICT" "delivery $id has no authenticated stored payload to replay"
+  _own_stage_trust "$payload"   # 5dive's own stored copy, not a file the caller named
   # Reuse the sender's original signature and run the normal verification path.
   # A secret rotation can therefore make an old delivery unreplayable, but replay
   # can never mint its own signature and become an authentication bypass.
@@ -914,7 +916,7 @@ cmd_trigger_test() {
     case "$1" in --payload=*) payload="${1#*=}" ;; *) fail "$E_USAGE" "unknown flag: $1" ;; esac
     shift
   done
-  [[ -f "$payload" && -r "$payload" ]] || fail "$E_USAGE" "usage: 5dive trigger test <name> --payload=<file>"
+  [[ -f "$payload" ]] && _own_rights_take payload "$payload" && [[ -r "$payload" ]] || fail "$E_USAGE" "usage: 5dive trigger test <name> --payload=<file>"
   _trigger_valid_name "$name" || fail "$E_USAGE" "usage: 5dive trigger test <name> --payload=<file>"
   local row source pattern secret event signature delivery
   row=$(dbfmt -json "SELECT source,event_pattern FROM event_triggers WHERE name=$(sqlq "$name");")
@@ -1027,6 +1029,7 @@ class Handler(BaseHTTPRequestHandler):
                 "--delivery-id="+delivery, "--event="+event, "--json"]
                 + (["--bearer-from-stdin"] if bearer else []),
                 input=(bearer + "\n").encode() if bearer else None,
+                env={**os.environ, "_OWN_STAGE_IN": os.path.realpath(payload)},
                 capture_output=True, timeout=30)
         except subprocess.TimeoutExpired:
             return self.send_json(504, b'{"ok":false,"error":"receiver timeout"}')

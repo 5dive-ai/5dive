@@ -270,7 +270,7 @@ _constitution_set() {
   local verb="${1:-set}"; [[ $# -gt 0 ]] && shift
   require_node "constitution $verb"
   command -v jq   >/dev/null 2>&1 || fail "$E_NOT_INSTALLED" "constitution $verb needs jq on PATH"
-  local file="" principal="" dry=0 a
+  local file="" principal="" dry=0 a named=""
   for a in "$@"; do
     case "$a" in
       --file=*)      file="${a#--file=}" ;;
@@ -321,7 +321,11 @@ _constitution_set() {
   fi
 
   [[ -n "$file" ]] || fail "$E_USAGE" "constitution $verb needs --file=<constitution.yaml>, or 'set --json' with a JSON patch on STDIN"
-  [[ -f "$file" ]] || fail "$E_NOT_FOUND" "no such file: $file"
+  # DIVE-12087: a file the caller named is read with its access, once. The council, a
+  # plugin that runs as the caller, is given the caller's own path.
+  named="$file"
+  if [[ -f "$file" && "$file" != "$dir"/* ]]; then _own_rights_take file "$file" || fail "$E_NOT_FOUND" "no such file: $named"; fi
+  [[ -f "$file" ]] || fail "$E_NOT_FOUND" "no such file: $named"
   # ONE parser: validate the proposed doc with the SAME engine normalizer the read verb uses.
   # loadConstitution always exits 0 (it emits {valid, error} in the payload, defaulting when a file
   # can't parse), so gate on the `valid` flag — not the exit code — and surface its error. Fail-closed.
@@ -329,7 +333,7 @@ _constitution_set() {
   vout="$(node "$dir/constitution-cli.mjs" constitution --path="$file" 2>/dev/null)"
   vvalid="$(printf '%s' "$vout" | jq -r '.valid // false' 2>/dev/null)"
   [[ "$vvalid" == "true" ]] \
-    || fail "$E_VALIDATION" "the proposed $file is not a valid constitution ($(printf '%s' "$vout" | jq -r '.error // "parse error"' 2>/dev/null)) — refusing to seal it (fail-closed)"
+    || fail "$E_VALIDATION" "the proposed $named is not a valid constitution ($(printf '%s' "$vout" | jq -r '.error // "parse error"' 2>/dev/null)) — refusing to seal it (fail-closed)"
 
   # Route by mode: a REAL council = a sealed genesis whose head roster has MORE THAN ONE seat -> org
   # amend. No genesis, or a single-principal (solo) genesis -> direct seal. seatCount from the SEALED
@@ -359,7 +363,7 @@ _constitution_set() {
     # DIVE-4893: the amendment is the council plugin's. Run it as a child so this temp dir (which
     # may hold the edited file) outlives it; without the plugin, refuse — never seal around a council.
     local arc=0
-    _constitution_council amend --file="$file" || arc=$?
+    _constitution_council amend --file="$named" || arc=$?
     if (( arc == 127 )); then
       fail "$E_NOT_INSTALLED" "a $seat_count-seat council governs this constitution, and amending it is a council motion — the council is a plugin now. Install it once: 5dive plugin add 5dive-ai/5dive-council"
     fi
@@ -370,7 +374,7 @@ _constitution_set() {
   local cpath; cpath="$(_constitution_path)"
   mkdir -p "$COUNCIL_DIR" 2>/dev/null || true
   if [[ ! -w "$COUNCIL_DIR" ]]; then
-    fail "$E_PERMISSION" "constitution $verb writes root-owned governance files — run: sudo 5dive constitution $verb --file=$file"
+    fail "$E_PERMISSION" "constitution $verb writes root-owned governance files — run: sudo 5dive constitution $verb --file=$named"
   fi
 
   # A solo genesis already present -> re-seal (init --force), inheriting its principal. Otherwise a

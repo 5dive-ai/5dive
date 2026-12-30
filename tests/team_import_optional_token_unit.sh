@@ -50,7 +50,7 @@ command -v python3 >/dev/null && python3 -c 'import yaml' 2>/dev/null \
 # wrong reason — the whole point is what happens when a var is NOT set.
 parse() {  # parse <file> [VAR=VAL ...]  -> stdout JSON, exit = parser's exit
   local f="$1"; shift
-  env -i PATH="$PATH" HOME="$HOME" "$@" bash -c '. "$0" >/dev/null 2>&1; _compose_parse "$1"' "$SRC" "$f" 2>"$TMP/err"
+  env -i PATH="$PATH" HOME="$HOME" "$@" bash -c '. "${0%/*}/lib/board_hop.sh"; . "$0" >/dev/null 2>&1; _compose_parse "$1"' "$SRC" "$f" 2>"$TMP/err"
 }
 
 CS="$TPL/content-studio.5dive.yaml"

@@ -26,6 +26,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 SRC="$ROOT/src/cmd_compose.sh"
 TMP="$(mktemp -d)"
+. "$ROOT/src/lib/board_hop.sh"   # DIVE-12087: how a named file is read
 
 pass=0; fail=0
 ok_t()  { printf 'ok   - %s\n' "$1"; pass=$((pass+1)); }
