@@ -181,8 +181,10 @@ Your AI employee uses apps on a spare Android phone: it reads the screen, taps a
 
 ```sh
 sudo 5dive plugin add 5dive-ai/5dive-phone
-sudo 5dive phone setup    # then tell your AI employee "connect my phone"
+sudo 5dive phone setup
 ```
+
+Then tell your AI employee "connect my phone". It walks you through the rest.
 
 [Phone guide →](https://github.com/5dive-ai/5dive-phone#readme)
 
