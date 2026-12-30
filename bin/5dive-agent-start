@@ -17,24 +17,25 @@ if [[ ! -c /dev/null ]]; then
 fi
 
 # >>> DIVE-10952: a seat's home is its own
-# Seats run UMask=0002 (the unit, for the shared checkouts, DIVE-4561) and every
-# home is open to group claude for reading (DIVE-3294, sibling worktrees), so
+# Every home is open to group claude for reading (DIVE-3294, sibling worktrees),
+# and seats run in that group. Until DIVE-12015 they ran UMask=0002 as well, so
 # what a seat made in its own home was writable by every other seat. One such
 # script was run from cron by a seat with sudo (DIVE-11955). Code a seat runs
-# is writable by that seat only. Here, as the seat itself, before anything runs:
-# (1) everything it owns in its home loses group and other write, and (2) every
-# dir gets a default ACL with g::r-x, so what is made there later is born
-# without group write whatever the umask, cron's included (a default ACL
-# replaces the umask). Siblings still read what they could read. The shared
-# checkouts are not in the home (-xdev, no link is followed) and keep the umask.
+# is writable by that seat only. Two things hold that:
+# (1) the unit's UMask=0022: what a seat makes is born without group write. The
+# folders seats share carry a group-write default ACL instead.
+# (2) here, as the seat itself, before anything runs: everything it owns in its
+# home loses group and other write. That covers what (1) cannot: files from
+# before it, packages that ship writable files, a cron job (pam_umask gives it
+# 002). Siblings still read what they could read. The shared checkouts are not
+# in the home (-xdev, no link is followed).
 #   - It runs as the seat, never as root, so a link another agent planted can
 #     only ever lead to the seat's own files losing a write bit. A dir another
 #     agent owns is not entered: its owner can swap what is below it.
-#   - "Replaces the umask" also holds for `umask 077`: in a dir with the ACL a
-#     file made that way is 644, not 600. So a dir closed to group and other is
-#     left without one, and a secret wants an explicit chmod/install -m 600.
-#   - o::r-x, not o::---: the home is 0750, so others cannot get in, and a file
-#     moved out of it (a built site, say) stays readable as before.
+#   - NO default ACL in a home (DIVE-12015). DIVE-10952 put one on every folder
+#     to do the job of (1), but a default ACL makes the kernel ignore the umask,
+#     `umask 077` too: a key written that way was born 644. So the ones it left
+#     are taken off here, see _seat_home_acl_off.
 #   - A drop dir stays open: a STICKY dir below the home keeps its group write
 #     (agent-main's ship-watch, 1775, where every seat leaves its own files).
 #     Only the seat or root can set that bit on the seat's dir, and it stops
@@ -43,7 +44,45 @@ fi
 #   - `claude`'s own home is not a seat's: its logins and projects are shared on
 #     purpose, and the box's nightly lock looks after it.
 # Best-effort: never stops a start.
-_seat_home_close() { # <home>
+# Take off the default ACLs DIVE-10952 set, on the seat's own dirs, the private
+# ones too (a 0700 ~/.ssh inherited one when it was made). Which ones: the shape
+# it set (u::rwx g::r-x o::r-x, whatever named entry it capped beside it), and
+# any that lets someone else write what is made there. One that is tighter was
+# put there by the seat and stays.
+_seat_home_acl_off() ( # <home>, in a subshell: it changes folder
+  local h="$1" me p; me=$(id -u)
+  command -v setfacl >/dev/null 2>&1 || return 0
+  # Only dirs that have one, so a healed home costs one walk and one getfacl.
+  # getfacl escapes odd bytes as \ooo; `printf %b` turns them back.
+  # From / for the same reason as below.
+  cd / 2>/dev/null || return 0
+  find "$h" -xdev -type d ! -uid "$me" ! -uid 0 -prune -o -uid "$me" -type d -print0 2>/dev/null \
+    | xargs -0 -r getfacl -p -d 2>/dev/null \
+    | awk '
+        function flush() { if (f != "" && ((u && g && o) || w)) print f }
+        /^# file: / { flush(); f = substr($0, 9); u = g = o = w = 0; next }
+        $1 == "user::rwx" { u = 1 }
+        $1 == "group::r-x" { g = 1 }
+        $1 == "other::r-x" { o = 1 }
+        /^(group:[^:]*|user:[^:]+|other:|mask:):.w/ { w = 1 }
+        END { flush() }' \
+    | while IFS= read -r p; do printf '%b\0' "$p"; done \
+    | xargs -0 -r setfacl -k -- 2>/dev/null || true
+)
+# Is this seat's service still running with the old umask? The update replaces
+# this file and closes every home before the seats restart. Until its restart
+# such a seat makes files open to the group, and only the default ACL stops that,
+# so it stays until then. By cgroup, so a cron job of the seat does not count.
+_seat_runs_open() { # [proc root]
+  local d m
+  for d in "${1:-/proc}"/[0-9]*; do
+    [[ -O "$d" ]] && grep -q '5dive-agent@' "$d/cgroup" 2>/dev/null || continue
+    m=$(awk '$1 == "Umask:" { print $2 }' "$d/status" 2>/dev/null) || continue
+    [[ "$m" =~ ^[0-7]+$ ]] && (( (8#$m & 8#020) == 0 )) && return 0
+  done
+  return 1
+}
+_seat_home_close() { # <home> [running: the seat itself may be up]
   local h="$1" me p
   [[ -d "$h" && ! -L "$h" && -O "$h" ]] || return 0
   me=$(id -u)
@@ -53,26 +92,9 @@ _seat_home_close() { # <home>
   # it was started in, and root's cron starts the update in /root (DIVE-12069).
   ( cd / && find "$h" -xdev "${foreign[@]}" -uid "$me" ! -type l -perm /022 \
     \( -type d -perm -1000 ! -samefile "$h" -exec chmod o-w {} + -o -exec chmod g-w,o-w {} + \) ) 2>/dev/null || true
-  if command -v setfacl >/dev/null 2>&1; then
-    # Only dirs that lack it, so a healed home costs one walk and one getfacl.
-    # A named entry (a copied shared checkout has g:claude:rwx) is capped by the
-    # mask. getfacl escapes odd bytes as \ooo; `printf %b` turns them back.
-    find "$h" -xdev "${foreign[@]}" -type d ! -perm /077 -prune -o -uid "$me" -type d -print0 2>/dev/null \
-      | xargs -0 -r getfacl -p -d 2>/dev/null \
-      | awk '
-          function flush() { if (f != "" && !(u && g && o && !w)) print f }
-          /^# file: / { flush(); f = substr($0, 9); u = g = o = w = 0; next }
-          $1 == "user::rwx" { u = 1 }
-          $1 == "group::r-x" { g = 1 }
-          $1 == "other::r-x" { o = 1 }
-          /^mask::.w/ { w = 1 }
-          END { flush() }' \
-      | while IFS= read -r p; do printf '%b\0' "$p"; done \
-      | xargs -0 -r bash -c '
-          setfacl -d -m u::rwx,g::r-x,o::r-x -- "$@" 2>/dev/null
-          getfacl -p -d -- "$@" 2>/dev/null | grep -q "^mask::.w" || exit 0
-          for d; do ! getfacl -p -d -- "$d" 2>/dev/null | grep -q "^mask::.w" || setfacl -d -m m::r-x -- "$d" 2>/dev/null; done
-          exit 0' _ || true
+  # Not where group write is what this process, or the running seat, would give.
+  if (( (8#$(umask) & 8#020) != 0 )) && { [[ "${2:-}" != running ]] || ! _seat_runs_open; }; then
+    _seat_home_acl_off "$h"
   fi
   # DIVE-11766: ~/.5dive holds this seat's message queue, so whoever can write
   # there can speak as this seat. 0700, made here before anything else makes it
@@ -93,7 +115,8 @@ _seat_home_open() { # <home>
   { find "$h" -xdev -type d ! -uid "$me" ! -uid 0 -prune -o -uid "$me" ! -type l -perm /022 \
       ! \( -type d -perm -1000 ! -perm /002 ! -samefile "$h" \) -print 2>/dev/null || true; } | wc -l
 }
-_seat_home_close "${HOME:-}" || true
+if [[ "${1:-}" == --close-home ]]; then _seat_home_close "${HOME:-}" running || true
+else _seat_home_close "${HOME:-}" || true; fi
 # <<< DIVE-10952
 # The update runs this for every seat, stopped ones too, as that seat: a script
 # in a stopped seat's home can still be on its crontab. It fails when something
