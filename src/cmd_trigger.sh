@@ -18,7 +18,7 @@ _trigger_usage() {
 
   sudo 5dive trigger add webhook --name=<slug> --event=<event.type>|'*' \
     --assignee=<agent>|--role=<role> --secret-from-stdin [--where='actor == "service"'] \
-    [--auth=bearer]
+    [--auth=bearer|link]
 
   5dive trigger ls
   5dive trigger show <name>
@@ -28,7 +28,7 @@ _trigger_usage() {
   sudo 5dive trigger rm <name>          (also: remove, delete)
   sudo 5dive trigger receive <name> --payload-file=<path> \
     --signature=sha256=<hex> --event=<type> [--delivery-id=<id>] \
-    [--bearer-from-stdin]
+    [--bearer-from-stdin|--link-from-stdin]
   sudo 5dive trigger replay <delivery-id>
   sudo 5dive trigger test <name> --payload=<file>
   sudo 5dive trigger serve [--listen=127.0.0.1:8740] [--once]
@@ -43,10 +43,19 @@ A webhook trigger made with --auth=bearer ALSO takes the secret itself as
 sign a body (phone platforms: Vapi, ElevenLabs, Retell tools). The signed form
 still works on it; a trigger without --auth=bearer never takes a bearer token.
 
+A webhook trigger made with --auth=link ALSO takes the secret inside the link,
+POST /hooks/<name>/<secret>, for services that can neither sign a body nor set a
+header (amoCRM, simple form builders). Whoever has the link can file tasks, so
+treat it like a password; `trigger rotate` ends the old link. The secret must be
+32-128 letters, digits, - or _ (openssl rand -hex 32). A call that carries no
+delivery id is known by its message id, else by its bytes, for 24 hours: a retry
+makes no second task.
+
 A webhook trigger made with --event='*' takes any event; the event header is
-then optional and defaults to "webhook". A webhook body may be JSON or plain
-text: the task carries its text (JSON keys text, message, body, content,
-description, title or subject, else the whole object), marked untrusted.
+then optional and defaults to "webhook". A webhook body may be JSON, form-encoded or
+plain text: the task carries its text (keys text, message, body, content,
+description, title or subject, else the whole object; a form also lists its
+other fields), marked untrusted.
 
 `trigger rm` deletes the trigger, its signing secret, its delivery log and its
 saved payloads, so a later call to /hooks/<name> is refused as unknown. Tasks it
@@ -101,6 +110,37 @@ _trigger_bearer_secret_ok() {
     || fail "$E_VALIDATION" "a bearer secret must be 16-256 printable characters with no spaces (it is sent as a header)"
 }
 
+# DIVE-12113: a link-mode secret is a path segment and the only credential, so
+# it is URL-safe as it stands and too long to guess.
+_trigger_link_secret_ok() {
+  local LC_ALL=C
+  [[ "$1" =~ ^[A-Za-z0-9_-]{32,128}$ ]] \
+    || fail "$E_VALIDATION" "a link secret must be 32-128 letters, digits, - or _ (it is part of the link)"
+}
+_trigger_secret_ok_for() {
+  case "$1" in
+    bearer) _trigger_bearer_secret_ok "$2" ;;
+    link)   _trigger_link_secret_ok "$2" ;;
+  esac
+}
+
+# DIVE-12113: a link carries its secret, so the box's own web front must not
+# write links to a log. 5dive's Caddyfile sends /hooks/* on; update.sh, after it
+# installs a shelld that knows links, puts log_skip in that handle (the access
+# log) and a filter on the default log (the line Caddy writes when shelld does
+# not answer). Without both no link is handed out. A Caddyfile that does not
+# route /hooks/ is someone else's front: docs/triggers.md covers it.
+_trigger_link_ready() {
+  local cf="${FIVE_TRIGGER_CADDYFILE:-/etc/caddy/Caddyfile}"
+  [[ -e "$cf" ]] || return 0
+  awk '
+    /^[[:space:]]*handle \/hooks\/\* \{/ { seen=1; inside=1; next }
+    inside && /^[[:space:]]*log_skip[[:space:]]*$/ { skip=1 }
+    /^[[:space:]]*request>uri regexp "\^\(\/hooks\// { cut=1 }
+    inside && /^[[:space:]]*\}/ { inside=0 }
+    END { exit (seen && !(skip && cut)) ? 1 : 0 }' "$cf" 2>/dev/null
+}
+
 # The auth mode lives in a root-only file beside the secret, never in the
 # group-writable task database: a seat that can write tasks.db must not be able
 # to switch a signed trigger into one that takes a bare header.
@@ -108,17 +148,27 @@ _trigger_auth_path() { printf '%s/%s.auth' "$TRIGGER_SECRET_DIR" "$1"; }
 _trigger_write_auth() {
   local name="$1" auth="$2" path
   path=$(_trigger_auth_path "$name")
-  if [[ "$auth" == "bearer" ]]; then
+  if [[ "$auth" == "bearer" || "$auth" == "link" ]]; then
     umask 077
-    printf 'bearer\n' > "${path}.tmp.$$" && chmod 600 "${path}.tmp.$$" 2>/dev/null; mv -f "${path}.tmp.$$" "$path" \
+    printf '%s\n' "$auth" > "${path}.tmp.$$" && chmod 600 "${path}.tmp.$$" 2>/dev/null; mv -f "${path}.tmp.$$" "$path" \
       || fail "$E_GENERIC" "could not record the trigger's auth mode"
   else
     rm -f "$path"
   fi
 }
 _trigger_auth_of() {
-  local path; path=$(_trigger_auth_path "$1")
-  [[ -f "$path" && "$(head -c 16 "$path" 2>/dev/null)" == bearer* ]] && echo bearer || echo hmac
+  local path mode=""; path=$(_trigger_auth_path "$1")
+  [[ ! -f "$path" ]] || mode=$(head -c 16 "$path" 2>/dev/null)
+  case "$mode" in bearer|link) echo "$mode" ;; *) echo hmac ;; esac
+}
+# {name: mode} for `ls` and `show`, or {} for a caller that may not read the
+# root-only folder: the mode is then unknown (null), never guessed.
+_trigger_auth_map() {
+  local n
+  [[ ! -d "$TRIGGER_SECRET_DIR" || -r "$TRIGGER_SECRET_DIR" && -x "$TRIGGER_SECRET_DIR" ]] || { echo '{}'; return; }
+  db "SELECT name FROM event_triggers;" | while IFS= read -r n; do
+    _trigger_valid_name "$n" && printf '%s\t%s\n' "$n" "$(_trigger_auth_of "$n")"
+  done | jq -Rnc '[inputs | split("\t") | {(.[0]): .[1]}] | add // {}'
 }
 
 _trigger_filter_json() {
@@ -203,9 +253,13 @@ cmd_trigger_add() {
   [[ "$source" != "github" || -n "$repo" ]] \
     || fail "$E_VALIDATION" "GitHub triggers require --repo=owner/repo"
   (( secret_from_stdin )) || fail "$E_USAGE" "pass the signing secret on stdin with --secret-from-stdin"
-  [[ "$auth" == "hmac" || "$auth" == "bearer" ]] || fail "$E_VALIDATION" "--auth must be bearer (or hmac, the default)"
+  [[ "$auth" == "hmac" || "$auth" == "bearer" || "$auth" == "link" ]] \
+    || fail "$E_VALIDATION" "--auth must be bearer or link (or hmac, the default)"
   [[ "$auth" == "hmac" || "$source" == "webhook" ]] \
-    || fail "$E_VALIDATION" "--auth=bearer is for webhook triggers only; GitHub always signs"
+    || fail "$E_VALIDATION" "--auth=$auth is for webhook triggers only; GitHub always signs"
+  # Frozen words: the API and the app read them as "update this server first".
+  [[ "$auth" != "link" ]] || _trigger_link_ready \
+    || fail "$E_VALIDATION" "link webhooks are not ready on this server: its web front would write the link to a log. Update the server first"
   [[ -z "$assignee" || -z "$role" ]] || fail "$E_VALIDATION" "choose one target: --assignee or --role"
   [[ -n "$assignee" || -n "$role" ]] || fail "$E_VALIDATION" "a trigger needs --assignee=<agent> or --role=<role>"
   [[ "$max_pending" =~ ^[1-9][0-9]*$ ]] || fail "$E_VALIDATION" "--max-pending must be a positive integer"
@@ -237,7 +291,7 @@ cmd_trigger_add() {
   local secret=""
   IFS= read -r secret || true
   local secret_ref="${TRIGGER_SECRET_DIR}/${name}.secret"
-  [[ "$auth" != "bearer" ]] || _trigger_bearer_secret_ok "$secret"
+  _trigger_secret_ok_for "$auth" "$secret"
   _trigger_write_secret "$secret_ref" "$secret"
   _trigger_write_auth "$name" "$auth"
   if ! db "INSERT INTO event_triggers
@@ -247,7 +301,12 @@ cmd_trigger_add() {
               $(sqlq "$on_overflow"),$max_bytes,$(sqlq "$secret_ref"));"; then
     fail "$E_GENERIC" "could not create trigger '$name'"
   fi
-  ok "created signed $source trigger '$name' -> $target (POST /hooks/$name)$([[ "$auth" == bearer ]] && echo '; also takes Authorization: Bearer <secret>')" \
+  local also=""
+  case "$auth" in
+    bearer) also='; also takes Authorization: Bearer <secret>' ;;
+    link)   also="; also takes POST /hooks/$name/<secret>, no signature needed" ;;
+  esac
+  ok "created signed $source trigger '$name' -> $target (POST /hooks/$name)$also" \
     '{name:$n,source:$s,event:$e,repo:(if $r == "" then null else $r end),target:$t,endpoint:("/hooks/"+$n),enabled:true,auth:$a,max_pending:$m,max_payload_bytes:$b}' \
     --arg n "$name" --arg s "$source" --arg e "$event" --arg r "$repo" --arg t "$target" --arg a "$auth" \
     --argjson m "$max_pending" --argjson b "$max_bytes"
@@ -266,7 +325,11 @@ cmd_trigger_ls() {
       FROM event_triggers t LEFT JOIN event_deliveries d ON d.trigger_id=t.id
       GROUP BY t.id ORDER BY t.name;")
     [[ -n "$rows" ]] || rows='[]'
-    jq -cn --argjson rows "$rows" '{ok:true,data:{triggers:$rows}}'
+    # auth_modes: what `add --auth=` takes on THIS server now.
+    local modes='["hmac","bearer"]'
+    ! _trigger_link_ready || modes='["hmac","bearer","link"]'
+    jq -cn --argjson rows "$rows" --argjson auth "$(_trigger_auth_map)" --argjson modes "$modes" \
+      '{ok:true,data:{triggers:($rows|map(. + {auth:($auth[.name] // null)})),auth_modes:$modes}}'
     return
   fi
   dbfmt -box "SELECT t.name,t.source,t.event_pattern AS event,COALESCE(t.source_scope,'-') AS scope,
@@ -287,7 +350,8 @@ cmd_trigger_show() {
     row=$(dbfmt -json "SELECT id,name,source,event_pattern AS event,source_scope AS repo,filter_json AS filters,
       target,task_title,enabled,max_pending,on_overflow,max_payload_bytes,created_at,updated_at,
       1 AS secret_configured FROM event_triggers WHERE name=$(sqlq "$name");")
-    jq -cn --argjson row "$row" '{ok:true,data:{trigger:$row[0]}}'
+    jq -cn --argjson row "$row" --argjson auth "$(_trigger_auth_map)" \
+      '{ok:true,data:{trigger:($row[0] + {auth:($auth[$row[0].name] // null)})}}'
   else
     dbfmt -line "SELECT name,source,event_pattern AS event,COALESCE(source_scope,'-') AS scope,
       filter_json AS filters,target,COALESCE(task_title,'(generated)') AS task_title,
@@ -295,6 +359,7 @@ cmd_trigger_show() {
       max_payload_bytes,created_at,updated_at,'yes (root-side)' AS secret
       FROM event_triggers WHERE name=$(sqlq "$name");"
     printf 'endpoint = /hooks/%s\n' "$name"
+    printf 'auth = %s\n' "$(jq -r --arg n "$name" '.[$n] // "unknown (needs sudo)"' <<<"$(_trigger_auth_map)")"
   fi
 }
 
@@ -341,7 +406,7 @@ cmd_trigger_rotate() {
   # metadata for downgrade/debug visibility.
   path="${TRIGGER_SECRET_DIR}/${name}.secret"
   IFS= read -r secret || true
-  [[ "$(_trigger_auth_of "$name")" != "bearer" ]] || _trigger_bearer_secret_ok "$secret"
+  _trigger_secret_ok_for "$(_trigger_auth_of "$name")" "$secret"
   _trigger_write_secret "$path" "$secret"
   db "UPDATE event_triggers SET updated_at=datetime('now') WHERE name=$(sqlq "$name");"
   ok "rotated signing secret for '$name'" '{name:$n,rotated:true}' --arg n "$name"
@@ -419,11 +484,13 @@ cmd_trigger_rm() {
 _trigger_inspect_payload() {
   local source="$1" secret_ref="$2" signature="$3" payload="$4" event_header="$5"
   local expected_event="$6" expected_repo="$7" filter_json="$8" auth_mode="${9:-hmac}"
-  # The bearer token reaches python through its environment, never argv.
+  # A bearer token or a link's secret reaches python through its environment, never argv.
   python3 - "$source" "$secret_ref" "$signature" "$payload" "$event_header" "$expected_event" "$expected_repo" "$filter_json" "$auth_mode" <<'PY'
 import hashlib, hmac, json, os, re, sys
+from urllib.parse import parse_qsl
 source, secret_path, supplied, payload_path, event_header, expected_event, expected_repo, filter_raw, auth_mode = sys.argv[1:]
 bearer = os.environ.pop("FIVE_TRIGGER_BEARER", "")
+link = os.environ.pop("FIVE_TRIGGER_LINK", "")
 raw = open(payload_path, "rb").read()
 sha = hashlib.sha256(raw).hexdigest()
 try:
@@ -433,7 +500,12 @@ except OSError as exc:
     raise SystemExit(0)
 expected_sig = "sha256=" + hmac.new(secret, raw, hashlib.sha256).hexdigest()
 auth_used = "hmac"
-if bearer:
+if link:
+    # DIVE-12113: the secret from the link, taken only by a trigger made with
+    # --auth=link, whole and compared in constant time.
+    auth_used = "link"
+    valid = source == "webhook" and auth_mode == "link" and len(secret) >= 32 and hmac.compare_digest(link.encode(), secret)
+elif bearer:
     # DIVE-9570: only a trigger made with --auth=bearer takes a bare token, and
     # then only the exact secret, compared in constant time.
     auth_used = "bearer"
@@ -514,7 +586,47 @@ def platform_text(doc):
     if isinstance(caller, str) and caller.strip():
         text = text.rstrip() + "\nCaller: " + caller.strip()[:64]
     return text
+# DIVE-12113: a form-encoded body, told by its shape (every piece is key=value
+# with no raw space or non-ASCII byte), so plain text stays plain text whatever
+# content type curl gave it.
+FORM = re.compile(rb"[A-Za-z0-9_.\-~*+%\[\]]+=[!-%'-~]*(?:&[A-Za-z0-9_.\-~*+%\[\]]+=[!-%'-~]*)*&?")
+def form_pairs(body):
+    if not FORM.fullmatch(body):
+        return None
+    try:
+        return parse_qsl(body.decode("ascii"), keep_blank_values=True, encoding="utf-8", errors="replace", max_num_fields=2000)
+    except ValueError:
+        return None
+def form_text(pairs):
+    # What was said comes first (message[add][0][text] and friends), then every
+    # other field by name: who wrote, on which channel, which contact.
+    leaf = lambda key: (re.findall(r"[^\[\]]+", key) or [""])[-1].lower()
+    said, used = [], None
+    for want in TEXT_KEYS:
+        said = [v.strip() for k, v in pairs if leaf(k) == want and v.strip()]
+        if said:
+            used = want
+            break
+    one = lambda v: re.sub(r"[\x00-\x1f\x7f]+", " ", v).strip()
+    rest = ["%s: %s" % (one(k)[:200], one(v)[:500]) for k, v in pairs if v.strip() and leaf(k) != used]
+    head = "\n".join(said)
+    return head, "\n\n".join(part for part in (head, "\n".join(rest)) if part)
+FORM_ID = re.compile(r"message_id|messageId|message\[id\]|(?:outgoing_)?message\[[a-z_]+\]\[\d+\]\[id\]")
+def message_ids(obj, pairs):
+    # [where, id] of the message(s) a body carries; a lead's or contact's id is
+    # not one (the same lead changes many times).
+    if pairs is not None:
+        return [[k, v] for k, v in pairs if FORM_ID.fullmatch(k) and v.strip()]
+    found = [[k, obj.get(k)] for k in ("message_id", "messageId")]
+    found.append(["message[id]", dig(obj, "message", "id")])
+    for top in ("message", "outgoing_message"):
+        for verb, rows in (obj[top].items() if isinstance(obj.get(top), dict) else ()):
+            for i, row in enumerate(rows if isinstance(rows, list) else ()):
+                found.append(["%s[%s][%d][id]" % (top, verb, i), dig(row, "id")])
+    return [[k, str(v)] for k, v in found if isinstance(v, (str, int)) and not isinstance(v, bool) and str(v).strip()]
 event_text = ""
+pairs = None
+said_text = None
 try:
     doc = json.loads(raw)
     if not isinstance(doc, dict):
@@ -536,8 +648,14 @@ except Exception as exc:
     if source == "github":
         print(json.dumps({"signature_status":"valid","payload_sha256":sha,"parse_error":str(exc)}, separators=(",", ":")))
         raise SystemExit(0)
-    event_text = raw.decode("utf-8", errors="replace")
-    doc = {}
+    pairs = form_pairs(raw)
+    if pairs:
+        said_text, event_text = form_text(pairs)
+        doc = {k: v for k, v in pairs if "[" not in k}
+    else:
+        pairs = None
+        event_text = raw.decode("utf-8", errors="replace")
+        doc = {}
 event_text = clean_text(event_text)
 
 def s(value, cap=256):
@@ -590,7 +708,17 @@ if source != "github":
     normalized["text_preview"] = text_title or None
     normalized["text_chars"] = len(event_text)
     result_extra = {"text": event_text, "text_title": text_title}
-if auth_used == "bearer":
+if auth_used == "link":
+    # A sender this simple sends no delivery id, so a retry is known by its
+    # message id, else by its bytes. A short id may be unique only within one
+    # chat, so it counts together with what was said.
+    ids = message_ids(doc, pairs)
+    if ids:
+        basis = compact(ids if all(len(v) >= 16 for _, v in ids) else [ids, said_text if said_text is not None else event_text])
+        result_extra["dedupe"] = "msg-" + hashlib.sha256(basis.encode("utf-8", "replace")).hexdigest()[:40]
+    else:
+        result_extra["dedupe"] = "body-" + sha[:40]
+if auth_used != "hmac":
     # Recorded instead of the token, so a replay re-verifies through the
     # signed path and the token itself is never written anywhere.
     result_extra["hmac_signature"] = expected_sig
@@ -635,7 +763,7 @@ cmd_trigger_receive() {
   _trigger_init
   command -v python3 >/dev/null 2>&1 || fail "$E_NOT_INSTALLED" "trigger receive needs python3"
   command -v flock >/dev/null 2>&1 || fail "$E_NOT_INSTALLED" "trigger receive needs flock"
-  local name="${1:-}" payload="" signature="" delivery="" event_header="" replay_id="" bearer_stdin=0 bearer=""
+  local name="${1:-}" payload="" signature="" delivery="" event_header="" replay_id="" bearer_stdin=0 bearer="" link_stdin=0 link=""
   shift || true
   while (( $# )); do
     case "$1" in
@@ -645,6 +773,7 @@ cmd_trigger_receive() {
       --event=*) event_header="${1#*=}" ;;
       --replay-id=*) replay_id="${1#*=}" ;;
       --bearer-from-stdin) bearer_stdin=1 ;;
+      --link-from-stdin) link_stdin=1 ;;
       *) fail "$E_USAGE" "unknown flag: $1" ;;
     esac
     shift
@@ -658,6 +787,10 @@ cmd_trigger_receive() {
   if (( bearer_stdin )); then
     IFS= read -r -n 1024 bearer || true
     [[ -n "$bearer" ]] || bearer="-"
+  elif (( link_stdin )); then
+    # DIVE-12113: the secret from the link's path, the same way.
+    IFS= read -r -n 1024 link || true
+    [[ -n "$link" ]] || link="-"
   fi
 
   local row
@@ -696,13 +829,13 @@ cmd_trigger_receive() {
   [[ -n "$event_header" ]] || fail "$E_VALIDATION" "missing event header"
 
   local inspected
-  inspected=$(FIVE_TRIGGER_BEARER="$bearer" _trigger_inspect_payload "$source" "$secret_ref" "$signature" "$payload" "$event_header" \
+  inspected=$(FIVE_TRIGGER_BEARER="$bearer" FIVE_TRIGGER_LINK="$link" _trigger_inspect_payload "$source" "$secret_ref" "$signature" "$payload" "$event_header" \
     "$expected_event" "$expected_repo" "$filter_json" "$(_trigger_auth_of "$name")") \
     || fail "$E_GENERIC" "could not authenticate trigger payload"
-  bearer=""
-  # A delivery that came in on a bearer token keeps the HMAC of its bytes, never
-  # the token; a rejected token keeps nothing of it.
-  if [[ "$(jq -r '.auth // "hmac"' <<<"$inspected")" == "bearer" ]]; then
+  bearer="" link=""
+  # A delivery that came in on a bearer token or a link keeps the HMAC of its
+  # bytes, never the secret; a rejected one keeps nothing of it.
+  if [[ "$(jq -r '.auth // "hmac"' <<<"$inspected")" != "hmac" ]]; then
     signature=$(jq -r '.hmac_signature // ""' <<<"$inspected")
   fi
   local sig sha parse_error actual_event normalized summary repo actor label branch
@@ -713,7 +846,10 @@ cmd_trigger_receive() {
   label=$(jq -r '.label // ""' <<<"$inspected"); branch=$(jq -r '.branch // ""' <<<"$inspected")
   local event_text text_title
   event_text=$(jq -r '.text // ""' <<<"$inspected"); text_title=$(jq -r '.text_title // ""' <<<"$inspected")
+  local derived=""
   if [[ -z "$delivery" ]]; then
+    derived=$(jq -r '.dedupe // ""' <<<"$inspected")
+    [[ "$derived" =~ ^(msg|body)-[0-9a-f]{40}$ ]] || derived=""
     [[ "$source" != "github" ]] || fail "$E_VALIDATION" "GitHub deliveries require X-GitHub-Delivery"
     delivery="fallback-${sha}-$(date -u '+%Y%m%d%H')"
   fi
@@ -732,6 +868,17 @@ cmd_trigger_receive() {
     [[ -n "$delivery_id" ]] || { flock -u "$lock_fd"; fail "$E_NOT_FOUND" "delivery $replay_id does not belong to '$name'"; }
     db "UPDATE event_deliveries SET replay_count=replay_count+1,last_replayed_at=datetime('now') WHERE id=$delivery_id;"
   else
+    # DIVE-12113: the same message within 24 hours is the same delivery (amoCRM
+    # retries for up to 1 h 35 min). Later, the same words are a new message. A
+    # call that made no task because it failed or was switched off is not a
+    # reason to refuse the next one.
+    if [[ -n "$derived" ]]; then
+      delivery=$(db "SELECT source_delivery_id FROM event_deliveries
+        WHERE trigger_id=$trigger_id AND source_delivery_id LIKE '${derived}-%' AND signature_status='valid'
+          AND outcome NOT IN ('failed','ignored') AND received_at > datetime('now','-24 hours')
+        ORDER BY id DESC LIMIT 1;")
+      [[ -n "$delivery" ]] || delivery="${derived}-$(date -u '+%Y%m%d%H%M%S')-${RANDOM}"
+    fi
     delivery_id=$(db "SELECT id FROM event_deliveries WHERE trigger_id=$trigger_id AND source_delivery_id=$(sqlq "$delivery") LIMIT 1;")
     if [[ -n "$delivery_id" ]]; then
       existing_outcome=$(db "SELECT outcome FROM event_deliveries WHERE id=$delivery_id;")
@@ -746,7 +893,9 @@ cmd_trigger_receive() {
         flock -u "$lock_fd"; exec {lock_fd}>&-
         fail "$E_AUTH_REQUIRED" "invalid HMAC for trigger '$name' (rejected before deduplication)"
       fi
-      if [[ -n "$existing_sha" && "$sha" != "$existing_sha" ]]; then
+      # An id we took from the body itself is the message's own: a retry that
+      # differs in some other field is still that message.
+      if [[ -z "$derived" && -n "$existing_sha" && "$sha" != "$existing_sha" ]]; then
         db "$(_trigger_attempt_sql "$delivery_id" receive valid failed "delivery id reused with different payload bytes")"
         flock -u "$lock_fd"; exec {lock_fd}>&-
         fail "$E_CONFLICT" "delivery '$delivery' was already bound to different payload bytes"
@@ -968,12 +1117,15 @@ cmd_trigger_serve() {
 
 _trigger_server_py() {
   cat <<'PY'
-import json, os, re, subprocess, sys, tempfile
+import json, os, re, subprocess, sys, tempfile, time
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 
 HOST, PORT, BUNDLE, GLOBAL_MAX = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
 ONCE = "--once" in sys.argv[5:]
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
+LINK = re.compile(r"^[A-Za-z0-9_-]{32,128}$")
+# DIVE-12113: a service that posts to a link waits 2 seconds at most (amoCRM).
+LINK_ANSWER_S = 1.5
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "5dive-trigger"
@@ -981,7 +1133,8 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 15
     def log_message(self, fmt, *args):
-        sys.stderr.write("%s %s\n" % (self.command, self.path.split("?",1)[0]))
+        # /hooks/<name> only: what follows it is a link's secret.
+        sys.stderr.write("%s %s\n" % (self.command, "/".join(self.path.split("?",1)[0].split("/")[:3])))
     def send_json(self, code, body):
         if not isinstance(body, bytes): body = body.encode()
         self.send_response(code)
@@ -1000,6 +1153,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = self.path.split("?",1)[0]
         parts = path.split("/")
+        link = parts.pop() if len(parts) == 4 and LINK.fullmatch(parts[3]) else ""
         if len(parts) != 3 or parts[1] != "hooks" or not NAME.fullmatch(parts[2]):
             return self.send_json(404, b'{"ok":false,"error":"not a registered trigger route"}')
         raw_len = self.headers.get("Content-Length")
@@ -1018,22 +1172,45 @@ class Handler(BaseHTTPRequestHandler):
         authz = self.headers.get("Authorization") or ""
         # DIVE-9570: a token only when no signature came (shelld's rule too).
         bearer = authz[7:].strip() if authz[:7].lower() == "bearer " and not signature else ""
+        if link: signature = bearer = ""
+        secret = link or bearer
+        answered = False
         fd, payload = tempfile.mkstemp(prefix="5dive-hook-", suffix=".json")
         try:
             os.fchmod(fd, 0o600)
             with os.fdopen(fd, "wb") as out: out.write(raw)
-            proc = subprocess.run([BUNDLE, "trigger", "receive", parts[2],
+            argv = [BUNDLE, "trigger", "receive", parts[2],
                 "--payload-file="+payload, "--signature="+signature,
-                "--delivery-id="+delivery, "--event="+event, "--json"]
-                + (["--bearer-from-stdin"] if bearer else []),
-                input=(bearer + "\n").encode() if bearer else None,
-                capture_output=True, timeout=30)
+                "--delivery-id="+delivery, "--event="+event, "--json"] \
+                + (["--link-from-stdin"] if link else ["--bearer-from-stdin"] if bearer else [])
+            feed = (secret + "\n").encode() if secret else None
+            for attempt in range(3 if link else 1):
+                proc = subprocess.Popen(argv, stdin=subprocess.PIPE if feed else None,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                try:
+                    try:
+                        out, err = proc.communicate(feed, timeout=LINK_ANSWER_S if link and not answered else 30)
+                    except subprocess.TimeoutExpired:
+                        if not link or answered: raise
+                        # Too slow for the sender: say "received" (a wrong link
+                        # hears the same) and finish the work after.
+                        self.send_json(202, b'{"ok":true,"data":{"outcome":"received"}}')
+                        answered = True
+                        out, err = proc.communicate(timeout=30)
+                except subprocess.TimeoutExpired:
+                    proc.kill(); proc.communicate()
+                    if not answered: raise
+                # Nobody will send it again once we said "received": try again
+                # ourselves. A repeat makes no second task.
+                if not answered or proc.returncode in (0, 2, 3, 4, 5, 6): break
+                time.sleep(5)
+            if answered: return
         except subprocess.TimeoutExpired:
             return self.send_json(504, b'{"ok":false,"error":"receiver timeout"}')
         finally:
             try: os.unlink(payload)
             except OSError: pass
-        body = proc.stdout.strip() or json.dumps({"ok":False,"error":proc.stderr.decode("utf-8","replace")[:500]}).encode()
+        body = out.strip() or json.dumps({"ok":False,"error":err.decode("utf-8","replace")[:500]}).encode()
         if proc.returncode == 0:
             try: outcome = json.loads(body).get("data",{}).get("outcome")
             except Exception: outcome = None

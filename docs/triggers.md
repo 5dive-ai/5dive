@@ -44,6 +44,7 @@ A webhook trigger made with `--event='*'` takes any event (GitHub triggers still
 
 - a JSON object: the first non-empty string among `text`, `message`, `body`, `content`, `description`, `title`, `subject`, else the whole object as compact JSON;
 - any other JSON value: its compact JSON;
+- a form-encoded body (`name=Anna&message=Hello`, or nested keys like `message[add][0][text]=Hello`): the message text first, found by the same names, then every other field as `key: value`;
 - anything else: the bytes as UTF-8 text.
 
 Control characters other than newline and tab are removed and a very long text is cut short. Without `--task-title`, the task is titled by the first line of the text, shortened if long (no `Webhook:` prefix: the body still opens with the untrusted-content warning). The signature is still checked on the exact bytes before anything is read.
@@ -70,6 +71,28 @@ What a caller said is found inside each platform's wrapper, then filed under `Ev
 - ElevenLabs: a server tool's parameters (the body itself), or the post-call summary;
 - Retell: a custom function's `args`, or the call summary.
 
+### A link that carries its own secret (amoCRM, simple forms)
+
+Some services take only an address: they can neither sign a call nor add a header. Make the trigger with `--auth=link`, and the secret becomes the last part of the link:
+
+```sh
+SECRET=$(openssl rand -hex 32)
+printf '%s\n' "$SECRET" | sudo 5dive trigger add webhook --name=amo-messages \
+  --event='*' --assignee=jane --auth=link --secret-from-stdin
+echo "https://agents.example.com/hooks/amo-messages/$SECRET"
+```
+
+Paste that one link into the other service. Anyone who has it can file tasks, so treat it like a password.
+
+- Only a trigger made with `--auth=link` takes one. Every other trigger refuses it, even with the right secret, and a link trigger takes no bearer token. The signed form still works on it.
+- The secret must be 32 to 128 letters, digits, `-` or `_`. `rotate` applies the same rule and ends the old link at once.
+- A wrong link gets the same `404 not found` as an unknown name. The secret is never in the task, the delivery log or 5dive's own logs; it is kept in the same root-only file as any other trigger's.
+- **A retry makes one task.** Such a sender gives no delivery ID, so a call is known by the message ID in its body (`message_id`, `message.id`, amoCRM's `message[add][0][id]`), else by its exact bytes, for 24 hours. The same words a day later are a new message. A send while the trigger is off, or one that failed, does not count.
+- **The answer comes within 2 seconds.** If the server is still busy after 1.5 seconds, the sender hears `202` with `"outcome":"received"` and the task is made right after.
+- On a 5dive server the web front must keep `/hooks/` addresses out of its logs first. `add --auth=link` refuses until a server update has set that up, and `trigger ls --json` lists `link` in `auth_modes` once it has. **Behind your own proxy, turn off its access log for `/hooks/`** (see below).
+
+In amoCRM, subscribe the link to incoming messages only. An outgoing-message event would make a task for each reply.
+
 ## Serve behind HTTPS
 
 The built-in receiver is HTTP and defaults to loopback:
@@ -82,6 +105,7 @@ Run it under your process supervisor and terminate HTTPS at the existing reverse
 
 ```nginx
 location /hooks/ {
+    access_log off;              # a link webhook's address holds its secret
     client_max_body_size 1m;
     proxy_connect_timeout 5s;
     proxy_read_timeout 30s;
@@ -104,7 +128,7 @@ sudo 5dive trigger replay 42
 sudo 5dive trigger rm github-issues
 ```
 
-`trigger rm` (also `remove`, `delete`) deletes the trigger, its signing secret (and a bearer webhook's auth-mode file), its delivery log and its saved payloads. A later call to `/hooks/<name>` gets the same 404 as a name that never existed. Tasks the trigger already made stay. Removing a trigger that is not there is a no-op, so a retry is safe.
+`trigger rm` (also `remove`, `delete`) deletes the trigger, its signing secret (and a bearer or link webhook's auth-mode file), its delivery log and its saved payloads. A later call to `/hooks/<name>` gets the same 404 as a name that never existed. Tasks the trigger already made stay. Removing a trigger that is not there is a no-op, so a retry is safe.
 
 Signing secrets and authenticated raw payloads are owner-only files below `/var/lib/5dive/triggers`; the group-readable task database stores references and bounded normalized metadata, not secret values. Invalid signatures are recorded without parsing or preserving the body. Replay uses the sender's original signature and the normal verification path, so it cannot bypass authentication; rotation may intentionally make an older delivery unreplayable.
 
