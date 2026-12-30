@@ -48,6 +48,13 @@ pass=0; fail=0
 ok(){ echo "  ok:   $1"; pass=$((pass+1)); }
 no(){ echo "  FAIL: $1"; fail=$((fail+1)); }
 
+# DIVE-12125: a file the caller names is read with the access of the account that called sudo
+# (DIVE-12087), so the proposed files live in a folder of that account, as they do on a real box.
+# BASE itself is root's own 0700 mktemp; it only has to be passable.
+chmod 711 "$BASE"
+PDIR="$BASE/proposed"; mkdir -p "$PDIR"
+if [[ "${SUDO_UID:-0}" != 0 ]]; then chown "$SUDO_UID" "$PDIR"; fi
+
 good() { cat <<'EOF'
 council:
   bench: council
@@ -71,7 +78,7 @@ EOF
 S="$BASE/solo"; mkdir -p "$S"
 export STATE_DIR="$S" COUNCIL_5DIVE_BIN="$FIVE"
 CFILE="$S/constitution.yaml"; LIN="$S/council/lineage.jsonl"; GEN="$S/council/genesis.json"
-PROP="$S/proposed.yaml"; good > "$PROP"
+PROP="$PDIR/proposed.yaml"; good > "$PROP"
 PDIG="$(sha256sum < "$PROP" | awk '{print $1}')"
 
 # dry-run first, with NO genesis -> mode solo, no writes
@@ -96,7 +103,7 @@ SHOW="$("$FIVE" constitution show --json 2>/dev/null)"
 [[ "$(jq -r '.data.drifted' <<<"$SHOW")" == "false" ]] && ok "constitution show: not drifted right after a seal" || no "show drifted true right after seal"
 
 # re-seal (no --principal -> inherits from the existing solo genesis), new policy
-PROP2="$S/proposed2.yaml"; { good; printf '\n# a solo policy tweak\n'; } > "$PROP2"
+PROP2="$PDIR/proposed2.yaml"; { good; printf '\n# a solo policy tweak\n'; } > "$PROP2"
 PDIG2="$(sha256sum < "$PROP2" | awk '{print $1}')"
 "$FIVE" constitution set --file="$PROP2" >/dev/null 2>&1 || no "solo re-seal failed"
 SEALED2="$(jq -r 'select((.record.constitutionDigest // "")!="") | .record.constitutionDigest' "$LIN" | tail -n1)"
@@ -106,8 +113,10 @@ SEALED2="$(jq -r 'select((.record.constitutionDigest // "")!="") | .record.const
 
 # an INVALID proposed constitution is refused BEFORE any write
 LINES_BEFORE="$(wc -l < "$LIN")"
-printf 'not a constitution\n' > "$S/bad.yaml"
-if "$FIVE" constitution set --file="$S/bad.yaml" >/dev/null 2>&1; then no "solo set accepted an invalid constitution"; else ok "solo set refuses an invalid constitution (fail-closed)"; fi
+printf 'not a constitution\n' > "$PDIR/bad.yaml"
+if BAD="$("$FIVE" constitution set --file="$PDIR/bad.yaml" 2>&1)"; then no "solo set accepted an invalid constitution"; else ok "solo set refuses an invalid constitution (fail-closed)"; fi
+# The reason matters: an unreadable file is refused too, and would pass the line above.
+grep -q "is not a valid constitution" <<<"$BAD" && ok "it is refused for its content" || no "refused for another reason: $BAD"
 [[ "$(wc -l < "$LIN")" == "$LINES_BEFORE" ]] && ok "a refused set leaves the lineage untouched" || no "a refused set touched the lineage"
 
 # DRIFT fails closed: hand-edit the live file -> show drifted + verify RED
@@ -123,7 +132,7 @@ export STATE_DIR="$O"
 mkdir -p "$O/council"
 printf '%s\n' '{"kind":"genesis","seats":[{"id":"main","chair":true},{"id":"theo"},{"id":"olivia"}]}' > "$O/council/genesis.json"
 printf '%s\n' '{"seq":0,"kind":"genesis","digest":"g0","prevDigest":"","record":{"seats":[{"id":"main","chair":true},{"id":"theo"},{"id":"olivia"}]}}' > "$O/council/lineage.jsonl"
-ORGPROP="$O/proposed.yaml"; good > "$ORGPROP"
+ORGPROP="$PDIR/org.yaml"; good > "$ORGPROP"
 OD="$("$FIVE" constitution set --file="$ORGPROP" --dry-run --json 2>/dev/null)"
 [[ "$(jq -r '.data.mode' <<<"$OD")" == "council" ]] && ok "a multi-seat council routes to the ORG amendment path" || no "org route not 'council' ($OD)"
 [[ "$(jq -r '.data.seats' <<<"$OD")" == "3" ]] && ok "org route reports the 3-seat roster" || no "org route seat count wrong"
