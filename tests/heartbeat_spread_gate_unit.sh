@@ -18,6 +18,9 @@
 #   D. NON-VACUITY: re-inserting the in-tick bump into the extracted block makes
 #      arm A red — so this harness catches the bug's return, not just today's shape.
 #   E. Structural: src/cmd_heartbeat.sh carries no in_tick_woke reference.
+#   F. DIVE-12113: a webhook task that starts at once passes the gap; any other task
+#      of the same seat is still deferred, also while such a task is waiting.
+#   G. NON-VACUITY: with that exception taken out of the block, arm F is red.
 #
 # The gate block is extracted VERBATIM from src/cmd_heartbeat.sh at run time
 # (not reimplemented), wrapped so `continue` becomes `return 1`; _hb_log is
@@ -51,9 +54,13 @@ _hb_log() { LOGS+="$*"$'\n'; }
 # write. Arm A alone cannot see a revert: the harness does not emulate the removed write.
 declare -A in_tick_woke=()
 
-# spread_gate <name> <registry-json> <now> <everyMin>: 0 = wake, 1 = defer
+# The row to start at once, as _hb_start_now_next would answer; empty = none.
+START_NOW=""
+_hb_start_now_next() { printf '%s' "$START_NOW"; }
+
+# spread_gate <name> <registry-json> <now> <everyMin> [task id]: 0 = wake, 1 = defer
 define_gate() {   # $1 = block text
-  eval "spread_gate() { local name=\"\$1\" reg=\"\$2\" now=\"\$3\" everyMin=\"\$4\"; local sk_spread=0
+  eval "spread_gate() { local name=\"\$1\" reg=\"\$2\" now=\"\$3\" everyMin=\"\$4\" task_id=\"\${5:-41}\"; local sk_spread=0
 $(printf '%s\n' "$1" | sed 's/^\([[:space:]]*\)continue$/\1return 1/')
   return 0; }"
 }
@@ -97,6 +104,22 @@ define_gate "$BLOCK"   # restore
 # E. structural
 n=$(grep -c 'in_tick_woke' "$SRC" || true)
 [[ "$n" -eq 0 ]] && ok "E: src/cmd_heartbeat.sh carries no in_tick_woke reference" || bad "E: in_tick_woke still referenced $n time(s)"
+
+# F. the start-at-once exception, on arm B's registry (account-mate woke 10s ago, gap 150s)
+REG=$(reg_two $((NOW-600)) $((NOW-10)))
+START_NOW=77
+f1=0; spread_gate a1 "$REG" "$NOW" 5 77 || f1=$?
+f2=0; spread_gate a1 "$REG" "$NOW" 5 78 || f2=$?
+[[ $f1 -eq 0 ]] && ok "F: a webhook task that starts at once passes the gap" || bad "F: the webhook task was deferred (rc=$f1)"
+[[ $f2 -eq 1 ]] && ok "F: another task of the same seat is still deferred" || bad "F: an ordinary task passed the gap (rc=$f2)"
+
+# G. NON-VACUITY: without the exception the same webhook task is deferred
+MUT=$(printf '%s\n' "$BLOCK" | sed 's/^\([[:space:]]*if (( acct_count > 1 ))\) && \[\[ .*_hb_start_now_next.* \]\]; then$/\1; then/')
+[[ "$MUT" != "$BLOCK" ]] || bad "G: mutant did not apply (exception not found)"
+define_gate "$MUT"
+g=0; spread_gate a1 "$REG" "$NOW" 5 77 || g=$?
+[[ $g -eq 1 ]] && ok "G: with the exception removed the webhook task is deferred (arm F would red)" || bad "G: mutant not caught (rc=$g)"
+define_gate "$BLOCK"; START_NOW=""
 
 echo; echo "heartbeat_spread_gate_unit: $pass passed, $fail failed"
 [[ $fail -eq 0 ]]
