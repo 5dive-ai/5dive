@@ -1,3 +1,0 @@
-## Unreleased — feat(agent): letting an agent hear other bots now switches it on at Telegram too (DIVE-11974)
-
-`5dive agent telegram-access set` could turn on hearing other bots, but Telegram passes no bot messages until the agent's own bot has that setting on, so nothing arrived. The command now sets it with the agent's own token when hearing bots is turned on or off, and lifts the owner-only lock for a bot newly let in. If Telegram refuses, turning it on fails with the reason and changes nothing. `telegram-access get` also reports `hearsBots`: whether the installed plugin can hear the bots an owner lists.
