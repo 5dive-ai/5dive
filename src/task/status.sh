@@ -2549,7 +2549,11 @@ $_body"
   if (( want_result )); then
     set_result=", result=$(sqlq_or_null "$result")"
   fi
+  # Read before the write: it asks what was waiting when this row was picked.
+  local _sn_first=""
+  [[ "$verb" != "start" ]] || _sn_first=$(_task_start_now_ahead "$id")
   db "UPDATE tasks SET status=$(sqlq "$newstatus")${extra}${set_result} WHERE id=${id};"
+  [[ -z "$_sn_first" ]] || warn "${_sn_first} should go first: it came by webhook and someone is waiting on it (5dive task start ${_sn_first}). ${ident} is started all the same."
   _five_flush_write_notes   # the close is written: any deferred PRESERVED note is now true
   # DIVE-3349: the SESSION SEGMENT, written from the one funnel every status verb
   # crosses and immediately after the status write it describes — the same reason
@@ -3679,6 +3683,21 @@ _task_start_preflight() {
   _TASK_PREFLIGHT_WARNINGS="$n"
   (( n > 0 )) && step "task ${ident}: ${n} preflight heads-up above — resolve before the work needs them (advisory; start proceeded)."
   return 0
+}
+
+# DIVE-12187: the webhook task the dispatcher would start before <id>, or nothing.
+# Asked for the agent that is starting it (an unattributed caller: the row's
+# assignee). A row already in progress is left alone: the dispatcher claimed it,
+# and running work is not interrupted.
+_task_start_now_ahead() {
+  local id="$1" who; who=$(task_actor)
+  [[ -n "$who" && "$who" != "cli" ]] || who=$(db "SELECT COALESCE(assignee,'') FROM tasks WHERE id=${id};" 2>/dev/null)
+  [[ -n "$who" ]] || return 0
+  db "SELECT t.ident FROM tasks t JOIN tasks me ON me.id=${id}
+       WHERE me.status <> 'in_progress' AND t.id <> me.id AND t.assignee=$(sqlq "$who")
+         AND $(_tasks_start_now_sql t.)
+         AND (t.id < me.id OR NOT $(_tasks_start_now_sql me.))
+       ORDER BY t.id LIMIT 1;" 2>/dev/null || true
 }
 
 # DIVE-3251: two clocks, written by the same COALESCE and cleared by different

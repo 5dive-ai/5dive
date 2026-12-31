@@ -99,7 +99,9 @@ A new task normally waits for the agent's next queue check. For work someone is 
 
 - **An idle agent starts on the task at once.** The sender is answered first.
 - **A busy agent is not interrupted.** The task is its next, ahead of its other work, urgent tasks included, and starts within seconds of the agent being free. An agent in the middle of a chat counts as busy.
-- **Several calls in a row** start one after the other, in the order they came.
+- **Several calls in a row** start one after the other, in the order they came, whatever their priority.
+- **An agent that picks its own next task** sees the same order: `task ls --assignee=<agent>` lists these tasks first, marked `todo (start now)` (`start_now` in `--json`), and `task start` on another task names the one that should go first.
+- A task gets this once. Starting, closing or delivering it ends it, so a task put back in the queue waits its normal turn.
 - An agent whose queue is paused, whose account has run out, or that is held by the pacing floor is not forced. The task waits, and is first when work resumes.
 
 `trigger ls --json` says `start_now` for each webhook, and `can_start_now` where the server knows the option. To change it, remove the webhook and make it again.

@@ -1166,7 +1166,13 @@ cmd_task_ls() {
     fi
     order="ORDER BY CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, created_at"
   fi
-  [[ -n "$assignee" ]] && where+=" AND assignee=$(sqlq "$assignee")"
+  # DIVE-12187: one agent's list is what that agent takes its next task from, so a
+  # webhook task waiting to start at once comes first, in the dispatcher's order.
+  local _start_now; _start_now=$(_tasks_start_now_sql tasks.)
+  if [[ -n "$assignee" ]]; then
+    where+=" AND assignee=$(sqlq "$assignee")"
+    (( recurring )) || order="ORDER BY CASE WHEN ${_start_now} THEN 0 ELSE 1 END, CASE WHEN ${_start_now} THEN id ELSE 0 END, ${order#ORDER BY }"
+  fi
   # DIVE-484: scope to one project by key (case-insensitive).
   [[ -n "$project" ]] && where+=" AND project_key=$(sqlq "${project,,}")"
   # DIVE-3267/DIVE-3785: ONE evaluation of the gate rule, at function scope, used
@@ -1298,6 +1304,7 @@ cmd_task_ls() {
                   ELSE NULL END AS handoff_state,
              handoff_ack_at, handoff_delivered_at, handoff_rejected_at,
              ${_dispatch_case} AS dispatch_reason,
+             CASE WHEN ${_start_now} THEN 1 ELSE 0 END AS start_now,
              CASE WHEN ${_gate_open} THEN 1 ELSE 0 END AS gate_live,
              CASE WHEN ${_gate_open} AND ( ${_gate_human} ) THEN 1 ELSE 0 END AS needs_human,
              CASE WHEN verify_unavailable = 1 AND verifier IS NULL AND status NOT IN ('done','cancelled') THEN 1 ELSE 0 END AS verify_unavailable,
@@ -1329,7 +1336,7 @@ cmd_task_ls() {
     fi
     # DIVE-9565: the Auto model line is ALWAYS three keys (null = a Manual seat
     # ran it, or an old CLI), so the app can tell "no pick" from "not emitted".
-    local _dispatch_jq='map(.dispatch_reason = (.dispatch_reason // null)
+    local _dispatch_jq='map(.dispatch_reason = (.dispatch_reason // null) | .start_now = (.start_now == 1)
                             | .model_pick = (.model_pick // null) | .model_why = (.model_why // null)
                             | .model_escalated_at = (.model_escalated_at // null)
                             | .asked_by = (.asked_by // null)
@@ -1397,6 +1404,7 @@ cmd_task_ls() {
                   -- nothing left to do on it.
                   WHEN (${_TASKS_MERGE_LANDED_SQL}) AND status NOT IN ('done','cancelled')
                   THEN 'merged->close:'||COALESCE(NULLIF(assignee,''),'?')
+                  WHEN ${_start_now} THEN 'todo (start now)'
                   ELSE status END AS status,
              ${_gate_cell} AS gate,
              priority, COALESCE(assignee,'-') AS assignee, COALESCE(NULLIF(delivery_ref,''),'absent') AS delivery_ref,
@@ -1419,6 +1427,7 @@ cmd_task_ls() {
                   -- nothing left to do on it.
                   WHEN (${_TASKS_MERGE_LANDED_SQL}) AND status NOT IN ('done','cancelled')
                   THEN 'merged->close:'||COALESCE(NULLIF(assignee,''),'?')
+                  WHEN ${_start_now} THEN 'todo (start now)'
                   ELSE status END AS status,
              ${_gate_cell} AS gate,
              priority, COALESCE(assignee,'-') AS assignee,
