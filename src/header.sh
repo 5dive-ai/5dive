@@ -675,9 +675,9 @@ declare -A TYPE_INSTALL=(
 )
 
 # vercel-labs/skills CLI agent ID per 5dive type. `npx skills add --agent <id>`
-# uses this to drop SKILL.md into the right per-type dir. openclaw isn't in
-# the upstream registry — passing through its own name makes the CLI fall
-# back to a generic project install at ./skills/<id>, which is what we want.
+# uses this to drop SKILL.md into the right per-type dir. For the manual-install
+# types (_skill_needs_manual_install: grok, pi, hermes, openclaw) the id is only
+# the `skill list` annotation; upstream is never asked to install for them.
 declare -A SKILLS_AGENT_ID=(
   [claude]=claude-code
   [codex]=codex
@@ -736,8 +736,15 @@ declare -A SKILLS_INSTALL_DIR=(
   #
   # opencode: still UNMEASURED. Not installed on this box, so nothing to run.
   [codex]=".agents/skills"
+  # hermes: reads ~/.hermes/skills only (skills.external_dirs is empty by
+  # default). `npx skills add --agent hermes-agent` used to write there and now
+  # writes ~/.agents/skills (measured, skills 1.13.1), so a hermes seat saw none
+  # of our skills. We copy them in ourselves instead (DIVE-12185).
   [hermes]=".hermes/skills"
-  [openclaw]="skills"
+  # openclaw: scans <workspace>/skills, <workspace>/.agents/skills,
+  # ~/.agents/skills and ~/.openclaw/skills (its docs/tools/skills.md), never
+  # ~/skills, which is what this entry said until DIVE-12185.
+  [openclaw]=".agents/skills"
   [opencode]=".agents/skills"
   # agy reads skills from {workspace}/.agents/skills/{name}/SKILL.md — confirmed
   # by grepping the antigravity binary for the path constant. Earlier map said

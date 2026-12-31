@@ -2,9 +2,9 @@
 # -------- skills (per-agent, via npx skills, type-aware) --------
 #
 # Each agent user has its own per-type skills dir (.claude/skills for claude,
-# .hermes/skills for hermes, .agents/skills for codex/opencode, plain
-# ./skills for openclaw). `npx skills add` with `--agent <id>` lands the skill
-# in the right place — see SKILLS_AGENT_ID / SKILLS_INSTALL_DIR at the top of
+# .hermes/skills for hermes, .agents/skills for codex/opencode/openclaw).
+# `npx skills add` with `--agent <id>` lands the skill in the right place for
+# some types and our own copy does it for the rest — see SKILLS_AGENT_ID / SKILLS_INSTALL_DIR at the top of
 # this file. The dashboard's Skills block calls these subcommands through
 # /agents/exec so install/list/remove all flow through the same auditable
 # path as the rest of agent management.
@@ -172,9 +172,9 @@ cmd_skill_add() {
   # For those agents we run the install as root (which has full access)
   # with HOME overridden to the agent's own home, then re-own the result.
   #
-  # Manual-install types (grok today, see _skill_needs_manual_install in
-  # lib/agent_setup.sh): upstream `npx skills add` rejects --agent grok with
-  # "Invalid agents: grok", so we git-clone + cp -r the skill dir directly
+  # Manual-install types (see _skill_needs_manual_install in
+  # lib/agent_setup.sh): upstream `npx skills add` rejects the type or writes to
+  # a dir the harness does not read, so we git-clone + cp -r the skill dir directly
   # into $HOME/$INSTALL_DIR. Bypasses the sandboxed branch too — git is
   # available everywhere npm/npx is.
   if _skill_needs_manual_install "$type"; then
@@ -193,7 +193,7 @@ cmd_skill_add() {
     # reach the caller and the audit row; before this the only record was `code 1`.
     local err_file
     err_file=$(mktemp -t skill-err-XXXXXX)
-    if ! $run_as env HOME="$home" SOURCE="$source" SKILL="$skill" INSTALL_DIR="$install_dir" RESULT_FILE="$result_file" bash -s >&2 2>"$err_file" <<'SKILL_ADD_MANUAL'
+    if ! $run_as env HOME="$home" SOURCE="$source" SKILL="$skill" INSTALL_DIR="$install_dir" RESULT_FILE="$result_file" FIND_FN="$(declare -f _skill_find_in_repo)" bash -s >&2 2>"$err_file" <<'SKILL_ADD_MANUAL'
 set -euo pipefail
 unset CLAUDE_CONFIG_DIR
 cd "$HOME"
@@ -208,11 +208,9 @@ timeout 60 git clone --depth=1 "https://github.com/$SOURCE.git" "$TMPDIR/repo" >
 # Read the commit off the clone while it's still around — the EXIT trap only
 # fires when this shell ends, but the manifest write below wants the sha.
 RESOLVED_SHA=$(/usr/bin/git -C "$TMPDIR/repo" rev-parse HEAD 2>/dev/null || echo "")
-SRC_DIR=""
-for d in "$TMPDIR/repo/$SKILL" "$TMPDIR/repo/skills/$SKILL"; do
-  if [ -f "$d/SKILL.md" ]; then SRC_DIR="$d"; break; fi
-done
-[ -n "$SRC_DIR" ] || { echo "ERROR: skill '$SKILL' not found in $SOURCE (looked at top-level and skills/)" >&2; exit 1; }
+eval "${FIND_FN:?skill finder not supplied — refusing to install}"
+SRC_DIR=$(_skill_find_in_repo "$TMPDIR/repo" "$SKILL") || SRC_DIR=""
+[ -n "$SRC_DIR" ] || { echo "ERROR: skill '$SKILL' not found in $SOURCE" >&2; exit 1; }
 mkdir -p "$HOME/$INSTALL_DIR"
 # DIVE-7860: stage the new copy as a sibling, then swap. The old copy is moved aside
 # only once the new one is complete, and put back if the swap fails, so a failed
@@ -450,8 +448,11 @@ _skill_list_json() {
   # `npx skills list --json` prints clean JSON when available. If the
   # skills CLI isn't reachable (no network, npx cache cold) we fall back
   # to a directory scan so the dashboard always has a list to render.
-  local out
-  out=$(_skill_as_user "$user" bash -s 2>/dev/null <<'SKILL_LIST' || true
+  # A manual-install type is always scanned: npx did not install its skills and
+  # answers for other dirs, so it named skills the seat cannot see and missed
+  # the ones it can (DIVE-12185).
+  local out=""
+  _skill_needs_manual_install "$type" || out=$(_skill_as_user "$user" bash -s 2>/dev/null <<'SKILL_LIST' || true
 set -uo pipefail
 unset CLAUDE_CONFIG_DIR
 export NVM_DIR="/home/claude/.nvm"
@@ -472,6 +473,8 @@ SKILL_LIST
       shopt -s nullglob
       out="[]"
       for d in "$HOME"/"$INSTALL_DIR"/*/; do
+        # A folder with no SKILL.md is not a skill (Hermes groups its own by topic).
+        [ -f "$d/SKILL.md" ] || continue
         n=$(basename "$d")
         out=$(jq -c --arg n "$n" --arg p "$d" --arg a "$AGENT_ID" \
           ". + [{name:\$n, path:\$p, scope:\"project\", agents:[\$a]}]" <<<"$out")

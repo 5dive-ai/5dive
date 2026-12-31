@@ -4613,6 +4613,14 @@ cmd_create() {
         step "Seeded agy OAuth token into agent-${name} runtime"
       fi
     fi
+  elif [[ "$type" == hermes || "$type" == openclaw ]]; then
+    # DIVE-12185: the default skills every other type gets. Without this a new
+    # seat had none until its first nightly. ~/.hermes is made private first, as
+    # Hermes itself makes it: the skill copy would leave it at the umask's mode.
+    step "Preseeding $type default skills for agent-${name}"
+    [[ "$type" != hermes ]] \
+      || install -d -m 700 -o "agent-${name}" -g "agent-${name}" "/home/agent-${name}/.hermes" || true
+    preseed_default_skills_for_type "$name" "$type"
   elif [[ "$type" == "pi" && -n "$byo_model" ]]; then
     # DIVE-1205: pin the pi agent's default model. pi reads defaultProvider/
     # defaultModel from ~/.pi/agent/settings.json at startup (both the TUI and
