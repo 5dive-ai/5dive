@@ -32,7 +32,7 @@ for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh lib/regist
 done
 set +e
 for fn in cmd_skill_add cmd_skill_rm _skill_list_json install_default_skill_for_agent; do
-  declare -f "$fn" | grep -q '"/home/agent-' && { echo "$fn still aims at the real /home — refusing to run"; exit 2; }
+  grep -q '"/home/agent-' <<<"$(declare -f "$fn")" && { echo "$fn still aims at the real /home — refusing to run"; exit 2; }
 done
 
 PASS=0; FAIL=0
