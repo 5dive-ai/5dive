@@ -39,7 +39,7 @@ PASS=0; FAIL=0
 is() { if [[ "$2" == "$3" ]]; then PASS=$((PASS+1)); echo "  ok   $1"; else FAIL=$((FAIL+1)); echo "  FAIL $1 (want [$3] got [$2])"; fi; }
 have() { [[ -f "$1/SKILL.md" ]] && echo yes || echo no; }
 
-id() { case "$1" in -u) [[ "${2:-}" == agent-* ]] && echo 1000 || command id -u ;; -un) echo root ;; *) command id "$@" ;; esac; }
+id() { case "$1" in -u) [[ "${2:-}" == agent-* ]] && echo 1000 || command id -u ;; *) command id "$@" ;; esac; }
 agent_type() { jq -r --arg n "$1" '.agents[$n].type // empty' "$REG"; }
 agent_isolation_2src() { printf 'standard\tenv\n'; }
 _agent_dir_uid() { echo 1000; }
