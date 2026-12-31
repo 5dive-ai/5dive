@@ -104,7 +104,7 @@ A new task normally waits for the agent's next queue check. For work someone is 
 - A task gets this once. Starting, closing or delivering it ends it, so a task put back in the queue waits its normal turn.
 - An agent whose queue is paused, whose account has run out, or that is held by the pacing floor is not forced. The task waits, and is first when work resumes.
 
-`trigger ls --json` says `start_now` for each webhook, and `can_start_now` where the server knows the option. To change it, remove the webhook and make it again.
+`trigger ls --json` says `start_now` for each webhook, and `can_start_now` where the server knows the option. How a webhook signs in (`auth`) and whether it starts at once are kept in a root-only folder: run `sudo 5dive trigger ls` or `show` to see them. Without sudo both read `unknown (needs sudo)`, `null` in `--json`, which does not mean off. To change it, remove the webhook and make it again.
 
 ## Serve behind HTTPS
 
