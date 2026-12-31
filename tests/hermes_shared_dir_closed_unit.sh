@@ -66,7 +66,7 @@ while IFS= read -r f; do
     [[ -n "$m" ]] || continue
     closed "$m" && ok "$f:$n: $m, agents cannot write" || bad "$f:$n: $m lets every agent write in the shared Hermes folder"
     usable "$m" && ok "$f:$n: $m, agents can read and pass through" || bad "$f:$n: $m stops agents from starting Hermes"
-    sed -n "${n}p" "$f" | grep -qF '/home/claude/.${type}' && continue
+    grep -qF '/home/claude/.${type}' <<<"$(sed -n "${n}p" "$f")" && continue
     passable "$m" && ok "$f:$n: $m, a sandboxed agent can pass through" || bad "$f:$n: $m stops a sandboxed agent from starting Hermes"
   done < <(modes_in "$f")
 done < <(printf '%s\n' install.sh; find src systemd bin -type f | sort)
