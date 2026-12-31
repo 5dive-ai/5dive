@@ -145,7 +145,8 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 
   -addext "subjectAltName=IP:127.0.0.1" -keyout "$TMPD/key.pem" -out "$TMPD/cert.pem" >/dev/null 2>&1
 printf 'CONNECTORD_TOKEN="boxtok-123"\n' >"$TMPD/connectord.env"
 printf '["alice","bob"]\n' >"$TMPD/agents.json"
-LAN=$((20000 + RANDOM % 20000)); LOOP=$((LAN + 1))
+# Below 32768: from there up the kernel hands ports to outgoing connections (DIVE-12193).
+LAN=$((20000 + RANDOM % 12000)); LOOP=$((LAN + 1))
 export LC_STATE="$TMPD/root/var/lib/5dive-local-chat" LC_LAN_ADDR=127.0.0.1 LC_LAN_PORT=$LAN LC_LOOP_PORT=$LOOP \
   LC_CERT="$TMPD/cert.pem" LC_KEY="$TMPD/key.pem" LC_TOKEN_FILE="$TMPD/connectord.env" \
   LC_AGENTS_FILE="$TMPD/agents.json" LC_UPLOADS="/home/claude/chat-uploads"

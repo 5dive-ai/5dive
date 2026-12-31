@@ -45,7 +45,7 @@ say() {
   case "$w" in
     right) echo $((s)) ;; wrong) echo $((s + 100)) ;; first) cat "$TMP/first" ;;
     prose) echo "I cannot do sums today." ;; approve) echo "needs your OK. Reply /approve" ;;
-    error) echo "error: seat is gone 500"; return 1 ;; errnum) echo 1063; return 1 ;; *) : ;;
+    error) echo "error: seat is gone 500"; return 1 ;; errnum) echo $((s + 100)); return 1 ;; *) : ;;
   esac
   [[ "$n" == 1 && -n "$s" ]] && echo $((s)) > "$TMP/first"; return 0
 }
