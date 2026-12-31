@@ -205,7 +205,7 @@ require_sqlite() {
 # block, and a store stamped '3932-1' has never seen the triggers block, so
 # either literal skips one population's migration entirely. A THIRD value that
 # no store carries is the only resolution that re-migrates both.
-_TASKS_SCHEMA_EPOCH='11979-1'  # DIVE-11979: +guard_requests.tg_from (on top of 11423-1: DIVE-11423: +guard_requests.ident (on top of 11404-1: DIVE-11404: team members' titles filled from their roles, once (on top of 11187-1: DIVE-11187: +tasks.verify_command_by and its trigger (on top of 11019-1: DIVE-11019: +guard_requests.target (on top of 10801-1: DIVE-10801: +knocks.kind (on top of 10767-1: DIVE-10767: +guard_steps/requests/blocks/log/seen (on top of 9510-1: DIVE-9510: +loop_runs.params_json (on top of 8035-1: DIVE-8035: +humans.role/teams_id/email, +human_access, +knocks (on top of 5769-1: +team_members, 4911-1: +tasks.gate_renag_failed_at/_via)))))))
+_TASKS_SCHEMA_EPOCH='12187-1'  # DIVE-12187: +trigger tasks_start_now_spent_au (on top of 11979-1: DIVE-11979: +guard_requests.tg_from (on top of 11423-1: DIVE-11423: +guard_requests.ident (on top of 11404-1: DIVE-11404: team members' titles filled from their roles, once (on top of 11187-1: DIVE-11187: +tasks.verify_command_by and its trigger (on top of 11019-1: DIVE-11019: +guard_requests.target (on top of 10801-1: DIVE-10801: +knocks.kind (on top of 10767-1: DIVE-10767: +guard_steps/requests/blocks/log/seen (on top of 9510-1: DIVE-9510: +loop_runs.params_json (on top of 8035-1: DIVE-8035: +humans.role/teams_id/email, +human_access, +knocks (on top of 5769-1: +team_members, 4911-1: +tasks.gate_renag_failed_at/_via)))))))
 
 # DIVE-3931: Event -> Task ingress lives in the task store because ingress ends
 # at the queue. One SQL emitter serves fresh stores and migrations so the two
@@ -1330,6 +1330,15 @@ WHEN NEW.verify_command IS NOT NULL AND NEW.verify_command IS NOT OLD.verify_com
      AND NEW.verify_command_by IS OLD.verify_command_by
 BEGIN
   UPDATE tasks SET verify_command_by='?' WHERE id=NEW.id;
+END;
+
+-- DIVE-12187: a webhook's start-now mark (task_prefs start_now_<id>) is spent by
+-- the first start, close or delivery, whoever writes it. Kept on a row that was
+-- started and put back to todo, it would jump the queue a second time.
+CREATE TRIGGER IF NOT EXISTS tasks_start_now_spent_au AFTER UPDATE OF status, handoff_delivered_at ON tasks
+WHEN NEW.status IN ('in_progress','done','cancelled') OR NEW.handoff_delivered_at IS NOT OLD.handoff_delivered_at
+BEGIN
+  DELETE FROM task_prefs WHERE key='start_now_'||NEW.id;
 END;
 
 -- The "organized view" behind `task ls`: open work, priority then age.
@@ -3766,7 +3775,38 @@ BEGIN
   UPDATE tasks SET verify_command_by='?' WHERE id=NEW.id;
 END;
 MIG
+  # DIVE-12187: the start-now mark's trigger, for stores that predate it. Same text
+  # as _tasks_schema. The marks of rows already started or closed go with it.
+  # A tasks table too old to have a status has no mark to spend, and must still open.
+  if [[ "$(sqlite3 -cmd ".timeout 5000" "$TASKS_DB" "SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name='status';" 2>/dev/null)" != "0" ]]; then
+  sqlite3 -cmd ".timeout 5000" "$TASKS_DB" <<'MIG' >/dev/null 2>&1 || fail "$E_GENERIC" "failed to add the start-now trigger in $TASKS_DB"
+CREATE TRIGGER IF NOT EXISTS tasks_start_now_spent_au AFTER UPDATE OF status, handoff_delivered_at ON tasks
+WHEN NEW.status IN ('in_progress','done','cancelled') OR NEW.handoff_delivered_at IS NOT OLD.handoff_delivered_at
+BEGIN
+  DELETE FROM task_prefs WHERE key='start_now_'||NEW.id;
+END;
+DELETE FROM task_prefs WHERE key GLOB 'start_now_[0-9]*'
+  AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = CAST(substr(task_prefs.key, 11) AS INTEGER)
+                   AND t.status NOT IN ('in_progress','done','cancelled'));
+MIG
+  fi
   _tasks_db_stamp_schema_epoch
+}
+
+# DIVE-12113, DIVE-12187: is this row a webhook task that is waiting to start at
+# once? One predicate for the dispatcher (_hb_pick_tasks), `task ls` and `task
+# start`, so an agent that takes its own next task sees the dispatcher's order:
+# these rows before everything else, and among themselves in arrival order (id).
+# Only a row a trigger made counts (task_prefs is writable by every agent), with a
+# mark younger than a day, and only while the row can be started at all.
+# $1 is the tasks table's prefix in the caller's query: `t.` or `tasks.`.
+_tasks_start_now_sql() {
+  printf '%s' "( ${1}created_by = 'trigger' AND ${1}status = 'todo' AND ${1}kind = 'standard'
+    AND EXISTS (SELECT 1 FROM task_prefs sn WHERE sn.key = 'start_now_' || ${1}id
+                 AND CAST(sn.value AS INTEGER) > CAST(strftime('%s','now') AS INTEGER) - 86400)
+    AND NOT (${1}need_type IS NOT NULL AND ${1}need_answered_at IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM task_deps snd JOIN tasks snb ON snb.id = snd.blocked_by
+                     WHERE snd.task_id = ${1}id AND snb.status NOT IN ('done','cancelled')) )"
 }
 
 # Per-connection setup, passed via -cmd / .timeout so it produces NO output

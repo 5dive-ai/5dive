@@ -3302,13 +3302,8 @@ _hb_merge_ready_count() {
 #   - whatever the waiter will not decide (paused, walled, held by the pacing
 #     floor, a failed wake) stays todo for the tick, which skips the cadence for
 #     a stamped row and picks it first.
-# A claim removes the stamp, so a row gets this once. A stamp older than a day no
-# longer counts. Only a row a trigger made qualifies: task_prefs is writable by
-# every agent, and a stamp must not move an agent's own row to the front.
-#
-# On alias t. NO BACKTICKS AND NO DOUBLE QUOTES inside the SQL (the picker's
-# reason, below).
-_HB_START_NOW_SQL="( t.created_by = 'trigger' AND EXISTS (SELECT 1 FROM task_prefs sn WHERE sn.key = 'start_now_' || t.id AND CAST(sn.value AS INTEGER) > CAST(strftime('%s','now') AS INTEGER) - 86400) )"
+# Any start or close removes the stamp (the store's tasks_start_now_spent_au), so a
+# row gets this once. Which rows qualify: _tasks_start_now_sql (lib/tasks_db.sh).
 _HB_START_NOW_POLL_SEC="${_HB_START_NOW_POLL_SEC:-3}"
 _HB_START_NOW_MAX_SEC="${_HB_START_NOW_MAX_SEC:-7200}"
 _HB_DISPATCH_HOLD_SEC=300
@@ -3318,7 +3313,7 @@ _HB_DISPATCH_HOLD_SEC=300
 _hb_start_now_next() {
   local id; id=$(_hb_pick_task "$1")
   [[ "$id" =~ ^[0-9]+$ ]] || return 0
-  db "SELECT t.id FROM tasks t WHERE t.id=${id} AND ${_HB_START_NOW_SQL};" 2>/dev/null || true
+  db "SELECT t.id FROM tasks t WHERE t.id=${id} AND $(_tasks_start_now_sql t.);" 2>/dev/null || true
 }
 
 # One dispatcher at a time per agent. The tick and the waiter are two processes,
@@ -3497,7 +3492,8 @@ _hb_pick_tasks() {
           -- owner expression is the board's, character for character.
           AND NOT ( (${_TASKS_TFV_SQL})
                     AND $(_tasks_merge_owner_sql t.) <> $(sqlq "$name") )
-        ORDER BY CASE WHEN ${_HB_START_NOW_SQL} THEN 0 ELSE 1 END,
+        ORDER BY CASE WHEN $(_tasks_start_now_sql t.) THEN 0 ELSE 1 END,
+                 CASE WHEN $(_tasks_start_now_sql t.) THEN t.id ELSE 0 END,
                  ${ready_first},
                  CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1
                                  WHEN 'medium' THEN 2 ELSE 3 END,
@@ -4847,7 +4843,6 @@ _hb_claim_task() {
   # as a claim.
   n=$(db "SELECT COUNT(*) FROM tasks WHERE id=${id} AND status='in_progress' AND started_at IS NOT NULL;" 2>/dev/null) || return 1
   [[ "$n" == "1" ]] || return 1
-  db "DELETE FROM task_prefs WHERE key='start_now_${id}';" 2>/dev/null || true   # DIVE-12113: once per row
   # DIVE-2541: THE CLAIM IS A START, SO IT GOES ON THE LEDGER.
   #
   # DIVE-2244 moved the authoritative start from `task start` to this function, and
