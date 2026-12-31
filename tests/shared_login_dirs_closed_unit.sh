@@ -43,7 +43,8 @@ mode() { stat -c %a "$1" 2>/dev/null || echo missing; }
 umask 002   # what every agent runs with
 for t in codex hermes openclaw; do paperclip_seed_for_type "$t" p; done
 check "codex: agents read, only the owner writes"  "$(mode "$H/.codex")"  2750
-check "hermes: agents read, only the owner writes" "$(mode "$H/.hermes")" 2750
+# 2751: a sandboxed agent, outside the group, runs Hermes from this folder.
+check "hermes: agents read, a sandboxed one passes through, only the owner writes" "$(mode "$H/.hermes")" 2751
 for d in .openclaw .openclaw/agents .openclaw/agents/main .openclaw/agents/main/agent; do
   check "openclaw: $d the same" "$(mode "$H/$d")" 2750
 done

@@ -2422,7 +2422,7 @@ _apply_byo_hermes() {
   # for "no credentials." `{}` is hermes' own pre-login shape.
   if [[ "$canonical" == "moonshot" ]]; then
     step "Writing hermes BYO credential for '$canonical' (KIMI_API_KEY → ${hermes_home}/.env)"
-    install -d -m 2750 -o claude -g claude "$hermes_home"  # agents read, claude writes (DIVE-12078)
+    install -d -m 2751 -o claude -g claude "$hermes_home"  # agents read, claude writes (DIVE-12078)
     # DIVE-5805: the values ride STDIN ahead of the script, never argv —
     # sudo logs argv (COMMAND=) into the system journal.
     if ! { printf 'export HERMES_HOME=%q KEY=%q\n' "$hermes_home" "$api_key"; cat <<'KIMI_ENV'; } | sudo -u claude -H bash -s >&2
@@ -4885,7 +4885,7 @@ cmd_create() {
   # crash-loops with `binary not installed`. Repair perms unconditionally
   # right before `systemctl enable --now`, regardless of what tightened them.
   if [[ "$type" == "hermes" ]] && [[ -d /home/claude/.hermes ]]; then
-    chmod 2750 /home/claude/.hermes  # DIVE-12078: agents read, claude writes (see 5dive-hermes-perms.service)
+    chmod 2751 /home/claude/.hermes  # DIVE-12078: agents read, claude writes (see 5dive-hermes-perms.service)
     # DIVE-1394: hermes writes config.yaml/auth.json mode 0600 owner=claude, so
     # a standard-isolation agent (no passwordless sudo) can't read them and the
     # boot-time seed no-op'd — leaving the agent unconfigured on the Nous setup

@@ -1528,7 +1528,10 @@ paperclip_seed_for_type() {
       local src="${pdir}/auth.json"
       [[ -e "$src" ]] || return 0
       # 2750: agents read the login from here, only claude writes (DIVE-12078).
-      install -d -m 2750 -o claude -g claude "/home/claude/.${type}"
+      # Hermes runs from its folder, so a sandboxed agent, outside the group, must
+      # pass through it: 2751.
+      if [[ "$type" == hermes ]]; then install -d -m 2751 -o claude -g claude /home/claude/.hermes
+      else install -d -m 2750 -o claude -g claude "/home/claude/.${type}"; fi
       _paperclip_link_file "$src" "/home/claude/.${type}/auth.json"
       # hermes also pins model.provider/base_url/default in config.yaml;
       # without it the host CLI lands at the "hermes setup" first-run prompt.

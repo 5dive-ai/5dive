@@ -604,8 +604,9 @@ declare -A TYPE_INSTALL=(
   # hermes' upstream installer recreates /home/claude/.hermes at mode 0700,
   # overriding the 2770 from users.sh and blocking agent-* (claude-group)
   # users from traversing it to exec the venv binary — the unit then
-  # crash-loops with `binary not installed`. chmod back to 2750: read and
-  # search for the group, no write (DIVE-12078).
+  # crash-loops with `binary not installed`. chmod back to 2751: read and
+  # search for the group, no write; others only pass through, which a
+  # sandboxed agent needs, being outside the group (DIVE-12078).
   # DIVE-7330: PINNED to Hermes 0.21.5 (tag v2026.9.24), installer and tree
   # from the same commit. From 0.21.6 on, hermes keeps its dependency env per
   # HERMES_HOME (<home>/installs/<key>) and refuses to start without one; a
@@ -627,7 +628,7 @@ declare -A TYPE_INSTALL=(
   # DIVE-8088: --retry 5. raw.githubusercontent.com answers 429 to a shared IP (a CI
   # runner, a busy NAT); curl counts 429/5xx/timeouts as transient and backs off
   # 1-2-4-8-16s, honouring Retry-After. A 404 is not retried. Same on a customer box.
-  [hermes]="{ [[ -x /home/claude/.local/bin/hermes ]] || { curl -fsSL --retry 5 https://raw.githubusercontent.com/NousResearch/hermes-agent/${HERMES_PIN_COMMIT}/scripts/install.sh | setsid -w bash -s -- --skip-setup --branch ${HERMES_PIN_TAG} --commit ${HERMES_PIN_COMMIT} && chmod 2750 /home/claude/.hermes; }; } && ${HERMES_SDK_STEP}"
+  [hermes]="{ [[ -x /home/claude/.local/bin/hermes ]] || { curl -fsSL --retry 5 https://raw.githubusercontent.com/NousResearch/hermes-agent/${HERMES_PIN_COMMIT}/scripts/install.sh | setsid -w bash -s -- --skip-setup --branch ${HERMES_PIN_TAG} --commit ${HERMES_PIN_COMMIT} && chmod 2751 /home/claude/.hermes; }; } && ${HERMES_SDK_STEP}"
   # openclaw's launcher is `#!/usr/bin/env node`, so symlinking only the CLI
   # into ~/.local/bin leaves it unexecutable in systemd/create-time envs where
   # nvm's per-version bin directory is absent from PATH. Install a supported
