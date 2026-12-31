@@ -1368,7 +1368,7 @@ TOOLENV
   # hermes-perms watchdog — hermes resets /home/claude/.hermes to 0700 on
   # every auth.json/config.yaml write, blocking agent-<name> users (in the
   # `claude` group) from traversing to venv/bin/hermes. The .path unit
-  # watches the dir; the .service oneshot chmods it back to 0775.
+  # watches the dir; the .service oneshot chmods it back to 2751.
   curl -fsSL "$REPO/systemd/5dive-hermes-perms.path"    -o "$SYSTEMD_DIR/5dive-hermes-perms.path"
   curl -fsSL "$REPO/systemd/5dive-hermes-perms.service" -o "$SYSTEMD_DIR/5dive-hermes-perms.service"
   ok "hermes-perms units installed"
@@ -1379,10 +1379,11 @@ TOOLENV
   # this script's install path; on --upgrade re-runs the dir is already
   # there. Fail-soft: if /home/claude doesn't exist (atypical), skip.
   if [[ -d /home/claude ]]; then
-    # setgid 2770: new files inherit the `claude` group, so agent-<name> users
-    # (in that group) can read auth state hermes writes — mirroring the perms
-    # established at host-install time in scripts/install/users.sh.
-    install -d -m 2770 -o claude -g claude /home/claude/.hermes
+    # setgid 2751: new files inherit the `claude` group, so agent-<name> users
+    # (in that group) can read auth state hermes writes. No group write: only
+    # claude writes here (DIVE-12078). Runs on every upgrade, so an older box's
+    # open folder is closed too.
+    install -d -m 2751 -o claude -g claude /home/claude/.hermes
     systemctl enable --now 5dive-hermes-perms.path >/dev/null 2>&1 || true
   fi
 
