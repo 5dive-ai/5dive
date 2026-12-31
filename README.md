@@ -118,6 +118,8 @@ sudo 5dive agent import olivia --as=ceo                     # hire one agent
 sudo 5dive team import startup --auth-profile=<account>     # hire a team: CEO, CMO, CTO, researcher, creative
 ```
 
+Already have an OpenClaw on this server? `sudo 5dive agent import --from-openclaw=~/.openclaw --as=mate` makes it a Claude Code agent with the same memory, skills and Telegram bot.
+
 Ready-made teams: `startup`, `marketing`, `ecommerce`, `deploy-team` and `trading`.
 
 ## Ask, tell, task

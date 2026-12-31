@@ -425,6 +425,18 @@ sudo 5dive agent import olivia --as=ceo    # spin up a named agent from a pack
 
 `--as` is the agent's name on your box; the pack supplies the persona, model, and skills. Add `--channels=telegram` to wire a bot at import time. Packs live in the [`5dive-ai/5dive-marketplace`](https://github.com/5dive-ai/5dive-marketplace) registry, and a `5dive.yaml` can reference one with `pack: <slug>`.
 
+### Bring over an OpenClaw you already have
+
+OpenClaw runs on this server without 5dive, and you want the same agent on Claude Code:
+
+```sh
+sudo 5dive agent import --from-openclaw=~/.openclaw --as=mate
+```
+
+Its instructions, memory, your own skills, the Telegram bot and the people allowed to write to it come along. OpenClaw's folder is only read. Stop OpenClaw first (`openclaw gateway stop && openclaw gateway uninstall`), because only one program can read a bot's messages; `--channels=none` leaves the bot where it is. Old chats and scheduled jobs stay behind, and the jobs are listed. Several agents in one OpenClaw: one per run, with `--openclaw-agent=<its name>`.
+
+An OpenClaw agent that already runs on 5dive moves with `sudo 5dive agent switch <name> --to=claude`.
+
 ### See the org layer: `5dive ui`
 
 The web UI is a plugin, in [its own repository](https://github.com/5dive-ai/5dive-ui). One install, no build step, no account:

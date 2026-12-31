@@ -5129,7 +5129,7 @@ cmd_create() {
   # reachability: systemd unit / poller actually running
   if systemctl is-active --quiet "5dive-agent@${name}.service" 2>/dev/null; then
     _hc_ok+=("poller up")
-  else
+  elif [[ "$create_stopped" != 1 ]]; then   # DIVE-12212: asked for with --stopped, so not a fault
     _hc_issues+=("service not active (agent is MUTE) — start it: sudo systemctl start 5dive-agent@${name}.service")
   fi
   # reachability: channel allowlist non-empty (deaf check) for each personal bot.
