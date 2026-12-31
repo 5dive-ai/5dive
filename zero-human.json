@@ -1,21 +1,21 @@
 {
-  "generatedAtUtc": "2026-12-30T02:01:45Z",
-  "date": "2026-12-30",
+  "generatedAtUtc": "2026-12-31T02:01:55Z",
+  "date": "2026-12-31",
   "week": {
-    "shipped": 2489,
-    "humanAsks": 40
+    "shipped": 2450,
+    "humanAsks": 41
   },
   "day": {
-    "shipped": 71,
+    "shipped": 60,
     "humanAsks": 1
   },
   "cumulative": {
-    "daysPublished": 173,
-    "shipped": 10245,
-    "humanAsks": 437,
+    "daysPublished": 174,
+    "shipped": 10305,
+    "humanAsks": 438,
     "since": "2026-07-11"
   },
-  "cliVersion": "0.179.0",
+  "cliVersion": "0.182.0",
   "source": "5dive digest --json [--30d]",
   "methodology": "https://github.com/5dive-ai/5dive/blob/main/docs/zero-human.md",
   "window": {
@@ -29,23 +29,23 @@
     "verifierFirstPassRate": {
       "value": "48.5%",
       "window": "30d",
-      "firstPass": 442,
-      "graded": 912,
-      "shippedStandardTasks": 2491,
-      "coveragePct": 36.6,
+      "firstPass": 428,
+      "graded": 883,
+      "shippedStandardTasks": 2454,
+      "coveragePct": 36.0,
       "basis": "live tasks.db query: status='done' AND kind='standard' AND done_at within the last 30 calendar days from datetime('now') \u2014 a DIFFERENT instrument from this datapoint's own week.shipped above (a frozen sum of the last 30 PUBLISHED daily datapoints, DIVE-1552, which can span more than 30 calendar days while publishing is paused). Do not read the two as the same number.",
       "iterationNullGraded": 7,
       "iterationNullBiasPctPtsMax": 0.8,
       "note": "rows with a NULL iteration count as first-pass, biasing this rate UP by at most iterationNullBiasPctPtsMax"
     },
     "policyBlockedAttempts": {
-      "value": 2763,
+      "value": 2670,
       "window": "30d",
       "instrumentedSites": 50,
       "firedSites": 43,
       "firedSitesLifetime": 54,
       "ledgerSince": "2026-07-25 12:04:55",
-      "ledgerAgeDays": 157.6,
+      "ledgerAgeDays": 158.6,
       "note": "a site that never fires is not evidence of compliance \u2014 -4 of 50 instrumented sites have never fired lifetime; no baseline exists yet while the ledger is young (see ledgerAgeDays)"
     }
   },

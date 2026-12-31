@@ -1,26 +1,20 @@
 {
-  "date": "2026-12-30",
-  "generatedAtUtc": "2026-12-30T02:01:45Z",
+  "date": "2026-12-31",
+  "generatedAtUtc": "2026-12-31T02:01:55Z",
   "window": {
     "days": 30,
-    "from": "2026-11-30",
-    "to": "2026-12-29",
+    "from": "2026-12-01",
+    "to": "2026-12-30",
     "basis": "each task counts once, on the UTC day of its last task.done; the window is the whole days before the publish date"
   },
   "totals": {
-    "shipped": 2476,
-    "reviewed": 988,
-    "firstTry": 538,
-    "sentBack": 450,
-    "sendBacks": 780
+    "shipped": 2440,
+    "reviewed": 957,
+    "firstTry": 518,
+    "sentBack": 439,
+    "sendBacks": 755
   },
   "days": [
-    {
-      "date": "2026-11-30",
-      "reviewed": 42,
-      "firstTry": 25,
-      "sentBack": 17
-    },
     {
       "date": "2026-12-01",
       "reviewed": 40,
@@ -194,11 +188,17 @@
       "reviewed": 16,
       "firstTry": 5,
       "sentBack": 11
+    },
+    {
+      "date": "2026-12-30",
+      "reviewed": 11,
+      "firstTry": 5,
+      "sentBack": 6
     }
   ],
   "reasons": {
     "basis": "one fixed category per send-back, by rule from the reviewer's finding; no match or no preserved finding = other. Sums to totals.sendBacks.",
-    "total": 780,
+    "total": 755,
     "categories": [
       {
         "key": "conflict",
@@ -208,32 +208,32 @@
       {
         "key": "safety",
         "label": "Safety or privacy",
-        "count": 41
+        "count": 39
       },
       {
         "key": "writing",
         "label": "Unclear writing",
-        "count": 119
+        "count": 114
       },
       {
         "key": "tests",
         "label": "Failing tests",
-        "count": 363
+        "count": 349
       },
       {
         "key": "proof",
         "label": "No proof it works",
-        "count": 49
+        "count": 47
       },
       {
         "key": "ask",
         "label": "Not what was asked",
-        "count": 25
+        "count": 27
       },
       {
         "key": "other",
         "label": "Other",
-        "count": 144
+        "count": 140
       }
     ]
   },
