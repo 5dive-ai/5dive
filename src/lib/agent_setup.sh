@@ -1156,9 +1156,29 @@ _skill_needs_manual_install() {
     #   resource loader does NOT scan (it reads ~/.pi/agent/skills — note the
     #   /agent segment — and ~/.agents/skills). So route pi through the manual
     #   git-clone+cp into SKILLS_INSTALL_DIR[pi]=.agents/skills instead (DIVE-1265).
-    grok|pi) return 0 ;;
-    *)       return 1 ;;
+    # hermes, openclaw: upstream moved both to ~/.agents/skills under us, away
+    #   from the dir our map names. Hermes does not read that one, so its seats
+    #   had none of our skills (DIVE-12185). Our own copy cannot be moved.
+    grok|pi|hermes|openclaw) return 0 ;;
+    *)                       return 1 ;;
   esac
+}
+
+# _skill_find_in_repo <clone> <skill> -> the skill's dir inside a cloned repo.
+# Shipped into both manual-install heredocs with `declare -f`. The two published
+# layouts first, then what `npx skills` also finds: the same dir name deeper in
+# the tree, then a SKILL.md whose frontmatter carries the name (DIVE-12185).
+# `find -type f` and `grep -r` do not follow links out of the clone.
+_skill_find_in_repo() {
+  local repo="$1" skill="$2" d hits
+  for d in "$repo/$skill" "$repo/skills/$skill"; do
+    if [ -f "$d/SKILL.md" ]; then printf '%s\n' "$d"; return 0; fi
+  done
+  hits=$(find "$repo" -mindepth 2 -maxdepth 7 -type f -path "*/$skill/SKILL.md" 2>/dev/null | LC_ALL=C sort) || hits=""
+  [ -n "$hits" ] \
+    || hits=$(grep -rlE --include=SKILL.md "^name:[[:space:]]*[\"']?${skill//./\\.}[\"']?[[:space:]]*\$" "$repo" 2>/dev/null | LC_ALL=C sort) || hits=""
+  [ -n "$hits" ] || return 1
+  dirname "${hits%%$'\n'*}"
 }
 
 # _skill_manifest_note <user> <home> <install_dir> <skill> <source>
@@ -1276,7 +1296,7 @@ install_default_skill_for_agent() {
     # emits skill_target_within's own source, so the sub-shell re-asserts with the SAME
     # function and a revert reds both arms together instead of leaving the inner one green.
     sudo -u "$user" -H env SOURCE="$source" SKILL="$skill" INSTALL_DIR="$install_dir" \
-      CONTAINMENT_FN="$(declare -f skill_target_within)" bash -s >&2 <<'MANUAL_SKILL' \
+      CONTAINMENT_FN="$(declare -f skill_target_within)" FIND_FN="$(declare -f _skill_find_in_repo)" bash -s >&2 <<'MANUAL_SKILL' \
       || { warn "default skill '$skill' install failed for agent '$name' (continuing)"; return 1; }
 set -uo pipefail
 unset CLAUDE_CONFIG_DIR
@@ -1284,11 +1304,9 @@ cd "$HOME"
 TMPDIR=$(mktemp -d -t skill-XXXXXX)
 trap 'rm -rf "$TMPDIR"' EXIT
 timeout 60 git clone --depth=1 "https://github.com/$SOURCE.git" "$TMPDIR/repo" >/dev/null 2>&1
-SRC_DIR=""
-for d in "$TMPDIR/repo/$SKILL" "$TMPDIR/repo/skills/$SKILL"; do
-  if [ -f "$d/SKILL.md" ]; then SRC_DIR="$d"; break; fi
-done
-[ -n "$SRC_DIR" ] || { echo "ERROR: skill '$SKILL' not found in $SOURCE (looked at top-level and skills/)" >&2; exit 1; }
+eval "${FIND_FN:?skill finder not supplied — refusing to install}"
+SRC_DIR=$(_skill_find_in_repo "$TMPDIR/repo" "$SKILL") || SRC_DIR=""
+[ -n "$SRC_DIR" ] || { echo "ERROR: skill '$SKILL' not found in $SOURCE" >&2; exit 1; }
 mkdir -p "$HOME/$INSTALL_DIR"
 # DIVE-2370: re-assert containment where the write actually happens. Not a second copy of
 # the predicate — $CONTAINMENT_FN carries the caller's own skill_target_within source.
@@ -1301,7 +1319,7 @@ MANUAL_SKILL
     _skill_manifest_note "$user" "$home" "$install_dir" "$skill" "$source"
     return 0
   fi
-  sudo -u "$user" -H env SOURCE="$source" SKILL="$skill" AGENT_ID="$agent_id" \
+  sudo -u "$user" -H env SOURCE="$source" SKILL="$skill" AGENT_ID="$agent_id" INSTALL_DIR="$install_dir" \
     SKILLS_NPX_FN="$(declare -f _npx_cache_heal _skills_npx_add)" bash -s >&2 <<'DEFAULT_SKILL' \
     || { warn "default skill '$skill' install failed for agent '$name' (continuing)"; return 1; }
 set -uo pipefail
@@ -1314,7 +1332,9 @@ cd "$HOME"
 # DIVE-6206: $SKILLS_NPX_FN carries _skills_npx_add's own source (180s, </dev/null
 # per DIVE-5356, and one retry after clearing a half-extracted npx cache dir).
 eval "${SKILLS_NPX_FN:?npx install helper not supplied — refusing to install}"
-_skills_npx_add "https://github.com/$SOURCE" --skill "$SKILL" --agent "$AGENT_ID" --yes
+_skills_npx_add "https://github.com/$SOURCE" --skill "$SKILL" --agent "$AGENT_ID" --yes || exit
+# DIVE-12185: npx exits 0 when it wrote somewhere else, so look where we need it.
+[ -d "$HOME/$INSTALL_DIR/$SKILL" ] || { echo "ERROR: $INSTALL_DIR/$SKILL missing after install" >&2; exit 1; }
 DEFAULT_SKILL
   _skill_manifest_note "$user" "$home" "$install_dir" "$skill" "$source"
 }

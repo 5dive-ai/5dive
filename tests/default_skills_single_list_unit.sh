@@ -84,7 +84,7 @@ install_default_skill_for_agent() { printf '%s:%s\n' "$3" "$4" >>"$TMP/seeded"; 
 
 # Every harness type with a preseed branch. A type missing here is not caught by
 # this harness — arm 5 below closes that by grading the call sites themselves.
-for type in claude codex grok opencode pi antigravity; do
+for type in claude codex grok opencode pi antigravity hermes openclaw; do
   : >"$TMP/seeded"
   preseed_default_skills_for_type unit-fixture "$type"
   t_eq "provisioner plan ($type)" "$(cat "$TMP/seeded")" "$list_now"

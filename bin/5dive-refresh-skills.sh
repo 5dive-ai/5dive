@@ -108,6 +108,44 @@ retire_core_notify_user() {
   rm -rf "$dir" && echo "  removed stale core notify-user (telegram plugin carries it)"
 }
 
+# DIVE-12185: bring back skills stranded in a dir the harness does not read.
+# `npx skills` moved Hermes installs to ~/.agents/skills, and our map had
+# OpenClaw's at ~/skills. The defaults come back through the re-pull below; this
+# copies what no list knows, a skill the owner added or a pack named.
+#   - once per seat (the marker), so a skill removed later is not brought back;
+#   - a name the right dir already holds, at any depth, is left alone;
+#   - copy, not move: a sandboxed seat's old copies belong to root;
+#   - as the seat, so a link planted in its home reaches nothing new.
+adopt_stranded_skills() { # <user> <home> <type> <skills-dir>
+  local old
+  case "$3:$4" in
+    hermes:.hermes/skills)   old=.agents/skills ;;
+    openclaw:.agents/skills) old=skills ;;
+    *) return 0 ;;
+  esac
+  sudo -u "$1" -H env HOME="$2" OLD="$old" NEW="$4" bash -s <<'ADOPT' || echo "  warn: could not bring back every stranded skill for $1 (continuing)" >&2
+set -uo pipefail
+cd "$HOME" || exit 1
+mark="$NEW/.5dive-stranded-skills-adopted"
+[ ! -e "$mark" ] || exit 0
+rc=0
+mkdir -p "$NEW" || exit 1
+for d in "$OLD"/*/; do
+  id=$(basename "$d")
+  [ -f "$d/SKILL.md" ] || continue
+  [ -z "$(find "$NEW" -mindepth 1 -maxdepth 3 -name "$id" -print -quit)" ] || continue
+  tmp=$(mktemp -d "$NEW/.$id.new.XXXXXX") || { rc=1; continue; }
+  if chmod 755 "$tmp" && cp -r "$d/." "$tmp/" && mv -T "$tmp" "$NEW/$id"; then
+    echo "  brought back $id ($OLD -> $NEW)"
+  else
+    rm -rf "$tmp"; rc=1
+  fi
+done
+[ "$rc" -ne 0 ] || : >"$mark"
+exit "$rc"
+ADOPT
+}
+
 # Resolve the requested agents: an explicit name argument, else every
 # registered agent (registry first, /home/agent-* fallback like
 # 5dive-refresh-plugins.sh).
@@ -126,6 +164,10 @@ for ag in $agents; do
   home=$(getent passwd "$user" | cut -d: -f6)
   [[ -n "$home" && -d "$home" ]] || continue
 
+  skills_dir=$("$FIVE_BIN" agent _skills_install_dir "$ag" 2>/dev/null) || skills_dir=""
+  adopt_stranded_skills "$user" "$home" \
+    "$(jq -r --arg n "$ag" '.agents[$n].type // empty' "$AGENTS_JSON" 2>/dev/null)" "$skills_dir"
+
   # DIVE-6751: a seat created with --no-skills (registry noSkills) has opted out
   # of the defaults; re-pulling them nightly would undo the flag.
   if jq -e --arg n "$ag" '.agents[$n].noSkills == true' "$AGENTS_JSON" >/dev/null 2>&1; then
@@ -136,7 +178,6 @@ for ag in $agents; do
   # Never-booted guard: ~/.claude is created on first boot; skip until then —
   # but only where the skills land under it (see the header, DIVE-6148). An
   # empty answer (old bundle, unreadable registry) keeps the guard.
-  skills_dir=$("$FIVE_BIN" agent _skills_install_dir "$ag" 2>/dev/null) || skills_dir=""
   if [[ ( -z "$skills_dir" || "$skills_dir" == .claude || "$skills_dir" == .claude/* ) \
         && ! -d "$home/.claude" ]]; then
     echo "· $ag — not booted yet (~/.claude absent), skipping"

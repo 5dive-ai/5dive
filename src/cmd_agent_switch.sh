@@ -885,7 +885,7 @@ _switch_skill_dirs() { # <home> <type>
         seen+="$(basename "$f") "; printf '%s\n' "$f"
       done < <(find -P "$d" -mindepth 2 -maxdepth 3 -type f -name SKILL.md -print0 2>/dev/null | sort -z)
       return 0 ;;
-    openclaw) roots=("$home/.openclaw/workspace/skills" "$home/.openclaw/skills" "$home/$(skills_install_dir openclaw)") ;;
+    openclaw) roots=("$home/.openclaw/workspace/skills" "$home/.openclaw/skills" "$home/$(skills_install_dir openclaw)" "$home/skills") ;;
     *) roots=("$home/$(skills_install_dir "$t")") ;;
   esac
   for d in "${roots[@]}"; do
