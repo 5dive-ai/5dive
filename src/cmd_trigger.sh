@@ -89,6 +89,14 @@ _trigger_dirs() {
   TRIGGER_PAYLOAD_DIR="${TRIGGER_STATE_DIR}/payloads"
 }
 
+# Whether this caller can tell if a path exists. Below a folder it may not enter
+# every test says "no such file", which is not an answer (DIVE-12188).
+_trigger_can_tell() {
+  local d; d=$(dirname -- "$1")
+  while [[ ! -e "$d" ]]; do d=$(dirname -- "$d"); done
+  [[ -x "$d" ]]
+}
+
 _trigger_init() {
   tasks_db_init
   _trigger_dirs
@@ -135,9 +143,12 @@ _trigger_secret_ok_for() {
 # log) and a filter on the default log (the line Caddy writes when shelld does
 # not answer). Without both no link is handed out. A Caddyfile that does not
 # route /hooks/ is someone else's front: docs/triggers.md covers it.
+# 0 ready, 1 not ready, 2 this caller may not read the Caddyfile.
 _trigger_link_ready() {
   local cf="${FIVE_TRIGGER_CADDYFILE:-/etc/caddy/Caddyfile}"
+  _trigger_can_tell "$cf" || return 2
   [[ -e "$cf" ]] || return 0
+  [[ -r "$cf" ]] || return 2
   awk '
     /^[[:space:]]*handle \/hooks\/\* \{/ { seen=1; inside=1; next }
     inside && /^[[:space:]]*log_skip[[:space:]]*$/ { skip=1 }
@@ -191,9 +202,10 @@ _trigger_kick() {
 }
 
 # {name: {auth, start_now}} for `ls` and `show`, or {} for a caller that may not read the
-# root-only folder: both are then unknown (null), never guessed.
+# root-only folder: both are then unknown (null), never guessed. Its parent is root-only too.
 _trigger_auth_map() {
   local n
+  _trigger_can_tell "$TRIGGER_SECRET_DIR" || { echo '{}'; return; }
   [[ ! -d "$TRIGGER_SECRET_DIR" || -r "$TRIGGER_SECRET_DIR" && -x "$TRIGGER_SECRET_DIR" ]] || { echo '{}'; return; }
   db "SELECT name FROM event_triggers;" | while IFS= read -r n; do
     _trigger_valid_name "$n" && printf '%s\t%s\t%s\n' "$n" "$(_trigger_auth_of "$n")" "$(_trigger_starts_now "$n" && echo true || echo false)"
@@ -364,14 +376,19 @@ cmd_trigger_ls() {
     [[ -n "$rows" ]] || rows='[]'
     # auth_modes: what `add --auth=` takes on THIS server now. can_start_now: it
     # takes --start-now (an older CLI has no such key).
-    local modes='["hmac","bearer"]'
-    ! _trigger_link_ready || modes='["hmac","bearer","link"]'
+    local modes='["hmac","bearer"]' ready=0
+    _trigger_link_ready || ready=$?
+    case "$ready" in 0) modes='["hmac","bearer","link"]' ;; 2) modes=null ;; esac
     jq -cn --argjson rows "$rows" --argjson auth "$(_trigger_auth_map)" --argjson modes "$modes" \
       '{ok:true,data:{triggers:($rows|map(. + ($auth[.name] // {auth:null,start_now:null}))),auth_modes:$modes,can_start_now:true}}'
     return
   fi
+  local map; map=$(sqlq "$(_trigger_auth_map)")
   dbfmt -box "SELECT t.name,t.source,t.event_pattern AS event,COALESCE(t.source_scope,'-') AS scope,
       t.target,CASE t.enabled WHEN 1 THEN 'active' ELSE 'disabled' END AS state,
+      COALESCE(json_extract($map,'\$.\"'||t.name||'\".auth'),'unknown (needs sudo)') AS auth,
+      CASE json_extract($map,'\$.\"'||t.name||'\".start_now') WHEN 1 THEN 'yes' WHEN 0 THEN 'no'
+        ELSE 'unknown (needs sudo)' END AS starts_at_once,
       COUNT(d.id) AS deliveries,COALESCE(MAX(d.received_at),'-') AS last_delivery
     FROM event_triggers t LEFT JOIN event_deliveries d ON d.trigger_id=t.id
     GROUP BY t.id ORDER BY t.name;"
@@ -397,8 +414,9 @@ cmd_trigger_show() {
       max_payload_bytes,created_at,updated_at,'yes (root-side)' AS secret
       FROM event_triggers WHERE name=$(sqlq "$name");"
     printf 'endpoint = /hooks/%s\n' "$name"
-    printf 'auth = %s\n' "$(jq -r --arg n "$name" '.[$n].auth // "unknown (needs sudo)"' <<<"$(_trigger_auth_map)")"
-    printf 'starts at once = %s\n' "$(jq -r --arg n "$name" '.[$n] | if . == null then "unknown (needs sudo)" elif .start_now then "yes" else "no" end' <<<"$(_trigger_auth_map)")"
+    local map; map=$(_trigger_auth_map)
+    printf 'auth = %s\n' "$(jq -r --arg n "$name" '.[$n].auth // "unknown (needs sudo)"' <<<"$map")"
+    printf 'starts at once = %s\n' "$(jq -r --arg n "$name" '.[$n] | if . == null then "unknown (needs sudo)" elif .start_now then "yes" else "no" end' <<<"$map")"
   fi
 }
 
