@@ -37,6 +37,7 @@ printf '%s\n' "$out"
 
 note="$(grep -E '^(held|report) ' <<<"$out" || true)"
 NOTE_TITLE='Model pins a person should weigh (DIVE-10882)'
+note_num() { "$GH" issue list --state open --limit 50 --json number,title --jq ".[] | select(.title == \"$NOTE_TITLE\") | .number" | head -1; }
 if [[ -n "$note" ]]; then
   {
     echo "OpenRouter's catalog has a newer model in the same family for these pins, but the daily loop does not bump them by itself."
@@ -47,10 +48,14 @@ if [[ -n "$note" ]]; then
     echo
     echo "<sub>Rewritten daily by \`.github/workflows/model-latest.yml\`.</sub>"
   } > note-body.md
-  num="$("$GH" issue list --state open --limit 50 --json number,title --jq ".[] | select(.title == \"$NOTE_TITLE\") | .number" | head -1)"
+  num="$(note_num)"
   if [[ -n "$num" ]]; then "$GH" issue edit "$num" --body-file note-body.md >/dev/null
   else "$GH" issue create --title "$NOTE_TITLE" --body-file note-body.md >/dev/null; fi
   rm -f note-body.md
+else
+  # Nothing left to weigh: an open note would go on naming pins already moved.
+  num="$(note_num)"
+  [[ -z "$num" ]] || "$GH" issue close "$num" --comment "Every pin listed here is current now." >/dev/null
 fi
 
 (( rc == 1 )) || { echo "nothing to bump"; exit 0; }
