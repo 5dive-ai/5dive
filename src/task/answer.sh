@@ -2546,6 +2546,51 @@ cmd_task_escalate() {
      --arg i "$id" --arg np "$new_pri" --arg op "$old_pri" --arg o "$owner" --arg p "$pinged" --arg h "$notified_human"
 }
 
+# DIVE-12235: a follow-up on a FINISHED row opens a new row, and that row used to
+# hold only the new text and the old result, so whoever built or checked it never
+# saw what the first job had asked for. `_task_followup_in_force <id> <ident>`
+# prints the earlier job's brief, done-when and follow-ups (newest first) between
+# two marker lines, or nothing when that row held none. Bounded: each part is cut
+# at a fixed size, and a cut always says where the rest is. Left out: computed
+# grade tables, and the result a follow-up row quotes, since neither is an ask.
+# The grading packet reads the block back by its marker lines (devteam plugin,
+# _task_grade_followups), so the two lines are a contract.
+_task_followup_in_force() {  # <id> <ident>
+  local LC_ALL=C.UTF-8 id="$1" ident="$2" body ac brief="" notes="" i b used=0 left=0
+  local more="[... cut. The rest: 5dive task show ${ident}]"
+  local -a part=()
+  body=$(db "SELECT COALESCE(body,'') FROM tasks WHERE id=${id};")
+  ac=$(db "SELECT COALESCE(acceptance_criteria,'') FROM tasks WHERE id=${id};")
+  [[ "$ac" == "Deliverable meets the intent of: "* ]] && ac=""   # the default names no requirement
+  # part[0] is the brief, every later part one dated follow-up, oldest first.
+  mapfile -d $'\x1e' -t part < <(printf '%s\n' "$body" | awk '
+    /^## COMPUTED GRADE \(DIVE-4825\)/ { table=1; fence=0; next }
+    table { if (/^```/ && ++fence == 2) table=0; next }
+    /^--- Still in force from / { carried=1; quoted=0 }
+    /^--- End of what is still in force from / { carried=0; print; next }
+    !carried && /^Follows [A-Za-z0-9_]+-[0-9]+: / { child=1 }
+    !carried && child && /^Its result: / { quoted=1 }
+    !carried && /^--- Follow-up from .*, 20[0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]Z:$/ { quoted=0; printf "\036" }
+    !quoted { print }')
+  _task_followup_trim() { local t="$1"; t="${t#"${t%%[![:space:]]*}"}"; printf '%s' "${t%"${t##*[![:space:]]}"}"; }
+  brief=$(_task_followup_trim "${part[0]:-}")
+  (( ${#brief} > 4000 )) && brief="${brief:0:4000}"$'\n'"$more"
+  (( ${#ac} > 2000 )) && ac="${ac:0:2000}"$'\n'"$more"
+  for (( i=${#part[@]}-1; i>0; i-- )); do
+    b=$(_task_followup_trim "${part[i]}")
+    (( ${#b} > 2100 )) && b="${b:0:2100}"$'\n'"$more"
+    if (( used + ${#b} > 6000 )); then left=$i; break; fi
+    used=$(( used + ${#b} )); notes+="${notes:+$'\n\n'}$b"
+  done
+  (( left )) && notes+=$'\n\n'"[${left} older follow-up(s) not shown: 5dive task show ${ident}]"
+  [[ -n "$brief$ac$notes" ]] || return 0
+  printf '%s\n' "--- Still in force from ${ident}, except where the follow-up above replaces it ---"
+  [[ -z "$brief" ]] || printf 'Brief:\n%s\n' "$brief"
+  [[ -z "$ac" ]] || printf 'Done when:\n%s\n' "$ac"
+  [[ -z "$notes" ]] || printf 'Follow-ups on it, newest first (the newest wins):\n%s\n' "$notes"
+  printf '%s' "--- End of what is still in force from ${ident} ---"
+}
+
 # DIVE-5507 (lodar 2026-10-04, on the Mini App task view: "send follow up or link
 # to chat with the task id"): the owner steers a running task from where he reads
 # it. One verb, because the exec tunnel carries `task` free text and refuses
@@ -2621,6 +2666,8 @@ cmd_task_followup() {
       by=(--assistant="$label")
     fi
     cbody+=$'\n\n'"Follows ${ident}: ${title}"
+    local inforce; inforce=$(_task_followup_in_force "$id" "$ident")
+    [[ -n "$inforce" ]] && cbody+=$'\n\n'"${inforce}"$'\n'
     [[ -n "$presult" ]] && cbody+=$'\n'"Its result: ${presult}"
     out=$( ( JSON_MODE=1 cmd_task_add --parent="$ident" --assignee="$assignee" --priority="$prio" \
              "${by[@]}" --body="$cbody" -- "$ctitle" ) 2>/dev/null ); rc=$?

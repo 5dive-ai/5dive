@@ -165,6 +165,40 @@ rc=$(run DIVE-3 --text="hello")
 eq_t  "F7: ... and files nothing" "$(kids DIVE-3)" "0"
 db "UPDATE tasks SET status='todo' WHERE ident='DIVE-3';"
 
+# --- H. a follow-up on a finished row carries what that row asked for (DIVE-12235) ---
+# The new row used to hold the new text and the old result only, so its builder and
+# its checker never saw the first job's requirements.
+kid_of() { jq -r '(.data // .) | .child' "$TMP/out" 2>/dev/null; }
+seed DIVE-20 done dev $'Make the button blue.\nKeep the logo.\n\n--- Follow-up from the owner, 2026-12-01 10:00Z:\nmake it green\n\n## COMPUTED GRADE (DIVE-4825) — FLAGGED\n\n```\nTABLE-NOISE\n```\n\n--- Follow-up from the owner, 2026-12-01 11:00Z:\nno, make it red'
+db "UPDATE tasks SET acceptance_criteria='The button works on a phone.', result='OLD-RESULT' WHERE ident='DIVE-20';"
+JSON_MODE=1; rc=$(run DIVE-20 --text="and make it bigger" --from=telegram); JSON_MODE=0
+kb=$(body "$(kid_of)")
+eq_t  "H1: the follow-up is filed" "$rc" "0"
+eq_t  "H2: the owner's new text stays first" "${kb%%$'\n'*}" "and make it bigger"
+has_t "H3: the earlier brief is there, marked as still in force" "$kb" $'--- Still in force from DIVE-20, except where the follow-up above replaces it ---\nBrief:\nMake the button blue.\nKeep the logo.'
+has_t "H4: ... with its done-when" "$kb" $'Done when:\nThe button works on a phone.'
+has_t "H5: ... and its follow-ups, the newest first" "$(tr '\n' ' ' <<<"$kb")" "11:00Z: no, make it red  --- Follow-up from the owner, 2026-12-01 10:00Z: make it green"
+not_t "H6: a computed grade table is not carried" "$kb" "TABLE-NOISE"
+has_t "H7: the old result still follows, after the block" "${kb#*--- End of what is still in force from DIVE-20 ---}" "Its result: OLD-RESULT"
+# A follow-up on a follow-up: the first job's asks survive, the quoted result does not.
+k1=$(kid_of); db "UPDATE tasks SET status='done', result='SECOND-RESULT' WHERE ident='$k1';"
+JSON_MODE=1; run "$k1" --text="add a shadow" --from=telegram >/dev/null; JSON_MODE=0
+kb=$(body "$(kid_of)")
+has_t "H8: a follow-up on a follow-up keeps the middle ask" "$kb" "and make it bigger"
+has_t "H9: ... and the first job's" "$kb" "Keep the logo."
+not_t "H10: ... without the result the middle row quoted" "$kb" "OLD-RESULT"
+# Bounded, and a cut says so.
+seed DIVE-21 done dev "$(printf 'ж%.0s' {1..9000})"
+JSON_MODE=1; run DIVE-21 --text="shorter" --from=telegram >/dev/null; JSON_MODE=0
+kb=$(body "$(kid_of)")
+eq_t  "H11: a long brief is cut at 4000 characters, not bytes" "$(grep -o 'ж' <<<"$kb" | wc -l | tr -d ' ')" "4000"
+has_t "H12: ... and the cut names where the rest is" "$kb" "The rest: 5dive task show DIVE-21"
+# The default done-when names no requirement, and a row that asked for nothing adds no block.
+seed DIVE-22 done dev ""
+db "UPDATE tasks SET acceptance_criteria='Deliverable meets the intent of: Fix the login page. Maker records in the done result WHAT was built' WHERE ident='DIVE-22';"
+JSON_MODE=1; run DIVE-22 --text="again" --from=telegram >/dev/null; JSON_MODE=0
+not_t "H13: nothing earlier means no block" "$(body "$(kid_of)")" "Still in force"
+
 # --- D. refusals, and nothing is written ---------------------------------------
 rc=$(run DIVE-3 --text="hello")
 [[ "$rc" != "0" ]] && ok_t "D1: a row with no assignee is refused" || bad_t "D1: a row with no assignee is refused" "rc=$rc"

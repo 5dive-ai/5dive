@@ -6416,7 +6416,7 @@ _hb_nudge_text() { # <agent> <task_id> <task_ident>
     _hb_trial=""
     _hb_turns=$(_hb_grade_turn_budget)
     _hb_grade_packet_available "$task_id" 2>/dev/null \
-      && _hb_read="you are GRADING it: run '5dive task grade-context ${task_ident}' and grade from that bounded packet (acceptance criteria, the delivery's claim block, the diff at the delivered sha, the checks to re-run) — do not '5dive task show ${task_ident}' unless the packet says a field is missing"
+      && _hb_read="you are GRADING it: run '5dive task grade-context ${task_ident}' and grade from that bounded packet (acceptance criteria, the owner's follow-ups, the delivery's claim block, the diff at the delivered sha, the checks to re-run) — do not '5dive task show ${task_ident}' unless the packet says a field is missing"
   fi
   # DIVE-8778: a row `loop spawn --schema` filed (the goal planner, a loop grader) is read by a MACHINE:
   # its result must be the JSON object itself. The prose rule below beat the planner prompt's «return

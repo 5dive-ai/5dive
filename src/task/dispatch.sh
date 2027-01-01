@@ -179,7 +179,8 @@ _task_usage() {
   followup <id> --text="..." [--from=<who>]     the owner's follow-up: append it to the
                                                 body, send it to the assignee (--wake);
                                                 on a done/cancelled row it files a child
-                                                task for the assignee instead
+                                                task for the assignee instead, with what the
+                                                finished row asked for marked as still in force
                                                 [--assistant=<name>]: from the owner's AI assistant
                                                 of that name, answered on the task
   rm <id>                                       delete (cascades subtasks + edges)
