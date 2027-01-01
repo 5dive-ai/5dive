@@ -8,6 +8,8 @@
 #   R*  what is refused, and that nothing was made
 #   M*  what moves, and that the source folder is byte for byte as it was
 #   T*  every place a bot token can be, L* links, A* which agent has the bot
+#   G*  what counts as a running OpenClaw (the real check, on real processes)
+#   P*  what other accounts can read while the skills are copied
 #
 # `cmd_create`, systemd and the account are stand-ins; the reader, the unpacking,
 # the converters and the writers are the real ones.
@@ -56,7 +58,18 @@ require_root() { :; }
 registry_read() { cat "$TMP/reg"; }
 registry_write() { cat >"$TMP/reg"; }
 systemctl() { printf '%s\n' "$*" >>"$TMP/sysctl"; }
+eval "real$(declare -f _oc_gateway_runs)"   # real_oc_gateway_runs, for G*
 _oc_gateway_runs() { [[ -f "$TMP/gateway-up" ]]; }
+# The real copier, after a look at what is readable at that moment (P1).
+eval "real$(declare -f _switch_carry_skills)"
+_switch_carry_skills() { [[ -n "$_OWN_STAGE_DIR" ]] && readable_by_others "$_OWN_STAGE_DIR" >"$TMP/readable"; real_switch_carry_skills "$@"; }
+# Every file another account could open, through folders it can enter; the one
+# folder handed to the agent's account (700) is closed to the rest.
+readable_by_others() { # <folder>
+  find "$1" -type d ! -perm /011 -prune -o -type f -perm /044 -print
+  printf 'looked at %s files\n' "$(find "$1" -type f | wc -l)"
+  grep -rlF -- "$TOKEN" "$1" | sed 's/^/token in /'
+}
 auth_creds_present() { [[ "${2:-}" == claudeacct ]]; }   # never the host's own sign-in
 _create_uses_demo_ai() { return 1; }
 _import_demo_ai_default() { return 1; }
@@ -162,11 +175,37 @@ else bad_t "M7 source changed" "$(diff "$TMP/before" "$TMP/after")"; fi
 if grep -q -- 'enable --now .*mate' "$TMP/sysctl"; then ok_t "M8 it is started, and at boot"; else bad_t "M8 start" "$(cat "$TMP/sysctl")"; fi
 if (( RC == 0 )) && [[ "$OUT" != *"$TOKEN"* ]]; then ok_t "M9 the token is in no output"; else bad_t "M9 token printed" "rc=$RC"; fi
 
+# The token is in a file at that moment (else this arm would prove nothing), and
+# nothing at all is open to another account.
+if grep -q '^token in ' "$TMP/readable" && ! grep -q '^/' "$TMP/readable"; then ok_t "P1 while the skills are copied, no other account can read the token or the instructions"
+else bad_t "P1 readable by others" "$(cat "$TMP/readable" 2>&1)"; fi
+
 JSON_MODE=1; run --from-openclaw="$O" --as=deck --openclaw-agent=deckhand; JSON_MODE=0
 if (( RC == 0 )) && ! grep -q -- '--telegram-token' "$TMP/create" && grep -q PUFFIN "$SWITCH_HOME_ROOT/agent-deck/.claude/CLAUDE.md" \
   && [[ "$(jq -c '[.data.telegram.moved, .data.account, (.data.scheduledJobs.jobs | map(.name + " " + .when))]' <<<"$OUT")" == '[false,"claudeacct",["Bilge check every 6 h"]]' ]]; then
   ok_t "A1 the other agent comes with its own files and does not take the first one's bot"
 else bad_t "A1 second agent" "rc=$RC $OUT"; fi
+
+# ------------------------------------------------------------------ G: running or not
+# The real check against real processes of this account. Where an OpenClaw really
+# runs under it, "not running" cannot be shown, so that is said, not passed over.
+gw() { ( systemctl() { return 1; }; real_oc_gateway_runs "$(id -un)" ); }
+held() { # <want: up|down> <label> <argv0> <args...> — a process with that command line, while the check looks
+  local want="$1" label="$2" a0="$3" pid got=down i; shift 3
+  ( exec -a "$a0" bash "$@" ) >/dev/null 2>&1 & pid=$!
+  for i in {1..50}; do [[ "$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null)" == "$a0 $* " ]] && break; command sleep 0.1; done
+  (( i < 50 )) || got="never started"
+  [[ "$got" != down ]] || { gw && got=up; }
+  pkill -P "$pid" 2>/dev/null; kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+  if [[ "$got" == "$want" ]]; then ok_t "$label"; else bad_t "$label" "want $want, got $got"; fi
+}
+mkdir -p "$TMP/g/openclaw/dist" "$TMP/g/bin"
+printf 'command sleep 20\n:\n' | tee "$TMP/g/openclaw/dist/index.js" "$TMP/g/bin/openclaw" >/dev/null
+if gw; then bad_t "G0 no OpenClaw of this account runs before the G arms" "one does: stop it, or run this as another account"; fi
+held down "G1 the shell that stops OpenClaw and then imports is not a running OpenClaw" bash -c 'command sleep 20; : openclaw gateway stop && openclaw gateway uninstall && 5dive agent import'
+held up "G2 a stock gateway (node .../openclaw/dist/index.js) is" node "$TMP/g/openclaw/dist/index.js" gateway --port 18789
+held up "G3 so is one started by hand (node .../bin/openclaw gateway)" /usr/bin/node "$TMP/g/bin/openclaw" gateway
+held up "G4 and one that retitled itself openclaw-gateway" openclaw-gateway "$TMP/g/bin/openclaw"
 
 # ------------------------------------------------------------------ T: where a token can be
 N=0

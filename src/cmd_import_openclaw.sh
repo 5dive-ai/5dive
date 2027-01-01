@@ -371,12 +371,31 @@ _oc_read() { # <folder> <openclaw-agent|"">
   _own_rights_run python3 -I -c "$prog" "$1" "$2"
 }
 
-# rc 0 while an OpenClaw of <account> runs on this server. A stock gateway's
-# command line is `node …/openclaw/dist/index.js`, one started by hand retitles
-# itself openclaw-gateway.
+# rc 0 when this command line is an OpenClaw gateway's. A stock one is `node
+# …/openclaw/dist/index.js`, one started by hand retitles itself openclaw-gateway.
+# Read argument by argument: a shell whose text only names the gateway is not one,
+# and the shell that runs our own stop line and then this import is such a shell.
+_oc_is_gateway() { # <argv...>
+  [[ "${1:-}" =~ ^([^\ ]*/)?openclaw-gateway(\ |$) ]] && return 0
+  case "$(basename -- "${1:-x}")" in node|nodejs|bun|openclaw|openclaw.mjs) ;; *) return 1 ;; esac
+  while (( $# )); do
+    [[ "$1" =~ ^[^\ ]*/openclaw/dist/(index|entry)\.m?js$ ]] && return 0
+    [[ "$1" =~ ^([^\ ]*/)?openclaw(\.mjs)?$ && "${2:-}" == gateway ]] && return 0
+    shift
+  done
+  return 1
+}
+
+# rc 0 while an OpenClaw of <account> runs on this server.
 _oc_gateway_runs() { # <account>
+  local p pids; local -a argv
   systemctl --user -M "$1@" is-active --quiet openclaw-gateway.service 2>/dev/null && return 0
-  pgrep -u "$1" -f '(^|/)openclaw-gateway( |$)|/openclaw/dist/(index|entry)\.m?js|openclaw(\.mjs)? gateway( |$)' >/dev/null 2>&1
+  pids=$(pgrep -u "$1" -f openclaw 2>/dev/null) || return 1
+  while IFS= read -r p; do
+    argv=(); { mapfile -d '' -t argv <"/proc/$p/cmdline"; } 2>/dev/null || continue
+    _oc_is_gateway ${argv[@]+"${argv[@]}"} && return 0
+  done <<<"$pids"
+  return 1
 }
 
 # The account the new agent runs on: the one named, the server's shared Claude
@@ -416,10 +435,13 @@ _import_from_openclaw() {
   fi
 
   # ---- 1. read
-  local stage home rc=0 meta why
-  # In the folder the exit handler removes, however this ends: it holds a bot token.
-  _own_stage_dir && stage=$(mktemp -d "$_OWN_STAGE_DIR/XXXXXX") || fail "$E_GENERIC" "could not make a temporary folder"
-  home="$stage/home"; mkdir "$home"
+  local stage open home rc=0 meta why
+  # Both in the folder the exit handler removes, however this ends. $stage holds the
+  # bot token and stays closed to every other account; $open holds only the unpacked
+  # files, and is the one the new agent's account gets to enter, in step 4.
+  _own_stage_dir && stage=$(mktemp -d "$_OWN_STAGE_DIR/XXXXXX") && open=$(mktemp -d "$_OWN_STAGE_DIR/XXXXXX") \
+    || fail "$E_GENERIC" "could not make a temporary folder"
+  home="$open/home"; mkdir -m 700 "$home"
   step "Reading $from (nothing in it is changed)"
   _oc_read "$from" "$oc" >"$stage/in.tgz" 2>"$stage/why" || rc=$?
   if (( rc != 0 )); then
@@ -506,8 +528,8 @@ _import_from_openclaw() {
   _switch_install_file "$user" "$stage/handoff.md" "$to/$SWITCH_HANDOFF_FILE" 644 "$to" || true
 
   # The skills are copied by the agent's own account, so it has to reach the copy.
-  chmod 711 "$_OWN_STAGE_DIR" "$stage"; chmod 700 "$home"; chown -R -h "$user:$user" "$home"
-  chmod 600 "$stage/import.json" "$stage/in.tgz"
+  # $home is that account's alone; $stage, beside it, is still 700.
+  chown -R -h "$user:$user" "$home"; chmod 711 "$_OWN_STAGE_DIR" "$open"
   skills=$(_switch_carry_skills "$name" openclaw claude) || skills=""
   copied=$(sed -n 's/^copied //p' <<<"$skills" | jq -R . | jq -cs 'map(select(length > 0))')
   dropped=$(sed -n 's/^dropped //p' <<<"$skills" | jq -R . | jq -cs 'map(select(length > 0))')
@@ -541,6 +563,6 @@ _import_from_openclaw() {
   local result
   result=$(jq -c --argjson c "$copied" --argjson d "$dropped" --argjson n "$atoms" --argjson up "$up" --argjson b "$moves_bot" --argjson al "${allowed:-0}" --arg a "${account:-default}" --arg name "$name" \
     '{name:$name, from:"openclaw", openclawAgent:.agent, folder, account:$a, memoryNotes:$n, copied:$c, dropped:$d, telegram:{moved:($b == 1), allowed:$al}, scheduledJobs:{carried:false, jobs}, linksSkipped:.links, running:$up}' <<<"$meta")
-  rm -rf -- "$stage"
+  rm -rf -- "$stage" "$open"
   ok "$said" '$r' --argjson r "$result"
 }
