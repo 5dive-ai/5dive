@@ -2554,7 +2554,9 @@ cmd_task_escalate() {
 # at a fixed size, and a cut always says where the rest is. Left out: computed
 # grade tables, and the result a follow-up row quotes, since neither is an ask.
 # The grading packet reads the block back by its marker lines (devteam plugin,
-# _task_grade_followups), so the two lines are a contract.
+# _task_grade_followups), so the two lines are a contract. A block can hold an older
+# block, and a cut can take the older one's End line with it, so a block ends at the
+# End line that names the row its first line named, never at the next one.
 _task_followup_in_force() {  # <id> <ident>
   local LC_ALL=C.UTF-8 id="$1" ident="$2" body ac brief="" notes="" i b used=0 left=0
   local more="[... cut. The rest: 5dive task show ${ident}]"
@@ -2566,11 +2568,11 @@ _task_followup_in_force() {  # <id> <ident>
   mapfile -d $'\x1e' -t part < <(printf '%s\n' "$body" | awk '
     /^## COMPUTED GRADE \(DIVE-4825\)/ { table=1; fence=0; next }
     table { if (/^```/ && ++fence == 2) table=0; next }
-    /^--- Still in force from / { carried=1; quoted=0 }
-    /^--- End of what is still in force from / { carried=0; print; next }
-    !carried && /^Follows [A-Za-z0-9_]+-[0-9]+: / { child=1 }
-    !carried && child && /^Its result: / { quoted=1 }
-    !carried && /^--- Follow-up from .*, 20[0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]Z:$/ { quoted=0; printf "\036" }
+    !carried && /^--- Still in force from / { carried=$6; sub(/,$/, "", carried); quoted=0 }
+    carried { print; if (/^--- End of what is still in force from / && $10 == carried) carried=""; next }
+    /^Follows [A-Za-z0-9_]+-[0-9]+: / { child=1 }
+    child && /^Its result: / { quoted=1 }
+    /^--- Follow-up from .*, 20[0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]Z:$/ { quoted=0; printf "\036" }
     !quoted { print }')
   _task_followup_trim() { local t="$1"; t="${t#"${t%%[![:space:]]*}"}"; printf '%s' "${t%"${t##*[![:space:]]}"}"; }
   brief=$(_task_followup_trim "${part[0]:-}")

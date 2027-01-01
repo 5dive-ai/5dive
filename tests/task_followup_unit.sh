@@ -193,6 +193,25 @@ JSON_MODE=1; run DIVE-21 --text="shorter" --from=telegram >/dev/null; JSON_MODE=
 kb=$(body "$(kid_of)")
 eq_t  "H11: a long brief is cut at 4000 characters, not bytes" "$(grep -o 'ж' <<<"$kb" | wc -l | tr -d ' ')" "4000"
 has_t "H12: ... and the cut names where the rest is" "$kb" "The rest: 5dive task show DIVE-21"
+# Three deep, and a cut that took the inner block's End line: a block ends where its
+# OWN row's End line is, so the older asks never read as the newest row's own.
+done_with() { db "UPDATE tasks SET status='done', result='$1-RESULT', acceptance_criteria='$1-DONEWHEN', body=body||$(sqlq $'\n\n--- Follow-up from the owner, 2026-12-01 1'"$2"$':00Z:\n'"$1-NOTE") WHERE ident='$3';"; }
+next_of() { JSON_MODE=1; run "$1" --text="$2" --from=telegram >/dev/null; JSON_MODE=0; kid_of; }
+for want in short cut; do
+  [[ $want == short ]] && r=DIVE-23 b='ONE-BRIEF' || { r=DIVE-24; b="ONE-BRIEF $(printf 'x%.0s' {1..9000})"; }
+  seed "$r" open dev "$b"; done_with ONE 1 "$r"
+  k2=$(next_of "$r" "TWO-ASK"); done_with TWO 2 "$k2"
+  k3=$(next_of "$k2" "THREE-ASK"); done_with THREE 3 "$k3"
+  kb=$(body "$(next_of "$k3" "FOUR-ASK")")
+  own="${kb##*$'\nFollow-ups on it, newest first (the newest wins):\n'}"; own="${own%%$'\n--- End of'*}"
+  eq_t  "H14: three deep ($want), the last row's own follow-up is the only one listed as its own" "$own" $'--- Follow-up from the owner, 2026-12-01 13:00Z:\nTHREE-NOTE'
+  [[ $want == cut ]] && eq_t "H15: (the cut did take an End line)" "$(grep -c "^--- End of what is still in force from $r ---" <<<"$kb")" "0"
+  for w in TWO-ASK THREE-ASK TWO-DONEWHEN THREE-DONEWHEN TWO-NOTE; do
+    [[ $want == cut && $w == TWO-* && $w != TWO-ASK ]] && continue   # past the 4000, under the cut line
+    eq_t "H16: ... $w is carried once ($want)" "$(grep -cx "$w" <<<"$kb")" "1"
+  done
+  not_t "H17: ... and no result but the last one is ($want)" "$kb" "TWO-RESULT"
+done
 # The default done-when names no requirement, and a row that asked for nothing adds no block.
 seed DIVE-22 done dev ""
 db "UPDATE tasks SET acceptance_criteria='Deliverable meets the intent of: Fix the login page. Maker records in the done result WHAT was built' WHERE ident='DIVE-22';"
