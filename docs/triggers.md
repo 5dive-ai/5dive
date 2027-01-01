@@ -93,6 +93,24 @@ Paste that one link into the other service. Anyone who has it can file tasks, so
 
 In amoCRM, subscribe the link to incoming messages only. An outgoing-message event would make a task for each reply.
 
+### Only some of the calls
+
+One service often sends every channel's messages to the same address. To give each agent its own channel, make one webhook per agent and say which values of a field it takes:
+
+```sh
+printf '%s\n' "$SECRET" | sudo 5dive trigger add webhook --name=jane-max \
+  --event='*' --assignee=jane --auth=link --secret-from-stdin \
+  --where='payload.origin in ["pro.wappi.3"]'
+```
+
+- `payload.origin` is the field named `origin` at any depth of a JSON or form-encoded body (amoCRM's is `message[add][0][origin]`). Give more of the path to be exact: `payload.message.add.0.origin`.
+- `== "value"` takes one value, `in ["a","b"]` up to 20. They match whole and exactly, capitals included; a number or `true` is compared as it is written. There are no patterns.
+- Several `--where` must all match. If a call has the field more than once, one match is enough.
+- **A call that does not match** is answered `202`, so the sender does not try again. It makes no task and is `filtered` in `trigger deliveries`, with the value it had: a quick way to learn what a service calls its channels. A plain-text body has no fields, so it never matches.
+- Repeats are still dropped per webhook: two webhooks that take the same message each make one task.
+
+`trigger ls --json` lists each webhook's `filters`, and says `can_filter_payload` where the server knows the option. To change a filter, remove the webhook and make it again.
+
 ### Start at once
 
 A new task normally waits for the agent's next queue check. For work someone is waiting on, make the webhook with `--start-now` (any kind of webhook, not GitHub):
@@ -145,6 +163,6 @@ sudo 5dive trigger rm github-issues
 
 Signing secrets and authenticated raw payloads are owner-only files below `/var/lib/5dive/triggers`; the group-readable task database stores references and bounded normalized metadata, not secret values. Invalid signatures are recorded without parsing or preserving the body. Replay uses the sender's original signature and the normal verification path, so it cannot bypass authentication; rotation may intentionally make an older delivery unreplayable.
 
-A valid signature authenticates the sender, not the payload's instructions. Every task body marks event content as external and untrusted, and rules support only exact event/action matching plus small equality filters for `label.name`, `branch`, and `actor`. No payload field is interpolated into a command.
+A valid signature authenticates the sender, not the payload's instructions. Every task body marks event content as external and untrusted, and rules support only exact event/action matching plus small equality filters for `label.name`, `branch`, `actor` and, on a webhook, [a field of the body](#only-some-of-the-calls). No payload field is interpolated into a command.
 
 `--max-pending=N` applies backpressure using the number of still-open tasks created by that trigger. `--on-overflow=park` (the default) records excess delivery work without spawning another task; `fail` instead returns a conflict. Both outcomes remain in `trigger deliveries` and the local UI's Triggers view.
