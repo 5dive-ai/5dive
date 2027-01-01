@@ -19,7 +19,7 @@ _trigger_usage() {
 
   sudo 5dive trigger add webhook --name=<slug> --event=<event.type>|'*' \
     --assignee=<agent>|--role=<role> --secret-from-stdin [--where='actor == "service"'] \
-    [--auth=bearer|link] [--start-now]
+    [--where='payload.<field> in ["a","b"]'] [--auth=bearer|link] [--start-now]
 
   5dive trigger ls
   5dive trigger show <name>
@@ -66,8 +66,14 @@ other fields), marked untrusted.
 saved payloads, so a later call to /hooks/<name> is refused as unknown. Tasks it
 already made stay. Removing a trigger that is not there is a no-op.
 
-Filters are deliberately small: label.name, branch, or actor equality. Payload
-text is always marked untrusted and is never interpolated into a shell command.
+Filters are deliberately small: label.name, branch or actor equality and, on a
+webhook, a field of the body: --where='payload.origin == "instagram_business"' or
+--where='payload.origin in ["pro.wappi.3","pro.wappi.tg"]'. payload.origin is the
+field of that name at any depth, in a JSON or a form body; more of the path narrows
+it (payload.message.add.0.origin). Values match whole and exactly. Several --where
+must all match. A call that does not match is answered 202, makes no task and is
+"filtered" in `trigger deliveries`, with the value it had. Payload text is always
+marked untrusted and is never interpolated into a shell command.
 USAGE
 }
 
@@ -212,12 +218,31 @@ _trigger_auth_map() {
   done | jq -Rnc '[inputs | split("\t") | {(.[0]): {auth:.[1], start_now:(.[2] == "true")}}] | add // {}'
 }
 
+# _trigger_filter_json <source> [--where value ...]. A payload field is kept as
+# {"payload.<path>": [values]}: a CLI from before it reads that as a mismatch, so
+# after a downgrade such a trigger takes nothing rather than everything (DIVE-12236).
+# The API reads "unsupported --where" as "update this server first": frozen words.
 _trigger_filter_json() {
   python3 - "$@" <<'PY'
 import json, re, sys
 out = {}
 pat = re.compile(r'^\s*(label\.name|branch|actor)\s*==\s*"([^"\r\n]{1,256})"\s*$')
-for raw in sys.argv[1:]:
+VALUE = r'"[^"\x00-\x1f\x7f]{1,256}"'
+field = re.compile(r'\s*payload\.([A-Za-z0-9_\-.\[\]]{1,128})\s*(?:==\s*(%s)|in\s*\[\s*(%s(?:\s*,\s*%s){0,19})\s*\])\s*' % (VALUE, VALUE, VALUE))
+def refuse(why):
+    print(json.dumps({"ok": False, "error": why}))
+    raise SystemExit(3)
+for raw in sys.argv[2:]:
+    f = field.fullmatch(raw)
+    path = ".".join(re.findall(r"[^.\[\]]+", f.group(1))) if f else ""
+    if path:
+        if sys.argv[1] != "webhook":
+            refuse("a payload field filter is for webhook triggers only")
+        key = "payload." + path
+        if key in out:
+            refuse("duplicate --where field: %s" % key)
+        out[key] = list(dict.fromkeys(re.findall(r'"([^"]*)"', f.group(2) or f.group(3))))
+        continue
     m = pat.fullmatch(raw)
     if not m:
         print(json.dumps({"ok": False, "error": "unsupported --where: %s" % raw}))
@@ -326,7 +351,7 @@ cmd_trigger_add() {
   fi
 
   local filter_doc filter_json frc=0
-  filter_doc=$(_trigger_filter_json "${wheres[@]}") || frc=$?
+  filter_doc=$(_trigger_filter_json "$source" "${wheres[@]}") || frc=$?
   (( frc == 0 )) || fail "$E_VALIDATION" "$(jq -r '.error // "invalid filter"' <<<"$filter_doc" 2>/dev/null)"
   filter_json=$(jq -c '.filter' <<<"$filter_doc")
   [[ "$(db "SELECT COUNT(*) FROM event_triggers WHERE name=$(sqlq "$name");")" == "0" ]] \
@@ -375,12 +400,13 @@ cmd_trigger_ls() {
       GROUP BY t.id ORDER BY t.name;")
     [[ -n "$rows" ]] || rows='[]'
     # auth_modes: what `add --auth=` takes on THIS server now. can_start_now: it
-    # takes --start-now (an older CLI has no such key).
+    # takes --start-now, can_filter_payload: --where='payload.<field> ...' (an older
+    # CLI has no such keys).
     local modes='["hmac","bearer"]' ready=0
     _trigger_link_ready || ready=$?
     case "$ready" in 0) modes='["hmac","bearer","link"]' ;; 2) modes=null ;; esac
     jq -cn --argjson rows "$rows" --argjson auth "$(_trigger_auth_map)" --argjson modes "$modes" \
-      '{ok:true,data:{triggers:($rows|map(. + ($auth[.name] // {auth:null,start_now:null}))),auth_modes:$modes,can_start_now:true}}'
+      '{ok:true,data:{triggers:($rows|map(. + ($auth[.name] // {auth:null,start_now:null}))),auth_modes:$modes,can_start_now:true,can_filter_payload:true}}'
     return
   fi
   local map; map=$(sqlq "$(_trigger_auth_map)")
@@ -684,8 +710,9 @@ def message_ids(obj, pairs):
 event_text = ""
 pairs = None
 said_text = None
+whole = None
 try:
-    doc = json.loads(raw)
+    doc = whole = json.loads(raw)
     if not isinstance(doc, dict):
         if source == "github":
             raise ValueError("top-level JSON must be an object")
@@ -753,7 +780,39 @@ try:
     filters = json.loads(filter_raw or "{}")
 except Exception:
     filters = {"__invalid__": "1"}
-filter_failures = [key for key, wanted in filters.items() if fields.get(key, "") != str(wanted)]
+# DIVE-12236: payload.<path> is every field whose path ends in <path>, in a form or
+# a JSON body, compared as plain text. One match is enough: a call that carries two
+# channels' messages reaches both, and nobody's is lost.
+SEGMENT = re.compile(r"[^.\[\]]+")
+def payload_values(path):
+    want = SEGMENT.findall(path)
+    if not want:
+        return []
+    ends = lambda segs: segs[-len(want):] == want
+    if pairs is not None:
+        return [v for k, v in pairs if ends(SEGMENT.findall(k))]
+    found, todo = [], [((), whole)]
+    while todo:
+        segs, node = todo.pop()
+        if isinstance(node, (dict, list)):
+            rows = node.items() if isinstance(node, dict) else enumerate(node)
+            # Only the tail can matter, so the path kept is never longer than the one asked for.
+            todo.extend(((segs + tuple(SEGMENT.findall(str(k))))[-len(want):], v) for k, v in rows)
+        elif node is not None and ends(list(segs)):
+            found.append(node if isinstance(node, str) else json.dumps(node))
+    return found[::-1]
+filter_failures, filter_reasons = [], []
+for key, wanted in filters.items():
+    if source == "webhook" and key.startswith("payload.") and isinstance(wanted, list):
+        got = payload_values(key[len("payload."):])
+        if any(v == w for v in got for w in wanted):
+            continue
+        filter_reasons.append("%s is %s" % (key, ", ".join('"%s"' % s(v, 60) for v in got[:3]) if got else "not in the call"))
+    elif fields.get(key, "") == str(wanted):
+        continue
+    else:
+        filter_reasons.append(key)
+    filter_failures.append(key)
 normalized = {
     "source": source, "event": actual_event, "repository": repo or None,
     "actor": actor or None, "label": label or None, "branch": branch or None,
@@ -785,6 +844,7 @@ print(json.dumps(dict({
     "event_match": actual_event == expected_event or (source == "webhook" and expected_event == "*"),
     "scope_match": not expected_repo or repo.lower() == expected_repo.lower(),
     "filter_match": not filter_failures, "filter_failures":filter_failures,
+    "filter_reason": ", ".join(filter_reasons)[:400],
     "repo":repo, "actor":actor, "label":label, "branch":branch,
     "summary":summary[:600], "normalized":normalized
 }, **result_extra), separators=(",", ":")))
@@ -928,12 +988,12 @@ cmd_trigger_receive() {
   else
     # DIVE-12113: the same message within 24 hours is the same delivery (amoCRM
     # retries for up to 1 h 35 min). Later, the same words are a new message. A
-    # call that made no task because it failed or was switched off is not a
-    # reason to refuse the next one.
+    # call that made no task because it failed, was switched off or was filtered
+    # out is not a reason to refuse the next one.
     if [[ -n "$derived" ]]; then
       delivery=$(db "SELECT source_delivery_id FROM event_deliveries
         WHERE trigger_id=$trigger_id AND source_delivery_id LIKE '${derived}-%' AND signature_status='valid'
-          AND outcome NOT IN ('failed','ignored') AND received_at > datetime('now','-24 hours')
+          AND outcome NOT IN ('failed','ignored','filtered') AND received_at > datetime('now','-24 hours')
         ORDER BY id DESC LIMIT 1;")
       [[ -n "$delivery" ]] || delivery="${derived}-$(date -u '+%Y%m%d%H%M%S')-${RANDOM}"
     fi
@@ -1007,18 +1067,19 @@ PY
   fi
   db "UPDATE event_deliveries SET payload_path=$(sqlq "$payload_path"),payload_sha256=$(sqlq "$sha"),event_header=$(sqlq "$event_header") WHERE id=$delivery_id;"
 
-  local ignored=""
+  local ignored="" unused=ignored
   [[ "$enabled" == "1" ]] || ignored="trigger disabled"
   [[ "$(jq -r '.event_match' <<<"$inspected")" == "true" ]] || ignored="event '$actual_event' is not allowed (expected '$expected_event')"
   [[ "$(jq -r '.scope_match' <<<"$inspected")" == "true" ]] || ignored="repository '$repo' is outside '$expected_repo'"
   if [[ "$(jq -r '.filter_match' <<<"$inspected")" != "true" ]]; then
-    ignored="filter mismatch: $(jq -r '.filter_failures|join(",")' <<<"$inspected")"
+    ignored="filter mismatch: $(jq -r '.filter_reason' <<<"$inspected")"
+    unused=filtered
   fi
   if [[ -n "$ignored" ]]; then
-    _trigger_finish "$delivery_id" "$kind" valid ignored "$ignored" "$normalized" "$actual_event" ""
+    _trigger_finish "$delivery_id" "$kind" valid "$unused" "$ignored" "$normalized" "$actual_event" ""
     flock -u "$lock_fd"; exec {lock_fd}>&-
-    ok "ignored delivery '$delivery': $ignored" '{outcome:"ignored",delivery_id:$id,reason:$reason}' \
-      --argjson id "$delivery_id" --arg reason "$ignored"
+    ok "$unused delivery '$delivery': $ignored" '{outcome:$o,delivery_id:$id,reason:$reason}' \
+      --argjson id "$delivery_id" --arg o "$unused" --arg reason "$ignored"
     return
   fi
 
