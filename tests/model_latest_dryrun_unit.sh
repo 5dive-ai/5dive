@@ -51,6 +51,7 @@ case "$1 $2" in
                   printf '%s\t%s\topen\n' "$n" "$(flag --title "$@")" >>"$S/issues"
                   echo "https://github.com/5dive-ai/5dive/issues/$n" ;;
   "issue edit"|"issue comment") : ;;
+  "issue close") sed -i "s/^\($3\t.*\t\)open$/\1closed/" "$S/issues" ;;
   "pr list")   b="$(flag --head "$@")"
                for f in "$S"/pr-*.branch; do [[ -f "$f" ]] || continue
                  n="${f##*/pr-}"; n="${n%.branch}"
@@ -162,6 +163,20 @@ rm -rf "$GHS"; mkdir -p "$GHS"; seed "$TMP/w"
 out="$(loop "$TMP/w" "$TMP/same.json")"
 grep -q '^nothing to bump$' <<<"$out" && ! grep -q 'pr create' "$GHS/log" 2>/dev/null \
   && ok_t "no PR when every pin is current" || bad_t "opened something: $out"
+
+echo "== E. the note: open while a pin is listed, closed once none is =="
+note_is() { grep -q $'\tModel pins a person should weigh (DIVE-10882)\t'"$1"'$' "$GHS/issues"; }
+printf '900\tSome other issue\topen\n' >>"$GHS/issues"
+note_is open && ok_t "D's run left the note open (k2.6 -> k3 is still listed)" || bad_t "no open note: $(cat "$GHS/issues")"
+out="$(loop "$TMP/w" "$TMP/nope.json")"
+note_is open && ok_t "an unreadable catalog does not close it" || bad_t "closed on a failed read: $out"
+catalog "$TMP/quiet.json" "${BASE[@]/moonshotai\/kimi-k3=*/moonshotai/kimi-k2.6=1/2}"
+out="$(loop "$TMP/w" "$TMP/quiet.json")"
+! grep -qE '^(held|report) ' <<<"$out" && note_is closed && ! note_is open && grep -q '^rc=0$' <<<"$out" \
+  && ok_t "nothing listed: the note is closed, rc 0" || bad_t "note not closed: $out $(cat "$GHS/issues")"
+grep -q $'^900\tSome other issue\topen$' "$GHS/issues" && ok_t "other issues are left alone" || bad_t "closed another issue"
+: >"$GHS/log"; out="$(loop "$TMP/w" "$TMP/quiet.json")"
+! grep -q 'issue close' "$GHS/log" && grep -q '^rc=0$' <<<"$out" && ok_t "no open note: nothing to close" || bad_t "closed twice: $(cat "$GHS/log")"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]
