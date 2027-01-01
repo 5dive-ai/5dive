@@ -127,6 +127,13 @@ switch_harness_warning() { # <name> <from> <to> [kept-provider]
     "$1" "$onto" "$(_switch_label "$2")" "$(_switch_label "$3")" "$back"
 }
 
+# DIVE-12215: the box default's Claude sign-in is a token in the shared
+# connectors/anthropic.env (what `agent auth start claude` writes and every seat
+# loads), not a credential file. rc 0 when it holds one; never prints it.
+_switch_default_claude_token() {
+  grep -Eq "^CLAUDE_CODE_OAUTH_TOKEN=[\"']?[^\"'[:space:]]" "${CONNECTORS_DIR}/anthropic.env" 2>/dev/null
+}
+
 # The harnesses an account signs in for, among those this verb moves between,
 # one per line in SWITCH_TYPES order. "" = the box default credentials.
 switch_account_types() { # <profile>
@@ -135,7 +142,9 @@ switch_account_types() { # <profile>
   if [[ -z "$p" || "$p" == default ]]; then
     for t in "${SWITCH_TYPES[@]}"; do
       path=$(profile_type_auth_path "" "$t" 2>/dev/null) || path=""
-      [[ -n "$path" && -s "$path" ]] && got+=("$t")
+      if [[ -n "$path" && -s "$path" ]] || { [[ "$t" == claude ]] && _switch_default_claude_token; }; then
+        got+=("$t")
+      fi
     done
   else
     account_types_authed_arr "$p"

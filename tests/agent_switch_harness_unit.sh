@@ -697,6 +697,42 @@ rc=$(run cmd_agent_switch herm --to=claude)
   && [[ "$(sha256sum <"$TMP/reg")" == "$snap_reg" && -f "$TMP/active" && ! -s "$TMP/gw" ]] \
   && ok_t "H2 no Claude plan sign-in on the box: refused, naming '5dive agent auth', before anything stops" \
   || bad_t "H2 no-claude pre-flight" "rc=$rc err=$(<"$TMP/err") gw=$(cat "$TMP/gw" 2>/dev/null)"
+# DIVE-12215: the default sign-in as the sign-in commands write it: a token in
+# connectors/anthropic.env, no credential file, and the shipped sentinel.
+DEF_ENV="$CONNECTORS_DIR/anthropic.env"
+TYPE_AUTH[claude]="$DEF_ENV:CLAUDE_CODE_OAUTH_TOKEN"
+# This host's own Codex/Grok/Google logins must not count here.
+d_types=$(declare -p TYPE_AUTH)
+for t in codex grok antigravity; do TYPE_AUTH[$t]="$TMP/no-login/$t/auth.json"; done
+d_bad=""
+for v in '' 'CLAUDE_CODE_OAUTH_TOKEN=' 'CLAUDE_CODE_OAUTH_TOKEN=""' '#CLAUDE_CODE_OAUTH_TOKEN=sk-test' 'ANTHROPIC_BASE_URL=https://x.example'; do
+  printf '%s\n' "$v" >"$DEF_ENV"
+  rc=$(run cmd_agent_switch herm --to=claude)
+  [[ "$rc" != 0 ]] && grep -q 'needs a Claude plan sign-in' "$TMP/err" && [[ "$(sha256sum <"$TMP/reg")" == "$snap_reg" ]] || d_bad+="[$v rc=$rc] "
+done
+[[ -z "$d_bad" ]] && ok_t "DC1 anthropic.env with no token, an empty one or a commented one is not a sign-in: refused, nothing changed" \
+  || bad_t "DC1 empty default token" "$d_bad"
+printf 'CLAUDE_CODE_OAUTH_TOKEN=sk-d2-value\n' >"$DEF_ENV"
+[[ "$(switch_account_types "")" == claude && "$(switch_account_types default)" == claude ]] \
+  && ok_t "DC2 a default sign-in held only in anthropic.env counts as Claude (and its value is not printed)" \
+  || bad_t "DC2 default types" "$(switch_account_types "" | tr '\n' ' ')"
+[[ "$(switch_target_for_account codex default)" == claude && -z "$(switch_target_for_account claude default)" ]] \
+  && ok_t "DC3 the account change sees it too: a Codex agent onto default is a switch to Claude, a Claude agent is not" \
+  || bad_t "DC3 account change" "codex=$(switch_target_for_account codex default) claude=$(switch_target_for_account claude default)"
+cp "$TMP/reg" "$TMP/reg.d"; d_bad=""
+for a in herm ocl cdx; do
+  # Past the sign-in check, each stops at the next refusal: no bot token on disk.
+  extra=(); [[ "$a" == cdx ]] && extra=(--account=default)
+  jq --arg a "$a" '.agents[$a] //= {"type":"codex","authProfile":"chatgpt"} | .agents[$a].channels = "telegram"' "$TMP/reg.d" >"$TMP/reg"
+  mv "$SWITCH_HOME_ROOT/agent-$a" "$SWITCH_HOME_ROOT/agent-$a.away" 2>/dev/null
+  rc=$(run cmd_agent_switch "$a" --to=claude "${extra[@]}")
+  [[ "$rc" != 0 ]] && grep -q 'no bot token on disk' "$TMP/err" && ! grep -q 'sk-d2-value' "$TMP/err" "$TMP/out" || d_bad+="[$a rc=$rc $(tail -1 "$TMP/err")] "
+  rm -rf "$SWITCH_HOME_ROOT/agent-$a"; mv "$SWITCH_HOME_ROOT/agent-$a.away" "$SWITCH_HOME_ROOT/agent-$a" 2>/dev/null
+done
+cp "$TMP/reg.d" "$TMP/reg"
+[[ -z "$d_bad" ]] && ok_t "DC4 Hermes, OpenClaw and Codex agents all pass the sign-in check onto the default account" \
+  || bad_t "DC4 default sign-in accepted" "$d_bad"
+rm -f "$DEF_ENV"; eval "$d_types"
 TYPE_AUTH[claude]="$DEFAULT_CLAUDE_CRED"
 rc=$(run cmd_agent_switch oclx --to=claude)
 [[ "$rc" != 0 ]] && grep -q 'discord channel' "$TMP/err" && [[ "$(sha256sum <"$TMP/reg")" == "$snap_reg" ]] \
