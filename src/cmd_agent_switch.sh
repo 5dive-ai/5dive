@@ -471,8 +471,9 @@ _switch_harness_owned_skill() { # <skill>
 #     skill is followed with the seat's rights, never root's);
 #   - something that is not a folder already at the target name is left alone.
 _switch_carry_skills() { # <name> <from> <to>
-  local home user a b s sd src builtin=0
+  local home user a b s sd src builtin=0 shome
   home=$(_switch_home "$1"); user="agent-$1"
+  shome="${SWITCH_SRC_HOME:-$home}"   # DIVE-12212: as in switch_harness_memory_to_atoms
   b="$home/$(skills_install_dir "$3")"
   while IFS= read -r sd; do
     [[ -n "$sd" && -d "$sd" ]] || continue
@@ -484,7 +485,7 @@ _switch_carry_skills() { # <name> <from> <to>
     # a Claude seat through its plugin, any other through plugin_seat_backfill
     # above. A copy would be a second, never-updated one under the same name.
     [[ -f "$sd/${PLUGIN_SEAT_SKILL_MARK:-.5dive-plugin}" ]] && continue
-    if _switch_source_builtin_skill "$home" "$2" "$s"; then builtin=$((builtin + 1)); continue; fi
+    if _switch_source_builtin_skill "$shome" "$2" "$s"; then builtin=$((builtin + 1)); continue; fi
     if [[ -e "$b/$s" || -L "$b/$s" ]] || _switch_harness_owned_skill "$s" \
        || ! valid_skill_id "$s" || [[ ! -f "$sd/SKILL.md" ]]; then
       printf 'dropped %s\n' "$s"; continue
@@ -499,7 +500,7 @@ _switch_carry_skills() { # <name> <from> <to>
       sudo -u "$user" rm -rf -- "$b/$s" >/dev/null 2>&1 || true
       printf 'dropped %s\n' "$s"
     fi
-  done < <(_switch_skill_dirs "$home" "$2")
+  done < <(_switch_skill_dirs "$shome" "$2")
   (( builtin == 0 )) || printf 'builtin %s\n' "$builtin"
   return 0
 }
@@ -760,6 +761,8 @@ _switch_source_instructions() { # <home> <type> <out>
 # Atom names carry a content hash, so an edited entry replaces its old atom.
 switch_harness_memory_to_atoms() { # <type> <home> <memdir> [user] [frag...]
   local t="$1" home="$2" mdir="$3" user="${4:-}" stage insrc f rel base a=0 u=0 r=0 s=0
+  # DIVE-12212: where the source files are, when that is not the seat's own home.
+  local from="${SWITCH_SRC_HOME:-$2}"
   shift 4 2>/dev/null || shift $#
   _switch_no_symlink "$mdir" "$home" || return 1
   stage=$(mktemp -d) || return 1
@@ -769,12 +772,12 @@ switch_harness_memory_to_atoms() { # <type> <home> <memdir> [user] [frag...]
   case "$t" in
     hermes)
       for f in MEMORY.md USER.md; do
-        _switch_read_seat_file "$home" "$home/.hermes/memories/$f" >"$insrc/$f"
+        _switch_read_seat_file "$from" "$from/.hermes/memories/$f" >"$insrc/$f"
       done ;;
     openclaw)
-      local ws="$home/.openclaw/workspace"
-      for f in MEMORY.md USER.md; do _switch_read_seat_file "$home" "$ws/$f" >"$insrc/$f"; done
-      if [[ -d "$ws/memory" ]] && _switch_no_symlink "$ws/memory" "$home" 2>/dev/null; then
+      local ws="$from/.openclaw/workspace"
+      for f in MEMORY.md USER.md; do _switch_read_seat_file "$from" "$ws/$f" >"$insrc/$f"; done
+      if [[ -d "$ws/memory" ]] && _switch_no_symlink "$ws/memory" "$from" 2>/dev/null; then
         mkdir -p "$insrc/memory"
         while IFS= read -r -d '' f; do
           rel="${f#"$ws/memory/"}"

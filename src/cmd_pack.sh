@@ -1919,6 +1919,16 @@ _pack_usage() {
                                   # recorded refs (skills not in a published repo are skipped
                                   # + reported). Memory is never in a config pack.
                                   # A pack holding a secret-shaped string is refused.
+  5dive agent import --from-openclaw=<folder> --as=<name> [--openclaw-agent=<its name>]
+                            [--auth-profile=<name>] [--channels=none] [--telegram-token=<token|->]
+                                  # DIVE-12212: a new Claude Code agent from an OpenClaw that was
+                                  # set up without 5dive, on this server. <folder> is its .openclaw.
+                                  # Comes along: instructions, memory, your own skills, the Telegram
+                                  # bot and who may write to it. The folder is only read. Old chats
+                                  # and scheduled jobs stay (the jobs are listed). OpenClaw must be
+                                  # stopped first when the bot comes along; --channels=none leaves it.
+                                  # Several agents in one OpenClaw: one per run, --openclaw-agent.
+                                  # (An OpenClaw agent already on 5dive: 5dive agent switch.)
   5dive agent pack-sync <name> [--from-url=<https-url>|--marketplace=<slug>] [--dry-run] [--no-restart]
   5dive agent pack-sync --all [--dry-run] [--no-restart]
   5dive agent update <name> --from-pack[=<https-link>|<slug>] [--dry-run] [--no-restart]
@@ -3671,7 +3681,7 @@ cmd_export() {
 _IMPORT_OWN_VALUE_FLAGS=(--as --channels --telegram-token --discord-token
                          --auth-profile --workdir --from-persona --type
                          --isolation --model --effort --provider --api-key
-                         --from-url)
+                         --from-url --from-openclaw --openclaw-agent)
 _IMPORT_OWN_BOOL_FLAGS=(--report-import --allow-hooks)
 
 # Create-only flags import FORWARDS verbatim into the cmd_create argv it already
@@ -3951,6 +3961,7 @@ cmd_import() {
   # the from-persona synth defaults it to claude locally below.
   local from_persona="" p_type="" p_iso="standard" p_iso_set=0 p_model="" p_effort=""
   local from_url="" from_share=0
+  local from_openclaw="" oc_agent=""   # DIVE-12212
   # DIVE-2676: BYO credentials on the import path. Without these an import onto
   # an API-key-only seat provisions an agent that cannot reach a model at all.
   local p_provider="" p_api_key=""
@@ -3966,6 +3977,9 @@ cmd_import() {
       --workdir=*)         workdir="${1#--workdir=}" ;;
       --from-persona=*)    from_persona="${1#--from-persona=}" ;;
       --from-url=*)        from_url="${1#--from-url=}" ;;
+      --from-openclaw=*)   from_openclaw="${1#--from-openclaw=}"
+                            [[ -n "$from_openclaw" ]] || fail "$E_USAGE" "--from-openclaw needs the folder, like --from-openclaw=~/.openclaw" ;;
+      --openclaw-agent=*)  oc_agent="${1#--openclaw-agent=}" ;;
       --type=*)            p_type="${1#--type=}" ;;
       --isolation=*)       p_iso="${1#--isolation=}"; p_iso_set=1
                             _import_validate_isolation "$p_iso" ;;
@@ -3992,6 +4006,29 @@ cmd_import() {
     shift
   done
   [[ -n "$as" ]]   || fail "$E_USAGE" "--as=<name> is required (the new agent's name)"
+  # DIVE-12212: an OpenClaw set up without 5dive (cmd_import_openclaw.sh). It is
+  # not a pack: nothing below this block applies to it.
+  if [[ -n "$from_openclaw" ]]; then
+    [[ -z "$pack$from_persona$from_url" ]] \
+      || fail "$E_USAGE" "give ONE of a pack, --from-openclaw, --from-persona or --from-url"
+    [[ -z "$p_type" || "$p_type" == claude ]] \
+      || fail "$E_VALIDATION" "an OpenClaw agent comes over to Claude Code only for now (leave --type out)"
+    [[ -z "$dc_token$p_provider$p_api_key" ]] && (( ! report_import && ! allow_hooks )) \
+      || fail "$E_USAGE" "--from-openclaw does not take --discord-token, --provider, --api-key, --report-import or --allow-hooks"
+    # A `~` after `=` reaches us as typed: it is the caller's home, not root's.
+    if [[ "$from_openclaw" == "~" || "$from_openclaw" == "~/"* ]]; then
+      local oc_who oc_home; oc_who=$(_sudo_caller) || oc_who=root
+      oc_home=$(getent passwd "$oc_who" | cut -d: -f6); from_openclaw="$oc_home${from_openclaw:1}"
+    fi
+    [[ "$from_openclaw" == /* ]] || from_openclaw="$PWD/$from_openclaw"
+    (( p_iso_set )) && create_passthru+=("--isolation=$p_iso")
+    [[ -n "$workdir" ]] && create_passthru+=("--workdir=$workdir")
+    [[ -n "$p_model" ]] && create_passthru+=("--model=$p_model")
+    [[ -n "$p_effort" ]] && create_passthru+=("--effort=$p_effort")
+    _import_from_openclaw "$from_openclaw" "$oc_agent" "$as" "$profile" "$channels" "$tg_token" ${create_passthru[@]+"${create_passthru[@]}"}
+    return
+  fi
+  [[ -z "$oc_agent" ]] || fail "$E_USAGE" "--openclaw-agent goes with --from-openclaw=<folder>"
   _pack_take_named pack
 
   # DIVE-5114: a pack by URL. 5dive-api hands a partner box a short-lived signed
