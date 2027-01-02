@@ -79,6 +79,7 @@ _task_usage() {
                                                 when this row is done or cancelled, whoever closes
                                                 it. Opt-in only; no flag, no wake (DIVE-5852)
   ls [--status=] [--assignee=] [--mine] [--all] [--recurring]   open rows, priority-ordered
+  ls --limit=<n> [--not-assignee=<a,b>]         only the newest n rows, newest first
   ls --gated[=human|agent]                      only rows holding a live gate. The 'gate' column is
                                                 on EVERY ls: HUMAN:<type> a person owes an answer,
                                                 <seat>:<type> an agent does, answered:<retire> the

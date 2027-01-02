@@ -432,7 +432,7 @@ cmd_task_loop_ls() {
              ORDER BY lr.updated_at DESC LIMIT 1),'')"
   if (( JSON_MODE )); then
     local rows
-    rows=$(dbfmt -json "SELECT id, ident, title, status, assignee,
+    rows=$(dbfmt -json "SELECT id, ident, title, status, assignee, created_at,
              (SELECT COUNT(*) FROM tasks s WHERE s.parent_id=tasks.id) AS steps,
              (SELECT COUNT(*) FROM tasks s WHERE s.parent_id=tasks.id AND s.status='done') AS done_steps,
              ${score_sub} AS scorecard_json
