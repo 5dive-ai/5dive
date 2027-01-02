@@ -216,7 +216,7 @@ _team_bundle_unpack() {
 # Nothing when there is none (a seat with no role text).
 _team_export_instructions() {
   [[ -f "$1" ]] || return 0
-  python3 - "$1" <<'PY'
+  python3 -I - "$1" <<'PY'
 import re, sys
 lines = open(sys.argv[1], encoding="utf-8", errors="replace").read().split("\n")
 rep = max((i for i, l in enumerate(lines) if l.rstrip() == "## Reporting"), default=-1)
@@ -342,7 +342,7 @@ HELP
   done
 
   jq -n --arg t "$team" --argjson a "$agents" '{version:"2", team:{name:$t, slug:$t}, agents:$a}' \
-    | python3 -c 'import sys, json, yaml
+    | python3 -I -c 'import sys, json, yaml
 print("# 5dive team bundle (5dive team export) — import with: 5dive team import <this file>.tar.gz")
 print(yaml.safe_dump(json.load(sys.stdin), sort_keys=False, allow_unicode=True, default_flow_style=False), end="")' \
     >"$stage/team.5dive.yaml" || { rm -rf "$stage"; fail "$E_GENERIC" "could not write the team yaml"; }

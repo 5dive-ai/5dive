@@ -35,7 +35,7 @@ cd "$(dirname "$0")/.."
 TMP="$(mktemp -d /tmp/usage-coverage.XXXXXX)"
 
 # Drive the collector's python directly, same seam the scorecard unit uses.
-awk "/python3 - <<'PY'/{f=1;next} f&&/^PY\$/{f=0} f" src/cmd_usage.sh > "$TMP/collect.py"
+awk "/python3 (-I )?- <<'PY'/{f=1;next} f&&/^PY\$/{f=0} f" src/cmd_usage.sh > "$TMP/collect.py"
 [[ -s "$TMP/collect.py" ]] || { echo "FAIL - could not extract usage_collect python"; exit 1; }
 
 PASS=0; FAIL=0

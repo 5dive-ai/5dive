@@ -144,7 +144,7 @@ _loop_eff_ceiling() {
 _spend_scan_task_ids() {
   REGISTRY="$REGISTRY" TASK_DB="${TASKS_DB:-${STATE_DIR}/tasks/tasks.db}" \
     CODEX_ROLLOUT_PY="${CODEX_ROLLOUT_PY:-}" \
-    LOOP_KIDS="$1" LOOP_SINCE="${2:-0}" python3 - <<'PY'
+    LOOP_KIDS="$1" LOOP_SINCE="${2:-0}" python3 -I - <<'PY'
 import os, json, glob, time, sqlite3, datetime as dt, pwd, errno, sys
 exec(os.environ.get("CODEX_ROLLOUT_PY") or "")   # DIVE-9630: src/lib/codex_rollout.sh
 # DIVE-3345: reasons collect here and are reported ONCE, at the end, by finish().
@@ -459,7 +459,7 @@ PY
 _spend_scan_task_sessions() {
   TASK_DB="${TASKS_DB:-${STATE_DIR}/tasks/tasks.db}" REGISTRY="${REGISTRY:-}" \
     CODEX_ROLLOUT_PY="${CODEX_ROLLOUT_PY:-}" \
-    SESS_KIDS="$1" python3 - <<'PY'
+    SESS_KIDS="$1" python3 -I - <<'PY'
 import os, json, errno, time, sqlite3, datetime as dt, pwd, sys
 exec(os.environ.get("CODEX_ROLLOUT_PY") or "")   # DIVE-9630: src/lib/codex_rollout.sh
 now = int(time.time())

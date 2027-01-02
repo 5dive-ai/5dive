@@ -167,7 +167,7 @@ _share_public_skill_ids() {
   local stage="$1" name="$2" lock
   lock="${AGENT_HOME_ROOT:-/home}/agent-${name}/skills-lock.json"
   [[ -f "$lock" && ! -L "$lock" && -d "$stage/skills" ]] || return 0
-  python3 - "$lock" "$stage/skills" "$(gh_org)/skills" <<'PY' 2>/dev/null || true
+  python3 -I - "$lock" "$stage/skills" "$(gh_org)/skills" <<'PY' 2>/dev/null || true
 import hashlib, json, os, re, sys
 lock_path, skills_dir, ours = sys.argv[1], sys.argv[2], sys.argv[3].lower()
 try:
@@ -244,7 +244,7 @@ _share_memory_distill() {   # <name> <out>
 # Write index.html for a share from its stage. <stage> <out> <page url> <has avatar 0|1>
 _share_render_page() {
   SHARE_STAGE="$1" SHARE_OUT="$2" SHARE_URL="$3" SHARE_AVATAR="$4" SHARE_ADD="$SHARE_APP_ADD_URL" \
-    SHARE_MEM="$(_share_memory_count "$1")" python3 - <<'PY'
+    SHARE_MEM="$(_share_memory_count "$1")" python3 -I - <<'PY'
 import html, json, os, re, urllib.parse
 stage, out, url, has_av = os.environ["SHARE_STAGE"], os.environ["SHARE_OUT"], os.environ["SHARE_URL"], os.environ["SHARE_AVATAR"] == "1"
 mem = int(os.environ.get("SHARE_MEM") or 0)

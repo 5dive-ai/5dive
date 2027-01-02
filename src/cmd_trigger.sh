@@ -223,7 +223,7 @@ _trigger_auth_map() {
 # after a downgrade such a trigger takes nothing rather than everything (DIVE-12236).
 # The API reads "unsupported --where" as "update this server first": frozen words.
 _trigger_filter_json() {
-  python3 - "$@" <<'PY'
+  python3 -I - "$@" <<'PY'
 import json, re, sys
 out = {}
 pat = re.compile(r'^\s*(label\.name|branch|actor)\s*==\s*"([^"\r\n]{1,256})"\s*$')
@@ -568,7 +568,7 @@ _trigger_inspect_payload() {
   local source="$1" secret_ref="$2" signature="$3" payload="$4" event_header="$5"
   local expected_event="$6" expected_repo="$7" filter_json="$8" auth_mode="${9:-hmac}"
   # A bearer token or a link's secret reaches python through its environment, never argv.
-  python3 - "$source" "$secret_ref" "$signature" "$payload" "$event_header" "$expected_event" "$expected_repo" "$filter_json" "$auth_mode" <<'PY'
+  python3 -I - "$source" "$secret_ref" "$signature" "$payload" "$event_header" "$expected_event" "$expected_repo" "$filter_json" "$auth_mode" <<'PY'
 import hashlib, hmac, json, os, re, sys
 from urllib.parse import parse_qsl
 source, secret_path, supplied, payload_path, event_header, expected_event, expected_repo, filter_raw, auth_mode = sys.argv[1:]
@@ -1030,7 +1030,7 @@ cmd_trigger_receive() {
       fi
     fi
     if [[ -z "$delivery_id" ]]; then
-      materialization_key=$(python3 - <<'PY'
+      materialization_key=$(python3 -I - <<'PY'
 import secrets
 print(secrets.token_hex(16))
 PY
@@ -1202,7 +1202,7 @@ cmd_trigger_test() {
   secret="${TRIGGER_SECRET_DIR}/${name}.secret"; event="$pattern"
   [[ "$source" == "github" ]] && event="${pattern%%.*}"
   [[ "$source" == "webhook" && "$pattern" == "*" ]] && event="webhook"
-  signature=$(python3 - "$payload" "$secret" <<'PY'
+  signature=$(python3 -I - "$payload" "$secret" <<'PY'
 import hashlib,hmac,sys
 print("sha256="+hmac.new(open(sys.argv[2],"rb").read(),open(sys.argv[1],"rb").read(),hashlib.sha256).hexdigest())
 PY
@@ -1236,7 +1236,7 @@ cmd_trigger_serve() {
   step "signed trigger receiver on http://${host}:${port} (put HTTPS at the edge; POST /hooks/<name>)"
   local args=("$tmp/server.py" "$host" "$port" "$self" "$FIVE_TRIGGER_DEFAULT_MAX_BYTES") rc=0
   (( once )) && args+=(--once)
-  python3 "${args[@]}" & local py=$!
+  python3 -I "${args[@]}" & local py=$!
   trap 'kill "$py" 2>/dev/null; rm -rf "$tmp"' INT TERM
   wait "$py" || rc=$?
   trap - INT TERM
