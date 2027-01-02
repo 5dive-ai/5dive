@@ -18,6 +18,7 @@ export TOOL_PHONE_DIR="$TMP/phone"
 mkdir -p "$FIVEDIVE_CONNECTOR_DIR"
 export FIVEDIVE_TAILSCALE_BIN="$TMP/no-tailscale"
 
+export FIVE_TOOL_TRY_BASE="http://127.0.0.1:1"   # never a real service (DIVE-12303)
 for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh cmd_tool.sh; do
   # shellcheck source=/dev/null
   source "src/$f"

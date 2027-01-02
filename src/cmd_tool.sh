@@ -666,8 +666,62 @@ _tool_account_put() {  # <id> <name>; an empty name forgets it
 _tool_check() {  # <id> <value>
   case "$1" in
     cloudbeds) _tool_check_cloudbeds "$2" ;;
-    *) return 0 ;;
+    *) _tool_try_key "$1" "$2" ;;
   esac
+}
+# DIVE-12303: «this-is-not-a-key» was saved for Apify, Resend and Neon, and the owner
+# learnt it only when an employee failed later. One read-only call per service, and
+# what the service says of a key it does not know (each measured 2027-01-02 with a
+# made-up key). ONLY that answer refuses. Anything else saves as before: a service
+# that is down, a key with fewer rights (Resend answers a sending-only key 401 too,
+# in other words), a changed API. Not here: HubSpot and Cloudflare, whose answer to
+# a good key of another kind is the same as to a bad one.
+declare -gA TOOL_TRY_URL=(
+  [github]="https://api.github.com/rate_limit"
+  [vercel]="https://api.vercel.com/v2/user"
+  [stripe]="https://api.stripe.com/v1/balance"
+  [elevenlabs]="https://api.elevenlabs.io/v1/user"
+  [notion]="https://api.notion.com/v1/users/me"
+  [asana]="https://app.asana.com/api/1.0/users/me"
+  [calendly]="https://api.calendly.com/users/me"
+  [slack]="https://slack.com/api/auth.test"
+  [supabase]="https://api.supabase.com/v1/projects"
+  [resend]="https://api.resend.com/domains"
+  [apify]="https://api.apify.com/v2/users/me"
+  [neon]="https://console.neon.tech/api/v2/projects"
+  [doppler]="https://api.doppler.com/v3/me"
+)
+declare -gA TOOL_TRY_NO=(
+  [github]='.message == "Bad credentials"'
+  [vercel]='.error.invalidToken == true'
+  [stripe]='.error.message | startswith("Invalid API Key")'
+  [elevenlabs]='.detail.status == "invalid_api_key"'
+  [notion]='.code == "unauthorized"'
+  [asana]='.errors[0].message == "Not Authorized"'
+  [calendly]='.title == "Unauthenticated"'
+  [slack]='.error == "invalid_auth"'
+  [supabase]='.message == "Invalid access token"'
+  [resend]='.message == "API key is invalid"'
+  [apify]='.error.type == "user-or-token-not-found"'
+  [neon]='.message | startswith("supplied credentials do not pass")'
+  [doppler]='.messages[0] == "Invalid Auth token"'
+)
+declare -gA TOOL_TRY_NAME=(
+  [github]=GitHub [vercel]=Vercel [stripe]=Stripe [elevenlabs]=ElevenLabs [notion]=Notion [asana]=Asana
+  [calendly]=Calendly [slack]=Slack [supabase]=Supabase [resend]=Resend [apify]=Apify [neon]=Neon [doppler]=Doppler
+)
+_tool_try_key() {  # <id> <value>
+  local id="$1" url="${TOOL_TRY_URL[$1]:-}" head="authorization: Bearer" body
+  [[ -n "$url" ]] || return 0
+  [[ "$id" == elevenlabs ]] && head="xi-api-key:"
+  # The key sits in a quoted line of curl's config, so one that could end the quote is not tried.
+  [[ "$2" != *[\"\\]* ]] || return 0
+  url="${FIVE_TOOL_TRY_BASE:+$FIVE_TOOL_TRY_BASE/$id}"; url="${url:-${TOOL_TRY_URL[$id]}}"   # harness seam
+  body=$(printf 'header = "%s %s"\n' "$head" "$2" \
+    | curl -sS --max-time 10 -A 5dive -H 'accept: application/json' -H 'notion-version: 2022-06-28' -K - "$url" 2>/dev/null) || return 0
+  jq -e "${TOOL_TRY_NO[$id]}" >/dev/null 2>&1 <<<"$body" || return 0
+  printf '%s' "${TOOL_TRY_NAME[$id]} did not accept this key. Copy it again, or make a new one."
+  return 1
 }
 _tool_check_cloudbeds() {
   local base="${CLOUDBEDS_API_BASE:-https://api.cloudbeds.com/api/v1.3}" out code body names
