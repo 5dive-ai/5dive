@@ -57,7 +57,7 @@ WORK=$(mktemp -d)   # removed by the single EXIT trap above; do NOT add a second
 # `python3 <<< ""` exits 0 and prints nothing, and a "did it rewrite the file?"
 # assertion over an unrewritten file is indistinguishable from a correct
 # skip-the-clean-script pass. So prove the extraction found real code first.
-PATCHPY=$(awk "/^python3 <<'PATCHPY'\$/{f=1;next} /^PATCHPY\$/{f=0} f" "$AS")
+PATCHPY=$(awk "/^python3 (-I )?<<'PATCHPY'\$/{f=1;next} /^PATCHPY\$/{f=0} f" "$AS")
 if [[ -n "$PATCHPY" ]] && grep -q 'scripts' <<<"$PATCHPY" && grep -q 'bun' <<<"$PATCHPY"; then
   ok_t "LIVENESS: PATCHPY heredoc extracted from $AS ($(wc -l <<<"$PATCHPY") lines)"
 else

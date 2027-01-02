@@ -68,8 +68,8 @@ add "$PILOT" --name=nocheck-fact --type=reference --description="depot hours" --
 check "pilot: --no-check alone is not enough → valid_to today+60" "$(fm_val "$PSTORE/reference_nocheck_fact.md" valid_to)" "$P60"
 add "$PILOT" --name=checked-fact --type=reference --description="the repo has a readme" --check='test -f /etc/hostname'
 check "pilot: a fact WITH a check gets no expiry" "$(fm_val "$PSTORE/reference_checked_fact.md" valid_to)" ""
-add "$PILOT" --name=dated-fact --type=project --description="explicit expiry wins" --valid-to=2027-01-01
-check "pilot: an explicit --valid-to wins" "$(fm_val "$PSTORE/project_dated_fact.md" valid_to)" "2027-01-01"
+add "$PILOT" --name=dated-fact --type=project --description="explicit expiry wins" --valid-to=2099-01-01
+check "pilot: an explicit --valid-to wins" "$(fm_val "$PSTORE/project_dated_fact.md" valid_to)" "2099-01-01"
 add "$PILOT" --name=wiki-page --store=wiki --description="a shared page"
 check "pilot: the shared wiki stays out of the pilot" "$(fm_val "$PILOT/projects/5dive/community/wiki/wiki-page.md" valid_to)" ""
 
