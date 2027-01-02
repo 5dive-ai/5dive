@@ -246,6 +246,9 @@ GOT=$(meta "$P")
 if [[ "$(jq -c '[.agent, .allow, (.jobs | map(.name))]' <<<"$GOT")" == '["main",["22222","1234567890"],["Old one"]]' && "$(jq -r .token <<<"$GOT")" == "$TOKEN" ]]; then
   ok_t "L3 an older OpenClaw without the database: one agent, hand-edited settings, JSON allowlist and jobs"
 else bad_t "L3 older layout" "$(jq -c 'del(.token)' <<<"$GOT") $(cat "$TMP/why")"; fi
+printf '{"channels":{"telegram":{"dmPolicy":"allowlist","botToken":"%s","allowFrom":["22222"]}}}' "$TOKEN" >"$P/openclaw.json"
+if [[ "$(jq -c .allow <<<"$(meta "$P")")" == '["22222"]' ]]; then ok_t "L4 a bot its owner closed to codes: an old pairing does not count, as in OpenClaw itself"
+else bad_t "L4 closed to codes" "$(meta "$P" | jq -c .allow)"; fi
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

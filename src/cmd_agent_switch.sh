@@ -662,12 +662,19 @@ _switch_source_tg_token() { # <home> <type>
 }
 
 # The source side's Telegram allowlist as a CSV of numeric ids (what the claude
-# installer takes). OpenClaw writes some entries as "telegram:<id>".
+# installer takes). OpenClaw writes some entries as "telegram:<id>", and keeps
+# everybody who joined with a pairing code in its database only, so its list comes
+# from the import's reader (DIVE-12299), run as the seat's own user. A request
+# nobody approved is in another table and is never read.
 _switch_source_tg_allow() { # <home> <type>
   local home="$1" raw=""
   case "$2" in
     hermes) raw=$(_switch_env_value "$home" "$home/.hermes/.env" TELEGRAM_ALLOWED_USERS | tr ',' '\n') ;;
-    openclaw) raw=$(_switch_openclaw_conf "$home" | jq -r '(.channels.telegram.allowFrom // [])[] | tostring' 2>/dev/null) ;;
+    openclaw)
+      if ! raw=$(sudo -u "${home##*/}" -H python3 -I -c "$(_oc_reader)" "$home/.openclaw" "" people 2>/dev/null </dev/null); then
+        warn "could not read who paired with the OpenClaw bot: anybody it asks for a code pairs once more"
+        raw=$(_switch_openclaw_conf "$home" | jq -r '(.channels.telegram.allowFrom // [])[] | tostring' 2>/dev/null)
+      fi ;;
   esac
   # DIVE-8675: `|| true` — no numeric id at all (a seat with no allowlist) is
   # an empty list, not a failure: under pipefail the grep's 1 ended the whole

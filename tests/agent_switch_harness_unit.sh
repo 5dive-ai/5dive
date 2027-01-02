@@ -36,7 +36,7 @@ trap 'rc=$?; rm -rf "$TMP"; echo "HARNESS-RC=$rc"' EXIT
 for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh lib/models.sh \
          lib/agent_setup.sh lib/state.sh lib/registry.sh lib/audit.sh \
          cmd_auth.sh cmd_account.sh cmd_agent_runtime.sh cmd_agent_create.sh cmd_agent_config.sh \
-         cmd_pack.sh cmd_agent_switch.sh; do
+         cmd_pack.sh cmd_agent_switch.sh cmd_import_openclaw.sh; do
   source "$SRC/$f"
 done
 CODEX_HEALTH_REL=$(sed -n 's/^CODEX_HEALTH_REL="\(.*\)"$/\1/p' "$SRC/cmd_agent.sh")   # that file is not sourced here
@@ -661,6 +661,21 @@ printf '%s' "$TOKEN_O" >"$OH/.openclaw/secrets/telegram-bot-token"
 cat >"$OH/.openclaw/openclaw.json" <<JSON
 {"gateway":{"mode":"local"},"channels":{"telegram":{"tokenFile":"$OH/.openclaw/secrets/telegram-bot-token","allowFrom":["telegram:1234567890","*"]}}}
 JSON
+# DIVE-12299: who joined with a pairing code is in OpenClaw's database only. 22222 is
+# approved there; 33333 only asked; 44444 is another channel's, 55555 another bot's.
+oc_people() { # <.openclaw folder>
+  mkdir -p "$1/state"
+  python3 -I - "$1/state/openclaw.sqlite" <<'PY'
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+c.executescript("""CREATE TABLE channel_pairing_allow_entries(channel_key, account_id, entry, sort_order, updated_at);
+CREATE TABLE channel_pairing_requests(channel_key, account_id, request_id, code, created_at, last_seen_at, meta_json);
+INSERT INTO channel_pairing_allow_entries VALUES('telegram','default','22222',0,0),('discord','default','44444',0,0),('telegram','second','55555',0,0);
+INSERT INTO channel_pairing_requests VALUES('telegram','default','33333','ABCD2345','','','{}');""")
+c.commit()
+PY
+}
+oc_people "$OH/.openclaw"
 printf '# AGENTS\n\nOpenClaw owner line: never touch prod.\n' >"$OH/.openclaw/workspace/AGENTS.md"
 printf 'Soul: dry humour.\n' >"$OH/.openclaw/workspace/SOUL.md"
 printf '# Memory\n\n## Billing\n\nInvoices go out on the 1st.\n\n## Infra\n\nThe VPN is wg0.\n' >"$OH/.openclaw/workspace/MEMORY.md"
@@ -798,9 +813,9 @@ hreset
 rc=$(run cmd_agent_switch ocl --to=claude)
 [[ "$rc" == 0 ]] || bad_t "O0 openclaw -> claude must succeed" "rc=$rc err=$(tail -5 "$TMP/err") out=$(<"$TMP/out")"
 [[ "$(jq -r .agents.ocl.type "$TMP/reg")" == claude ]] \
-  && grep -q "^channel claude telegram ocl $TOKEN_O  1234567890$" "$TMP/calls" \
+  && grep -q "^channel claude telegram ocl $TOKEN_O  1234567890,22222$" "$TMP/calls" \
   && [[ "$(sed -n 's/^TELEGRAM_BOT_TOKEN=//p' "$OH/.claude/channels/telegram/.env")" == "$TOKEN_O" ]] \
-  && ok_t "O1 an OpenClaw seat is Claude Code with the SAME bot (token read through openclaw.json's tokenFile; 'telegram:' ids kept, '*' not)" \
+  && ok_t "O1 an OpenClaw seat is Claude Code with the SAME bot (token read through openclaw.json's tokenFile; 'telegram:' ids kept, '*' not) and who paired with a code is let in, a request nobody approved is not" \
   || bad_t "O1 openclaw token" "type=$(jq -r .agents.ocl.type "$TMP/reg") calls=$(cat "$TMP/calls")"
 grep -q 'openclaw-gateway.service' "$TMP/sysctl" && grep -q 'pkill -u agent-ocl -f openclaw.*gateway' "$TMP/gw" \
   && ! grep -q 'START-WHILE-POLLING' "$TMP/gw" \
@@ -817,6 +832,23 @@ grep -q 'OpenClaw owner line: never touch prod.' "$OH/.claude/CLAUDE.md" && grep
   && jq -e '(.data.dropped | index("OpenClaw'"'"'s own scheduled jobs")) and .data.scheduledJobs.carried == false' "$TMP/out" >/dev/null \
   && ok_t "O4 workspace AGENTS.md + SOUL.md are carried into CLAUDE.md, its skill is copied, and the jobs note is there" \
   || bad_t "O4 openclaw instructions/skills" "$(cat "$OH/.claude/CLAUDE.md" 2>/dev/null) out=$(<"$TMP/out")"
+
+# Who may write to the bot, on its own: no workspace folder, two agents, no list in the settings.
+Q="$TMP/ocpeople"; mkdir -p "$Q/.openclaw"; oc_people "$Q/.openclaw"
+ocp() { printf '%s' "$1" >"$Q/.openclaw/openclaw.json"; warn() { printf '%s\n' "$*" >&2; }; _switch_source_tg_allow "$Q" openclaw 2>"$TMP/ocp.err"; }   # always called in $( )
+[[ "$(ocp '{"agents":{"entries":{"main":{},"second":{}}},"channels":{"telegram":{"dmPolicy":"pairing"}}}')" == 22222 && ! -s "$TMP/ocp.err" ]] \
+  && ok_t "OP1 a person who is only in OpenClaw's database is carried; one who only asked, another channel's and another bot's are not" \
+  || bad_t "OP1 paired people" "$(_switch_source_tg_allow "$Q" openclaw 2>&1)"
+o_bad=""
+for v in allowlist open disabled; do
+  got=$(ocp '{"channels":{"telegram":{"dmPolicy":"'"$v"'","allowFrom":["1234567890"]}}}'); [[ "$got" == 1234567890 ]] || o_bad+="[$v: $got] "
+done
+[[ -z "$o_bad" ]] && ok_t "OP2 a bot its owner closed to codes (allowlist, open, disabled) does not let an old paired person back in" \
+  || bad_t "OP2 closed policies" "$o_bad"
+got=$(ocp '{ not json'); rc=$?
+[[ "$rc" == 0 && -z "$got" ]] && grep -q 'pairs once more' "$TMP/ocp.err" \
+  && ok_t "OP3 settings that cannot be read: the switch goes on, lets nobody in and says that people pair again" \
+  || bad_t "OP3 unreadable settings" "rc=$rc got=$got err=$(<"$TMP/ocp.err")"
 
 # Pure readers: the token ladder and a planted symlink.
 P="$TMP/ocpure"; mkdir -p "$P/.openclaw"

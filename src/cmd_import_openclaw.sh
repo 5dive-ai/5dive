@@ -36,6 +36,9 @@ import io, json, os, re, shutil, sqlite3, stat, sys, tarfile, tempfile
 
 MAX_FILE, MAX_ALL = 20 << 20, 200 << 20
 src, want = sys.argv[1], sys.argv[2]
+# "people": only print who may write to the default bot, one id per line, for
+# `agent switch`. Which agent and which folder do not matter then.
+people = sys.argv[3:] == ["people"]
 
 
 def stop(code, msg):
@@ -153,6 +156,8 @@ if want:
         stop(3, f"no OpenClaw agent named '{want}' there. It has: {', '.join(agents)}")
 elif len(agents) == 1:
     want = next(iter(agents))
+elif people:
+    want = default
 else:
     stop(3, f"this OpenClaw has {len(agents)} agents: {', '.join(agents)}. Bring one per run: add --openclaw-agent=<one of them>")
 
@@ -177,9 +182,9 @@ if "/.openclaw/" in ws:
     if os.path.isdir(beside):
         ws = beside
 ws = os.path.normpath(ws)
-if os.path.islink(ws):
+if os.path.islink(ws) and not people:
     stop(4, f"the agent's folder {ws} is a link. Give 5dive an OpenClaw with a real folder")
-if not os.path.isdir(ws) or not os.access(ws, os.R_OK | os.X_OK):
+if not people and (not os.path.isdir(ws) or not os.access(ws, os.R_OK | os.X_OK)):
     stop(2, f"the agent's folder {ws} is not there, or your account cannot read it")
 
 # ---- the database, from a copy
@@ -223,6 +228,8 @@ for b in conf.get("bindings") if isinstance(conf.get("bindings"), list) else []:
             break
         if want == default and m.get("accountId") in (None, "", "*", "default"):
             bound = False   # another agent answers on the default bot
+if people:
+    account, bound = "default", True
 acct = sub(accounts, account)
 
 
@@ -273,8 +280,11 @@ allow = []
 if bound:
     said = [d.get("allowFrom") for d in ([acct] if acct.get("allowFrom") else [tg])]
     said = [x for v in said if isinstance(v, list) for x in v]
-    said += [e for a, e in rows["allow"] if (a or "default") == account]
-    for f in (f"credentials/telegram-{account}-allowFrom.json",) + (("credentials/telegram-allowFrom.json",) if account == "default" else ()):
+    # Somebody paired with a code counts only while the bot works with codes. Under
+    # "allowlist" and "open" OpenClaw skips that list too, and "disabled" lets nobody in.
+    codes = (acct.get("dmPolicy") or tg.get("dmPolicy")) not in ("allowlist", "open", "disabled")
+    said += [e for a, e in rows["allow"] if codes and (a or "default") == account]
+    for f in () if not codes else (f"credentials/telegram-{account}-allowFrom.json",) + (("credentials/telegram-allowFrom.json",) if account == "default" else ()):
         old = loads(text(src, f) or "null")
         old = old.get("allowFrom") if isinstance(old, dict) else old
         said += old if isinstance(old, list) else []
@@ -282,6 +292,9 @@ if bound:
         x = re.sub(r"^(telegram|tg):", "", str(x).strip())
         if re.fullmatch(r"[1-9][0-9]{4,15}", x) and x not in allow:
             allow.append(x)
+if people:
+    print("\n".join(allow))
+    sys.exit(0)
 
 # ---- its scheduled jobs: named, never moved
 jobs = []

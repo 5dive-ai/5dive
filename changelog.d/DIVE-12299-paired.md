@@ -1,0 +1,3 @@
+## Unreleased — fix(agent): people who paired with an OpenClaw bot stay paired after the switch to Claude Code (DIVE-12299)
+
+`5dive agent switch NAME --to=claude` carried only the people listed in OpenClaw's settings file. Everybody who had joined with a pairing code, the owner included, got "Pairing required" from their own bot afterwards. The switch now reads OpenClaw's approved people the same way as `agent import --from-openclaw`. A request that nobody approved is not carried, and neither is an old pairing on a bot whose owner has since closed it to codes (`dmPolicy` `allowlist`, `open` or `disabled`); the import follows that rule now too.
