@@ -11,6 +11,18 @@
 #     on error. Text-mode stderr stays human-readable. Exit code always matches
 #     error.code (see E_* below) so shell pipelines can branch without parsing.
 #   - Progress `==>` lines always go to stderr so JSON stdout parses cleanly.
+
+# DIVE-12364: `bash -x 5dive ...` wrote every key in the caller's environment, and
+# in the environment of every process it owns, into the trace (lib/board_hop.sh walks
+# them all, and other code handles keys by value). So tracing goes off here, before
+# the first value is read, for the whole run: a list of "lines that touch a key"
+# would be one new line away from leaking again. A maintainer who needs a trace
+# deletes this block in a private build and uses an empty environment.
+# Keep it above every other command (tests/trace_prints_no_keys_unit.sh).
+if [[ $- == *[xv]* ]]; then
+  { set +xv; } 2>/dev/null
+  echo "5dive: tracing is off, because a trace prints every key you hold. If a command stops without a reason, its error names the function and line." >&2
+fi
 set -euo pipefail
 
 # Some sbin tools (adduser, usermod, userdel) live in /usr/sbin and /sbin. On
