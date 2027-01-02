@@ -36,6 +36,9 @@ import io, json, os, re, shutil, sqlite3, stat, sys, tarfile, tempfile
 
 MAX_FILE, MAX_ALL = 20 << 20, 200 << 20
 src, want = sys.argv[1], sys.argv[2]
+# "people": only print who may write to the default bot, one id per line, for
+# `agent switch`. Which agent and which folder do not matter then.
+people = sys.argv[3:] == ["people"]
 
 
 def stop(code, msg):
@@ -118,8 +121,12 @@ def loads(t):
     return None
 
 
-raw = text(src, "openclaw.json")
-conf = loads(raw) if raw else {}
+# Settings that are there and cannot be read are never "no settings": they may be
+# what closes the bot to people.
+raw = read(src, "openclaw.json")
+if raw is None and os.path.lexists(os.path.join(src, "openclaw.json")):
+    stop(5, f"could not read {src}/openclaw.json. 5dive needs the real file there, not a link to it")
+conf = loads(raw.decode("utf-8", "replace")) if raw is not None else {}
 if not isinstance(conf, dict):
     stop(5, f"could not read {src}/openclaw.json. Is it valid?")
 
@@ -153,6 +160,8 @@ if want:
         stop(3, f"no OpenClaw agent named '{want}' there. It has: {', '.join(agents)}")
 elif len(agents) == 1:
     want = next(iter(agents))
+elif people:
+    want = default
 else:
     stop(3, f"this OpenClaw has {len(agents)} agents: {', '.join(agents)}. Bring one per run: add --openclaw-agent=<one of them>")
 
@@ -177,9 +186,9 @@ if "/.openclaw/" in ws:
     if os.path.isdir(beside):
         ws = beside
 ws = os.path.normpath(ws)
-if os.path.islink(ws):
+if os.path.islink(ws) and not people:
     stop(4, f"the agent's folder {ws} is a link. Give 5dive an OpenClaw with a real folder")
-if not os.path.isdir(ws) or not os.access(ws, os.R_OK | os.X_OK):
+if not people and (not os.path.isdir(ws) or not os.access(ws, os.R_OK | os.X_OK)):
     stop(2, f"the agent's folder {ws} is not there, or your account cannot read it")
 
 # ---- the database, from a copy
@@ -223,7 +232,18 @@ for b in conf.get("bindings") if isinstance(conf.get("bindings"), list) else []:
             break
         if want == default and m.get("accountId") in (None, "", "*", "default"):
             bound = False   # another agent answers on the default bot
-acct = sub(accounts, account)
+if people:
+    account, bound = "default", True
+
+
+def name_of(k):
+    """An account's name as OpenClaw compares it: "Default" and "default!" are both "default", "default-" is not."""
+    k = str(k).strip().lower()
+    return k if re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", k) else re.sub(r"[^a-z0-9_-]+", "-", k).strip("-")[:64]
+
+
+acct_key = account if account in accounts else next((k for k in accounts if name_of(k) == name_of(account)), account)
+acct = sub(accounts, acct_key)
 
 
 def env(name):
@@ -269,12 +289,54 @@ if bound:
     if not token and account == "default":
         token = env("TELEGRAM_BOT_TOKEN")
 
+
+def whole():
+    """False when a part that says who may write is in another file ($include) or is no object."""
+    d = conf
+    for k in ("channels", "telegram", "accounts", acct_key, None):
+        if not isinstance(d, dict) or "$include" in d:
+            return False
+        if k not in d:
+            return True
+        d = d[k]
+
+
+# What OpenClaw 2026.12.27 can say about one private chat, or a topic in it, without
+# touching who may write there.
+CHAT = {"autoTopicLabel", "errorPolicy", "requireTopic", "skills", "systemPrompt", "tools", "toolsBySender", "topics"}
+TOPIC = {"agentId", "disableAudioPreflight", "errorPolicy", "groupPolicy", "ingest", "requireMention", "skills", "systemPrompt"}
+
+
+def same_for_all(chats):
+    """False when the settings per person ("direct", "*" is everybody) may shut somebody out
+    or give them a list of their own. A key that is not above counts as one that may."""
+    if not isinstance(chats, dict):
+        return False
+    for c in chats.values():
+        topics = c.get("topics", {}) if isinstance(c, dict) else None
+        if not isinstance(topics, dict) or set(c) - CHAT:
+            return False
+        if any(not isinstance(t, dict) or set(t) - TOPIC for t in topics.values()):
+            return False
+    return True
+
+
+# As in OpenClaw, what the account says replaces what the top level says, an empty
+# list too. Rules 5dive cannot read, or does not know, let nobody in.
 allow = []
-if bound:
-    said = [d.get("allowFrom") for d in ([acct] if acct.get("allowFrom") else [tg])]
-    said = [x for v in said if isinstance(v, list) for x in v]
-    said += [e for a, e in rows["allow"] if (a or "default") == account]
-    for f in (f"credentials/telegram-{account}-allowFrom.json",) + (("credentials/telegram-allowFrom.json",) if account == "default" else ()):
+policy = acct["dmPolicy"] if "dmPolicy" in acct else tg.get("dmPolicy", "pairing")
+chats = acct["direct"] if "direct" in acct else tg.get("direct", {})
+known = whole() and policy in ("pairing", "allowlist", "open", "disabled") and same_for_all(chats)
+if people and not known:
+    stop(5, f"{src}/openclaw.json does not say by itself who may write to the bot")
+if bound and known and policy != "disabled":
+    said = acct["allowFrom"] if "allowFrom" in acct else tg.get("allowFrom")
+    said = list(said) if isinstance(said, list) else []
+    # Somebody paired with a code counts only while the bot works with codes:
+    # under "allowlist" and "open" OpenClaw skips that list too.
+    codes = policy == "pairing"
+    said += [e for a, e in rows["allow"] if codes and (a or "default") == account]
+    for f in () if not codes else (f"credentials/telegram-{account}-allowFrom.json",) + (("credentials/telegram-allowFrom.json",) if account == "default" else ()):
         old = loads(text(src, f) or "null")
         old = old.get("allowFrom") if isinstance(old, dict) else old
         said += old if isinstance(old, list) else []
@@ -282,6 +344,9 @@ if bound:
         x = re.sub(r"^(telegram|tg):", "", str(x).strip())
         if re.fullmatch(r"[1-9][0-9]{4,15}", x) and x not in allow:
             allow.append(x)
+if people:
+    print("\n".join(allow))
+    sys.exit(0)
 
 # ---- its scheduled jobs: named, never moved
 jobs = []

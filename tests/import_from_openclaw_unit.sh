@@ -247,6 +247,19 @@ GOT=$(meta "$P")
 if [[ "$(jq -c '[.agent, .allow, (.jobs | map(.name))]' <<<"$GOT")" == '["main",["22222","1234567890"],["Old one"]]' && "$(jq -r .token <<<"$GOT")" == "$TOKEN" ]]; then
   ok_t "L3 an older OpenClaw without the database: one agent, hand-edited settings, JSON allowlist and jobs"
 else bad_t "L3 older layout" "$(jq -c 'del(.token)' <<<"$GOT") $(cat "$TMP/why")"; fi
+printf '{"channels":{"telegram":{"dmPolicy":"allowlist","botToken":"%s","allowFrom":["22222"]}}}' "$TOKEN" >"$P/openclaw.json"
+if [[ "$(jq -c .allow <<<"$(meta "$P")")" == '["22222"]' ]]; then ok_t "L4 a bot its owner closed to codes: an old pairing does not count, as in OpenClaw itself"
+else bad_t "L4 closed to codes" "$(meta "$P" | jq -c .allow)"; fi
+printf '{"channels":{"telegram":{"dmPolicy":"disabled","botToken":"%s","allowFrom":["22222"]}}}' "$TOKEN" >"$P/openclaw.json"; l_off=$(meta "$P" | jq -c .allow)
+printf '{"channels":{"telegram":{"$include":"./x.json","botToken":"%s","allowFrom":["22222"]}}}' "$TOKEN" >"$P/openclaw.json"; l_inc=$(meta "$P" | jq -c .allow)
+if [[ "$l_off $l_inc" == "[] []" ]]; then ok_t "L5 a disabled bot, or one whose rules are in another file, comes with nobody on its list"
+else bad_t "L5 disabled or included" "$l_off $l_inc"; fi
+printf '{"channels":{"telegram":{"direct":{"22222":{"enabled":false}},"botToken":"%s","allowFrom":["22222"]}}}' "$TOKEN" >"$P/openclaw.json"; l_out=$(meta "$P" | jq -c .allow)
+printf '{"channels":{"telegram":{"direct":{"22222":{"systemPrompt":"x"}},"botToken":"%s","allowFrom":["22222"]}}}' "$TOKEN" >"$P/openclaw.json"; l_in=$(meta "$P" | jq -c .allow)
+if [[ "$l_out $l_in" == '[] ["22222","1234567890"]' ]]; then ok_t "L7 somebody shut out by name does not come back in; a setting per person about anything else changes nothing"
+else bad_t "L7 settings per person" "$l_out $l_in"; fi
+mv "$P/openclaw.json" "$P/real.json"; ln -s real.json "$P/openclaw.json"
+refused "L6 openclaw.json is a link: refused, and says so" "not a link to it" --from-openclaw="$P" --as=late
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))
