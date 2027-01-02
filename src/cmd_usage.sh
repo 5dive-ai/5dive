@@ -39,7 +39,7 @@ usage_collect() {
   # The Codex rate table prices codex_model_default (models.sh), read here so
   # the id has one spelling (DIVE-5503's harness); empty = nothing priced.
   CODEX_RATES_MODEL="$(codex_model_default 2>/dev/null)" \
-  REGISTRY="$REGISTRY" TASK_DB="$db" USAGE_SINCE="$since" python3 - <<'PY'
+  REGISTRY="$REGISTRY" TASK_DB="$db" USAGE_SINCE="$since" python3 -I - <<'PY'
 import os, sys, json, time, re, sqlite3, errno, bisect, datetime as dt   # no glob: DIVE-3419
 
 since = int(os.environ["USAGE_SINCE"])
@@ -2396,7 +2396,7 @@ cmd_cost() {
 # epochs) further clips which turns count.
 activity_collect() {
   local agent="$1" since="$2" tstart="$3" tend="$4"
-  A_AGENT="$agent" A_SINCE="$since" A_TSTART="$tstart" A_TEND="$tend" python3 - <<'PY'
+  A_AGENT="$agent" A_SINCE="$since" A_TSTART="$tstart" A_TEND="$tend" python3 -I - <<'PY'
 import os, json, time, pwd, errno, sys, datetime as dt   # no glob: DIVE-3419
 
 agent = os.environ["A_AGENT"]

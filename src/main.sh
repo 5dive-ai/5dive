@@ -111,6 +111,10 @@ Agents:
                             # when the agent's own first-run UI handles sign-in.
   5dive agent clone <src> <dst> [--channels=...] [--telegram-token=-]
                                 [--discord-token=-] [--workdir=...]
+  5dive agent import <pack> --as=<name>              # root: a new agent from a pack (5dive agent marketplace lists them)
+  5dive agent import --from-openclaw=<folder> --as=<name>  # root: a Claude Code agent from an OpenClaw set up without 5dive
+                                                     # (its folder is usually ~/.openclaw). One already on 5dive:
+                                                     # 5dive agent switch <name> --to=claude
   5dive agent start <name>
   5dive agent stop <name>                            # stops the SERVICE. To end the current TURN, see 'agent halt'
   5dive agent halt <name> [--reason=<why>] [--no-requeue]

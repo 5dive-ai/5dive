@@ -798,7 +798,7 @@ _memory_emit_evidence() {
 _memory_dedup_warn() {
   local target="$1" dir="$2" bodyfile="$3"
   command -v python3 >/dev/null 2>&1 || return 0
-  python3 - "$target" "$dir" "$bodyfile" <<'DEDUPPY' >&2 || true
+  python3 -I - "$target" "$dir" "$bodyfile" <<'DEDUPPY' >&2 || true
 import os, re, sys
 target, store, bodyfile = sys.argv[1], sys.argv[2], sys.argv[3]
 try:
@@ -1159,7 +1159,7 @@ _memory_check() {
   local out rc=0 _OWN_RIGHTS_PASS="FIVEDIVE_MC_TIMEOUT FIVEDIVE_MC_WRITE FIVEDIVE_MC_SLUGS"
   out=$(export FIVEDIVE_MC_TIMEOUT="$timeout_s" FIVEDIVE_MC_WRITE="$write" \
         FIVEDIVE_MC_SLUGS="$(printf '%s\n' ${slugs+"${slugs[@]}"})"
-        _own_rights_run python3 - "$resolved" <<'MCPY'
+        _own_rights_run python3 -I - "$resolved" <<'MCPY'
 import json, os, re, subprocess, sys, datetime
 
 roots = [r for r in sys.argv[1].split(",") if r]
@@ -1329,7 +1329,7 @@ MCPY
 # code-root "" (or a missing dir) skips stale-ref verification.
 _memory_scan_json() {
   local code_root="$1"; shift
-  python3 - "$code_root" "$@" <<'PYEOF'
+  python3 -I - "$code_root" "$@" <<'PYEOF'
 import os, re, sys, json
 
 code_root = sys.argv[1]
@@ -1756,7 +1756,7 @@ RULES
 # session is excerpted from there, so the distiller sees only the continuation.
 # A byte that lands mid-record drops that partial record rather than guessing.
 _memory_consolidate_excerpt() {
-  python3 - "$1" "$2" "${3:-0}" <<'PYEOF'
+  python3 -I - "$1" "$2" "${3:-0}" <<'PYEOF'
 import json, re, sys
 path, cap, start = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 CODEX_INJECTED = ("<environment_context>", "<user_instructions>", "# AGENTS.md instructions",
@@ -1894,7 +1894,7 @@ _memory_consolidate_parse() {
   # stdin on the program text, so a parser that read sys.stdin would silently
   # see the python source and drop every atom. It fails as "found nothing",
   # which is exactly the shape a working pass over a quiet session has.
-  python3 - "$1" <<'PYEOF'
+  python3 -I - "$1" <<'PYEOF'
 import base64, json, re, sys
 raw = open(sys.argv[1], encoding="utf-8", errors="replace").read().strip()
 # Tolerate a fenced block or leading prose — cheaper than failing a whole pass.
@@ -1977,7 +1977,7 @@ PYEOF
 # of a few prompt lines, not a wrong answer, since a fact the session took from
 # the store is not new either. Stamped atoms first; capped: this goes into a prompt.
 _memory_consolidate_prior_atoms() {
-  python3 - "$1" "$2" "${3:-}" <<'PYEOF'
+  python3 -I - "$1" "$2" "${3:-}" <<'PYEOF'
 import glob, json, os, re, sys
 store, sid, transcript = sys.argv[1], sys.argv[2], sys.argv[3]
 tail = r"(?![A-Za-z0-9_-])"
@@ -3218,7 +3218,7 @@ print(json.dumps(c))
 TRUTHPY
 
   local sweep
-  sweep=$(python3 -c "$_py" sweep "$roots" "$_MEM_TRUTH_ADD_DAYS" "$([ "$dry" -eq 1 ] && echo 0 || echo 1)") \
+  sweep=$(python3 -I -c "$_py" sweep "$roots" "$_MEM_TRUTH_ADD_DAYS" "$([ "$dry" -eq 1 ] && echo 0 || echo 1)") \
     || fail "$E_GENERIC" "memory truth: the backfill pass failed to run"
 
   # `memory check` exits 1 when a fact went stale — a RESULT here, not a crash —
@@ -3235,7 +3235,7 @@ TRUTHPY
   # store as it now stands. A dry run counts what the sweep WOULD leave.
   local cnt
   if [ "$dry" -eq 1 ]; then cnt="$sweep"
-  else cnt=$(python3 -c "$_py" count "$roots" "$_MEM_TRUTH_ADD_DAYS" 0) || fail "$E_GENERIC" "memory truth: the count pass failed to run"
+  else cnt=$(python3 -I -c "$_py" count "$roots" "$_MEM_TRUTH_ADD_DAYS" 0) || fail "$E_GENERIC" "memory truth: the count pass failed to run"
   fi
 
   local flagged=0 r n

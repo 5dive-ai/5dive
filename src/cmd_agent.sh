@@ -597,7 +597,7 @@ _agent_list_snapshot_python() {
   AGENT_ENV_DIR="${ENV_DIR:-/var/lib/5dive/agents.d}" \
   CODEX_REFUSED_DIR="${CODEX_REFUSED_DIR:-${STATE_DIR:-/var/lib/5dive}/codex-refused}" \
   FIVEDIVE_PLUGIN_CHANNELS="$(plugin_channels_json 2>/dev/null || echo '[]')" \
-  /usr/bin/python3 - "$REGISTRY" "$AUTH_PROFILES_DIR" "$CONNECTORS_DIR" \
+  /usr/bin/python3 -I - "$REGISTRY" "$AUTH_PROFILES_DIR" "$CONNECTORS_DIR" \
     "${AGENT_HOME_ROOT:-/home}" "${SUDOERS_D:-/etc/sudoers.d}" "$DEFAULT_WORKDIR" <<'PY'
 # __5DIVE_AGENT_LIST_PY_BEGIN__
 import base64
@@ -2180,7 +2180,7 @@ resolve_codex_live_model() {
 resolve_antigravity_live_model() {
   local name="$1" f
   f="${AGENT_HOME_ROOT:-/home}/agent-${name}/.gemini/antigravity-cli/cli.log"
-  { priv_read "$f" python3 -c '
+  { priv_read "$f" python3 -I -c '
 import os, re, sys
 p = sys.argv[1]
 r = re.compile(r"Propagating selected model override to backend:\s*label=\"([^\"]+)\"")
@@ -2257,7 +2257,7 @@ write_runtime_model() {
   own=$(stat -c '%U:%G' "$file")
   local tmp
   tmp=$(mktemp -p "$dir" .model.XXXXXX) || fail "$E_GENERIC" "mktemp failed in $dir"
-  if ! MODEL_FMT="$fmt" MODEL_VAL="$model" MODEL_SRC="$file" python3 - "$tmp" <<'PY'
+  if ! MODEL_FMT="$fmt" MODEL_VAL="$model" MODEL_SRC="$file" python3 -I - "$tmp" <<'PY'
 import os, sys, json, re
 fmt, val, src, tmp = os.environ["MODEL_FMT"], os.environ["MODEL_VAL"], os.environ["MODEL_SRC"], sys.argv[1]
 with open(src) as f: orig = f.read()
@@ -2858,7 +2858,7 @@ write_runtime_codex_setting() {
   [[ -f "$file" ]] || fail "$E_NOT_FOUND" "no codex runtime config at $file yet — start agent '$name' once before setting $key"
   dir=$(dirname "$file"); own=$(stat -c '%U:%G' "$file")
   tmp=$(mktemp -p "$dir" .config.XXXXXX) || fail "$E_GENERIC" "mktemp failed in $dir"
-  if ! TOML_KEY="$key" TOML_VAL="$value" TOML_SRC="$file" python3 - "$tmp" <<'PY'
+  if ! TOML_KEY="$key" TOML_VAL="$value" TOML_SRC="$file" python3 -I - "$tmp" <<'PY'
 import os, re, sys
 key, val, src, dst = os.environ['TOML_KEY'], os.environ['TOML_VAL'], os.environ['TOML_SRC'], sys.argv[1]
 orig = open(src).read()

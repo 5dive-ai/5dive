@@ -56,7 +56,7 @@ _am_type() {
 # never leave the box}. With <search>, only the facts whose line holds every
 # word of it (casefolded, before the 240-character cut).
 _am_scan() {
-  python3 - "$1" "${2:-}" <<'PY'
+  python3 -I - "$1" "${2:-}" <<'PY'
 import hashlib, json, os, re, sys
 root = sys.argv[1]
 words = [w.casefold() for w in sys.argv[2].split()]
@@ -134,7 +134,7 @@ PY
 # The slug forms only match at the start of a list entry, so another fact's
 # line that merely mentions this one is kept.
 _am_unindex() {
-  python3 - "$1" "$2" "${3:-}" <<'PY'
+  python3 -I - "$1" "$2" "${3:-}" <<'PY'
 import os, re, sys
 d, f, name = sys.argv[1], sys.argv[2], sys.argv[3]
 slugs = {f[:-3]}

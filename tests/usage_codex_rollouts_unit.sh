@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 
 TMP="$(mktemp -d /tmp/usage-codex.XXXXXX)"
 SRC_DIR="${USAGE_SRC_DIR:-src}"
-awk "/python3 - <<'PY'/{f=1;next} f&&/^PY$/{exit} f" "$SRC_DIR/cmd_usage.sh" > "$TMP/collect.py"
+awk "/python3 (-I )?- <<'PY'/{f=1;next} f&&/^PY$/{exit} f" "$SRC_DIR/cmd_usage.sh" > "$TMP/collect.py"
 [[ -s "$TMP/collect.py" ]] || { echo "FAIL - could not extract usage_collect python"; exit 1; }
 
 PASS=0; FAIL=0

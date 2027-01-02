@@ -323,7 +323,7 @@ _loop_improve_parse() {
     inner="$raw"
   fi
   # Tolerate a fence or a sentence around the object: take the outermost {…}.
-  inner=$(python3 -c 'import sys,re;t=sys.stdin.read();a=t.find("{");b=t.rfind("}");print(t[a:b+1] if a>=0 and b>a else "")' <<<"$inner" 2>/dev/null)
+  inner=$(python3 -I -c 'import sys,re;t=sys.stdin.read();a=t.find("{");b=t.rfind("}");print(t[a:b+1] if a>=0 and b>a else "")' <<<"$inner" 2>/dev/null)
   jq -e 'type=="object" and (.overall|type)=="number"' <<<"$inner" >/dev/null 2>&1 || return 1
   jq -cn --argjson a "$inner" --argjson c "$cost" '{answer:$a, cost_usd:$c}'
 }

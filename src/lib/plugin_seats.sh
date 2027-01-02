@@ -204,7 +204,7 @@ if [ ! -d "$MKT_DIR/.git" ]; then
 fi
 MKT_SLUG=$(printf '%s' "$MKT_REPO" | sed -e 's#^https://github.com/##' -e 's#\.git$##')
 KM_FILE="$HOME/.claude/plugins/known_marketplaces.json" \
-  MKT_NAME="$MARKETPLACE" MKT_SLUG="$MKT_SLUG" MKT_DIR="$MKT_DIR" python3 <<'PREREG' || true
+  MKT_NAME="$MARKETPLACE" MKT_SLUG="$MKT_SLUG" MKT_DIR="$MKT_DIR" python3 -I <<'PREREG' || true
 import json, os, datetime
 km = os.environ["KM_FILE"]
 d = {}
@@ -373,7 +373,7 @@ plugin_seat_doc_install() { # <name> <type> <plugin> <plugin-dir>
   md=$(persona_target "$name" "$type") || return 1
   _persona_ensure_dir "$user" "$md"
   MD="$md" BLOCK="$block" BEGIN="$(plugin_seat_doc_begin "$plugin")" \
-    END="$(plugin_seat_doc_end "$plugin")" python3 <<'DOCPY' || return 1
+    END="$(plugin_seat_doc_end "$plugin")" python3 -I <<'DOCPY' || return 1
 import os, re
 md, block = os.environ["MD"], os.environ["BLOCK"].rstrip("\n")
 b, e = os.environ["BEGIN"], os.environ["END"]
@@ -400,7 +400,7 @@ plugin_seat_doc_remove() { # <name> <type> <plugin>
   md=$(persona_target "$name" "$type") || return 1
   [[ -f "$md" ]] || return 0
   MD="$md" BEGIN="$(plugin_seat_doc_begin "$plugin")" END="$(plugin_seat_doc_end "$plugin")" \
-    python3 <<'DOCPY' || return 1
+    python3 -I <<'DOCPY' || return 1
 import os, re
 md = os.environ["MD"]
 b, e = os.environ["BEGIN"], os.environ["END"]

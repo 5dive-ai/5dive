@@ -98,7 +98,7 @@ eq_t "A5 loopless row closed under its builder" "done|dev2" \
 python3 -c "import json,sys; d=json.load(open('$TMP/ls.json'))['data']; json.dump(d,open('$TMP/tasks.json','w'))" \
   || { echo "FAIL - task ls --json did not parse"; exit 1; }
 
-awk "/python3 - >.*<<'PY'/{f=1;next} f&&/^PY\$/{f=0} f" src/cmd_digest.sh > "$TMP/digest.py"
+awk "/python3 (-I )?- >.*<<'PY'/{f=1;next} f&&/^PY\$/{f=0} f" src/cmd_digest.sh > "$TMP/digest.py"
 [[ -s "$TMP/digest.py" ]] || { echo "FAIL - could not extract digest python"; exit 1; }
 echo '{"agents":[],"tasks":[]}' > "$TMP/usage.json"; : > "$TMP/hb.txt"
 echo '{"loops":[]}' > "$TMP/loops.json"

@@ -738,7 +738,7 @@ _pack_rename_persona() {
     # one combined substitution never re-processes a replacement that happens to
     # contain the old slug (e.g. `a` -> `a-one`). re.escape also keeps a malformed
     # third-party manifest value from becoming regex syntax.
-    python3 - "$f" "$old_l" "$new_l" "$old_c" "$new_c" 2>/dev/null <<'PY' || true
+    python3 -I - "$f" "$old_l" "$new_l" "$old_c" "$new_c" 2>/dev/null <<'PY' || true
 import pathlib
 import re
 import sys
@@ -783,7 +783,7 @@ PY
 # one. Args: <persona-file>. Prints the section; never fails.
 _persona_card_section() {
   local tier
-  tier=$(PERSONA_FILE="$1" python3 - 2>/dev/null <<'PY'
+  tier=$(PERSONA_FILE="$1" python3 -I - 2>/dev/null <<'PY'
 import os, yaml
 try:
     p = yaml.safe_load(open(os.environ["PERSONA_FILE"])) or {}
@@ -875,7 +875,7 @@ _pack_cut_seat_tail() {
 # invalid/unreadable persona so callers can fall back.
 _persona_render_claudemd() {
   local persona="$1" out="$2"
-  PERSONA_FILE="$persona" OUT_FILE="$out" CARD_MD="$(_persona_card_section "$persona")" python3 - <<'PY'
+  PERSONA_FILE="$persona" OUT_FILE="$out" CARD_MD="$(_persona_card_section "$persona")" python3 -I - <<'PY'
 import os, sys
 try:
     import yaml
@@ -934,7 +934,7 @@ PY
 # Args: <agent-name> <stage-dir> <has-avatar:0|1>. Non-zero only on a hard error.
 _agent_to_persona() {
   local name="$1" stage="$2" has_avatar="$3"
-  A_NAME="$name" A_STAGE="$stage" A_AVATAR="$has_avatar" python3 - <<'PY'
+  A_NAME="$name" A_STAGE="$stage" A_AVATAR="$has_avatar" python3 -I - <<'PY'
 import os, re, sys
 try:
     import yaml
@@ -1004,7 +1004,7 @@ _persona_to_pack() {
   # create-path defaults plus openagent so the new agent can iterate its own card.
   if ! PERSONA_FILE="$persona" P_TYPE="$type" P_ISO="$isolation" \
        P_MODEL="$model" P_EFFORT="$effort" P_VERSION="$FIVE_VERSION" P_STAGE="$stage" \
-       python3 - <<'PY'
+       python3 -I - <<'PY'
 import os, sys, json, re
 try:
     import yaml
@@ -1107,7 +1107,7 @@ PY
 # (DIVE-840 — the deploy-with-key import path; keystore adoption = no re-mint.)
 _persona_strip_signing_key() {
   local persona="$1" keyfile="$2"
-  PERSONA_FILE="$persona" KEY_OUT="$keyfile" python3 - <<'PY'
+  PERSONA_FILE="$persona" KEY_OUT="$keyfile" python3 -I - <<'PY'
 import os, sys
 try:
     import yaml
@@ -4074,7 +4074,7 @@ cmd_import() {
       || fail "$E_VALIDATION" "could not build a pack from persona '$persona_named' (is it a valid OpenAgent persona?)"
     pack="$persona_tmp"
   fi
-  [[ -n "$pack" ]] || fail "$E_USAGE" "usage: 5dive agent import <pack>|--from-persona=<file.persona.yaml>|--from-url=<https-url> --as=<name> [--type=claude] [--isolation=admin|standard|sandboxed] [--channels=...] [--telegram-token=-] [--discord-token=-] [--auth-profile=...] [--workdir=...] [--human=<id>]"
+  [[ -n "$pack" ]] || fail "$E_USAGE" "usage: 5dive agent import <pack>|--from-persona=<file.persona.yaml>|--from-url=<https-url>|--from-openclaw=<folder> --as=<name> [--type=claude] [--isolation=admin|standard|sandboxed] [--channels=...] [--telegram-token=-] [--discord-token=-] [--auth-profile=...] [--workdir=...] [--human=<id>]"
 
   # DIVE-2565: a single-file AGENTS.md export is a pack too. Explode it back into
   # a v1 stage and re-tar, so EVERYTHING below — safe-extract, manifest

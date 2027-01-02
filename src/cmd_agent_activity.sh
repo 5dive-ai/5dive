@@ -69,7 +69,7 @@ HELP
   fi
   out=$(ACT_NAME="$name" ACT_DAYS="$days" ACT_TZ="$tz" ACT_DB="$db" ACT_USAGE="$usage_file" \
         ACT_AUDIT="${AUDIT_LOG:-/var/log/5dive/agent-audit.log}" \
-        ACT_HOME="${AGENT_HOME_ROOT:-/home}/agent-${name}" TZ="$tz" python3 - <<'PY'
+        ACT_HOME="${AGENT_HOME_ROOT:-/home}/agent-${name}" TZ="$tz" python3 -I - <<'PY'
 import os, json, time, re, sqlite3, datetime as dt, glob
 
 name = os.environ["ACT_NAME"]; ndays = int(os.environ["ACT_DAYS"])

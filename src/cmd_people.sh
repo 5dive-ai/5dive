@@ -386,7 +386,7 @@ _people_sync_run() {
   local home_root="${AGENT_HOME_ROOT:-/home}"
   PEOPLE_JSON="${people:-[]}" AGENTS_JSON="$agents" HOME_ROOT="$home_root" \
   ROLES_FILE="$PEOPLE_ROLES_FILE" REVOKED_TG="${PEOPLE_REVOKED_TG:-}" REVOKED_TEAMS="${PEOPLE_REVOKED_TEAMS:-}" \
-  IN_USE="$in_use" python3 - <<'PY'
+  IN_USE="$in_use" python3 -I - <<'PY'
 import json, os, tempfile
 
 people = json.loads(os.environ['PEOPLE_JSON'] or '[]')
