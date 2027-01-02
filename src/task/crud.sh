@@ -1095,7 +1095,7 @@ REFUSED TITLE (recorded in policy_refusals, not lost): ${title}"
 cmd_task_ls() {
   tasks_db_init
   local status="" assignee="" mine=0 all=0 from="" recurring=0 project="" no_body=0
-  local gated=""
+  local gated="" limit="" not_assignee=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --status=*)   status="${1#*=}" ;;
@@ -1120,9 +1120,8 @@ cmd_task_ls() {
       # SELECTs every row's full body+result — a single `task ls --json` on a
       # 179-task board dumps hundreds of KB into the caller's context before any
       # filtering is possible. Bodies are opt-in-cost here: `--no-body` strips
-      # body+result from every emitted row. The strip is a jq post-pass (not SQL
-      # column surgery) so the SELECT and its MAX_ARG_STRLEN stdin-feed stay
-      # untouched, and the only behaviour change is what reaches the caller.
+      # body+result from every emitted row. DIVE-12347: they are not SELECTed
+      # either; 54 MB of bodies went through bash and jq twice to be dropped.
       --no-body)    no_body=1 ;;
       # DIVE-8209: the app's board read. `--no-body` also strips `result`, which
       # the Mini App's list shows on rows done today, so the app could not use
@@ -1130,8 +1129,17 @@ cmd_task_ls() {
       # 1,178 rows (bodies 77%), over the box exec service's 4 MiB output cap,
       # and the Tasks tab could not load. `--brief` drops `body` only. The app's
       # detail sheet re-reads one row with `task show`, so nothing it shows is
-      # lost. Same jq post-pass as --no-body; --no-body wins if both are given.
+      # lost. --no-body wins if both are given.
       --brief)      no_body=$(( no_body == 1 ? 1 : 2 )) ;;
+      # DIVE-12347: the newest N rows, newest first, cut in SQL. A caller that
+      # shows 200 rows used to read them all: on a 9,046-row board that took over
+      # 40 s and, even without bodies, passed the exec service's 4 MiB cap.
+      --limit=*)    limit="${1#*=}"
+                    [[ "$limit" =~ ^[1-9][0-9]{0,8}$ ]] || fail "$E_VALIDATION" "bad --limit value '$limit' (a whole number, 1 or more)" ;;
+      # Leaves these seats out BEFORE the cut, so --limit still returns N rows to
+      # a caller that hides them. Comma-separated; an unassigned row stays.
+      --not-assignee=*) not_assignee="${1#*=}"
+                    [[ "$not_assignee" =~ ^[A-Za-z0-9_-]+(,[A-Za-z0-9_-]+)*$ ]] || fail "$E_VALIDATION" "bad --not-assignee value '$not_assignee' (agent names, comma-separated)" ;;
       -*)           fail "$E_USAGE" "unknown flag: $1" ;;
       *)            fail "$E_USAGE" "unexpected arg: $1" ;;
     esac
@@ -1175,6 +1183,9 @@ cmd_task_ls() {
   fi
   # DIVE-484: scope to one project by key (case-insensitive).
   [[ -n "$project" ]] && where+=" AND project_key=$(sqlq "${project,,}")"
+  local _sep="','"
+  [[ -n "$not_assignee" ]] && where+=" AND COALESCE(assignee,'') NOT IN ('${not_assignee//,/$_sep}')"
+  [[ -n "$limit" ]] && order="ORDER BY id DESC LIMIT ${limit}"
   # DIVE-3267/DIVE-3785: ONE evaluation of the gate rule, at function scope, used
   # by the --gated filter, the human gate column and the --json booleans alike.
   # Declared here rather than inside the JSON branch (where it used to live)
@@ -1298,7 +1309,9 @@ cmd_task_ls() {
       _ri_cols=", CASE WHEN (SELECT value FROM task_prefs WHERE key='loop.improve.'||tasks.ident)='on' THEN 1 ELSE 0 END AS self_improving, (SELECT json_extract(value,'\$.kept_score') FROM task_prefs WHERE key='loop.improve.state.'||tasks.ident AND json_valid(value)) AS score, CASE WHEN tasks.parked_at IS NOT NULL THEN (SELECT value FROM task_prefs WHERE key='loop.fails.'||tasks.ident AND json_valid(value) AND json_extract(value,'\$.paused_at') IS NOT NULL) END AS failure_pause, (SELECT value FROM task_prefs WHERE key='loop.empty.'||tasks.ident AND json_valid(value) AND json_extract(value,'\$.n') >= 2) AS found_nothing, CASE WHEN (SELECT value FROM task_prefs WHERE key='loop.heal.'||tasks.ident)='off' THEN 0 ELSE 1 END AS healing, (SELECT json_object('on', json_extract(value,'\$.on'), 'runs', json_array_length(value,'\$.trial.runs'), 'n', json_extract(value,'\$.trial.n'), 'kept', json_extract(value,'\$.history[#-1].kept'), 'a_avg', json_extract(value,'\$.history[#-1].a_avg'), 'b_avg', json_extract(value,'\$.history[#-1].b_avg')) FROM task_prefs WHERE key='loop.ab.'||tasks.ident AND json_valid(value)) AS ab_state, CASE WHEN EXISTS (SELECT 1 FROM task_prefs WHERE key='loop.outcome.'||tasks.ident) THEN 1 ELSE 0 END AS ab_scored"
       _ri_jq='map(.self_improving = (.self_improving == 1) | .score = (.score // null) | .failure_pause = (if .failure_pause then (.failure_pause | fromjson | {failed: .n, why, paused_at}) else null end) | .found_nothing = (if .found_nothing then (.found_nothing | fromjson | {runs: .n, told: (.told // false), since: .last_at}) else null end) | .healing = (.healing == 1) | .ab = ((if .ab_state then (.ab_state | fromjson) else {} end) as $a | {on: ($a.on == 1 or $a.on == true), scored: (.ab_scored == 1), testing: (if $a.n then {runs: ($a.runs // 0), of: ($a.n * 2)} else null end), last: (if $a.kept then {kept: $a.kept, a_avg: $a.a_avg, b_avg: $a.b_avg} else null end)}) | del(.ab_state, .ab_scored))'
     fi
-    rows=$(dbfmt -json "SELECT id, ident, title, status, priority, assignee, asked_by, created_by, parent_id, created_at, done_at, body, result, delivery_ref, merge_owner, merge_hold_reason, need_type, ask, need_options, recommend, precedent_ref, precedent_kind, need_answer, need_answered_at, need_answered_by, need_answered_relay, need_answered_tap_uid, need_expires_at, need_quote, need_quote_file, gate_pinged_at, $(_task_ask_id_sql) AS ask_id, tier, gate_mode, kind, schedule, schedule_tz, last_fired_at, last_skipped_at, last_skip_reason, on_overlap, overlap_bound, parked_at, park_reason, wake_at, project_key, maker_agent, verifier, review_mode, model_pick, model_why, model_escalated_at, file_path, file_at,
+    local _text_cols="body, result, "
+    case "$no_body" in 1) _text_cols="" ;; 2) _text_cols="result, " ;; esac
+    rows=$(dbfmt -json "SELECT id, ident, title, status, priority, assignee, asked_by, created_by, parent_id, created_at, done_at, ${_text_cols}delivery_ref, merge_owner, merge_hold_reason, need_type, ask, need_options, recommend, precedent_ref, precedent_kind, need_answer, need_answered_at, need_answered_by, need_answered_relay, need_answered_tap_uid, need_expires_at, need_quote, need_quote_file, gate_pinged_at, $(_task_ask_id_sql) AS ask_id, tier, gate_mode, kind, schedule, schedule_tz, last_fired_at, last_skipped_at, last_skip_reason, on_overlap, overlap_bound, parked_at, park_reason, wake_at, project_key, maker_agent, verifier, review_mode, model_pick, model_why, model_escalated_at, file_path, file_at,
              CASE WHEN maker_agent IS NOT NULL AND assignee=verifier AND status NOT IN ('done','cancelled')
                   THEN CASE WHEN handoff_ack_at IS NOT NULL THEN 'reviewing' ELSE 'delivered' END
                   ELSE NULL END AS handoff_state,
@@ -1343,13 +1356,7 @@ cmd_task_ls() {
                             | .file_path = (.file_path // null) | .file_at = (.file_at // null)
                             | .dispatch_fix = (if .dispatch_reason == null then null
                                                else ($fix[.dispatch_reason] // "undispatchable") end))'
-    if (( no_body == 1 )); then
-      printf '%s' "$rows" | jq -c --argjson fix "$_fixmap" "{ok:true, data:{tasks:(map(del(.body, .result)) | ${_dispatch_jq} | ${_ri_jq})}}"
-    elif (( no_body == 2 )); then
-      printf '%s' "$rows" | jq -c --argjson fix "$_fixmap" "{ok:true, data:{tasks:(map(del(.body)) | ${_dispatch_jq} | ${_ri_jq})}}"
-    else
-      printf '%s' "$rows" | jq -c --argjson fix "$_fixmap" "{ok:true, data:{tasks:(. | ${_dispatch_jq} | ${_ri_jq})}}"
-    fi
+    printf '%s' "$rows" | jq -c --argjson fix "$_fixmap" "{ok:true, data:{tasks:(. | ${_dispatch_jq} | ${_ri_jq})}}"
   elif (( recurring )); then
     # DIVE-2237: last_fired alone cannot distinguish SUPPRESSED from BROKEN.
     # last_skipped names the last tick the materializer found this template due
