@@ -39,7 +39,7 @@ _team_self_flag_ok() {
   local verb="$1" a="$2"
   case "$verb:${a%%=*}" in
     show:--no-body) return 0 ;;
-    ls:--all|ls:--assignee|ls:--brief|ls:--gated|ls:--mine|ls:--no-body|ls:--project|ls:--recurring|ls:--status) return 0 ;;
+    ls:--all|ls:--assignee|ls:--brief|ls:--gated|ls:--limit|ls:--mine|ls:--no-body|ls:--not-assignee|ls:--project|ls:--recurring|ls:--status) return 0 ;;
     start:*) return 1 ;;
     done:--result|done:--append-result|done:--no-pr) return 0 ;;
     cancel:--result|cancel:--append-result) return 0 ;;
