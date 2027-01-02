@@ -101,7 +101,7 @@ sudo() {
     *" capture-pane "*) _frame; return 0 ;;
     *" agent _deliver "*) printf '%s\n' '{"ok":true,"data":{"delivered":true}}'; return 0 ;;
     *" agent _capture "*) ( unset SUDO_UID; JSON_MODE=0; cmd_capture ada --after-id="$MID" ) 2>/dev/null; return 0 ;;
-    *" python3 -c "*)   shift 3; "$@"; return ;;   # -n -u agent-<x> python3 … → run the real reader
+    *" python3 -I -c "*)   shift 3; "$@"; return ;;   # -n -u agent-<x> python3 … → run the real reader
   esac
   return 0
 }

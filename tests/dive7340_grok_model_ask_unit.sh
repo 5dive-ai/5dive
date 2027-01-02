@@ -43,7 +43,7 @@ export AGENT_HOME_ROOT="$WORK/home"
 chown() { :; }
 sudo() {
   case " $* " in
-    *" python3 -c "*) shift 3; "$@"; return ;;   # -n -u agent-<x> python3 … → run the real reader
+    *" python3 -I -c "*) shift 3; "$@"; return ;;   # -n -u agent-<x> python3 … → run the real reader
   esac
   return 1
 }

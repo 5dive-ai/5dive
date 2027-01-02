@@ -138,7 +138,7 @@ turn "$D" msg_E req_E text     1   7  10  100
 # PART A — usage_collect: the agent rows, the per-row task totals, the account.
 # Only the FIRST heredoc is usage_collect; the file holds others.
 # ============================================================================
-awk "/python3 - <<'PY'/{if(++n==1){f=1;next}} f&&/^PY\$/{f=0} f" "$SRC_DIR/cmd_usage.sh" > "$TMP/collect.py"
+awk "/python3 (-I )?- <<'PY'/{if(++n==1){f=1;next}} f&&/^PY\$/{f=0} f" "$SRC_DIR/cmd_usage.sh" > "$TMP/collect.py"
 [[ -s "$TMP/collect.py" ]] || { echo "FAIL - could not extract usage_collect python"; exit 1; }
 printf '{"agents":{"alpha":{"type":"claude"},"beta":{"type":"claude"},"gamma":{"type":"claude"},"delta":{"type":"claude"}}}' > "$TMP/reg.json"
 sqlite3 "$TMP/board.db" "CREATE TABLE tasks (ident TEXT, title TEXT, assignee TEXT, started_at TEXT, done_at TEXT, iteration INT, status TEXT);

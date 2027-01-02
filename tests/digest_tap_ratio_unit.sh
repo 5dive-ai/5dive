@@ -30,7 +30,7 @@ cd "$(dirname "$0")/.."
 
 TMP="$(mktemp -d /tmp/digest-tap-ratio.XXXXXX)"
 
-awk "/python3 - >.*<<'PY'/{f=1;next} f&&/^PY\$/{f=0} f" src/cmd_digest.sh > "$TMP/digest.py"
+awk "/python3 (-I )?- >.*<<'PY'/{f=1;next} f&&/^PY\$/{f=0} f" src/cmd_digest.sh > "$TMP/digest.py"
 [[ -s "$TMP/digest.py" ]] || { echo "FAIL - could not extract digest python"; exit 1; }
 
 iso() { date -u -d "@$(( $(date +%s) - $1 ))" +%FT%TZ; }

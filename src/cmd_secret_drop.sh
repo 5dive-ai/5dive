@@ -1270,7 +1270,7 @@ _secret_serve() {
   _secret_drop_server_py > "$tmp/server.py"
   local rc=0
   # DIVE-7782: the box's share links (`agent share`) are static files this page serves.
-  SHARE_DIR="${SHARE_DIR:-${STATE_DIR}/shares}" python3 "$tmp/server.py" "$host" "$port" "$self" "$SECRET_DROP_DIR" "$idle" || rc=$?
+  SHARE_DIR="${SHARE_DIR:-${STATE_DIR}/shares}" python3 -I "$tmp/server.py" "$host" "$port" "$self" "$SECRET_DROP_DIR" "$idle" || rc=$?
   rm -rf "$tmp"
   return "$rc"
 }

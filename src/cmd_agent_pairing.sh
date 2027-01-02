@@ -208,7 +208,7 @@ PY
   # is heard is the thing to avoid. A re-save of one already on only warns.
   local out added bots bot_mode=skipped
   if [[ "$(jq -r '(.botToBot | objects | .enabled) == true' 2>/dev/null <<<"$body")" == true ]]; then
-    if ! out=$(sudo -u "$user" env CHECK=1 STATE="$state_dir" PATCH="$body" python3 -c "$script" 2>&1); then
+    if ! out=$(sudo -u "$user" env CHECK=1 STATE="$state_dir" PATCH="$body" python3 -I -c "$script" 2>&1); then
       fail "$E_VALIDATION" "${out:-telegram access.json could not be read for agent '$name'}"
     fi
     bots=$(sed -n 's/^bots=\([01]*\)$/\1/p' <<<"$out" | tail -1)
@@ -221,7 +221,7 @@ PY
       fail "$E_GENERIC" "${_TG_HEAR_ERROR}. Nothing was changed."
     fi
   fi
-  if ! out=$(sudo -u "$user" env STATE="$state_dir" PATCH="$body" python3 -c "$script" 2>&1); then
+  if ! out=$(sudo -u "$user" env STATE="$state_dir" PATCH="$body" python3 -I -c "$script" 2>&1); then
     fail "$E_VALIDATION" "${out:-telegram access.json write failed for agent '$name'}"
   fi
   added=$(sed -n 's/^added=\([0-9][0-9]*\)$/\1/p' <<<"$out" | tail -1)
@@ -541,7 +541,7 @@ cmd_telegram_access_groups() {
   local out owner_ok=0
   _tg_owner_only_ok "$user" "$type" && owner_ok=1
   if ! out=$(sudo -u "$user" env STATE="$state_dir" ANSWER="$answer" NAMES="$names" NAMES_SET="$names_set" \
-      BOT_FIRST="$bot_first" BOT_KNOWN="$bot_known" OWNER_OK="$owner_ok" python3 -c "$(_tg_group_answer_py)" 2>&1); then
+      BOT_FIRST="$bot_first" BOT_KNOWN="$bot_known" OWNER_OK="$owner_ok" python3 -I -c "$(_tg_group_answer_py)" 2>&1); then
     fail "$E_VALIDATION" "${out:-telegram access.json ${verb} failed for agent '$name'}"
   fi
   local said
@@ -568,7 +568,7 @@ _tg_call_names_marker() { printf '%s/call-names-seeded/%s' "$STATE_DIR" "$1"; }
 _tg_call_names_candidate() {
   local name="$1"
   PERSONA="${AGENT_HOME_ROOT:-/home}/agent-${name}/.claude/persona.yaml" \
-  MARKER="$(_tg_call_names_marker "$name")" SEAT="$name" python3 - 2>/dev/null <<'PY' || true
+  MARKER="$(_tg_call_names_marker "$name")" SEAT="$name" python3 -I - 2>/dev/null <<'PY' || true
 import os, re, unicodedata
 try:
     text = open(os.environ['PERSONA'], encoding='utf-8').read()
@@ -603,7 +603,7 @@ _tg_call_names_seed() {
   state_dir=$(_tg_access_state_dir "agent-${name}" "$type") || return 0
   card=$(_tg_call_names_candidate "$name")
   [[ -n "$card" ]] || return 0
-  out=$(sudo -u "agent-${name}" env STATE="$state_dir" NAMES_ADD="$card" python3 -c "$(_tg_group_answer_py)" 2>/dev/null) || return 1
+  out=$(sudo -u "agent-${name}" env STATE="$state_dir" NAMES_ADD="$card" python3 -I -c "$(_tg_group_answer_py)" 2>/dev/null) || return 1
   marker=$(_tg_call_names_marker "$name")
   mkdir -p "${marker%/*}" && printf '%s\n' "$card" >>"$marker"
   jq -r '.added[]?' <<<"$out"
@@ -677,7 +677,7 @@ cmd_telegram_pending_ignore() {
     || fail "$E_VALIDATION" "telegram-pending-ignore supports claude, codex, grok, pi and antigravity agents (got type=$type)"
   local access="${state_dir}/access.json"
   local err
-  err=$(sudo -u "$user" env ACCESS="$access" CODE="$code" python3 - <<'PY' 2>&1 >/dev/null
+  err=$(sudo -u "$user" env ACCESS="$access" CODE="$code" python3 -I - <<'PY' 2>&1 >/dev/null
 import json, os, sys, tempfile
 
 path = os.environ['ACCESS']
@@ -1229,7 +1229,7 @@ cmd_pair() {
   if [[ -n "$preuser" ]]; then
     local chat_id="$prechat"
     local state_dir="/home/${user}/.${type}/channels/${pair_channel}"
-    sudo -u "$user" env SENDER="$preuser" CHAT="$chat_id" STATE="$state_dir" python3 - <<'PY' >&2 \
+    sudo -u "$user" env SENDER="$preuser" CHAT="$chat_id" STATE="$state_dir" python3 -I - <<'PY' >&2 \
       || fail "$E_PAIRING" "auto-pair seed failed"
 import json, os, tempfile
 
@@ -1348,7 +1348,7 @@ INTRO
       continue
     fi
 
-    if pair_out=$(sudo -u "$user" env CODE="$code" ACCESS="$access" python3 - <<'PY'
+    if pair_out=$(sudo -u "$user" env CODE="$code" ACCESS="$access" python3 -I - <<'PY'
 import json, os, sys, tempfile
 
 path = os.environ['ACCESS']

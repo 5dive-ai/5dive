@@ -23,7 +23,7 @@ cd "$(dirname "$0")/.."
 TMP="$(mktemp -d /tmp/digest-autonomy.XXXXXX)"
 
 # Extract the embedded python block (between the heredoc markers) verbatim.
-awk "/python3 - >.*<<'PY'/{f=1;next} f&&/^PY\$/{f=0} f" src/cmd_digest.sh > "$TMP/digest.py"
+awk "/python3 (-I )?- >.*<<'PY'/{f=1;next} f&&/^PY\$/{f=0} f" src/cmd_digest.sh > "$TMP/digest.py"
 [[ -s "$TMP/digest.py" ]] || { echo "FAIL - could not extract digest python"; exit 1; }
 
 # now-relative ISO timestamps so the windows are stable regardless of run time.

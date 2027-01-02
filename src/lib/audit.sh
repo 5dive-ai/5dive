@@ -506,7 +506,7 @@ on_exit_audit() {
 audit_scrub_file() {
   local f="$1"
   [[ -f "$f" && ! -L "$f" ]] || { printf '0'; return 0; }
-  python3 - "$f" <<'PY'
+  python3 -I - "$f" <<'PY'
 import fcntl, gzip, os, re, sys, time
 
 path = sys.argv[1]

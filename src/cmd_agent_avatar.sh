@@ -136,7 +136,7 @@ _agent_avatar_install() { # <agent> <file>
 # else the two shapes the OpenAgent spec writes: a `face:` block with an indented
 # `ref:`, or `face: {ref: ...}` inline.
 _agent_avatar_persona_ref() { # <persona.yaml>
-  /usr/bin/python3 - "$1" <<'PY' 2>/dev/null || true
+  /usr/bin/python3 -I - "$1" <<'PY' 2>/dev/null || true
 import re, sys
 path = sys.argv[1]
 try:

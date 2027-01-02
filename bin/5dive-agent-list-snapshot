@@ -15,7 +15,7 @@ bundle=/usr/local/bin/5dive
   /^# __5DIVE_AGENT_LIST_PY_BEGIN__$/ { emit=1; next }
   /^# __5DIVE_AGENT_LIST_PY_END__$/   { exit }
   emit { print }
-' "$bundle" | /usr/bin/python3 - \
+' "$bundle" | /usr/bin/python3 -I - \
   /var/lib/5dive/agents.json \
   /var/lib/5dive/auth-profiles \
   /etc/5dive/connectors \

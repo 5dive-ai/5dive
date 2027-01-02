@@ -199,7 +199,7 @@ cmd_agent_team_bot() {
   elif [[ -r /etc/5dive/team-bot.token ]]; then team_token=$(cat /etc/5dive/team-bot.token 2>/dev/null); fi
   local reg_updates_file; reg_updates_file=$(mktemp)
   local results
-  results=$(MODE="$sub" GROUP="$group" OWNER="$owner" AGENTS="$agents_json" TEAM_BOT_TOKEN="$team_token" REG_UPDATES_FILE="$reg_updates_file" python3 - <<'PY'
+  results=$(MODE="$sub" GROUP="$group" OWNER="$owner" AGENTS="$agents_json" TEAM_BOT_TOKEN="$team_token" REG_UPDATES_FILE="$reg_updates_file" python3 -I - <<'PY'
 import json, os, re, tempfile, pwd, urllib.parse, urllib.request
 
 MODE  = os.environ['MODE']
@@ -518,7 +518,7 @@ _team_bot_do_intercom() {
 
   local reg_updates_file; reg_updates_file=$(mktemp)
   local result
-  result=$(GROUP="$group" AGENTS="$agents_json" TEAM_BOT_TOKEN="$team_token" REG_UPDATES_FILE="$reg_updates_file" python3 - <<'PY'
+  result=$(GROUP="$group" AGENTS="$agents_json" TEAM_BOT_TOKEN="$team_token" REG_UPDATES_FILE="$reg_updates_file" python3 -I - <<'PY'
 import json, os, urllib.parse, urllib.request, urllib.error
 
 GROUP = os.environ['GROUP']
@@ -1142,7 +1142,7 @@ _team_bot_do_discover() {
   known=$(jq -c '[(.agents | to_entries[] | .value.teamTopic.chatId // empty), (.intercomTopic.chatId // empty)] | unique' <<<"$reg")
 
   local result
-  result=$(TOKEN="$token" LISTENER_LIVE="$listener_live" KNOWN="$known" python3 - <<'PY'
+  result=$(TOKEN="$token" LISTENER_LIVE="$listener_live" KNOWN="$known" python3 -I - <<'PY'
 import json, os, urllib.parse, urllib.request, urllib.error
 
 TOKEN = os.environ['TOKEN']
@@ -1305,7 +1305,7 @@ _team_bot_do_shared() {
   #    agent (reusing an existing one), and wire each access.json.
   local reg_updates_file; reg_updates_file=$(mktemp)
   local results
-  results=$(GROUP="$group" OWNER="$owner" TOKEN="$token" AGENTS="$targets_json" REG_UPDATES_FILE="$reg_updates_file" python3 - <<'PY'
+  results=$(GROUP="$group" OWNER="$owner" TOKEN="$token" AGENTS="$targets_json" REG_UPDATES_FILE="$reg_updates_file" python3 -I - <<'PY'
 import json, os, tempfile, pwd, urllib.parse, urllib.request, urllib.error
 
 GROUP  = os.environ['GROUP']

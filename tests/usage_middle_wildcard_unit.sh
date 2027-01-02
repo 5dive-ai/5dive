@@ -36,8 +36,8 @@ TMP="$(mktemp -d /tmp/usage-midwild.XXXXXX)"
 # Extract each collector's python. usage_collect is the FIRST heredoc in the
 # file; activity_collect's is taken from inside its own function body, because
 # grabbing "the first PY block" would silently grade the wrong subject.
-awk "/python3 - <<'PY'/{f=1;next} f&&/^PY\$/{exit} f" src/cmd_usage.sh > "$TMP/collect.py"
-awk '/^activity_collect\(\) \{/{g=1} g&&/python3 - <<.PY./{f=1;next} f&&/^PY$/{exit} f' \
+awk "/python3 (-I )?- <<'PY'/{f=1;next} f&&/^PY\$/{exit} f" src/cmd_usage.sh > "$TMP/collect.py"
+awk '/^activity_collect\(\) \{/{g=1} g&&/python3 (-I )?- <<.PY./{f=1;next} f&&/^PY$/{exit} f' \
   src/cmd_usage.sh > "$TMP/activity.py"
 [[ -s "$TMP/collect.py"  ]] || { echo "FAIL - could not extract usage_collect python";  exit 1; }
 [[ -s "$TMP/activity.py" ]] || { echo "FAIL - could not extract activity_collect python"; exit 1; }

@@ -63,7 +63,7 @@ has()   { grep -qF -- "$2" <<<"$1"; }
 # PART A — the COLLECTOR. Same seam as usage_coverage_unit.sh: extract the
 # heredoc'd python and drive it with env-var fixtures.
 # ============================================================================
-awk "/python3 - <<'PY'/{f=1;next} f&&/^PY\$/{f=0} f" "$SRC_DIR/cmd_usage.sh" > "$TMP/collect.py"
+awk "/python3 (-I )?- <<'PY'/{f=1;next} f&&/^PY\$/{f=0} f" "$SRC_DIR/cmd_usage.sh" > "$TMP/collect.py"
 [[ -s "$TMP/collect.py" ]] || { echo "FAIL - could not extract usage_collect python"; exit 1; }
 
 NOW="$(date +%s)"

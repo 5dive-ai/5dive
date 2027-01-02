@@ -55,7 +55,7 @@ has() { if grep -qF -- "$3" <<<"$2"; then PASS=$((PASS+1)); printf 'ok   - %s\n'
 # survive that by never checking the collector's exit status, which means they
 # are scoring a python run that ended in a traceback. `exit` after the first
 # terminator keeps this harness reading only the thing it grades.
-awk "/python3 - <<'PY'/{f=1;next} f&&/^PY\$/{exit} f" "$SRC_DIR/cmd_usage.sh" > "$TMP/collect.py"
+awk "/python3 (-I )?- <<'PY'/{f=1;next} f&&/^PY\$/{exit} f" "$SRC_DIR/cmd_usage.sh" > "$TMP/collect.py"
 [[ -s "$TMP/collect.py" ]] || { echo "FAIL - could not extract usage_collect python"; exit 1; }
 
 NOW=$(date +%s)

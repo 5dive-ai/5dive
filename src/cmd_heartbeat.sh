@@ -4448,7 +4448,7 @@ _hb_codex_native_state() {
     case "$disp" in idle|busy) printf '%s' "$disp"; return 0 ;; esac
   fi
   [[ -n "${CODEX_ROLLOUT_PY:-}" ]] || return 1
-  local -a run=(env "CODEX_ROLLOUT_PY=$CODEX_ROLLOUT_PY" python3 - "$home" "$since" "$_HB_CODEX_TURN_STALE_SEC")
+  local -a run=(env "CODEX_ROLLOUT_PY=$CODEX_ROLLOUT_PY" python3 -I - "$home" "$since" "$_HB_CODEX_TURN_STALE_SEC")
   [[ "$(id -u)" == 0 || "$(id -un)" == "agent-${name}" ]] || run=(sudo -n -u "agent-${name}" "${run[@]}")
   out=$("${run[@]}" 2>/dev/null <<'PY'
 import os, sys, time
