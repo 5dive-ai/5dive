@@ -4428,7 +4428,11 @@ db "BEGIN IMMEDIATE;
             need_quote=$(sqlq_or_null "$quote"),
             need_quote_file=$(sqlq_or_null "$quote_file"),
             need_quote_sha=$(sqlq_or_null "$( [[ -n "$quote" ]] && printf '%s' "$quote" | sha256sum | cut -d' ' -f1 )"),
-            tier=${tier}, need_asked_at=datetime('now'), gate_pinged_at=NULL,
+            tier=${tier}, gate_pinged_at=NULL,
+            -- DIVE-12320: this stamp also names the ask (ask_id), so two asks on
+            -- one row never share one: a re-file inside the same second takes the next.
+            need_asked_at=max(datetime('now'), COALESCE((SELECT datetime(max(h.need_asked_at),'+1 second')
+                            FROM gate_history h WHERE h.task_id=${id}), '')),
             gate_filed_by=$(sqlq "$actor")
       WHERE id=${id};
       COMMIT;"

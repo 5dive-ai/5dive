@@ -794,6 +794,13 @@ _gate_expire_due() {  # <id> <ident>
   return 0
 }
 
+# The refusal for an answer whose ask has been replaced since it was shown.
+_task_answer_ask_moved() {  # <id> <ident> <ask id the caller saw>
+  _task_store_audit_log "gate.answer-other-ask" refused 0 -- \
+    "id=$1" "task=$2" "seen=$3" "now=$(db "SELECT COALESCE(need_asked_at,'') FROM tasks WHERE id=$1;")" 2>/dev/null || true
+  fail "$E_CONFLICT" "$2: this question has changed since you opened it, so your answer was NOT applied. Read the new one and answer that."
+}
+
 cmd_task_answer() {
   local _tc_rc=0
   _task_channel_try answer "$@" || _tc_rc=$?
@@ -804,6 +811,7 @@ cmd_task_answer() {
   _task_answer_try_delegated "$@" && return 0
   local value="" value_set=0 from="" human=0 human_proof="" channel_proof="" channel_msg=""
   local tap_uid="" tap_username="" tap_msg="" relay_agent="" drop_link=""
+  local ask_id="" ask_id_set=0
   local -a positional=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -858,6 +866,9 @@ cmd_task_answer() {
       # `secret _redeem` passes it; it counts only as _gate_drop_link_ok reads it
       # back from the root-only store (below), never on the caller's word.
       --drop-link=*)    drop_link="${1#*=}" ;;
+      # DIVE-12320: which ask the person was looking at (the `ask_id` of `task
+      # inbox|ls|show --json`). An answer to another one is refused below.
+      --ask-id=*)       ask_id="${1#*=}"; ask_id_set=1 ;;
       --)        shift; positional+=("$@"); break ;;
       -*)        fail "$E_USAGE" "unknown flag: $1" ;;
       *)         positional+=("$1") ;;
@@ -908,6 +919,17 @@ cmd_task_answer() {
   local nt
   nt=$(db "SELECT CASE WHEN need_type IS NOT NULL AND need_answered_at IS NULL THEN need_type ELSE '' END FROM tasks WHERE id=${id};")
   [[ -n "$nt" ]] || fail "$E_CONFLICT" "$ident has no pending human gate (nothing to answer)"
+
+  # DIVE-12320 — AN ANSWER LANDS ONLY ON THE ASK IT WAS GIVEN TO. An agent may
+  # re-file its own open ask, and a screen shows the one it last read, so a yes
+  # could land on words the person never saw. Checked here for a plain refusal,
+  # and again in the write itself (_ask_guard), so a re-file in between loses too.
+  local _ask_guard=""
+  if (( ask_id_set )); then
+    _ask_guard=" AND need_answered_at IS NULL AND need_asked_at=$(sqlq "$ask_id")"
+    [[ "$(db "SELECT COUNT(*) FROM tasks WHERE id=${id}${_ask_guard};")" == "1" ]] \
+      || _task_answer_ask_moved "$id" "$ident" "$ask_id"
+  fi
 
   # DIVE-8709 — A NO TO A KEY ASK. The app's Skip answers an ask "won't do it",
   # and a secret gate had no way to say that: it refused any --value, and once it
@@ -1885,18 +1907,21 @@ cmd_task_answer() {
   # key into this group-claude-readable db is a plaintext-secret-at-rest leak.
   # We only stamp need_answered_at (the "provided" signal); the agent loads the
   # key out-of-band. decision/approval/manual store the value in need_answer.
+  local _landed_n=""
   if [[ "$nt" == "secret" ]] && (( _declined )); then
     # DIVE-8709: the word is not a secret, and it is how the seat (and `task
     # show`) tells a no from a key that landed. The signed payload stays "" for
     # every secret gate, as inbox.sh's verifier expects.
-    db "UPDATE tasks SET need_answer='declined', need_answered_at=$(sqlq "$_ts"), need_answered_by=$(sqlq "$answered_by"), need_answered_uid=${_uidsql}, need_answer_sig=$(sqlq "$_sig") WHERE id=${id};"
+    _landed_n=$(db "UPDATE tasks SET need_answer='declined', need_answered_at=$(sqlq "$_ts"), need_answered_by=$(sqlq "$answered_by"), need_answered_uid=${_uidsql}, need_answer_sig=$(sqlq "$_sig") WHERE id=${id}${_ask_guard}; SELECT changes();")
   elif [[ "$nt" == "secret" ]]; then
     (( value_set )) && fail "$E_USAGE" "$ident is a secret gate — do not pass --value (except --value=declined, to say no); run: 5dive task answer $ident"
-    db "UPDATE tasks SET need_answered_at=$(sqlq "$_ts"), need_answered_by=$(sqlq "$answered_by"), need_answered_uid=${_uidsql}, need_answer_sig=$(sqlq "$_sig") WHERE id=${id};"
+    _landed_n=$(db "UPDATE tasks SET need_answered_at=$(sqlq "$_ts"), need_answered_by=$(sqlq "$answered_by"), need_answered_uid=${_uidsql}, need_answer_sig=$(sqlq "$_sig") WHERE id=${id}${_ask_guard}; SELECT changes();")
   else
     (( value_set )) || fail "$E_USAGE" "--value is required (the human's answer)"
-    db "UPDATE tasks SET need_answer=$(sqlq "$value"), need_answered_at=$(sqlq "$_ts"), need_answered_by=$(sqlq "$answered_by"), need_answered_uid=${_uidsql}, need_answer_sig=$(sqlq "$_sig") WHERE id=${id};"
+    _landed_n=$(db "UPDATE tasks SET need_answer=$(sqlq "$value"), need_answered_at=$(sqlq "$_ts"), need_answered_by=$(sqlq "$answered_by"), need_answered_uid=${_uidsql}, need_answer_sig=$(sqlq "$_sig") WHERE id=${id}${_ask_guard}; SELECT changes();")
   fi
+
+  (( ! ask_id_set )) || [[ "$_landed_n" == "1" ]] || _task_answer_ask_moved "$id" "$ident" "$ask_id"
 
   # DIVE-4833 — THE AUDIT ROW FOR AN APPROVAL OUTCOME. Allow and deny are
   # recorded as DIFFERENT events rather than one 'answered' event carrying a

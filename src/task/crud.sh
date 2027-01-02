@@ -1311,7 +1311,7 @@ cmd_task_ls() {
     fi
     local _text_cols="body, result, "
     case "$no_body" in 1) _text_cols="" ;; 2) _text_cols="result, " ;; esac
-    rows=$(dbfmt -json "SELECT id, ident, title, status, priority, assignee, asked_by, created_by, parent_id, created_at, done_at, ${_text_cols}delivery_ref, merge_owner, merge_hold_reason, need_type, ask, need_options, recommend, precedent_ref, precedent_kind, need_answer, need_answered_at, need_answered_by, need_answered_relay, need_answered_tap_uid, need_expires_at, need_quote, need_quote_file, gate_pinged_at, tier, gate_mode, kind, schedule, schedule_tz, last_fired_at, last_skipped_at, last_skip_reason, on_overlap, overlap_bound, parked_at, park_reason, wake_at, project_key, maker_agent, verifier, review_mode, model_pick, model_why, model_escalated_at, file_path, file_at,
+    rows=$(dbfmt -json "SELECT id, ident, title, status, priority, assignee, asked_by, created_by, parent_id, created_at, done_at, ${_text_cols}delivery_ref, merge_owner, merge_hold_reason, need_type, ask, need_options, recommend, precedent_ref, precedent_kind, need_answer, need_answered_at, need_answered_by, need_answered_relay, need_answered_tap_uid, need_expires_at, need_quote, need_quote_file, gate_pinged_at, $(_task_ask_id_sql) AS ask_id, tier, gate_mode, kind, schedule, schedule_tz, last_fired_at, last_skipped_at, last_skip_reason, on_overlap, overlap_bound, parked_at, park_reason, wake_at, project_key, maker_agent, verifier, review_mode, model_pick, model_why, model_escalated_at, file_path, file_at,
              CASE WHEN maker_agent IS NOT NULL AND assignee=verifier AND status NOT IN ('done','cancelled')
                   THEN CASE WHEN handoff_ack_at IS NOT NULL THEN 'reviewing' ELSE 'delivered' END
                   ELSE NULL END AS handoff_state,
@@ -1493,6 +1493,7 @@ cmd_task_show() {
              CASE WHEN ${_gate_open} THEN 1 ELSE 0 END AS gate_live,
              CASE WHEN ${_gate_open} AND ( ${_gate_human} ) THEN 1 ELSE 0 END AS needs_human,
              $(_task_gate_header_sql) AS gate,
+             $(_task_ask_id_sql) AS ask_id,
              (SELECT NULLIF(h.display_name,'') FROM humans h WHERE h.id=tasks.human_owner) AS human_owner_name
            FROM tasks WHERE id=${id};")
     subs=$(dbfmt -json "SELECT id,ident,title,status FROM tasks WHERE parent_id=${id} ORDER BY id;")

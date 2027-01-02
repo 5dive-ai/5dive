@@ -64,6 +64,13 @@ _task_human_gate_pred() {
               AND COALESCE(needs_capability,'') = '' )"
 }
 
+# DIVE-12320: the name of the ask a row holds right now, for a screen to send back
+# with its answer (`task answer --ask-id=`): a re-filed ask has another one. Its
+# presence also tells that screen this CLI takes the flag. NULL with no open gate.
+_task_ask_id_sql() {
+  printf '%s' "CASE WHEN $(_task_gate_open_pred) THEN need_asked_at END"
+}
+
 # ── DIVE-3785 — the SAME verdict, rendered where people actually look ────────
 #
 # The two predicates above answer "is a gate live, and is a human the one holding
@@ -640,7 +647,7 @@ cmd_task_inbox() {
     # delivery receipt, which `task show --json` carried and this surface did not
     # (see the matching note in cmd_task_ls). A stored column, not a verdict —
     # it adds no second copy of any rule.
-    rows=$(dbfmt -json "SELECT id, ident, title, status, priority, assignee, created_by, parent_id, created_at, need_type, ask, need_options, recommend, tier, precedent_ref, need_answer, need_answered_at, need_expires_at, gate_pinged_at FROM tasks WHERE ${where} ${order};")
+    rows=$(dbfmt -json "SELECT id, ident, title, status, priority, assignee, created_by, parent_id, created_at, need_type, ask, need_options, recommend, tier, precedent_ref, need_answer, need_answered_at, need_expires_at, $(_task_ask_id_sql) AS ask_id, gate_pinged_at FROM tasks WHERE ${where} ${order};")
     [[ -n "$rows" ]] || rows="[]"
     # DIVE-4424 — MARKED IN PLACE, AND `data.inbox` STILL MEANS WHAT IT MEANT.
     #
