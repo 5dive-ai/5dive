@@ -221,6 +221,28 @@ _chat_e2e_activate() {
   printf '%s' "$live"
 }
 
+# DIVE-12304: after `disable`, tell 5dive.app which key went off. Until it knows,
+# it goes on refusing plain messages and the app goes on sealing to agents that
+# can no longer read: the owner saw a silent team. 0 when nothing is owed or it
+# was told; 1 to try again (`heal` at every update, `devices sync`, `disable`).
+# The key is named, so a late retry never takes off a newer one.
+_chat_e2e_tell_off() {
+  local live d dir="" pub ans
+  live=$(_chat_e2e_live)
+  [[ -f "$live.off" && ! -L "$live.off" && ! -e "$live.off.told" && ! -d "$live" ]] || return 0
+  # The names end in a UTC stamp, so the last one is the key that went off last.
+  for d in "$live".disabled-*; do [[ -f "$d/box.jwk" && ! -L "$d" ]] && dir="$d"; done
+  [[ -n "$dir" ]] || return 0   # only ever pairing: 5dive.app never had a key
+  [[ -n "$(_dash_relay_token)" ]] || return 1
+  # In a subshell: both calls end the script on a failure, and this one is retried.
+  pub=$( (_chat_e2e_admin "$dir" '{"op":"key"}') 2>/dev/null | jq -r '.pub // empty' 2>/dev/null) || return 1
+  [[ -n "$pub" ]] || return 1
+  ans=$( (_chat_e2e_api POST /box/off "$(jq -nc --arg p "$pub" '{pub:$p}')") 2>/dev/null) || return 1
+  [[ "$(_chat_e2e_status_of "$ans")" == 200 ]] || return 1
+  ( umask 022; : >"$live.off.told" ) 2>/dev/null || true
+  return 0
+}
+
 # _chat_e2e_approve <dir> <device> <pub> — add one device and say so everywhere.
 # Prints the dir the keys are in afterwards.
 _chat_e2e_approve() {
@@ -276,7 +298,8 @@ _chat_cmd_e2e() {
   _gate_is_root || fail "$E_PERMISSION" "chat e2e needs root: sudo 5dive chat e2e $sub"
   _chat_e2e_heal_parent >&2
   case "$sub" in
-    heal) return 0 ;;   # self-update's call: the repair above, nothing else
+    # self-update's call: the repair above, and a switch-off 5dive.app never heard of.
+    heal) _chat_e2e_tell_off || true; return 0 ;;
     enable)
       (( $# == 1 )) || fail "$E_USAGE" "usage: sudo 5dive chat e2e enable <secret>   (copy the line from 5dive.app)"
       local secret="$1" dir live key
@@ -286,7 +309,8 @@ _chat_cmd_e2e() {
       [[ -n "$(_dash_relay_token)" ]] \
         || fail "$E_AUTH_REQUIRED" "this server is not connected to 5dive.app yet (no $(_sp_connectord_env)). Turn encrypted chat on from 5dive.app."
       live=$(_chat_e2e_live)
-      rm -f -- "$live.off"   # DIVE-7520: turning it on again lifts the owner's off mark
+      _chat_e2e_tell_off || true   # the old key leaves first, if it is still owed
+      rm -f -- "$live.off" "$live.off.told"   # DIVE-7520: turning it on again lifts the owner's off mark
       dir=$(_chat_e2e_keydir)
       if [[ -z "$dir" ]]; then
         dir="$live.pairing"
@@ -325,7 +349,12 @@ _chat_cmd_e2e() {
       # unless <dir>.off exists: root-owned, so only the owner at this server
       # (never a seat, never the API) can say "off". The keys are kept aside.
       local live; live=$(_chat_e2e_live)
-      [[ -d "$live" || -d "$live.pairing" ]] || { echo "Encrypted chat is already off."; return 0; }
+      if [[ ! -d "$live" && ! -d "$live.pairing" ]]; then
+        echo "Encrypted chat is already off."
+        _chat_e2e_tell_off || echo "5dive.app did not take it yet, so the app still shows the lock. Run this again in a minute."
+        return 0
+      fi
+      rm -f -- "$live.off.told"
       # Every device hears it from the box key first: an app believes no other "off".
       [[ -f "$live/box.jwk" ]] && { _chat_e2e_announce "$live" off >/dev/null 2>&1 || true; }
       ( umask 022; printf 'turned off at %s by sudo 5dive chat e2e disable\n' "$(date -u +%FT%TZ)" >"$live.off" ) \
@@ -334,7 +363,8 @@ _chat_cmd_e2e() {
       for d in "$live" "$live.pairing"; do
         [[ -d "$d" ]] && { mv -T -- "$d" "$d.disabled-$(date -u +%Y%m%d%H%M%S)" || fail "$E_GENERIC" "could not move $d aside."; }
       done
-      echo "Encrypted chat is off on this server. The agents stop sealing now. To turn it on again, pair a browser from 5dive.app." ;;
+      echo "Encrypted chat is off on this server. The agents stop sealing now. To turn it on again, pair a browser from 5dive.app."
+      _chat_e2e_tell_off || echo "5dive.app did not take it yet, so the app still shows the lock. Run this again in a minute." ;;
     *) fail "$E_USAGE" "chat e2e: unknown subcommand '$sub' (enable, status, disable)." ;;
   esac
 }
@@ -344,6 +374,7 @@ _chat_cmd_devices() {
   _gate_is_root || fail "$E_PERMISSION" "chat devices needs root: sudo 5dive chat devices $sub"
   _chat_e2e_heal_parent >&2   # `sync` runs every minute: a hit box heals within one
   local dir; dir=$(_chat_e2e_keydir)
+  [[ "$sub" == sync ]] && { _chat_e2e_tell_off || true; }
   [[ -n "$dir" ]] || fail "$E_NOT_FOUND" "encrypted chat is off on this server. Turn it on from 5dive.app."
   case "$sub" in
     ls|list)
