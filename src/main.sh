@@ -2119,6 +2119,10 @@ main() {
 # appends one NDJSON line to the audit log. Installed once at script load so
 # every code path (including fail/exit) passes through it.
 trap on_exit_audit EXIT
+# DIVE-12364: note where a command failed, for the report above. `set -E` makes
+# functions inherit it. It changes nothing: bash restores $? after the trap.
+set -E
+trap '_FIVE_ERR_AT="$?:$LINENO:${FUNCNAME[0]:-}:$-"' ERR
 
 # DIVE-6935: which dev-team modules the devteam plugin supplies on this box.
 # Before main, so the first module load already sees it; on a box without the

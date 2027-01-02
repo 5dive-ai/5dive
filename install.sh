@@ -1321,6 +1321,11 @@ JOURNALD
   cat > "$_te_tmp" <<'TOOLENV'
 # 5dive tool keys (DIVE-5366/DIVE-5373): every agent's BASH_ENV. Silent when
 # this seat cannot read the keys.
+# DIVE-12364: bash reads this file before the script it was asked to run, so
+# `bash -x <anything>` printed every key below. Tracing stops here and comes back
+# after the keys.
+_5d_flags=$-
+case $_5d_flags in *[xv]*) { set +xv; } 2>/dev/null ;; esac
 if [ -r /etc/5dive/connectors/tools.sh ]; then . /etc/5dive/connectors/tools.sh; fi
 # DIVE-10041: the logins of the team(s) this seat is in; a file of another team
 # is unreadable here, so it is skipped without a word. After tools.sh: a team's
@@ -1330,6 +1335,9 @@ for _5d_team_env in /etc/5dive/connectors/teams/*.sh /etc/5dive/connectors/keys/
   if [ -r "$_5d_team_env" ]; then . "$_5d_team_env"; fi
 done
 unset _5d_team_env
+case $_5d_flags in *v*) set -v ;; esac
+case $_5d_flags in *x*) set -x ;; esac
+unset _5d_flags
 # DIVE-5396: a seat installs its own tools with no sudo. npm -g, pip and uv tool
 # go to ~/.local (bins in ~/.local/bin). npm's default prefix is root-owned /usr,
 # and Ubuntu marks the system python externally managed, which refuses even

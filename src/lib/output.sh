@@ -122,6 +122,39 @@ _five_run_exit_handlers() {
   done
 }
 
+# DIVE-12364: where the run stopped, so nobody needs a `bash -x` trace to find out.
+# The ERR trap in main.sh fills this with "<status>:<line>:<function>:<shell flags>" of
+# the last command that failed in this shell. Names and numbers only, never the command: its
+# words can hold a key.
+_FIVE_ERR_AT=""
+
+# _five_stopped_at <code> — one sentence naming the function and the line in it, or
+# nothing when that is not known. The line is counted from the top of the function,
+# because a lazily loaded module has no line number of its own in the bundle.
+_five_stopped_at() {
+  local status line fn flags at
+  IFS=: read -r status line fn flags <<<"$_FIVE_ERR_AT"
+  # No `e` in the flags: it failed under `set +e`, so it is not what ended the run.
+  if [[ -n "$fn" && "$status" == "$1" && "$flags" == *e* ]]; then
+    at=$(shopt -s extdebug; declare -F "$fn" 2>/dev/null) || at=""
+    read -r _ at _ <<<"$at"
+    if [[ "$at" =~ ^[0-9]+$ ]] && (( line >= at )); then
+      printf ' It stopped in `%s`, line %d of that function.' "$fn" "$(( line - at + 1 ))"
+    else
+      printf ' It stopped in `%s`.' "$fn"
+    fi
+    return 0
+  fi
+  # A bare `exit N` fires no ERR trap. The call stack still names the function.
+  for fn in "${FUNCNAME[@]:1}"; do
+    case "$fn" in
+      _report_silent_exit|on_exit_audit) ;;
+      main|source) return 0 ;;
+      *) printf ' It stopped in `%s`.' "$fn"; return 0 ;;
+    esac
+  done
+}
+
 # _report_silent_exit <code> — the backstop itself, fired from the EXIT trap.
 _report_silent_exit() {
   local code="${1:-0}"
@@ -142,7 +175,8 @@ _report_silent_exit() {
     echo "error: 5dive${verb:+ $verb} stopped early (exit $code): the program reading its output closed the pipe (\`| head\` does this). Part of the work may be done, so check it before you run the command again, and run it without the pipe." >&2
     return 0
   fi
-  local msg="5dive${verb:+ $verb} exited $code without reporting a reason. This is a bug in the CLI, not a refusal: a command failed under \`set -euo pipefail\` and ended the run before any error path could print. The command did NOT run to completion and its effect is UNKNOWN — re-read the object (\`5dive task show\`, \`5dive agent list\`) before retrying. To locate it: \`bash -x \$(command -v 5dive) ${verb:-<verb>} ...\` and read the last line before the exit. Preview a report with \`5dive bug\` (it sends nothing); send it only after your owner agrees."
+  local at; at=$(_five_stopped_at "$code") || at=""
+  local msg="5dive${verb:+ $verb} exited $code without reporting a reason. This is a bug in the CLI, not a refusal: a command failed under \`set -euo pipefail\` and ended the run before any error path could print. The command did NOT run to completion and its effect is UNKNOWN — re-read the object (\`5dive task show\`, \`5dive agent list\`) before retrying.$at Preview a report with \`5dive bug\` (it sends nothing); send it only after your owner agrees."
   if (( JSON_MODE )); then
     jq -cn --argjson c "$code" --arg m "$msg" \
       '{ok:false, error:{code:$c, class:"generic", message:$m}}' 2>/dev/null || true

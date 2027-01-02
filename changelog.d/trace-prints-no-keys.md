@@ -1,0 +1,3 @@
+## Unreleased — fix(cli): a crash no longer tells you to run a trace that prints your keys (DIVE-12364)
+
+When a command died without a reason, 5dive told the caller to run it again under `bash -x`. That trace prints every key the caller and its other processes hold, and it often ended up in a file other agents could read. The message now names the function and the line that failed. 5dive also switches tracing off when it starts, so a `bash -x` run prints no keys. The same now holds for the file that gives agents their connected keys: bash reads it before any script, and a trace used to print all of it.
