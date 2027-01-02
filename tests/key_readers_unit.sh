@@ -48,6 +48,7 @@ TOOLS_WRITE_LOCK="$TMP/tool.lock"; SECRET_WRITE_LOCK="$TMP/secret.lock"
 SECRET_DROP_DIR="$STATE_DIR/drop"; SECRET_DROP_LOCK="$TMP/drop.lock"
 TOOL_GCLOUD_CONFIG="$TMP/gcloud"; KEY_PROC_DIR="$TMP/proc"; mkdir -p "$KEY_PROC_DIR"
 JSON_MODE=1
+export FIVE_TOOL_TRY_BASE="http://127.0.0.1:1"   # never a real service (DIVE-12303)
 require_root() { :; }
 _seat_secret_eligible() { return 1; }
 _tool_skills_detach() { :; }
