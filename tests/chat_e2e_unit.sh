@@ -85,6 +85,7 @@ printf '%s %s\n' "$method" "${url#https://cp.example.test}" >>"$LOGS/calls"
 case "$method ${url#https://cp.example.test}" in
   "GET /server/chat-e2e/box/devices") jq -c '{devices: .}' "$DEVICES" >"$out" ;;
   "POST /server/messages/event") if [[ -e "$LOGS/api-down" ]]; then printf '{"error":"down"}' >"$out"; printf 503; exit 0; fi; printf '{"ok":true}' >"$out" ;;
+  "POST /server/chat-e2e/box/off") if [[ -e "$LOGS/api-down" ]]; then printf '{"error":"down"}' >"$out"; printf 503; exit 0; fi; printf '{"ok":true,"changed":true}' >"$out" ;;
   "POST /server/chat-e2e/box/devices/"*) if [[ -e "$LOGS/api-down" ]]; then printf '{"error":"down"}' >"$out"; printf 503; exit 0; fi; printf '{"ok":true}' >"$out" ;;
   *) printf '{"ok":true}' >"$out" ;;
 esac
@@ -501,7 +502,23 @@ cp -a "$LIVE" "$TMP/live-copy"; : >"$LOGS/bodies"
 run _chat_cmd_e2e disable; rc=$?
 check 'disable on a live box: every device is told off, sealed under the box key' \
   '[[ $rc == 0 && -f "$LIVE.off" ]] && [[ "$(grep "\"agent\":\"tap\"" "$LOGS/bodies" | tail -1 | jq -r .body | dev open dev-laptop1 dashboard "$BOXPUB" | jq -r .t)" == off ]]'
-rm -rf "$LIVE.off" "$LIVE".disabled-*; mv "$TMP/live-copy" "$LIVE"
+# DIVE-12304: 5dive.app is told too, or the app goes on sealing to agents that cannot read.
+offs() { grep -c "POST /server/chat-e2e/box/off" "$LOGS/calls"; }
+check 'disable: 5dive.app is told which key went off, after every device' \
+  '[[ "$(offs)" == 1 && -f "$LIVE.off.told" && "$(tail -1 "$LOGS/calls")" == "POST /server/chat-e2e/box/off" ]] && [[ "$(grep -v "\"agent\"" "$LOGS/bodies" | tail -1 | jq -r .pub)" == "$BOXPUB" ]]'
+run _chat_cmd_e2e heal; run _chat_cmd_e2e disable
+check 'told once: an update and a second disable say nothing more' '[[ "$(offs)" == 1 ]]'
+# A server that was turned off by an older 5dive has the off mark and no told mark.
+rm -f "$LIVE.off.told"; : >"$LOGS/api-down"
+run _chat_cmd_e2e heal; rc=$?
+check '5dive.app down: the update goes on, and it is still owed' '[[ $rc == 0 && "$(offs)" == 2 && ! -e "$LIVE.off.told" ]]'
+out=$(run _chat_cmd_e2e disable; cat "$TMP/out" 2>/dev/null)
+check '5dive.app down: a second disable says the app was not told' '[[ ! -e "$LIVE.off.told" ]] && grep -q "did not take it yet" <<<"$out"'
+rm -f "$LOGS/api-down"; run _chat_cmd_devices sync; rc=$?
+check 'a server already off heals: the next sync tells 5dive.app, and still says it is off' '[[ $rc == "$E_NOT_FOUND" && "$(offs)" == 4 && -f "$LIVE.off.told" ]]'
+rm -rf "$LIVE.off" "$LIVE.off.told" "$LIVE".disabled-*; mv "$TMP/live-copy" "$LIVE"
+n=$(offs); run _chat_cmd_e2e heal
+check 'a server with encryption on is never told off' '[[ "$(offs)" == "$n" ]]'
 D="$TMP/dis"; mkdir -p "$D/etc/chat-e2e"; echo '{}' >"$D/etc/chat-e2e/roster.json"
 FIVEDIVE_CHAT_E2E_DIR="$D/etc/chat-e2e" run _chat_cmd_e2e disable; rc=$?
 check 'disable: the off mark is written and the keys are moved aside, not deleted' \
