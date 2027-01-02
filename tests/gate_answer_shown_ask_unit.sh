@@ -57,6 +57,8 @@ I=$(new_row "in the owner's inbox"); ( cmd_task_need "$I" --type=decision --ask=
 is "A3 inbox, what the app reads, names it too" "$(inbox_id "$I")" "$(col "$I" need_asked_at)"
 
 # The swap, in the same second: the stamp is the ask's name, so it must still move.
+# Filing takes longer than a second here, so the first ask's stamp is put ahead of the clock.
+db "UPDATE tasks SET need_asked_at=datetime('now','+20 seconds') WHERE ident='$A';"; seen=$(col "$A" need_asked_at)
 file_ask "$A" "Delete the customer database?"
 [[ "$(col "$A" need_asked_at)" > "$seen" ]] && ok_t "B1 a re-filed ask has a later name, even within one second" || bad_t "B1 a re-filed ask has a later name" "$seen -> $(col "$A" need_asked_at)"
 answer "$A" --value=approved --human --ask-id="$seen"; rc=$?
