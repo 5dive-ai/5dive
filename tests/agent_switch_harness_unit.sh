@@ -840,15 +840,41 @@ ocp() { printf '%s' "$1" >"$Q/.openclaw/openclaw.json"; warn() { printf '%s\n' "
   && ok_t "OP1 a person who is only in OpenClaw's database is carried; one who only asked, another channel's and another bot's are not" \
   || bad_t "OP1 paired people" "$(_switch_source_tg_allow "$Q" openclaw 2>&1)"
 o_bad=""
-for v in allowlist open disabled; do
+for v in allowlist open; do
   got=$(ocp '{"channels":{"telegram":{"dmPolicy":"'"$v"'","allowFrom":["1234567890"]}}}'); [[ "$got" == 1234567890 ]] || o_bad+="[$v: $got] "
 done
-[[ -z "$o_bad" ]] && ok_t "OP2 a bot its owner closed to codes (allowlist, open, disabled) does not let an old paired person back in" \
+[[ -z "$o_bad" ]] && ok_t "OP2 a bot its owner closed to codes (allowlist, open) keeps its listed people and does not let an old paired person back in" \
   || bad_t "OP2 closed policies" "$o_bad"
 got=$(ocp '{ not json'); rc=$?
 [[ "$rc" == 0 && -z "$got" ]] && grep -q 'pairs once more' "$TMP/ocp.err" \
   && ok_t "OP3 settings that cannot be read: the switch goes on, lets nobody in and says that people pair again" \
   || bad_t "OP3 unreadable settings" "rc=$rc got=$got err=$(<"$TMP/ocp.err")"
+
+# ocp_is <want> <must it warn: yes|no> <settings>: adds to o_bad when it is not so.
+ocp_is() { local g r w=no; g=$(ocp "$3"); r=$?; grep -q 'pairs once more' "$TMP/ocp.err" && w=yes
+  [[ "$r" == 0 && "$g" == "$1" && "$w" == "$2" ]] || o_bad+="[$3: rc=$r got=$g warned=$w] "; }
+off_top='{"channels":{"telegram":{"dmPolicy":"disabled","allowFrom":["11111"]}}}'
+off_acct='{"channels":{"telegram":{"dmPolicy":"disabled","accounts":{"default":{"allowFrom":["11111"]}}}}}'
+off_in_acct='{"channels":{"telegram":{"allowFrom":["11111"],"accounts":{"Default":{"dmPolicy":"disabled"}}}}}'
+empty_acct='{"channels":{"telegram":{"dmPolicy":"allowlist","allowFrom":["11111"],"accounts":{"default":{"allowFrom":[]}}}}}'
+o_bad=""; for v in "$off_top" "$off_acct" "$off_in_acct"; do ocp_is "" no "$v"; done
+[[ -z "$o_bad" ]] && ok_t "OP4 a disabled bot lets nobody in, wherever its people are listed" || bad_t "OP4 disabled" "$o_bad"
+o_bad=""; ocp_is "" no "$empty_acct"; ocp_is 22222 no "${empty_acct/allowlist/pairing}"
+ocp_is 33333 no '{"channels":{"telegram":{"dmPolicy":"allowlist","allowFrom":["11111"],"accounts":{"default":{"allowFrom":["33333"]}}}}}'
+[[ -z "$o_bad" ]] && ok_t "OP5 the account's own list replaces the top-level one, an empty list too" || bad_t "OP5 account list" "$o_bad"
+o_bad=""
+for v in '"$include":"./x.json"' '"channels":{"$include":"./x.json"}' '"channels":{"telegram":{"$include":"./x.json","allowFrom":["11111"]}}' \
+         '"channels":{"telegram":{"accounts":{"$include":"./x.json"}}}' '"channels":{"telegram":{"accounts":{"default":{"$include":"./x.json"}}}}' \
+         '"channels":{"telegram":{"dmPolicy":"${POLICY}","allowFrom":["11111"]}}'; do ocp_is "" yes "{$v}"; done
+[[ -z "$o_bad" ]] && ok_t "OP6 rules that are in another file, or that 5dive does not know: nobody is carried, and it says so" || bad_t "OP6 rules elsewhere" "$o_bad"
+o_bad=""
+for v in "$off_top" "$off_acct" "$empty_acct"; do
+  ( _oc_reader() { echo 'raise SystemExit(1)'; }; o_bad=""; ocp_is "" yes "$v"; [[ -z "$o_bad" ]] || { printf '%s\n' "$o_bad"; exit 1; } ) >"$TMP/ocp.sub" || o_bad+=$(<"$TMP/ocp.sub")
+done
+[[ -z "$o_bad" ]] && ok_t "OP7 the reader itself fails: nobody is carried, and it says so" || bad_t "OP7 reader fails" "$o_bad"
+o_bad=""; rm -f "$Q/.openclaw/openclaw.json"; ln -s ../real.json "$Q/.openclaw/openclaw.json"   # ocp now writes the real file
+for v in allowlist open disabled; do ocp_is "" yes '{"channels":{"telegram":{"dmPolicy":"'"$v"'"}}}'; done
+[[ -z "$o_bad" && -L "$Q/.openclaw/openclaw.json" ]] && ok_t "OP8 openclaw.json is a link: its rules were not read, so nobody is carried, and it says so" || bad_t "OP8 linked settings" "$o_bad"
 
 # Pure readers: the token ladder and a planted symlink.
 P="$TMP/ocpure"; mkdir -p "$P/.openclaw"

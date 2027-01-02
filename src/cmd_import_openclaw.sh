@@ -121,8 +121,12 @@ def loads(t):
     return None
 
 
-raw = text(src, "openclaw.json")
-conf = loads(raw) if raw else {}
+# Settings that are there and cannot be read are never "no settings": they may be
+# what closes the bot to people.
+raw = read(src, "openclaw.json")
+if raw is None and os.path.lexists(os.path.join(src, "openclaw.json")):
+    stop(5, f"could not read {src}/openclaw.json. 5dive needs the real file there, not a link to it")
+conf = loads(raw.decode("utf-8", "replace")) if raw is not None else {}
 if not isinstance(conf, dict):
     stop(5, f"could not read {src}/openclaw.json. Is it valid?")
 
@@ -230,7 +234,9 @@ for b in conf.get("bindings") if isinstance(conf.get("bindings"), list) else []:
             bound = False   # another agent answers on the default bot
 if people:
     account, bound = "default", True
-acct = sub(accounts, account)
+# OpenClaw finds an account whatever the case of its name.
+acct_key = account if account in accounts else next((k for k in accounts if k.strip().lower() == str(account).strip().lower()), account)
+acct = sub(accounts, acct_key)
 
 
 def env(name):
@@ -276,13 +282,31 @@ if bound:
     if not token and account == "default":
         token = env("TELEGRAM_BOT_TOKEN")
 
+
+def whole():
+    """False when a part that says who may write is in another file ($include) or is no object."""
+    d = conf
+    for k in ("channels", "telegram", "accounts", acct_key, None):
+        if not isinstance(d, dict) or "$include" in d:
+            return False
+        if k not in d:
+            return True
+        d = d[k]
+
+
+# As in OpenClaw, what the account says replaces what the top level says, an empty
+# list too. Rules 5dive cannot read, or does not know, let nobody in.
 allow = []
-if bound:
-    said = [d.get("allowFrom") for d in ([acct] if acct.get("allowFrom") else [tg])]
-    said = [x for v in said if isinstance(v, list) for x in v]
-    # Somebody paired with a code counts only while the bot works with codes. Under
-    # "allowlist" and "open" OpenClaw skips that list too, and "disabled" lets nobody in.
-    codes = (acct.get("dmPolicy") or tg.get("dmPolicy")) not in ("allowlist", "open", "disabled")
+policy = acct["dmPolicy"] if "dmPolicy" in acct else tg.get("dmPolicy", "pairing")
+known = whole() and policy in ("pairing", "allowlist", "open", "disabled")
+if people and not known:
+    stop(5, f"{src}/openclaw.json does not say by itself who may write to the bot")
+if bound and known and policy != "disabled":
+    said = acct["allowFrom"] if "allowFrom" in acct else tg.get("allowFrom")
+    said = list(said) if isinstance(said, list) else []
+    # Somebody paired with a code counts only while the bot works with codes:
+    # under "allowlist" and "open" OpenClaw skips that list too.
+    codes = policy == "pairing"
     said += [e for a, e in rows["allow"] if codes and (a or "default") == account]
     for f in () if not codes else (f"credentials/telegram-{account}-allowFrom.json",) + (("credentials/telegram-allowFrom.json",) if account == "default" else ()):
         old = loads(text(src, f) or "null")
