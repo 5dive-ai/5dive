@@ -2837,7 +2837,7 @@ CLAUDE_FULL_SIGN_IN_LINK_ENV="CLAUDE_CODE_FULL_SIGN_IN_LINK=1"
 extract_claude_url() {
   local log="$1"
   [[ -s "$log" ]] || return 1
-  python3 - "$log" <<'PY' 2>/dev/null || true
+  python3 -I - "$log" <<'PY' 2>/dev/null || true
 import re, sys
 data = open(sys.argv[1], 'rb').read()
 # The full claude.com link, or (v2.1.330+) the short claude.ai one.
@@ -2879,7 +2879,7 @@ PY
 # writes every byte through immediately and holds back only the shortest tail
 # that could still grow into a token.
 _redact_oauth_stream() {
-  python3 -u -c '
+  python3 -I -u -c '
 import re, sys
 
 # The marker is sk-ant-oat + two version digits + "-": oat01- and, since Claude

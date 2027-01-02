@@ -968,7 +968,7 @@ _antigravity_check_model_offered() {
     return 0
   fi
   local rc=0
-  _ANTIGRAVITY_WANT="$want" python3 -c '
+  _ANTIGRAVITY_WANT="$want" python3 -I -c '
 import os, re, sys
 want = os.environ["_ANTIGRAVITY_WANT"].strip()
 rows = []

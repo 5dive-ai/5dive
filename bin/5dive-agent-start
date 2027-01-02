@@ -2412,7 +2412,7 @@ except sqlite3.Error:
   if { [[ -e "$SHARED_OPENCLAW_CFG" ]] || sudo -n test -e "$SHARED_OPENCLAW_CFG" 2>/dev/null; } \
      && [[ -f "$LOCAL_OPENCLAW_CFG" ]]; then
     PROFILE_DEFAULTS="$({ cat "$SHARED_OPENCLAW_CFG" 2>/dev/null || sudo -n cat "$SHARED_OPENCLAW_CFG" 2>/dev/null; } \
-      | python3 -c 'import json,sys
+      | python3 -I -c 'import json,sys
 try:
     cfg = json.load(sys.stdin)
 except Exception:
@@ -2427,7 +2427,7 @@ if isinstance(defaults, dict) and defaults.get("model"):
         out["models"] = {"providers": {"moonshot": kimi}}
     print(json.dumps(out))
 ' 2>/dev/null || true)"
-    LOCAL_PRIMARY="$(python3 -c 'import json,sys
+    LOCAL_PRIMARY="$(python3 -I -c 'import json,sys
 try:
     cfg = json.load(open(sys.argv[1]))
 except Exception:
@@ -2439,7 +2439,7 @@ if isinstance(m, dict):
 elif isinstance(m, str):
     print(m)
 ' "$LOCAL_OPENCLAW_CFG" 2>/dev/null || true)"
-    PROFILE_PRIMARY="$(printf '%s' "$PROFILE_DEFAULTS" | python3 -c 'import json,sys
+    PROFILE_PRIMARY="$(printf '%s' "$PROFILE_DEFAULTS" | python3 -I -c 'import json,sys
 try:
     cfg = json.load(sys.stdin)
 except Exception:

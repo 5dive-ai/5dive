@@ -98,7 +98,7 @@ rl=$(usage_read_ratelimits native_ok codex)
   || bad_t "A4 native reading lost" "$rl"
 
 # ── B. the `5dive usage` collector (the pacing floor's seat document) ────────
-awk "/python3 - <<'PY'/{f=1;next} f&&/^PY$/{exit} f" "$SRC/cmd_usage.sh" >"$TMP/collect.py"
+awk "/python3 (-I )?- <<'PY'/{f=1;next} f&&/^PY$/{exit} f" "$SRC/cmd_usage.sh" >"$TMP/collect.py"
 mkdir -p "$TMP/homes"
 for s in custom native_ok; do ln -s "$TMP/home/$s" "$TMP/homes/agent-$s"; done
 printf '%s\n' '{"agents":{"custom":{"type":"codex","authProfile":"ada-go"},"native_ok":{"type":"codex","authProfile":"codex"}}}' >"$TMP/reg.json"

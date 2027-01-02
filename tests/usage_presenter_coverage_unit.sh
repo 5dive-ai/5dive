@@ -177,7 +177,7 @@ grep -q '_digest_run usage --json .*|| *_digest_usage_unavailable' "$SRC_DIR/cmd
   || bad_t "fallback not wired" "$(grep -n '_digest_run usage --json' "$SRC_DIR/cmd_digest.sh")"
 
 # --- 6. digest presenter (the real embedded python) -------------------------
-awk "/python3 - >\"\\\$tmpd\/out.txt\" <<'PY'/{f=1;next} f&&/^PY\$/{f=0} f" "$SRC_DIR/cmd_digest.sh" > "$TMP/digest.py"
+awk "/python3 (-I )?- >\"\\\$tmpd\/out.txt\" <<'PY'/{f=1;next} f&&/^PY\$/{f=0} f" "$SRC_DIR/cmd_digest.sh" > "$TMP/digest.py"
 [[ -s "$TMP/digest.py" ]] || { bad_t "could not extract digest python" ""; }
 printf '{"data":{"tasks":[]}}\n' > "$TMP/tasks.json"
 : > "$TMP/hb.txt"; printf '[]\n' > "$TMP/sup.json"; printf '[]\n' > "$TMP/obj.json"

@@ -29,7 +29,7 @@ PASS=0; FAIL=0
 ok_t()  { PASS=$((PASS+1)); printf 'ok   - %s\n' "$1"; }
 bad_t() { FAIL=$((FAIL+1)); printf 'FAIL - %s\n   %s\n' "$1" "${2:-}"; }
 
-awk "/python3 - <<'PY'/{f=1;next} f&&/^PY\$/{f=0} f" "$SRC_DIR/cmd_usage.sh" > "$TMP/collect.py"
+awk "/python3 (-I )?- <<'PY'/{f=1;next} f&&/^PY\$/{f=0} f" "$SRC_DIR/cmd_usage.sh" > "$TMP/collect.py"
 [[ -s "$TMP/collect.py" ]] || { echo "FAIL - could not extract usage_collect python"; exit 1; }
 
 NOW="$(date +%s)"

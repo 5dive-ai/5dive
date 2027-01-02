@@ -246,7 +246,7 @@ switch_carry_doc() { # <src> <dst> <from> <to> <memidx|""> [frag...]
       | _switch_strip_block 5dive:owner-rules \
       | _switch_strip_block 5dive:team \
       | _switch_strip_5dive_blocks \
-      | python3 -c '
+      | python3 -I -c '
 import sys
 text = sys.stdin.read()
 for f in sys.argv[1:]:
@@ -267,7 +267,7 @@ print("\n".join(out))
   )
   local keep=""
   [[ -f "$dst" ]] && keep=$(_switch_strip_block "$SWITCH_CARRY_MARKER" <"$dst" \
-    | python3 -c 'import sys; print(sys.stdin.read().rstrip())')
+    | python3 -I -c 'import sys; print(sys.stdin.read().rstrip())')
   [[ -n "$keep" ]] && printf '%s\n' "$keep"
   [[ -n "$keep" ]] && printf '\n'
   printf '<!-- %s:begin from=%s -->\n' "$SWITCH_CARRY_MARKER" "$from"
@@ -282,7 +282,7 @@ print("\n".join(out))
       # multibyte character). DIVE-9497: python reads ALL of it and slices; a
       # `| head -c` here closed the pipe on printf, and past 64 KB of text the
       # SIGPIPE (141) under pipefail + set -e killed the switch mid-way.
-      body=$(printf '%s' "$body" | python3 -c '
+      body=$(printf '%s' "$body" | python3 -I -c '
 import sys
 t = sys.stdin.buffer.read()[: int(sys.argv[1])].decode("utf-8", "ignore")
 if "\n" in t:
@@ -299,7 +299,7 @@ sys.stdout.write(t)' "$SWITCH_INSTR_BUDGET")
     # two bytes each). Decode the raw bytes and drop the half character, as the
     # instructions cut above does — a strict decode crashed the switch after the
     # unit was already stopped.
-    python3 -c '
+    python3 -I -c '
 import sys
 t = open(sys.argv[1], "rb").read()[: int(sys.argv[2])].decode("utf-8", "ignore")
 # never end on half a line: the cut is at the budget, the text at a line end
@@ -425,7 +425,7 @@ _switch_claude_index_text() { # <name> <out-file> [to]
 # Union the source side's Telegram allowlist + groups into the target's
 # access.json (the target's own dmPolicy and entries win). Prints allowFrom size.
 switch_merge_access() { # <src-access.json> <dst-access.json>
-  python3 - "$1" "$2" <<'PY'
+  python3 -I - "$1" "$2" <<'PY'
 import json, os, sys, tempfile
 src, dst = sys.argv[1], sys.argv[2]
 def load(p):
@@ -621,7 +621,7 @@ _switch_env_value() { # <home> <env-file> <KEY> -> the last value, quotes stripp
 # `channels add` write is plain JSON. Comments and trailing commas are dropped
 # before parsing; anything still unparsable reads as {}.
 _switch_openclaw_conf() { # <home>
-  _switch_read_seat_file "$1" "$1/.openclaw/openclaw.json" | python3 -c '
+  _switch_read_seat_file "$1" "$1/.openclaw/openclaw.json" | python3 -I -c '
 import json, re, sys
 t = sys.stdin.read()
 try:
@@ -732,7 +732,7 @@ _switch_source_frags() { # <type> <dir>
     hermes)
       f="$(_switch_hermes_dir)/hermes_cli/default_soul.py"
       [[ -f "$f" ]] || return 0
-      python3 - "$f" >"$d/frag-hermes-soul.md" 2>/dev/null <<'PY' || return 0
+      python3 -I - "$f" >"$d/frag-hermes-soul.md" 2>/dev/null <<'PY' || return 0
 import ast, sys
 for n in ast.walk(ast.parse(open(sys.argv[1]).read())):
     if isinstance(n, ast.Assign) and any(getattr(x, "id", "") == "DEFAULT_SOUL_MD" for x in n.targets):
@@ -803,7 +803,7 @@ switch_harness_memory_to_atoms() { # <type> <home> <memdir> [user] [frag...]
       fi ;;
     *) rm -rf "$stage"; return 1 ;;
   esac
-  python3 - "$t" "$insrc" "$stage" "$@" <<'PY' || true
+  python3 -I - "$t" "$insrc" "$stage" "$@" <<'PY' || true
 import hashlib, os, re, sys
 kind, src, out, frags = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
 boiler = []

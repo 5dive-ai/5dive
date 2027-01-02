@@ -117,7 +117,7 @@ codex_quota_read() {
   mapfile -t files < <(codex_quota_rollout "$home" "$(( 1 + ${CODEX_QUOTA_OLDER_ROLLOUTS:-3} ))")
   file="${files[0]:-}"
   [[ -n "$file" && -r "$file" ]] || return 0
-  CQ_FILE="$file" CQ_OLDER="$(printf '%s\n' "${files[@]:1}")" python3 - <<'PY' 2>/dev/null || true
+  CQ_FILE="$file" CQ_OLDER="$(printf '%s\n' "${files[@]:1}")" python3 -I - <<'PY' 2>/dev/null || true
 import os, re, json, datetime as dt
 
 path = os.environ["CQ_FILE"]
