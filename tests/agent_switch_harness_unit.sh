@@ -857,7 +857,7 @@ off_top='{"channels":{"telegram":{"dmPolicy":"disabled","allowFrom":["11111"]}}}
 off_acct='{"channels":{"telegram":{"dmPolicy":"disabled","accounts":{"default":{"allowFrom":["11111"]}}}}}'
 off_in_acct='{"channels":{"telegram":{"allowFrom":["11111"],"accounts":{"Default":{"dmPolicy":"disabled"}}}}}'
 empty_acct='{"channels":{"telegram":{"dmPolicy":"allowlist","allowFrom":["11111"],"accounts":{"default":{"allowFrom":[]}}}}}'
-o_bad=""; for v in "$off_top" "$off_acct" "$off_in_acct"; do ocp_is "" no "$v"; done
+o_bad=""; for v in "$off_top" "$off_acct" "$off_in_acct" "${off_in_acct/Default/default!}"; do ocp_is "" no "$v"; done
 [[ -z "$o_bad" ]] && ok_t "OP4 a disabled bot lets nobody in, wherever its people are listed" || bad_t "OP4 disabled" "$o_bad"
 o_bad=""; ocp_is "" no "$empty_acct"; ocp_is 22222 no "${empty_acct/allowlist/pairing}"
 ocp_is 33333 no '{"channels":{"telegram":{"dmPolicy":"allowlist","allowFrom":["11111"],"accounts":{"default":{"allowFrom":["33333"]}}}}}'
@@ -875,6 +875,23 @@ done
 o_bad=""; rm -f "$Q/.openclaw/openclaw.json"; ln -s ../real.json "$Q/.openclaw/openclaw.json"   # ocp now writes the real file
 for v in allowlist open disabled; do ocp_is "" yes '{"channels":{"telegram":{"dmPolicy":"'"$v"'"}}}'; done
 [[ -z "$o_bad" && -L "$Q/.openclaw/openclaw.json" ]] && ok_t "OP8 openclaw.json is a link: its rules were not read, so nobody is carried, and it says so" || bad_t "OP8 linked settings" "$o_bad"
+
+# OpenClaw's settings per person: "direct", where "*" is everybody. (The link goes: ocp writes the real file again.)
+o_bad=""; rm -f "$Q/.openclaw/openclaw.json"
+for v in '"direct":{"22222":{"enabled":false}}' '"direct":{"22222":{"dmPolicy":"disabled"}}' '"direct":{"*":{"dmPolicy":"disabled"}}' \
+         '"direct":{"*":{"dmPolicy":"allowlist","allowFrom":["11111"]}}' '"accounts":{"default":{"direct":{"22222":{"enabled":false}}}}' \
+         '"dmPolicy":"allowlist","allowFrom":["22222"],"direct":{"22222":{"enabled":false}}' '"direct":{"22222":{"allowFrom":[]}}' \
+         '"direct":{"*":{"topics":{"*":{"enabled":false}}}}' '"direct":{"*":{"topics":{"7":{"allowFrom":["11111"]}}}}'; do ocp_is "" yes '{"channels":{"telegram":{'"$v"'}}}'; done
+[[ -z "$o_bad" ]] && ok_t "OP9 somebody shut out by name, or a chat with its own list: nobody is carried, and it says so" || bad_t "OP9 settings per person" "$o_bad"
+o_bad=""
+for v in '{"$include":"./x.json"}' '{"22222":{"$include":"./x.json"}}' '{"*":{"topics":{"$include":"./x.json"}}}' '{"*":{"topics":{"7":{"$include":"./x.json"}}}}' \
+         '[]' 'null' '{"22222":false}' '{"*":{"topics":[]}}' '{"*":{"somethingNew":1}}'; do ocp_is "" yes '{"channels":{"telegram":{"direct":'"$v"'}}}'; done
+[[ -z "$o_bad" ]] && ok_t "OP10 settings per person that are in another file, or that 5dive does not know: the same" || bad_t "OP10 settings per person elsewhere" "$o_bad"
+o_bad=""
+for v in '"direct":{"22222":{"systemPrompt":"Be brief."}}' '"direct":{}' '"direct":{"*":{"tools":{"deny":["exec"]},"skills":["a"],"requireTopic":true,"topics":{"7":{"systemPrompt":"x","agentId":"main"}}}}' \
+         '"direct":{"22222":{"enabled":false}},"accounts":{"default":{"direct":{}}}' '"accounts":{"work":{"direct":{"22222":{"enabled":false}}}}' \
+         '"accounts":{"default-":{"dmPolicy":"disabled"}}' '"groups":{"-100":{"enabled":false,"allowFrom":["11111"]}}'; do ocp_is 22222 no '{"channels":{"telegram":{'"$v"'}}}'; done
+[[ -z "$o_bad" ]] && ok_t "OP11 settings per person about anything else, another bot's, or a group's: paired people are carried" || bad_t "OP11 harmless settings per person" "$o_bad"
 
 # Pure readers: the token ladder and a planted symlink.
 P="$TMP/ocpure"; mkdir -p "$P/.openclaw"

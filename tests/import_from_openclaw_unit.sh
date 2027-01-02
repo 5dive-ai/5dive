@@ -253,6 +253,10 @@ printf '{"channels":{"telegram":{"dmPolicy":"disabled","botToken":"%s","allowFro
 printf '{"channels":{"telegram":{"$include":"./x.json","botToken":"%s","allowFrom":["22222"]}}}' "$TOKEN" >"$P/openclaw.json"; l_inc=$(meta "$P" | jq -c .allow)
 if [[ "$l_off $l_inc" == "[] []" ]]; then ok_t "L5 a disabled bot, or one whose rules are in another file, comes with nobody on its list"
 else bad_t "L5 disabled or included" "$l_off $l_inc"; fi
+printf '{"channels":{"telegram":{"direct":{"22222":{"enabled":false}},"botToken":"%s","allowFrom":["22222"]}}}' "$TOKEN" >"$P/openclaw.json"; l_out=$(meta "$P" | jq -c .allow)
+printf '{"channels":{"telegram":{"direct":{"22222":{"systemPrompt":"x"}},"botToken":"%s","allowFrom":["22222"]}}}' "$TOKEN" >"$P/openclaw.json"; l_in=$(meta "$P" | jq -c .allow)
+if [[ "$l_out $l_in" == '[] ["22222","1234567890"]' ]]; then ok_t "L7 somebody shut out by name does not come back in; a setting per person about anything else changes nothing"
+else bad_t "L7 settings per person" "$l_out $l_in"; fi
 mv "$P/openclaw.json" "$P/real.json"; ln -s real.json "$P/openclaw.json"
 refused "L6 openclaw.json is a link: refused, and says so" "not a link to it" --from-openclaw="$P" --as=late
 

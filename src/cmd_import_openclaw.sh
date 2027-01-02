@@ -234,8 +234,15 @@ for b in conf.get("bindings") if isinstance(conf.get("bindings"), list) else []:
             bound = False   # another agent answers on the default bot
 if people:
     account, bound = "default", True
-# OpenClaw finds an account whatever the case of its name.
-acct_key = account if account in accounts else next((k for k in accounts if k.strip().lower() == str(account).strip().lower()), account)
+
+
+def name_of(k):
+    """An account's name as OpenClaw compares it: "Default" and "default!" are both "default", "default-" is not."""
+    k = str(k).strip().lower()
+    return k if re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", k) else re.sub(r"[^a-z0-9_-]+", "-", k).strip("-")[:64]
+
+
+acct_key = account if account in accounts else next((k for k in accounts if name_of(k) == name_of(account)), account)
 acct = sub(accounts, acct_key)
 
 
@@ -294,11 +301,32 @@ def whole():
         d = d[k]
 
 
+# What OpenClaw 2026.12.27 can say about one private chat, or a topic in it, without
+# touching who may write there.
+CHAT = {"autoTopicLabel", "errorPolicy", "requireTopic", "skills", "systemPrompt", "tools", "toolsBySender", "topics"}
+TOPIC = {"agentId", "disableAudioPreflight", "errorPolicy", "groupPolicy", "ingest", "requireMention", "skills", "systemPrompt"}
+
+
+def same_for_all(chats):
+    """False when the settings per person ("direct", "*" is everybody) may shut somebody out
+    or give them a list of their own. A key that is not above counts as one that may."""
+    if not isinstance(chats, dict):
+        return False
+    for c in chats.values():
+        topics = c.get("topics", {}) if isinstance(c, dict) else None
+        if not isinstance(topics, dict) or set(c) - CHAT:
+            return False
+        if any(not isinstance(t, dict) or set(t) - TOPIC for t in topics.values()):
+            return False
+    return True
+
+
 # As in OpenClaw, what the account says replaces what the top level says, an empty
 # list too. Rules 5dive cannot read, or does not know, let nobody in.
 allow = []
 policy = acct["dmPolicy"] if "dmPolicy" in acct else tg.get("dmPolicy", "pairing")
-known = whole() and policy in ("pairing", "allowlist", "open", "disabled")
+chats = acct["direct"] if "direct" in acct else tg.get("direct", {})
+known = whole() and policy in ("pairing", "allowlist", "open", "disabled") and same_for_all(chats)
 if people and not known:
     stop(5, f"{src}/openclaw.json does not say by itself who may write to the bot")
 if bound and known and policy != "disabled":
