@@ -1,5 +1,0 @@
-## Unreleased — feat(route): every app an agent publishes installs on a phone as its own home-screen app
-
-An app published with `5dive route add` now has an install page beside it, at `/__5dive/app`. It links a web app manifest with the app's own name and icon, so Android Chrome offers its one-tap install and an iPhone gets the Share, then Add to Home Screen steps. The installed app opens full screen on the app's own address. The agent's files are never touched: the route's block answers the four paths itself (the page, the manifest, a small service worker that only covers `/__5dive/`, and a letter icon for an app with no icon of its own). On a private app they answer only behind the owner's key, and the installed app carries that key, so it opens straight in.
-
-`route ls --json` gives each app an `install_url` (My apps' «Install on phone»). An app added before this release has none until `5dive route set <name> --installable` writes the install page in, keeping its key, title and links.
