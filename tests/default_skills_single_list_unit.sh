@@ -212,6 +212,7 @@ printf '{"agents":{"ana":{"type":"claude"},"bo":{"type":"codex"},"cy":{"type":"c
 (
   # shellcheck source=/dev/null
   source src/cmd_tool.sh
+  export FIVE_TOOL_TRY_BASE="http://127.0.0.1:1"   # never a real service (DIVE-12303)
   require_root() { :; }
   STATE_DIR="$TMP/state" REGISTRY="$TMP/state/agents.json"
   export FIVE_TOOL_SKILLS_INLINE=1 FIVE_TOOL_SKILLS_SELF="$TMP/self"

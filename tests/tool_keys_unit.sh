@@ -13,13 +13,15 @@ set -uo pipefail
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib/grading_tree.sh" \
   || printf 'grading tree: UNRESOLVED (tests/lib/grading_tree.sh not reachable; no tree named)\n' >&2
-trap 'rc=$?; [[ -n "${CB_PID:-}" ]] && kill "$CB_PID" 2>/dev/null; rm -rf "${TMP:-}"; echo "HARNESS-RC=$rc"' EXIT
+trap 'rc=$?; kill ${CB_PID:-} ${TRY_PID:-} 2>/dev/null; rm -rf "${TMP:-}"; echo "HARNESS-RC=$rc"' EXIT
 cd "$(dirname "$0")/.."
 TMP="$(mktemp -d /tmp/tool-keys-unit.XXXXXX)"
 export FIVEDIVE_CONNECTOR_DIR="$TMP/connectors"
 mkdir -p "$FIVEDIVE_CONNECTOR_DIR"
 # Never the host's own tailscale (DIVE-7996): its row reads not connected here.
 export FIVEDIVE_TAILSCALE_BIN="$TMP/no-tailscale"
+# Never a real service (DIVE-12303): nothing answers here, so every key saves, as on a service that is down.
+export FIVE_TOOL_TRY_BASE="http://127.0.0.1:1"
 
 for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh cmd_tool.sh; do
   # shellcheck source=/dev/null
@@ -201,6 +203,68 @@ run rm cloudbeds >/dev/null
   && ok_t "T3g rm drops the key and the hotel's name, github kept" || bad_t "T3g rm" "$(cat "$F")"
 kill "$CB_PID" 2>/dev/null; wait "$CB_PID" 2>/dev/null
 unset CLOUDBEDS_API_BASE
+
+# --- T3h (DIVE-12303): a key the service does not know is refused, and nothing else is ----
+# The stub answers each service's own refusal, as measured, to a key with JUNK in it;
+# LESS is a good key with fewer rights; any other key is fine.
+cat > "$TMP/try.py" <<'PY'
+import http.server, json
+NO = {
+ "github": (401, {"message": "Bad credentials", "status": "401"}),
+ "vercel": (403, {"error": {"code": "forbidden", "message": "Not authorized", "invalidToken": True}}),
+ "stripe": (401, {"error": {"message": "Invalid API Key provided: sk_test_***0000", "type": "invalid_request_error"}}),
+ "elevenlabs": (401, {"detail": {"code": "unauthorized", "message": "Invalid API key", "status": "invalid_api_key"}}),
+ "notion": (401, {"object": "error", "status": 401, "code": "unauthorized", "message": "API token is invalid."}),
+ "asana": (401, {"errors": [{"message": "Not Authorized"}]}),
+ "calendly": (401, {"title": "Unauthenticated", "message": "The access token is invalid"}),
+ "slack": (200, {"ok": False, "error": "invalid_auth"}),
+ "supabase": (401, {"message": "Invalid access token"}),
+ "resend": (400, {"statusCode": 400, "message": "API key is invalid", "name": "validation_error"}),
+ "apify": (401, {"error": {"type": "user-or-token-not-found", "message": "User was not found"}}),
+ "neon": (401, {"code": "", "message": "supplied credentials do not pass authentication"}),
+ "doppler": (401, {"messages": ["Invalid Auth token"], "success": False}),
+}
+LESS = {
+ "elevenlabs": (401, {"detail": {"status": "missing_permissions", "message": "The API key you used is missing the permission user_read"}}),
+ "resend": (401, {"statusCode": 401, "message": "This API key is restricted to only send emails", "name": "restricted_api_key"}),
+}
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        i = self.path.strip("/")
+        k = self.headers.get("xi-api-key", "") if i == "elevenlabs" else self.headers.get("authorization", "")
+        code, body = NO[i] if "JUNK" in k or not k else LESS.get(i, (403, {"message": "forbidden"})) if "LESS" in k else (200, {"ok": True})
+        b = json.dumps(body).encode()
+        self.send_response(code); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+s = http.server.HTTPServer(("127.0.0.1", 0), H)
+print(s.server_port, flush=True); s.serve_forever()
+PY
+python3 -I "$TMP/try.py" > "$TMP/try.port" & TRY_PID=$!
+for _ in $(seq 1 50); do [[ -s "$TMP/try.port" ]] && break; sleep 0.1; done
+TRY_UP="http://127.0.0.1:$(cat "$TMP/try.port")"
+declare -A TRY_VAR=([slack]=SLACK_BOT_TOKEN [supabase]=SUPABASE_ACCESS_TOKEN [resend]=RESEND_API_KEY [apify]=APIFY_TOKEN [neon]=NEON_API_KEY [doppler]=DOPPLER_TOKEN)
+tset() {  # <base> <id> <key>
+  local e=(); [[ -n "${TRY_VAR[$2]:-}" ]] && e=(--env="${TRY_VAR[$2]}")
+  printf '%s\n' "$3" | FIVE_TOOL_TRY_BASE="$1" run set "$2" "${e[@]}"
+}
+before=$(cat "$F"); bad=""; n=0
+for id in "${!TOOL_TRY_URL[@]}"; do
+  n=$((n+1)); out=$(tset "$TRY_UP" "$id" JUNK_fixture_12303); rc=$?
+  [[ $rc -eq "$E_AUTH_REQUIRED" && "$out" == *"${TOOL_TRY_NAME[$id]} did not accept this key"*"Nothing was saved"* && "$out" != *JUNK_fixture* ]] || bad+="[$id rc=$rc $out] "
+done
+[[ $n -ge 13 && -z "$bad" && "$(cat "$F")" == "$before" ]] \
+  && ok_t "T3h $n services: a key each does not know is refused by name, nothing saved, the key in no message" || bad_t "T3h junk keys" "n=$n $bad"
+bad=""
+for id in "${!TOOL_TRY_URL[@]}"; do
+  for arm in "$TRY_UP GOOD" "$TRY_UP LESS" "http://127.0.0.1:1 JUNK"; do
+    out=$(tset "${arm% *}" "$id" "${arm#* }_fixture_12303"); rc=$?
+    [[ $rc -eq 0 && "$out" == *'"connected":true'* ]] || bad+="[$id $arm rc=$rc $out] "
+    run rm "$id" ${TRY_VAR[$id]:+--env="${TRY_VAR[$id]}"} >/dev/null
+  done
+done
+[[ -z "$bad" ]] && ok_t "T3h a good key, one with fewer rights, and a service that does not answer all save" || bad_t "T3h saved keys" "$bad"
+kill "$TRY_PID" 2>/dev/null
+printf 'ghp_SECOND12345678\n' | run set github >/dev/null; printf 'sk_el_FAKE_123456\n' | run set elevenlabs >/dev/null
 
 # --- T4: a value that could leave its quotes is refused, nothing written -------
 before=$(cat "$F")

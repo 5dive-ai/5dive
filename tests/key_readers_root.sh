@@ -40,7 +40,9 @@ P=0; F=0
 check(){ local n="$1"; shift; if "$@"; then P=$((P+1)); echo "ok   $n"; else F=$((F+1)); echo "FAIL $n"; echo "   ${OUT:-}" | cut -c1-300; fi; }
 as()   { local u="$1"; shift; env -i HOME=/tmp PATH=/usr/bin:/bin BASH_ENV="$T/shim" setpriv --reuid="agent-$u" --regid=claude --clear-groups timeout 20 bash -c "$1" 2>&1 </dev/null; }
 # run <stdin> <args...>: never through a pipe, which would lose OUT and RC.
-run()  { local in="$1"; shift; OUT=$(env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin timeout 20 "$CLI" "$@" 2>&1 <<<"$in"); RC=$?; }
+# TRY is named on the command itself: env -i drops an export.
+TRY=FIVE_TOOL_TRY_BASE=http://127.0.0.1:1   # never a real service (DIVE-12303)
+run()  { local in="$1"; shift; OUT=$(env -i "$TRY" HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin timeout 20 "$CLI" "$@" 2>&1 <<<"$in"); RC=$?; }
 K=/etc/5dive/connectors/keys
 
 run old_FAKE_shared tool set stripe

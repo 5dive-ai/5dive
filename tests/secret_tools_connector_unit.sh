@@ -30,6 +30,7 @@ EOF
 chmod +x "$TMP/bin/5dive"
 export PATH="$TMP/bin:$PATH"
 
+export FIVE_TOOL_TRY_BASE="http://127.0.0.1:1"   # never a real service (DIVE-12303)
 for f in header.sh lib/error_codes.sh lib/output.sh lib/validation.sh cmd_tool.sh cmd_secret.sh; do
   # shellcheck source=/dev/null
   source "src/$f"
