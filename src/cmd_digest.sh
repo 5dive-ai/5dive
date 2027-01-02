@@ -477,7 +477,7 @@ cmd_digest() {
   DIGEST_BUZZ_F="$tmpd/buzz.json" DIGEST_CAP_F="$tmpd/cap.json" \
   DIGEST_ACCT_F="$tmpd/acct.json" DIGEST_UNMET_F="$tmpd/unmet.json" \
   QUOTA_SNAPSHOT_MAX_AGE="${QUOTA_SNAPSHOT_MAX_AGE:-600}" \
-  DIGEST_WINDOW="$window" DIGEST_JSON="$as_json" python3 - >"$tmpd/out.txt" <<'PY'
+  DIGEST_WINDOW="$window" DIGEST_JSON="$as_json" python3 -I - >"$tmpd/out.txt" <<'PY'
 import os, json, time, datetime as dt
 
 window = int(os.environ["DIGEST_WINDOW"])

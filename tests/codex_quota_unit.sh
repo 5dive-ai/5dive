@@ -277,7 +277,7 @@ OBS=$(date -u -d "$(db "SELECT ts FROM supervisor_events LIMIT 1;") UTC" +%s)
   || bad_t "control park" "until=$U0"
 
 # ── 8. the usage collector's reset field ────────────────────────────────────
-awk "/python3 - <<'PY'/{f=1;next} f&&/^PY$/{exit} f" "$SRC/cmd_usage.sh" >"$TMP/collect.py"
+awk "/python3 (-I )?- <<'PY'/{f=1;next} f&&/^PY$/{exit} f" "$SRC/cmd_usage.sh" >"$TMP/collect.py"
 UN=$(date +%s)
 mkdir -p "$TMP/uh/agent-cx/.codex/sessions/2026/09/14"
 printf '{"agents":{"cx":{"type":"codex"}}}' >"$TMP/ureg.json"

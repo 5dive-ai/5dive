@@ -87,7 +87,7 @@ _compose_parse() {
   # DIVE-12087: read with the access of the account that named it, as is every file
   # the spec names in turn.
   _own_rights_take file "$1" || { printf 'error: cannot open %s\n' "$1" >&2; return 4; }
-  python3 - "$file" <<'PY'
+  python3 -I - "$file" <<'PY'
 import yaml, json, sys, os, re
 try:
     with open(sys.argv[1]) as f:
@@ -2924,7 +2924,7 @@ HELP
   local doc
   doc=$(jq -n --argjson agents "$agents" '{version:"2", agents:$agents}')
   local yaml
-  yaml=$(printf '%s' "$doc" | python3 -c 'import sys,yaml,json; print("# 5dive.yaml v2 — exported fleet\n# note: role instructions are not round-tripped; re-add per role as needed.\n" + yaml.safe_dump(json.load(sys.stdin), sort_keys=False, default_flow_style=False))') \
+  yaml=$(printf '%s' "$doc" | python3 -I -c 'import sys,yaml,json; print("# 5dive.yaml v2 — exported fleet\n# note: role instructions are not round-tripped; re-add per role as needed.\n" + yaml.safe_dump(json.load(sys.stdin), sort_keys=False, default_flow_style=False))') \
     || fail "$E_GENERIC" "yaml serialisation failed"
   if [[ -n "$out" ]]; then
     printf '%s' "$yaml" | _own_rights_write "$out" || fail "$E_GENERIC" "cannot write $out (it is written with your own access)"
@@ -3609,7 +3609,7 @@ _team_persist_manifest() {
 # <src> <dest>: <src> with every agent's pack_url removed. Line-wise when that
 # gives the same document as removing the keys (comments survive), else a dump.
 _team_strip_pack_urls() {
-  python3 - "$1" "$2" <<'PY'
+  python3 -I - "$1" "$2" <<'PY'
 import re, sys, yaml
 src, dest = sys.argv[1], sys.argv[2]
 text = open(src).read()

@@ -124,7 +124,7 @@ HOOK
 # time is refused; a swap after open cannot move the inode already held.
 # python3 is an install.sh dependency (python3-yaml); `agent list` already needs it.
 _seat_tree() {
-  python3 - "$@" <<'PY'
+  python3 -I - "$@" <<'PY'
 import grp, os, pwd, sys
 
 def die(msg):
@@ -1559,7 +1559,7 @@ MKT_REPO="$MKT_ORIGIN"
 [ -n "${MKT_FROM:-}" ] && git -C "$MKT_DIR" remote set-url origin "$MKT_REPO" 2>/dev/null || true
 MKT_SLUG=$(printf '%s' "$MKT_REPO" | sed -e 's#^https://github.com/##' -e 's#\.git$##')
 KM_FILE="$HOME/.claude/plugins/known_marketplaces.json" MKT_LOCAL="${MKT_FROM:+1}" \
-  MKT_NAME="$MARKETPLACE" MKT_SLUG="$MKT_SLUG" MKT_DIR="$MKT_DIR" python3 <<'PREREG'
+  MKT_NAME="$MARKETPLACE" MKT_SLUG="$MKT_SLUG" MKT_DIR="$MKT_DIR" python3 -I <<'PREREG'
 import json, os, datetime
 km = os.environ["KM_FILE"]
 d = {}
@@ -1628,7 +1628,7 @@ yes | "$CLAUDE" plugin install "${PLUGIN}@${MARKETPLACE}" >/dev/null || true
 # DIVE-4852 fence for the measurement.
 rm -f "$HOME/.claude/mcp-needs-auth-cache.json" 2>/dev/null || true
 
-PLUGIN_DIR=$(PLUGIN="$PLUGIN" MARKETPLACE="$MARKETPLACE" python3 -c '
+PLUGIN_DIR=$(PLUGIN="$PLUGIN" MARKETPLACE="$MARKETPLACE" python3 -I -c '
 import json, os
 try:
     plugin = os.environ["PLUGIN"]
@@ -1695,7 +1695,7 @@ fi
 # itself now ships (DIVE-3752). Measured under the launcher's own shell
 # (`bun run --shell=bun`): `false && echo X` exits 1 and prints nothing;
 # `false; echo X` prints and exits 0.
-python3 <<'PATCHPY'
+python3 -I <<'PATCHPY'
 import json, re
 with open("package.json") as f:
     d = json.load(f)
@@ -1832,7 +1832,7 @@ seed_telegram_access_allowlist() {
   local state_dir="/home/${user}/.claude/channels/telegram"
 
   step "Pre-seeding telegram allowlist for $user (${allowed_users})"
-  if ! sudo -u "$user" env CSV="$allowed_users" STATE="$state_dir" python3 - <<'PY' >&2; then
+  if ! sudo -u "$user" env CSV="$allowed_users" STATE="$state_dir" python3 -I - <<'PY' >&2; then
 import json, os, tempfile
 
 state = os.environ['STATE']
@@ -1895,7 +1895,7 @@ seed_telegram_home_channel() {
   state_dir=$(_tg_access_state_dir "$user" "$type") || return 1
 
   step "Binding telegram home channel for $user (chat ${chat}${thread:+, topic ${thread}})"
-  if ! sudo -u "$user" env CHAT="$chat" THREAD="$thread" STATE="$state_dir" python3 - <<'HOMECH' >&2; then
+  if ! sudo -u "$user" env CHAT="$chat" THREAD="$thread" STATE="$state_dir" python3 -I - <<'HOMECH' >&2; then
 import json, os, tempfile
 
 state = os.environ['STATE']
@@ -2047,7 +2047,7 @@ chmod 600 "$TOKEN_FILE"
 # stale lists (e.g. when the agent is recreated with a different operator).
 if [[ -n "$ALLOW_FROM_JSON" ]]; then
   PATCH=$(ALLOW_FROM="$ALLOW_FROM_JSON" OWNER_ALLOW_FROM="$OWNER_ALLOW_FROM_JSON" \
-    PLUGIN="$PLUGIN" python3 -c '
+    PLUGIN="$PLUGIN" python3 -I -c '
 import json, os
 patch = {
   "channels": { os.environ["PLUGIN"]: { "allowFrom": json.loads(os.environ["ALLOW_FROM"]) } },
@@ -2348,7 +2348,7 @@ TMP=$(mktemp --tmpdir="$STATE" .env.XXXXXX); chmod 600 "$TMP"
 grep -v '^DISCORD_BOT_TOKEN=' "$ENV_FILE" > "$TMP" || true
 printf 'DISCORD_BOT_TOKEN=%s\n' "$TOKEN" >> "$TMP"
 mv "$TMP" "$ENV_FILE"
-STATE="$STATE" ALLOW="$ALLOW" python3 - <<'PY'
+STATE="$STATE" ALLOW="$ALLOW" python3 -I - <<'PY'
 import json, os, tempfile
 state = os.environ['STATE']
 path = os.path.join(state, 'access.json')
@@ -2392,7 +2392,7 @@ seed_codex_telegram_access() {
   else
     step "Seeding codex telegram access.json for $user (dmPolicy=pairing)"
   fi
-  if ! sudo -u "$user" env CSV="$allowed_users" python3 - <<'PY' >&2; then
+  if ! sudo -u "$user" env CSV="$allowed_users" python3 -I - <<'PY' >&2; then
 import json, os, tempfile
 
 state = os.path.join(os.path.expanduser('~'), '.codex', 'channels', 'telegram')
@@ -2627,7 +2627,7 @@ seed_grok_telegram_access() {
   else
     step "Seeding grok telegram access.json for $user (dmPolicy=pairing)"
   fi
-  if ! sudo -u "$user" env CSV="$allowed_users" python3 - <<'PY' >&2; then
+  if ! sudo -u "$user" env CSV="$allowed_users" python3 -I - <<'PY' >&2; then
 import json, os, tempfile
 
 state = os.path.join(os.path.expanduser('~'), '.grok', 'channels', 'telegram')
@@ -2783,7 +2783,7 @@ seed_antigravity_telegram_access() {
   else
     step "Seeding antigravity telegram access.json for $user (dmPolicy=pairing)"
   fi
-  if ! sudo -u "$user" env CSV="$allowed_users" python3 - <<'PY' >&2; then
+  if ! sudo -u "$user" env CSV="$allowed_users" python3 -I - <<'PY' >&2; then
 import json, os, tempfile
 
 state = os.path.join(os.path.expanduser('~'), '.gemini', 'channels', 'telegram')
@@ -2929,7 +2929,7 @@ seed_opencode_telegram_access() {
   else
     step "Seeding opencode telegram access.json for $user (dmPolicy=pairing)"
   fi
-  if ! sudo -u "$user" env CSV="$allowed_users" python3 - <<'PY' >&2; then
+  if ! sudo -u "$user" env CSV="$allowed_users" python3 -I - <<'PY' >&2; then
 import json, os, tempfile
 
 state = os.path.join(os.path.expanduser('~'), '.opencode', 'channels', 'telegram')
@@ -3075,7 +3075,7 @@ seed_pi_project_trust() {
   local name="$1"; local user="agent-${name}"   # DIVE-4067: two `local`s — SC2318
   local trusted_dir="${2:-/home/claude/projects}"
   step "Pre-seeding pi project-trust for $trusted_dir ($user)"
-  if ! sudo -u "$user" -H env TRUSTED_DIR="$trusted_dir" python3 - >&2 <<'PY'
+  if ! sudo -u "$user" -H env TRUSTED_DIR="$trusted_dir" python3 -I - >&2 <<'PY'
 import json, os
 agent_dir = os.environ.get("PI_AGENT_DIR") or os.path.join(os.environ["HOME"], ".pi", "agent")
 trust_path = os.path.join(agent_dir, "trust.json")
@@ -3124,7 +3124,7 @@ seed_pi_telegram_access() {
   else
     step "Seeding pi telegram access.json for $user (dmPolicy=pairing)"
   fi
-  if ! sudo -u "$user" env CSV="$allowed_users" python3 - <<'PY' >&2; then
+  if ! sudo -u "$user" env CSV="$allowed_users" python3 -I - <<'PY' >&2; then
 import json, os, tempfile
 
 state = os.path.join(os.path.expanduser('~'), '.pi', 'channels', 'telegram')
@@ -3237,7 +3237,7 @@ set -euo pipefail
 # resolved lockfile hash equals our AUDITED hash — fail-closed if it drifted.
 pi install "npm:${PI_SPEC}" >&2
 PI_LOCK="$HOME/.pi/agent/npm/package-lock.json" \
-PI_NAME="${PI_SPEC%@*}" PI_WANT="$PI_INTEGRITY" python3 - <<'PY'
+PI_NAME="${PI_SPEC%@*}" PI_WANT="$PI_INTEGRITY" python3 -I - <<'PY'
 import json, os, sys
 lock, name, want = os.environ["PI_LOCK"], os.environ["PI_NAME"], os.environ["PI_WANT"]
 try:

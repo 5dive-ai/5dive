@@ -2614,7 +2614,7 @@ _agent_ask_unconfirmed() {
 # Same shape as the bug this function exists to fix, so it is worth naming.
 _ask_accumulate() {
   local f="$1"
-  python3 -c '
+  python3 -I -c '
 import sys, pathlib
 p = pathlib.Path(sys.argv[1])
 old = p.read_text().split("\n") if p.exists() else []
@@ -2677,7 +2677,7 @@ _ask_fence_opened() { # <msg-id> <pane-file>
   local mid="$1" f="$2"
   [[ "$mid" =~ ^[A-Za-z0-9]{1,32}$ && -r "$f" ]] || return 1
   grep -qF "<5dive-r:${mid}>" "$f" 2>/dev/null || return 1
-  python3 -c '
+  python3 -I -c '
 import re, sys
 mid, path = sys.argv[1], sys.argv[2]
 op, cl = "<5dive-r:" + mid + ">", "</5dive-r:" + mid + ">"
@@ -2812,7 +2812,7 @@ _ask_timeout_diag() { # <msg-id> <pane-file> [scoped] [warned] [name]
 _ask_transcript_reply() { # <agent> <msg-id>
   local name="$1" mid="$2" text reply
   [[ "$mid" =~ ^[A-Za-z0-9]{1,32}$ ]] || return 1
-  text=$(sudo -n -u "agent-${name}" python3 -c '
+  text=$(sudo -n -u "agent-${name}" python3 -I -c '
 import sys, os, pwd, glob, json
 root, mid, groot, chome = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 exec(sys.argv[5])                          # CODEX_ROLLOUT_PY: src/lib/codex_rollout.sh
@@ -3001,7 +3001,7 @@ for f in newest(os.path.join(root, "*", "*.jsonl")):
 # a reply yet — never a reply.
 _ask_reply_window() {
   local base="$1" msgf="$2" mid="$3" do_slice="${4:-1}" unfenced="${5:-0}"
-  python3 -c '
+  python3 -I -c '
 import sys, pathlib, re
 base_p, msg_p, mid = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
 do_slice = sys.argv[4] == "1"
