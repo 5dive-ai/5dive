@@ -137,6 +137,7 @@ refused "R4 a name that is taken" "already exists" --from-openclaw="$O" --as=tak
 refused "R5 together with a pack" "give ONE of" olivia --from-openclaw="$O" --as=mate
 refused "R6 another harness" "Claude Code only" --from-openclaw="$O" --as=mate --type=codex
 refused "R7 --openclaw-agent alone" "goes with --from-openclaw" olivia --as=mate --openclaw-agent=main
+refused "R7b the usage line names --from-openclaw" "--from-openclaw=<folder>" --as=mate
 refused "R8 an account with no Claude sign-in" "Sign in to Claude first" --from-openclaw="$O" --as=mate --openclaw-agent=main --auth-profile=nobody
 : >"$TMP/gateway-up"
 refused "R9 OpenClaw still running: refused, and says how to stop it" "openclaw gateway stop" --from-openclaw="$O" --as=mate --openclaw-agent=main

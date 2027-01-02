@@ -4074,7 +4074,7 @@ cmd_import() {
       || fail "$E_VALIDATION" "could not build a pack from persona '$persona_named' (is it a valid OpenAgent persona?)"
     pack="$persona_tmp"
   fi
-  [[ -n "$pack" ]] || fail "$E_USAGE" "usage: 5dive agent import <pack>|--from-persona=<file.persona.yaml>|--from-url=<https-url> --as=<name> [--type=claude] [--isolation=admin|standard|sandboxed] [--channels=...] [--telegram-token=-] [--discord-token=-] [--auth-profile=...] [--workdir=...] [--human=<id>]"
+  [[ -n "$pack" ]] || fail "$E_USAGE" "usage: 5dive agent import <pack>|--from-persona=<file.persona.yaml>|--from-url=<https-url>|--from-openclaw=<folder> --as=<name> [--type=claude] [--isolation=admin|standard|sandboxed] [--channels=...] [--telegram-token=-] [--discord-token=-] [--auth-profile=...] [--workdir=...] [--human=<id>]"
 
   # DIVE-2565: a single-file AGENTS.md export is a pack too. Explode it back into
   # a v1 stage and re-tar, so EVERYTHING below — safe-extract, manifest
