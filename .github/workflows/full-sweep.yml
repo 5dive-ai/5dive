@@ -237,7 +237,7 @@ env:
   # on a tree that did not change. Pinned, that arrives as a bump PR that can be
   # graded and reverted. Every clone site in this file MUST use this ref --
   # the pinned-plugins-clone guard in unit-tests.yml fails the build otherwise.
-  PLUGINS_REF: 621716f985d3c02b74cfda3a268aee5b16ffb6a6
+  PLUGINS_REF: 65e06625acb357196cae636a2a493eef057adb00
 
 jobs:
   # DIVE-2525 (main, reviewing #376): SHARDED, not given a bigger number. The first
